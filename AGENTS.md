@@ -12,15 +12,15 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 |---|---|---|
 | `mise run fmt` | `cargo fmt` | |
 | `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` | |
-| `mise run lint-sh` | `shellcheck` on `scripts/` and `tests/common/`, and a check for `$name` right before a non-ASCII character | |
+| `mise run lint-sh` | `shellcheck` on `scripts/`, `tests/common/` and the sdk-host entry scripts, and a check for `$name` right before a non-ASCII character | |
 | `mise run lint-guide` | `scripts/check-guide-decision.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/` | |
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide` and `typos` (spelling; coined words in `_typos.toml`) | |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) | |
+| `mise run sdk-test` | `scripts/sdk-deps` (node_modules), `node --test` and `tsc --noEmit` in `sdk-host/` (the TypeScript Agent SDK host) | |
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails | |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) | |
-| `mise run ci` | `lint`, `test`, `scan` and `deny`; run it before every commit | |
+| `mise run ci` | `lint`, `test`, `sdk-test`, `scan` and `deny`; run it before every commit | |
 | `mise run test-changed [<base>]` | only the tests that touch the change | TODO: not in this repository yet |
-| `mise run sdk-test` | tests and type check of the TypeScript host | TODO: add when the host lands |
 | `mise run install` | `scripts/install.sh`: installs `bnt` into `$HOME` (`bnt help install`) | not part of development |
 
 - Build: `cargo build`. One test file: `cargo test --test <name>`.

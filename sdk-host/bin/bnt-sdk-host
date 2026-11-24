@@ -1,0 +1,10 @@
+#!/bin/sh
+# The entry of bnt-sdk-host. node runs src/main.ts directly by type stripping, so no build tool is needed.
+# node: BANTO_NODE_BIN, else the absolute path bnt-install wrote to node-path, else node on PATH
+set -eu
+d=$(cd "$(dirname "$0")/.." && pwd -P)
+node=${BANTO_NODE_BIN:-}
+if [ -z "${node}" ] && [ -f "${d}/node-path" ]; then
+  node=$(cat "${d}/node-path")
+fi
+exec "${node:-node}" "${d}/src/main.ts" "$@"

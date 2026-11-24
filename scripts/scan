@@ -3,8 +3,8 @@
 # Run it with `mise run scan` (the tools are pinned in mise.toml). Exit 0 only when nothing is found.
 #
 # Checks:
-#   1. gitleaks on the git history and on the directory (target/ is skipped, see .gitleaks.toml)
-#   2. trufflehog on the directory (.git/ and target/ are skipped)
+#   1. gitleaks on the git history and on the directory (target/ and sdk-host/node_modules/ are skipped, see .gitleaks.toml)
+#   2. trufflehog on the directory (.git/, target/ and node_modules/ are skipped)
 #   3. grep for personal data in the tracked and untracked (not ignored) files
 #   4. every author and committer email in the history, and the configured user.email, is a GitHub noreply address
 #
@@ -31,7 +31,7 @@ fi
 # 2. trufflehog (exit 183 with --fail when it finds something)
 excludes=$(mktemp)
 trap 'rm -f "$excludes"' EXIT
-printf '%s\n' '^\.git/' '^target/' '(^|/)\.git/' '(^|/)target/' >"$excludes"
+printf '%s\n' '^\.git/' '^target/' '(^|/)\.git/' '(^|/)target/' '(^|/)node_modules/' >"$excludes"
 if ! trufflehog filesystem . --no-verification --no-update --fail --exclude-paths="$excludes" 2>/dev/null; then
 	fail "trufflehog found secrets in the directory"
 fi

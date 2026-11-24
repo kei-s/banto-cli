@@ -34,7 +34,7 @@ cargo build
 ```
 
 Pinned in `mise.toml`: Rust 1.99.1 (with rustfmt and clippy), cargo-nextest, gitleaks,
-trufflehog, cargo-deny and typos. The minimum supported Rust version is 1.99
+trufflehog, cargo-deny, typos, shellcheck and node (for `sdk-host/`). The minimum supported Rust version is 1.99
 (`rust-version` in `Cargo.toml`).
 
 ## Checks
@@ -49,12 +49,12 @@ Run these before you open a pull request. CI runs the same checks.
 | `mise run lint-guide` | The guide changes check (PR CI only), the "Don't" reasons check and the layers check (`scripts/check-*.sh`, baselines in `docs/`) |
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide` and the spelling check (`typos`) |
 | `mise run test` | Run the tests (`cargo nextest run`) |
+| `mise run sdk-test` | Run the tests and the type check of the TypeScript host in `sdk-host/` (`node --test`, `tsc --noEmit`) |
 | `mise run scan` | Look for secrets and personal data in the files and the history (`scripts/scan`) |
 | `mise run deny` | Check the licenses and advisories of the dependencies (`cargo deny check`) |
-| `mise run ci` | Everything above except `fmt` (`lint`, `test`, `scan` and `deny`) |
+| `mise run ci` | Everything above except `fmt` (`lint`, `test`, `sdk-test`, `scan` and `deny`) |
 
-<!-- TODO: keep this table the same as the Commands table in AGENTS.md. Add `sdk-test` (TypeScript host) when it
-lands. -->
+<!-- Keep this table the same as the Commands table in AGENTS.md. -->
 One test file: `cargo test --test <name>`.
 
 ## Pull requests

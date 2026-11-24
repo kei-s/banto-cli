@@ -1,7 +1,7 @@
-# gitleaks settings (used by scripts/scan). Keep the default rules; skip build output.
+# gitleaks settings (used by scripts/scan). Keep the default rules; skip build output and node_modules.
 [extend]
 useDefault = true
 
 [[allowlists]]
-description = "build output"
-paths = ['''^target/''']
+description = "build output and installed npm packages"
+paths = ['''^target/''', '''^sdk-host/node_modules/''']

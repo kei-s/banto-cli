@@ -6,6 +6,7 @@ trufflehog = "3.100.0"
 cargo-deny = "0.22.0"
 typos = "1.52.2"
 shellcheck = "0.11.0"
+node = "26.13.1"
 
 [env]
 # Limit parallel builds by memory: max(1, min(CPUs, floor(memory GiB / 4))), so 2 on an 8 GiB machine.
@@ -28,10 +29,10 @@ description = "shellcheck and the check for a $name followed by a non-ASCII char
 run = [
   # every file under scripts/ (also those without an extension) and the shell fakes of the tests; the dialect comes
   # from the shebang
-  "find scripts tests/common -type f ! -name '*.rs' -exec shellcheck {} +",
+  "find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' -exec shellcheck {} +",
   # bash 3.2 with a UTF-8 locale reads a non-ASCII character right after $name as part of the name, so write ${name}.
   # Comment lines are skipped. perl reads bytes, so it works the same on macOS and ubuntu.
-  '''find scripts tests/common -type f ! -name '*.rs' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
+  '''find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
 ]
 
 [tasks.lint-guide]
@@ -63,9 +64,14 @@ run = "scripts/scan"
 description = "Check dependency licenses, advisories and sources (cargo-deny, deny.toml)"
 run = "cargo deny check"
 
+[tasks.sdk-test]
+description = "Tests and type check of sdk-host (TypeScript): scripts/sdk-deps prepares node_modules, then node --test and tsc --noEmit. A fake query and a fake BANTO_BIN; the real claude and bnt are not started"
+# the time limit makes a test that would wait forever fail instead of stopping ci (the slowest test takes about 2 s)
+run = "sh scripts/sdk-deps && cd sdk-host && node --test --test-timeout=10000 && node_modules/.bin/tsc --noEmit"
+
 [tasks.ci]
-description = "The checks to pass before every commit: lint, test, scan and deny"
-depends = ["lint", "test", "scan", "deny"]
+description = "The checks to pass before every commit: lint, test, sdk-test, scan and deny"
+depends = ["lint", "test", "sdk-test", "scan", "deny"]
 
 [tasks.install]
 description = "Install bnt into $HOME (scripts/install.sh, then scripts/bnt-install: builds HEAD in a throwaway worktree and switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"

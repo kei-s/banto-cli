@@ -1,0 +1,11 @@
+#!/bin/sh
+# bnt-install places this at ~/.claude/banto/sdk-host/bin/bnt-sdk-host; it is the same for every version.
+# It starts the sdk-host of the version that ~/.claude/banto/bin/bnt links to (releases/<hash>/), so after
+# bnt-rollback moves the link back, it starts the previous version's host.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+link="${top}/bin/bnt"
+target=$(readlink "${link}") || { echo "bnt-sdk-host: ${link} is not a symlink" >&2; exit 1; }
+host="$(dirname "${target}")/sdk-host/bin/bnt-sdk-host"
+[ -x "${host}" ] || { echo "bnt-sdk-host: the current version has no sdk-host: ${host}" >&2; exit 1; }
+exec "${host}" "$@"

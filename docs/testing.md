@@ -46,6 +46,30 @@ The fakes find their directory from their own path instead of embedding the sand
 executable by its content on its first run, and a script whose text changed with every test would wait about 0.2 s
 each time. `tests/cli.rs` checks that the fakes hold no sandbox path.
 
+## The SDK host tests
+
+`sdk-host/test/*.test.ts` run with `node --test` (`mise run sdk-test`; node runs them by type stripping, then
+`tsc --noEmit` checks the types). Each test is a top-level `test('<name>', …)` without `describe`, so a test name can
+be found with `git grep`. The helpers are in `sdk-host/testlib/helpers.ts` (outside `test/`, so they are not run as
+tests):
+
+- `rig()` starts a host in a throwaway HOME and state root with a fake query (`FakeQuery`: the test resolves the login,
+  emits SDK messages and pulls the inputs passed to claude) and a fake `BANTO_BIN` that appends its arguments to a
+  `calls` file (`bntCalls()`). The real claude, `bnt` and the Agent SDK API are never called.
+  `rig().queried` rejects when the host ends before it calls query, so such a test fails instead of waiting;
+  `node --test --test-timeout` in `mise run sdk-test` fails any other test that would wait forever.
+- `request()`, `eventsUntil()` and `eventsNow()` talk HTTP over the host's unix socket; the types of the bodies and the
+  event lines come from `src/host.ts` (`StateJson`, `EventLine`).
+
+`scripts/sdk-deps` prepares `node_modules`. On macOS it runs `npm ci` once per key (the lockfile, `node --version` and
+`uname -sm`) in `~/Library/Caches/banto-cli/sdk-node_modules/` (or under `XDG_CACHE_HOME`) and copies it to the
+worktree as an APFS clone (`cp -cR`), so worktrees do not each hold a copy. Elsewhere it runs `npm ci` in the worktree.
+The cache keeps the two newest keys and may be deleted.
+
+The host reads `BANTO_BIN` (default `~/.claude/banto/bin/bnt`), `BANTO_ROOT`, `BANTO_SDK_LINGER_MS` (how long the
+socket stays open after the end; default 1000) and, in `bin/bnt-sdk-host`, `BANTO_NODE_BIN` (else the `node-path` that
+`bnt-install` writes, else node on `PATH`).
+
 ## Waiting
 
 Do not sleep for a fixed time. Wait for something the code writes:
