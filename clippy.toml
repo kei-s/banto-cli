@@ -1,0 +1,5 @@
+# Tests may unwrap, expect and panic: a panic is how a test fails.
+# dbg! stays denied in tests too (it is a leftover from debugging).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

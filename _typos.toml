@@ -1,0 +1,4 @@
+# typos settings (`mise run lint`). Words coined by this project are spelled on purpose.
+[default.extend-words]
+banto = "banto"
+bnt = "bnt"

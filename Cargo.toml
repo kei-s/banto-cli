@@ -1,0 +1,44 @@
+[package]
+name = "banto-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "bnt: the ledger and command line for running many coding agents on top of Claude Code"
+license = "MIT"
+publish = false
+repository = "https://github.com/kei-s/banto-cli"
+
+[[bin]]
+name = "bnt"
+path = "src/main.rs"
+
+# No dependencies yet: stage 0 only prints the version. Later stages add each one with its reason.
+
+[profile.dev]
+# Line tables keep backtraces useful while the debug info stays small and builds stay fast.
+debug = "line-tables-only"
+
+[lints.rust]
+# A dropped `Result` hides an error.
+unused_must_use = "deny"
+
+[lints.clippy]
+# Leftovers from debugging or unfinished work must not be committed.
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+# Production code returns errors instead of panicking (tests may panic; see clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+# Pedantic lints that push toward types that cannot hold wrong states.
+# CI runs clippy with `-D warnings`, so "warn" fails the check too.
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
+struct_excessive_bools = "warn"
+option_option = "warn"
+ref_option = "warn"
+needless_pass_by_value = "warn"
+unnecessary_wraps = "warn"
+manual_let_else = "warn"

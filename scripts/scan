@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Scan the working tree and the git history for secrets and personal data before a commit.
+# Run it with `mise run scan` (the tools are pinned in mise.toml). Exit 0 only when nothing is found.
+#
+# Checks:
+#   1. gitleaks on the git history and on the directory (target/ is skipped, see .gitleaks.toml)
+#   2. trufflehog on the directory (.git/ and target/ are skipped)
+#   3. grep for personal data in the tracked and untracked (not ignored) files
+#   4. every author and committer email in the history, and the configured user.email, is a GitHub noreply address
+#
+# The patterns below are written so that they do not match their own text (for example `kei[-]s`),
+# so this file is scanned like any other.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+found=0
+fail() {
+	echo "scan: $*" >&2
+	found=1
+}
+
+# 1. gitleaks
+if ! gitleaks git --redact --no-banner --log-level warn .; then
+	fail "gitleaks found secrets in the git history"
+fi
+if ! gitleaks dir --redact --no-banner --log-level warn .; then
+	fail "gitleaks found secrets in the directory"
+fi
+
+# 2. trufflehog (exit 183 with --fail when it finds something)
+excludes=$(mktemp)
+trap 'rm -f "$excludes"' EXIT
+printf '%s\n' '^\.git/' '^target/' '(^|/)\.git/' '(^|/)target/' >"$excludes"
+if ! trufflehog filesystem . --no-verification --no-update --fail --exclude-paths="$excludes" 2>/dev/null; then
+	fail "trufflehog found secrets in the directory"
+fi
+
+# 3. grep for personal data. Each entry is "<name>|<extended regex>".
+patterns=(
+	'macOS home directory path|/Users/[A-Za-z]'
+	'machine name|mac[-]mini|Mac[ ]mini'
+	'tailnet host|ts[.]net'
+	'CI runner setting|self[-]hosted|runs[-]on'
+	'launchd job|Launch[A]gent'
+	'token prefix|(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}'
+)
+for entry in "${patterns[@]}"; do
+	name=${entry%%|*}
+	re=${entry#*|}
+	if hits=$(git grep -n -I -E --untracked -e "$re"); then
+		printf '%s\n' "$hits" >&2
+		fail "$name"
+	fi
+done
+
+# Email addresses other than GitHub noreply addresses.
+email='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}'
+noreply='[0-9]+[+][A-Za-z0-9-]+@users[.]noreply[.]github[.]com'
+if hits=$(git grep -n -I -o -E --untracked -e "$email" | grep -v -E ":$noreply\$"); then
+	printf '%s\n' "$hits" >&2
+	fail "email address that is not a GitHub noreply address"
+fi
+
+# The owner's account name may appear only in LICENSE (the copyright line) and in GitHub URLs.
+owner='kei[-]s'
+owner_url="https://github[.]com/$owner/"
+if hits=$(git grep -n -I -E --untracked -e "$owner" -- ':!LICENSE' |
+	sed -E "s#$owner_url##g" | grep -E "^[^:]+:[0-9]+:.*$owner"); then
+	printf '%s\n' "$hits" >&2
+	fail "account name outside LICENSE and GitHub URLs"
+fi
+
+# 4. author, committer and configured emails
+if bad=$({
+	git log --format='%ae%n%ce'
+	git config user.email || echo '(user.email not set)'
+} | sort -u | grep -v -E "^$noreply\$"); then
+	printf '%s\n' "$bad" >&2
+	fail "author, committer or user.email that is not a GitHub noreply address"
+fi
+
+if [ "$found" -ne 0 ]; then
+	exit 1
+fi
+echo "scan: nothing found"

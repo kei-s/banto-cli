@@ -1,0 +1,6 @@
+# cargo-nextest settings (used by `mise run test`).
+[profile.default]
+# Print only failed tests, so a passing run stays short.
+status-level = "fail"
+final-status-level = "fail"
+slow-timeout = "3s"

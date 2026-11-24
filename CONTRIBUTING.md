@@ -33,9 +33,9 @@ mise trust && mise install   # Rust toolchain and the other pinned tools
 cargo build
 ```
 
-<!-- TODO: list what the new repo actually pins (Rust with rustfmt and clippy,
-cargo-nextest, shellcheck, node if a TypeScript part is kept) and the minimum
-supported Rust version (`rust-version` in Cargo.toml). -->
+Pinned in `mise.toml`: Rust 1.99.1 (with rustfmt and clippy), cargo-nextest, gitleaks,
+trufflehog, cargo-deny and typos. The minimum supported Rust version is 1.99
+(`rust-version` in `Cargo.toml`).
 
 ## Checks
 
@@ -44,9 +44,12 @@ Run these before you open a pull request. CI runs the same checks.
 | Command | What it does |
 |---|---|
 | `mise run fmt` | Format the code (`cargo fmt`) |
-| `mise run lint` | Check formatting (`cargo fmt --check`) and run `cargo clippy --all-targets -- -D warnings` |
+| `mise run lint-rust` | Check formatting (`cargo fmt --check`) and run `cargo clippy --all-targets -- -D warnings` |
+| `mise run lint` | `lint-rust` and the spelling check (`typos`) |
 | `mise run test` | Run the tests (`cargo nextest run`) |
-| `mise run ci` | Everything CI runs (`lint` and `test`) |
+| `mise run scan` | Look for secrets and personal data in the files and the history (`scripts/scan`) |
+| `mise run deny` | Check the licenses and advisories of the dependencies (`cargo deny check`) |
+| `mise run ci` | Everything above except `fmt` (`lint`, `test`, `scan` and `deny`) |
 
 <!-- TODO: keep this table the same as the Commands table in AGENTS.md. Add `lint-sh`
 (shellcheck) and `sdk-test` (TypeScript host) when they land. -->

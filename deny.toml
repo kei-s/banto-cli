@@ -1,0 +1,28 @@
+# cargo-deny settings (`mise run deny`). banto-cli is MIT, so every dependency must use a license that is compatible with it.
+
+[graph]
+all-features = true
+
+[advisories]
+# Fail on known vulnerabilities; also fail on crates that are unmaintained or yanked.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# Only licenses that the dependency tree uses today, all compatible with MIT.
+# When a new dependency needs another permissive license (Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
+# Unicode-3.0, ...), add it here in the same commit, so each new license is a reviewed change.
+allow = ["MIT"]
+confidence-threshold = 0.93
+
+[licenses.private]
+# The crate itself is not published (publish = false); check it like any dependency.
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

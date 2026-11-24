@@ -11,11 +11,14 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | task | what it runs | status |
 |---|---|---|
 | `mise run fmt` | `cargo fmt` | |
-| `mise run lint` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` | |
-| `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) | TODO: add nextest to `mise.toml` and the config file |
-| `mise run ci` | `lint` and `test`; the same checks as CI | |
+| `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` | |
+| `mise run lint` | `lint-rust` and `typos` (spelling; coined words in `_typos.toml`) | |
+| `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) | |
+| `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails | |
+| `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) | |
+| `mise run ci` | `lint`, `test`, `scan` and `deny`; run it before every commit | |
 | `mise run test-changed [<base>]` | only the tests that touch the change | TODO: not in this repository yet |
-| `mise run lint-sh` | shellcheck on shell scripts | TODO: add when the first shell script lands |
+| `mise run lint-sh` | shellcheck on shell scripts | TODO: add when the shell scripts of the tests land |
 | `mise run sdk-test` | tests and type check of the TypeScript host | TODO: add when the host lands |
 
 - Build: `cargo build`. One test file: `cargo test --test <name>`.

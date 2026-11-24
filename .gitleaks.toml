@@ -1,0 +1,7 @@
+# gitleaks settings (used by scripts/scan). Keep the default rules; skip build output.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "build output"
+paths = ['''^target/''']

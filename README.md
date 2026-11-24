@@ -3,6 +3,19 @@
 `bnt` is a single Rust binary: the ledger and command line for running many coding agents on top of Claude Code.
 This repository is being built in stages; commands and install steps come in later commits.
 
+## Status
+
+Today `bnt` only prints its version:
+
+```sh
+cargo run -q --bin bnt -- --version
+```
+
+## Development
+
+The tools are pinned in `mise.toml`. Run `mise trust && mise install` once, then `mise run ci`
+before every commit. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks.
+
 ## License
 
 Licensed under the MIT license ([LICENSE](LICENSE) or <https://opensource.org/licenses/MIT>).
