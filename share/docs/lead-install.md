@@ -1,0 +1,7 @@
+# lead: production install (the bnt repository. After the merge)
+
+Read this in the install and installed phases of `~/.claude/banto/bin/bnt next`. For the steps (approval, the commands to run, what to do for each exit code, when to stop), read `~/.claude/banto/bin/bnt help install` and `~/.claude/banto/bin/bnt help installed` (bnt holds the source of truth). The core is `~/.claude/banto/lead.md`.
+
+- The lead who merged (you) runs it. Do not make the banto run it, and do not ask the banto to
+- The info after installing (body in the User language; command names and versions stay as they are): write the installed version and the previous version, and the results of `version`, `doctor` and `status --brief` that bnt-install showed, in one info. If it skipped (the stderr line `bnt-install: skip <hash>`; the current version already had it), that one line and the version that had it. For exit 5, also write which was nonzero and the end of the output, and ask whether to roll back in a separate question
+- If bnt-install prints the line `Next: the bnt plugin hooks changed`, tell it in the info too, in the User language (that the user restarts the running banto or runs /reload-plugins in it; put the line itself in a code span if you quote it, do not post it as the English sentence. A running banto has no bnt hooks until it is restarted. The user restarts it on the Mac. The lead and the banto do not run it)

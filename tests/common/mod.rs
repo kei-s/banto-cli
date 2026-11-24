@@ -127,7 +127,8 @@ fn no_ident_guess(c: &mut Command) -> &mut Command {
 }
 
 /// A git run directly by a test (HOME and PATH only, no system config, no guessed ident).
-fn git_cmd(home: &Path, path: &str) -> Command {
+#[allow(dead_code)]
+pub fn git_cmd(home: &Path, path: &str) -> Command {
     let mut c = Command::new("git");
     c.env_clear()
         .env("HOME", home)
@@ -348,7 +349,17 @@ impl Sandbox {
         path
     }
 
-    fn config_path(&self) -> PathBuf {
+    /// The arguments the fake herdr-app was called with (one line per call).
+    pub fn herdr_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("herdr-calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The default place of the personal config under the throwaway HOME.
+    pub fn config_path(&self) -> PathBuf {
         self.dir
             .join(names::XDG_CONFIG_DEFAULT_REL)
             .join(names::CONFIG_DIR)
@@ -651,7 +662,8 @@ impl Bg {
 
 /// Writes the body to the child's stdin and closes it. A child that ended before reading (BrokenPipe) is fine: the
 /// test judges by its exit code and output, and under load a hook can end in a panic before it reads stdin.
-fn write_stdin(child: &mut std::process::Child, body: &str) {
+#[allow(dead_code)]
+pub fn write_stdin(child: &mut std::process::Child, body: &str) {
     let mut i = child.stdin.take().expect("stdin is piped");
     match i.write_all(body.as_bytes()) {
         Ok(()) => {}
@@ -753,4 +765,342 @@ pub fn set_term_pid(s: &Sandbox, term: &str, pid: u32) {
             rusqlite::params![format!("term_pid:{term}"), pid.to_string()],
         )
         .unwrap();
+}
+
+/// Checks that the `hc run` arguments of a launch drop the unused tools and keep MCP closed unless the job allows it.
+/// The dropped tools are one argument (`--disallowedTools=a,b`) without Agent, Read, Bash, Edit or Write. With `mcp`
+/// (a `start --mcp` job) there is no `--strict-mcp-config` and `mcp__*` is not dropped; without it, both are there.
+#[allow(dead_code)]
+pub fn assert_slim_tools_mcp(args: &[String], mcp: bool) {
+    use banto_cli::launch::{DISALLOWED_TOOLS, DISALLOWED_TOOLS_OPT, STRICT_MCP_OPT};
+    assert_eq!(
+        args.iter().any(|a| a == STRICT_MCP_OPT),
+        !mcp,
+        "{STRICT_MCP_OPT} (mcp={mcp}): {args:?}"
+    );
+    let prefix = format!("{DISALLOWED_TOOLS_OPT}=");
+    let hits: Vec<&String> = args.iter().filter(|a| a.starts_with(&prefix)).collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "one {DISALLOWED_TOOLS_OPT}= argument: {args:?}"
+    );
+    // the value is not a separate argument (a variadic reader would eat the arguments after it)
+    assert!(
+        !args.iter().any(|a| a == DISALLOWED_TOOLS_OPT),
+        "{DISALLOWED_TOOLS_OPT} apart from its value: {args:?}"
+    );
+    // what follows is another option (`--add-dir` and so on) or nothing; the first prompt comes before it
+    let i = args.iter().position(|a| a.starts_with(&prefix)).unwrap();
+    if let Some(next) = args.get(i + 1) {
+        assert!(
+            next.starts_with("--"),
+            "after {DISALLOWED_TOOLS_OPT}: {next}"
+        );
+    }
+    let tools: Vec<&str> = hits[0][prefix.len()..].split(',').collect();
+    for t in [
+        "Artifact",
+        "Workflow",
+        "AskUserQuestion",
+        "ScheduleWakeup",
+        "SendFeedback",
+        "ListAgents",
+        "Skill",
+    ] {
+        assert!(tools.contains(&t), "{t} not dropped: {tools:?}");
+    }
+    assert_eq!(tools.contains(&"mcp__*"), !mcp, "{tools:?}");
+    assert_eq!(
+        tools.len(),
+        DISALLOWED_TOOLS.len() + usize::from(!mcp),
+        "{tools:?}"
+    );
+    for keep in ["Agent", "Read", "Bash", "Edit", "Write"] {
+        assert!(!tools.contains(&keep), "{keep} dropped: {tools:?}");
+    }
+}
+
+#[allow(dead_code)]
+impl Sandbox {
+    /// Writes the event that `start --<flag>` writes to allow a tool group (`ev` is `MCP_EVENT`, `WEB_EVENT` or
+    /// `ARTIFACT_EVENT`), for a seeded job.
+    fn allow(&self, job: &str, ev: &str) {
+        self.db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (0, ?1, 'banto', ?2, '{\"allow\":true}')",
+                rusqlite::params![job, ev],
+            )
+            .unwrap();
+    }
+
+    pub fn allow_mcp(&self, job: &str) {
+        self.allow(job, names::MCP_EVENT);
+    }
+
+    pub fn allow_web(&self, job: &str) {
+        self.allow(job, names::WEB_EVENT);
+    }
+
+    pub fn allow_artifact(&self, job: &str) {
+        self.allow(job, names::ARTIFACT_EVENT);
+    }
+}
+
+/// The records of going past the load gate with `--force` (events `note` with `op=gate-force`): (job, actor, data).
+#[allow(dead_code)]
+pub fn gate_forces(s: &Sandbox) -> Vec<(Option<String>, String, serde_json::Value)> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT job, actor, data FROM events WHERE ev='note' ORDER BY rowid")
+        .unwrap();
+    st.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .filter_map(|(q, a, d)| {
+        let v: serde_json::Value = serde_json::from_str(&d).ok()?;
+        (v["op"] == "gate-force").then_some((q, a, v))
+    })
+    .collect()
+}
+
+/// A prepared directory that [`template`] returns. While it is held, it holds a shared lock (LOCK_SH), so a builder
+/// (LOCK_EX) cannot delete it as an old key. Read it as a `Path` and drop it after copying.
+#[allow(dead_code)]
+pub struct Template {
+    dir: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl std::ops::Deref for Template {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// A prepared directory reused within one test run (`CARGO_TARGET_TMPDIR/bnt-tpl/<name>-<key>`), built once by `build`
+/// in an empty directory. nextest runs each test in its own process, so a flock on a lock file per name guards it:
+/// - only one holder of LOCK_EX builds and deletes old keys. It builds in `.<name>-<key>` and renames it to
+///   `<name>-<key>` when done, so readers only see a complete directory
+/// - a reader holds LOCK_SH while it checks the directory, until it drops the returned [`Template`]
+///
+/// A new `key` (usually [`run_key`]) builds again and deletes the old keys of the same name. Copy the content to a
+/// throwaway root with [`copy_tree`]; do not change the prepared directory.
+#[allow(dead_code)]
+pub fn template(name: &str, key: u64, build: impl FnOnce(&Path)) -> Template {
+    use std::os::fd::AsRawFd;
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bnt-tpl");
+    let dir = base.join(format!("{name}-{key:016x}"));
+    std::fs::create_dir_all(&base).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(base.join(format!("{name}.lock")))
+        .unwrap();
+    // SAFETY: flock on the fd of a file that stays open; dropping the Template closes it and releases the lock
+    let flock = |op| assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), op) }, 0);
+    let mut build = Some(build);
+    loop {
+        flock(libc::LOCK_SH);
+        if dir.is_dir() {
+            return Template { dir, _lock: lock };
+        }
+        flock(libc::LOCK_UN);
+        flock(libc::LOCK_EX);
+        if !dir.is_dir() {
+            // delete old keys and half-built ones (under LOCK_EX no reader or other builder is there)
+            for e in std::fs::read_dir(&base).unwrap() {
+                let e = e.unwrap();
+                let n = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir()
+                    && (n.starts_with(&format!("{name}-")) || n.starts_with(&format!(".{name}-")))
+                {
+                    std::fs::remove_dir_all(e.path()).unwrap();
+                }
+            }
+            let tmp = base.join(format!(".{name}-{key:016x}"));
+            std::fs::create_dir_all(&tmp).unwrap();
+            let build = build
+                .take()
+                .unwrap_or_else(|| panic!("another run deleted {name} right after it was built"));
+            build(&tmp);
+            std::fs::rename(&tmp, &dir).unwrap();
+        }
+        // take LOCK_SH again and look again (a builder of another key may have deleted it in between)
+        flock(libc::LOCK_UN);
+    }
+}
+
+/// Copies `from` to `to` with `cp -Rp` (keeps mtimes; symlinks stay symlinks). `to` must not exist.
+#[allow(dead_code)]
+pub fn copy_tree(from: &Path, to: &Path) {
+    assert!(!to.exists(), "target exists: {}", to.display());
+    let o = Command::new("cp")
+        .env_clear()
+        .arg("-Rp")
+        .arg(from)
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "cp -Rp {} {}: {}",
+        from.display(),
+        to.display(),
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// The mark of this test run (the nextest run ID; outside nextest, this process's pid). As the key of [`template`], it
+/// builds the prepared directories again for each run.
+#[allow(dead_code)]
+pub fn run_key() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match std::env::var("NEXTEST_RUN_ID") {
+        Ok(id) => id.hash(&mut h),
+        Err(_) => std::process::id().hash(&mut h),
+    }
+    h.finish()
+}
+
+/// Sets the modified time of a file in UNIX seconds (to order times without a fixed sleep).
+#[allow(dead_code)]
+pub fn set_mtime(path: &Path, secs: u64) {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// 2000-01-01 00:00:00 UTC (older than the start of any job).
+#[allow(dead_code)]
+pub const OLD_MTIME: u64 = 946_684_800;
+
+/// A fake claude (a perl parent that waits) and its one child (`sleep 600` exec'd under the name `argv0`). With
+/// `own_group` the child moves to its own process group (setpgrp), otherwise it stays in the parent's. The parent
+/// starts in its own process group, like the real claude. Dropping it stops the child, waits for the parent to reap
+/// it and exit, and checks that the child is gone (it never stops processes by name).
+#[allow(dead_code)]
+pub struct FakeClaude {
+    pub bg: Bg,
+    pub child: u32,
+}
+
+/// The perl parent (arguments: mark file, own group or not, child name). The child writes the mark after setpgrp and
+/// before exec.
+#[allow(dead_code)]
+const FAKE_CLAUDE_PL: &str = r#"
+my ($f, $own, $name) = @ARGV;
+my $p = fork();
+die "fork" unless defined $p;
+if ($p == 0) {
+    setpgrp(0, 0) if $own;
+    open(my $h, ">", "$f.tmp") or die; print $h $$; close $h; rename("$f.tmp", $f);
+    exec { "sleep" } $name, "600";
+    exit 127;
+}
+waitpid($p, 0);
+"#;
+
+#[allow(dead_code)]
+impl FakeClaude {
+    pub fn spawn(dir: &Path, own_group: bool, argv0: &str) -> FakeClaude {
+        use std::os::unix::process::CommandExt;
+        let mark = dir.join(format!(
+            "fake-claude-{}",
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        let mut c = Command::new("perl");
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args(["-e", FAKE_CLAUDE_PL])
+            .arg(&mark)
+            .arg(if own_group { "1" } else { "0" })
+            .arg(argv0)
+            .process_group(0);
+        let bg = Bg::spawn(&mut c, "");
+        let start = std::time::Instant::now();
+        let child = loop {
+            if let Some(p) = std::fs::read_to_string(&mark)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                break p;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the child of the fake claude did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        // wait until exec is done and ps shows the child's name
+        let start = std::time::Instant::now();
+        while !ps_command(child).starts_with(argv0) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the child did not exec"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        FakeClaude { bg, child }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.bg.pid()
+    }
+}
+
+impl Drop for FakeClaude {
+    fn drop(&mut self) {
+        // SAFETY: sends SIGTERM to the pid of a child this test started
+        unsafe {
+            libc::kill(libc::pid_t::try_from(self.child).unwrap(), libc::SIGTERM);
+        }
+        let done = self
+            .bg
+            .wait_for(std::time::Duration::from_secs(10))
+            .is_some();
+        let gone = ps_command(self.child).is_empty();
+        if !std::thread::panicking() {
+            assert!(done && gone, "the fake claude or its child was left");
+        }
+    }
+}
+
+/// The command of a pid (empty when there is no such process).
+#[allow(dead_code)]
+pub fn ps_command(pid: u32) -> String {
+    let o = Command::new("/bin/ps")
+        .env_clear()
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// The data of the events where report recorded processes left behind (`note` with `op` = `OP_STRAY_PROC`).
+#[allow(dead_code)]
+pub fn stray_events(s: &Sandbox) -> Vec<serde_json::Value> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT data FROM events WHERE ev='note' ORDER BY seq")
+        .unwrap();
+    st.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter_map(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+        .filter(|v| v["op"] == names::OP_STRAY_PROC)
+        .collect()
 }

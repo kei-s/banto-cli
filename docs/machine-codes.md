@@ -1,0 +1,235 @@
+# Machine-readable codes
+
+This is the source of truth that the UI (and any other program that reads bnt) uses for bnt's machine-readable codes: exit codes, `reason` words, the `--json` failure shape, `outcome`, `wake`, message `code`s and alarm `kind`s. Match on these codes, not on bnt's human-readable text (stderr lines, `result`, `state_label`, titles). Human-readable text may change language or wording at any time; the codes below only change with a new `json` version.
+
+The tables are checked against `src/error.rs` (`Code`, `Reason`) and `src/names.rs` (`ALARM_*`, `ROUTINE_MCP_LOAD`) by the test `machine_codes_doc_matches_constants` in `tests/json.rs`. When you add a code or a constant, add a row here in the same change.
+
+## JSON head
+
+Every JSON object bnt prints has the head keys:
+
+| key | type | meaning |
+|---|---|---|
+| `schema` | string | ledger schema version (when the ledger was not opened: the version this bnt writes) |
+| `json` | number | version of the JSON shape (`src/jsonout.rs` `JSON_VERSION`, now `3`). See [Version rules](#version-rules) |
+| `generated_at` | number | epoch milliseconds |
+
+This includes `version --json` and `show <message id> --answer-line … --json`. When bnt does not open the ledger (`version --json`, the `--json` failure line, `help ask-rules --json`) the head is built without it and `schema` is the ledger version this bnt writes.
+
+The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON Lines, one event row per line (`seq`, `at`, `job`, `actor`, `ev`, `data`), and the rows have no head. It is a stream that `--follow` keeps open, so there is no single object to put the head on, and repeating it on every row would only add bytes; a reader that needs the versions reads them from `version --json` or `status --json` once.
+
+### Version rules
+
+`json` is raised (by one per job, however many changes the job makes) when:
+
+- a key is removed or renamed
+- the type of a value changes (for example a string id becomes a number)
+- the meaning of a key or of a machine code changes (for example an exit code or a `reason` word now means something else, or moves to another code)
+
+`json` is not raised when:
+
+- a key is added (readers ignore keys they do not know)
+- a new machine code (exit code, `reason` word, message `code`, alarm `kind`) is added for a new case
+- the wording or language of a human-text value changes (`result`, `state_label`, `text`, titles, stderr lines); match on the machine words instead
+
+### Version history
+
+- `1`: the first shape
+- `2`: `tasks[].state` became the English enum and the label moved to `tasks[].state_label`; `tasks[].report` was added
+- `3`:
+  - list ids have one shape: `id` is a number and `label` is the display id. `backlog list --json` changed (`id` was the string `"B12"`, now `12` with `label` `"B12"`); `ask` objects already had this shape; `queue list --json` items gain `label` (the queue id as a string, the way the text shows it)
+  - `version --json` and `show <message id> --answer-line … --json` carry the head
+  - exit codes: a new code for "run again later", approval failures share `15`, `close` on a done job is `7`, the `bnt-install` lock is `14`. See [Exit codes](#exit-codes)
+
+## Failure of a `--json` command
+
+When a command that accepts `--json` is run with `--json` and fails, bnt prints exactly one JSON line to stdout:
+
+```json
+{"schema":"1.9","json":3,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
+```
+
+- `ok`: always `false` in this shape
+- `exit`: the process exit code (same as without `--json`; see [Exit codes](#exit-codes))
+- `reason`: a word from [Reason words](#reason-words). A failure that carries no specific word gets the word for its exit code (`usage`, `context`, `guard`, `too-large`, `full`, `lock`, `internal`), otherwise `error`
+- stderr still has the two human lines (`bnt: <message>` and the fix line starting with `Fix: `, `names::FIX_MARK`) and the exit code is unchanged
+- the head is built without opening the ledger (`schema` is the version this bnt writes)
+- usage errors found while parsing the arguments also produce this line, as long as `--json` was given to a command that accepts it. `--json` given to a command that does not accept it prints nothing on stdout
+- `post answer --json`, `ask … --json` (placing a question) and `ask answer --json` have their own shapes (below) and do not print this line on top
+
+### `post answer --json`
+
+Always one JSON line, success or failure: head + `posted` (bool), `notified` (bool), `message` (id of the answer or `null`), `reason` (word), `notice` (approval notice line or `null`). The exit code is the same as without `--json`. Failures use the same `reason` rule as above.
+
+### `ask --json` / `ask answer --json`
+
+Head + `posted`, (`notified`, `rerun` for `ask answer`), `reason`, `ask`. Same `reason` rule.
+
+## Exit codes
+
+`src/error.rs` `Code`. Shared by all subcommands except `hook` (hooks exit 0 on failure and 2 only to wake the agent). `9` is skipped so it is not confused with hc's blocked exit 9.
+
+| code | name | meaning |
+|---|---|---|
+| `0` | (ok) | success |
+| `1` | `Internal` | internal error (a bnt bug, or an unexpected I/O, SQLite or JSON failure) |
+| `2` | `Usage` | usage error (bad arguments, unknown id such as `show <missing message id>`) |
+| `3` | `Context` | context cannot be resolved (role, job, binding, ledger version) |
+| `4` | `Transition` | state transition not allowed |
+| `5` | `Guard` | guard not satisfied (unread messages, format violation, ...) |
+| `6` | `Closed` | the other side is closed (job held or done, terminal down) |
+| `7` | `Already` | already done |
+| `8` | `TooLarge` | body too large |
+| `10` | `Blocked` | recorded, delivery pending (the recipient is waiting for a permission; a human must act). Only message delivery (`post …`) returns it |
+| `11` | `Full` | out of resources (disk full) |
+| `12` | `Gate` | stop condition (concurrency limit, overlapping declarations) |
+| `13` | `External` | an external command failed |
+| `14` | `Lock` | could not take a lock |
+| `15` | `Unanswerable` | not an answerable message, or this answer cannot answer it or cannot be read as an approval (see `no-message`, `not-answerable`, `needs-approval`, `answer-needs-approval`, `no-approval-path`, `outside-delegation`, `ui-grant`) |
+| `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing) |
+
+## Reason words
+
+The only source of these words is `src/error.rs` `Reason`. In `post answer --json`, `posted: true` rows describe the delivery; the others mean nothing was posted.
+
+| reason | exit | where | meaning |
+|---|---|---|---|
+| `delivered` | 0 | `post answer`, `ask answer` | posted; hc send accepted it |
+| `waiting` | 0 | `post answer`, `ask answer` | posted; the recipient is waiting in `bnt wait` and will read it |
+| `busy` | 0 | `post answer`, `ask answer` | posted; another delivery is sending to the same recipient (read together) |
+| `already-read` | 0 | `post answer`, `ask answer` | posted; already read or delivered when the lock was taken |
+| `working` | 0 | `post answer`, `ask answer` | posted; the recipient is working (the Stop hook hands it over) |
+| `draft` | 0 | `post answer`, `ask answer` | posted; the recipient's input box has a draft (Stop hook or watcher hands it over) |
+| `deferred` | 0 | `post answer`, `ask answer` | posted; hc unavailable or the delivery record failed (Stop hook hands it over) |
+| `blocked` | 10 | `post answer` | posted; the recipient is waiting for a permission, not sent |
+| `term-down` | 6 | `post answer` | posted; the recipient's terminal is down |
+| `no-term` | 6 | `post answer` | posted; the recipient has no terminal in the ledger |
+| `job-held` | 6 | `post answer` and other posts | not posted; the job is held |
+| `job-done` | 6 | `post answer` and other posts | not posted; the job is done |
+| `answered` | 7 | `post answer`, `ask answer` | a different answer was already sent |
+| `superseded` | 7 | `post answer`, `ask answer` | the message (or question) was withdrawn |
+| `message-done` | 7 | `post answer` | the message was closed without an answer |
+| `no-message` | 15 / 2 | `post answer` and `ask --ref` (15), `show <id> --json` and `show <id> --answer-line` (2) | no message with that id (see [Unknown ids](#unknown-ids-2-or-15)) |
+| `not-answerable` | 15 | `post answer` | not a question, final or declaration info addressed to the banto |
+| `needs-approval` | 15 | `post answer` (role ui) | a decision needs approval; the banto must answer with `--approve` |
+| `answer-needs-approval` | 15 | `post answer` (banto) | the chosen option says `--approve X` but `--approve` lacks X |
+| `choice-mismatch` | 5 | `post answer`, `ask answer` | `--choice` does not match the decisions |
+| `answer-limit` | 5 | `post rework` | the task already had the most answers and instructions before its report; ask the banto with a question |
+| `declare-needs-answer` | 5 | `bnt done` (stderr only, no JSON) | a declaration info has no answer yet |
+| `no-ask` | 15 | `ask answer`, `ask withdraw`, `show a<N>` | no question with that id |
+| `ask-open` | 7 | `ask --ref` | the same message already has an open question with different content |
+| `no-approval-path` | 15 | `post answer --approve` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask with buttons |
+| `outside-delegation` | 15 | `post answer --approve … --via delegated` | outside the delegation (`[[delegate]]` keys, the decision's approval, after a conflict, no repo, unreadable diff, approval-core paths) |
+| `ui-grant` | 15 | `post answer` (role ui) | `--approve` or `--wait-ok` given; only the banto gives them |
+| `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
+| `usage` | 2 | any `--json` failure | usage error without a specific word |
+| `context` | 3 | any `--json` failure | context error without a specific word |
+| `guard` | 5 | any `--json` failure | guard error without a specific word |
+| `too-large` | 8 | any `--json` failure | body too large |
+| `full` | 11 | any `--json` failure | disk full |
+| `lock` | 14 | any `--json` failure | lock not taken |
+| `later` | 16 | any `--json` failure | not done now; run the same command again later |
+| `internal` | 1 | any `--json` failure | internal error |
+| `error` | other | any `--json` failure | none of the above; look at `exit` |
+
+### Unknown ids: 2 or 15
+
+The rule: a command that only reads (`show <message id>`, `show <message id> --json`, `show <message id> --answer-line`) exits `2` (`Usage`, reason `no-message`) for an id that does not exist, like any other unknown id. A command that answers or asks about a message (`post answer`, `ask --ref`, `ask answer`, `ask withdraw`) exits `15` (`Unanswerable`, reason `no-message` or `no-ask`), so a UI can tell "this card cannot be answered" from a usage error in its own call.
+
+The one exception is `show a<N>` (a ledger question): it reads only but exits `15` with reason `no-ask`, because the UI reads that exit code to mark the card missing (`internal/answer/ask.go` `ShowAsk` result, compared with its constant for the unanswerable exit code). Moving it to `2` would make the UI show "could not read" instead of "missing". It stays `15` until the UI matches the reason word instead.
+
+## Job `outcome`
+
+`status --json` (`jobs[]`) and `show <job> --json` (`job`) have `outcome`:
+
+| outcome | meaning |
+|---|---|
+| `"success"` | closed with success |
+| `"failure"` | closed with failure |
+| `"abort"` | closed with abort |
+| `null` | not closed (no result) |
+
+Source: `src/lifecycle.rs` `enum Outcome`. The ledger value `jobs.result` is the same word.
+
+- The JSON `result` is the same word as `outcome` (`src/jsonout.rs` `result_word`; a value bnt cannot read is passed through as is). Read `outcome`
+- `state_label` (jobs and tasks) is English human text (`active`, `awaiting final`, `not started`, ...; `docs/i18n-glossary.md`). Match on `state`, not on the label
+
+## Message objects
+
+Message objects in `status --json` (`open_messages[]`), `show <job> --json` (`messages[]`) and `show <message id> --json` (`message`) are built by one function (`src/jsonout.rs` `message_common`), so all three have the same common keys:
+
+`id`, `job`, `kind`, `sender`, `recipient`, `ref`, `created_at`, `read_at`, `done_at`, `superseded`, `needs_answer` (`true` for `question` and `final`), `wake`, `code`, `declare`, `decided`, `first_line`, `decisions`.
+
+Each place adds only its own keys:
+
+| place | added keys |
+|---|---|
+| `status --json` `open_messages[]` | `job_state`, `ask`, `last_ask`, `ask_state`, `ask_answered_at`, and `body` with `--with-body` |
+| `show <job> --json` `messages[]` | none |
+| `show <message id> --json` `message` | `body`, `approve` (array or `null`), `wait_ok` |
+
+`decisions` is the decisions as JSON (an answer with `--choice` keeps its `{"choice": …}`). When the message has none (or they cannot be read), `decisions` is `[]` in all three places, never `null`; check `len(decisions) == 0`.
+
+## Message `wake`
+
+Message objects (above) have `wake` (bool): `true` when the sender posted the info with `post info --wake` (the event `wake-info`, `names::WAKE_INFO_EVENT`). Use it instead of matching words in the title.
+
+The same message objects have `declare` and `decided` (bool), next to `wake`:
+
+- `declare`: `true` for a declaration info (the event `declare-info` from `post info --declare`, `names::DECLARE_INFO_EVENT`, or a body whose first line starts with the declaration mark `Declare:`, `names::DECLARE_INFO_MARK`). Source: `src/message.rs` `is_declare`. The banto answers it (continue or hold) with `post answer`
+- `decided`: `true` for a decided info (the event `decided-info` from `post info --decided` or from an info bnt posts itself, `names::DECIDED_INFO_EVENT`, or a body whose first line starts with a decided mark, `Decided:` or `Decided (later):`). Source: `src/message.rs` `has_decided_mark`
+
+## Message codes
+
+Message objects in `status --json` (`open_messages[]`), `show <job> --json` (`messages[]`) and `show <message id> --json` (`message`) have `code` (string or `null`): the machine code of a fixed message bnt itself built. The text of these messages is English; a UI shows its own text for the code instead of matching words in the body. `null` means the message is not a fixed message (an agent wrote it). Adding a code does not raise `json`.
+
+Source: `src/message.rs` `code_of`. Today the only source of a code is a routine kind: `mcp-load` (`ev` = `routine-kind`, `names::ROUTINE_KIND_EVENT`; `message::mark_mcp_load`), written in the same transaction as the message. `code_of` also reads events with `ev` = `message-code` (`names::MESSAGE_CODE_EVENT`, data `{"message", "code"}`), but only reads them: bnt no longer writes that event.
+
+| code | kind | to | meaning |
+|---|---|---|---|
+| `mcp-load` | question | banto | MCP tools are not available for an `--mcp` job (routine kind, from `bnt mcp check`) |
+
+## `bnt-install`
+
+`scripts/bnt-install` (installed as `~/.claude/banto/bin/bnt-install`). Read the exit code and the machine lines below, not the human lines (their wording may change).
+
+### Exit codes
+
+The full table for `bnt-install` and `bnt-rollback` (`scripts/bnt-rollback`, installed as `~/.claude/banto/bin/bnt-rollback`). Where the meaning is the same as bnt's [Exit codes](#exit-codes), the number is the same (the lock is `14`); the others are this script's own numbers, not bnt's meanings.
+
+| code | script | meaning |
+|---|---|---|
+| `0` | both | installed, or skipped with `--skip-contained` (see the `skip` line); rolled back, `--list`, `--restore` done |
+| `1` | both | failed. `bnt-install`: nothing switched, history has an `ng-*` row (`ng-build`, `ng-smoke`, `ng-ledger`, `ng-approval`) or a precondition failed. `bnt-rollback`: nothing to roll back to, no history or backup, `--restore` failed |
+| `2` | `bnt-install` | usage error, including the approval arguments (nothing written) |
+| `3` | `bnt-install` | the SHA is an ancestor of the current version; refused without `--force` (nothing written) |
+| `5` | both | `bnt-install`: installed, but a post-install check (`version`, `doctor`, `status --brief`) was non-zero; not rolled back. `bnt-rollback`: rolled back, but `version` of the restored version was non-zero (`src/guide.rs` `INSTALL_EXIT_CHECK`) |
+| `6` | `bnt-install` | the ledger schema major goes up while other jobs are not done (`ng-major`; not switched. `INSTALL_EXIT_MAJOR`) |
+| `14` | `bnt-install` | another install holds the lock and the wait ran out; run the same command again later (`INSTALL_EXIT_LOCKED`; same as bnt's `Lock`) |
+| `127` | `bnt-rollback` | `--restore` without a backup file name (the shell's `${var:?}`; usage error) |
+| `130`, `143` | `bnt-install` | interrupted (INT; TERM or HUP); the lock is removed |
+
+### Machine lines
+
+| line | stream | meaning |
+|---|---|---|
+| `bnt-install: skip <hash>` | stderr | `--skip-contained` and `<hash>` is already contained in the current version; nothing built, history not written, exit 0. Prefix: `src/guide.rs` `INSTALL_SKIP_LINE`. bnt reads only this line, never the human line |
+
+### `releases/history` columns
+
+Tab separated, one row per line, lines starting with `#` are headers: date, kind (`install`, `rollback`, `seed`), version, previous version, result (`ok`, `ng-build`, `ng-smoke`, `ng-ledger`, `ng-approval`, `ng-major`, `-`), SHA, note, job.
+
+- job (8th column): only on `install` rows. The `--job` job name once the approval was checked, otherwise `-`
+- `rollback` and `seed` rows have 7 columns. `src/hint.rs` `install_of_job` reads the job only from the 8th column
+
+## Alarm kinds
+
+`status --json` top-level `alarms[]` (`{kind, job, task, since, text}`). `text` is human text; match on `kind`. Source: `src/names.rs` `ALARM_*`.
+
+| kind | meaning |
+|---|---|
+| `sdk-lost` | an SDK conversation that should be alive is lost |
+| `verify-stuck` | a running verify has exceeded its limit plus margin |
+| `space-low` | free space under the state root is close to the worktree gate |
+| `ui-stale` | the UI (role ui) has not read status for a while |
+| `ledger-check` | the ledger's `PRAGMA quick_check` is not ok |

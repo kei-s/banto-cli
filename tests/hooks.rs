@@ -1,0 +1,2368 @@
+//! `bnt hook session-start|stop|watch`: the binding and rebinding rules, the stop block and stop_hook_active,
+//! redelivery (to-banto is not sent), timing, how the watcher wakes and its lock, exit 0 on a panic. Only a fake hc is used.
+
+// clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use banto_cli::names;
+use common::*;
+use serde_json::{Value, json};
+
+const LEAD_TERM: &str = "demox";
+
+fn input(v: &Value) -> String {
+    v.to_string()
+}
+
+fn stop_input(sid: &str, active: bool) -> String {
+    input(&json!({"session_id": sid, "hook_event_name": "Stop", "stop_hook_active": active}))
+}
+
+fn lead_stop(s: &Sandbox, active: bool) -> Out {
+    let o = run(
+        s.with_hc(s.lead().args(["hook", "stop"])),
+        Some(&stop_input(SID, active)),
+    );
+    o.ok();
+    o
+}
+
+fn block_reason(o: &Out) -> Option<String> {
+    if o.stdout.trim().is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    assert_eq!(v["decision"], "block", "{}", o.stdout);
+    Some(v["reason"].as_str().unwrap().to_string())
+}
+
+fn session_of(s: &Sandbox, bind: &str) -> Option<String> {
+    s.db()
+        .query_row("SELECT session_id FROM terms WHERE bind=?1", [bind], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+fn incidents(s: &Sandbox) -> Vec<(String, String)> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT actor, data FROM events WHERE ev='incident' ORDER BY seq")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+// ---- stop ---------------------------------------------------------------------------------
+
+#[test]
+fn stop_blocks_with_unread_once_per_new_message() {
+    let s = Sandbox::seeded();
+    // nothing unread: prints nothing
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+
+    let id = run(
+        s.banto().args(["post", "request", JOB]),
+        Some("one more thing"),
+    )
+    .message_id();
+    let r = block_reason(&lead_stop(&s, false)).expect("blocks on unread");
+    assert!(r.contains("1 unread"), "{r}");
+    assert!(r.contains(&format!("request {id}")), "{r}");
+    assert!(r.contains("inbox"), "{r}");
+
+    // in the continued turn (stop_hook_active) it does not block without new unread
+    assert_eq!(block_reason(&lead_stop(&s, true)), None);
+    // new unread blocks even in the continued turn
+    run(
+        s.banto().args(["post", "request", JOB]),
+        Some("and one more"),
+    )
+    .ok();
+    let r = block_reason(&lead_stop(&s, true)).expect("blocks on new unread");
+    assert!(r.contains("2 unread"), "{r}");
+    // at the end of the next ordinary turn, unread that is left is handed over again
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+    // once read, no block
+    run(s.lead().arg("inbox"), None).ok();
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+}
+
+#[test]
+fn stop_merges_many_unread_into_one_block() {
+    let s = Sandbox::seeded();
+    for i in 0..25 {
+        s.insert_message("request", "banto", "lead", &format!("body {i}"));
+    }
+    let r = block_reason(&lead_stop(&s, false)).unwrap();
+    assert!(r.contains("25 unread"), "{r}");
+    assert!(r.contains("5 more"), "{r}");
+    assert!(r.len() < 20 * 1024);
+}
+
+#[test]
+fn stop_does_nothing_for_child_claude_or_non_banto_session() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["post", "request", JOB]), Some("x")).ok();
+    // a child claude (the same bind, another session_id)
+    let o = run(
+        s.lead().args(["hook", "stop"]),
+        Some(&stop_input("child-session", false)),
+    );
+    o.ok();
+    assert_eq!(o.stdout, "");
+    // a session that is not a bnt role (no ledger is made either)
+    let n = Sandbox::new();
+    let o = run(
+        n.cmd().args(["hook", "stop"]),
+        Some(&stop_input("x", false)),
+    );
+    o.ok();
+    assert_eq!(o.stdout, "");
+    assert!(!n.root().join(names::DB_FILE).exists());
+}
+
+#[test]
+fn stop_redelivers_own_to_lead_but_never_to_banto() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.bind(
+        JOB,
+        "worker",
+        Some("t1"),
+        "bind-worker-1",
+        Some("session-worker-1"),
+    );
+    s.set_status(LEAD_TERM, "idle");
+    s.set_status(BANTO_TERM, "idle");
+    let rep = s.insert_message("report", "worker:t1", "lead", "report");
+    // an undelivered to-banto the lead sent (not redelivered)
+    s.insert_message("info", "lead", "banto", "notice");
+
+    let o = run(
+        s.with_hc(
+            s.worker("t1", "bind-worker-1", "session-worker-1")
+                .args(["hook", "stop"]),
+        ),
+        Some(&stop_input("session-worker-1", false)),
+    );
+    o.ok();
+    assert_eq!(o.stdout, "", "nothing unread to the worker");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(rep, Some("sent"))
+            == 1),
+        "the child process redelivers and records it"
+    );
+    let sent = s.sent();
+    assert_eq!(sent[0].0, LEAD_TERM);
+    assert!(sent[0].1.contains(&format!("report {rep}")), "{sent:?}");
+
+    // wait until the redelivery child of the lead's Stop ends (0 if it sends nothing), not a fixed sleep
+    run(
+        s.trace_redeliver(s.with_hc(s.lead().args(["hook", "stop"]))),
+        Some(&stop_input(SID, false)),
+    )
+    .ok();
+    s.wait_redelivers_done();
+    assert!(
+        s.sent().iter().all(|(t, _)| t != BANTO_TERM),
+        "to-banto is not delivered: {:?}",
+        s.sent()
+    );
+}
+
+#[test]
+fn stop_returns_within_100ms() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "hang"); // the hook does not wait even if the redelivery child waits on hc
+    s.bind(
+        JOB,
+        "worker",
+        Some("t1"),
+        "bind-worker-1",
+        Some("session-worker-1"),
+    );
+    s.insert_message("report", "worker:t1", "lead", "report");
+    for i in 0..5 {
+        s.insert_message("rework", "lead", "worker:t1", &format!("fix it {i}"));
+    }
+    // the first run includes loading right after the build, so it is not measured
+    lead_stop(&s, false);
+    // not the absolute wall clock (only the start gets slow under load and fails). The median difference from a control
+    // measured in turns at the same time (bnt version, not a hook), the time the hook adds, stays within 100 ms
+    let (mut took, mut control) = (Vec::new(), Vec::new());
+    for _ in 0..5 {
+        let t = Instant::now();
+        run(
+            s.with_hc(
+                s.worker("t1", "bind-worker-1", "session-worker-1")
+                    .args(["hook", "stop"]),
+            ),
+            Some(&stop_input("session-worker-1", false)),
+        )
+        .ok();
+        took.push(t.elapsed());
+        let t = Instant::now();
+        run(s.cmd().arg("version"), None).ok();
+        control.push(t.elapsed());
+    }
+    took.sort();
+    control.sort();
+    let extra = took[2].saturating_sub(control[2]);
+    eprintln!("hook stop took: {took:?}, control {control:?}");
+    assert!(
+        extra < Duration::from_millis(100),
+        "the hook added {extra:?}; hook {took:?}, control {control:?}"
+    );
+}
+
+// ---- stop: a worker or reviewer that stopped without a report ---------------------------------------
+
+const WORKER_BIND: &str = "bind-worker-1";
+const WORKER_SID: &str = "session-worker-1";
+
+/// Task t1 of a bound worker (role `role`, with its tasks row) and the lead's terminal that gets deliveries
+fn worker_t1(role: &str) -> Sandbox {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.bind(JOB, role, Some("t1"), WORKER_BIND, Some(WORKER_SID));
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't1', 'true', 0, 'demox-t1')",
+            [JOB],
+        )
+        .unwrap();
+    s.set_status(LEAD_TERM, "idle");
+    s
+}
+
+fn worker_stop(s: &Sandbox, role: &str, active: bool) -> Out {
+    let mut c = s.worker("t1", WORKER_BIND, WORKER_SID);
+    c.env(names::env_var("ROLE"), role);
+    let o = run(
+        s.trace_redeliver(s.with_hc(c.args(["hook", "stop"]))),
+        Some(&stop_input(WORKER_SID, active)),
+    );
+    o.ok();
+    o
+}
+
+/// The number of messages a worker or reviewer (sender `sender`) posted (the Stop hook posts none)
+fn sent_by(s: &Sandbox, sender: &str) -> i64 {
+    s.db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE sender=?1",
+            [sender],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn assert_unreported_reason(r: &str) {
+    assert!(r.contains(&format!("{} report", names::BIN)), "{r}");
+    assert!(r.contains("BLOCKED"), "{r}");
+    assert!(r.contains("NEEDS_CONTEXT"), "{r}");
+    // only waiting for background work (VERIFY and so on) may end (it is not prompted again)
+    assert!(r.contains("background work"), "{r}");
+    assert!(!r.contains("unread"), "{r}");
+}
+
+/// A worker that stopped without a report is blocked once per stretch (start, after a rework, after an answer). Not
+/// after the report, and not for a removed task
+#[test]
+fn stop_blocks_unreported_worker_only_once_per_section() {
+    let s = worker_t1("worker");
+    let read = |id: i64| {
+        s.db()
+            .execute("UPDATE messages SET read_at=1 WHERE id=?1", [id])
+            .unwrap();
+    };
+    // the first time: back to the worker itself
+    let r =
+        block_reason(&worker_stop(&s, "worker", false)).expect("blocks a Stop before the report");
+    assert_unreported_reason(&r);
+    // after that (continued turn, next turn): no block and no message (no false alarm while waiting for background work)
+    for active in [true, false, true] {
+        assert_eq!(block_reason(&worker_stop(&s, "worker", active)), None);
+    }
+    assert_eq!(sent_by(&s, "worker:t1"), 0);
+    assert_eq!(s.wait_redelivers_done(), 0, "no redelivery child either");
+    // reported -> nothing when it stops
+    s.insert_message("report", "worker:t1", "lead", "STATUS: DONE");
+    for active in [false, true, false] {
+        assert_eq!(block_reason(&worker_stop(&s, "worker", active)), None);
+    }
+    assert_eq!(sent_by(&s, "worker:t1"), 1);
+    // stops without a report after a (read) rework -> blocked once more
+    let rw = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    read(rw);
+    let r =
+        block_reason(&worker_stop(&s, "worker", false)).expect("blocks a Stop after the rework");
+    assert_unreported_reason(&r);
+    assert_eq!(block_reason(&worker_stop(&s, "worker", true)), None);
+    assert_eq!(block_reason(&worker_stop(&s, "worker", false)), None);
+    // the same after an answer (a new stretch without a report in between)
+    let an = s.insert_message("answer", "lead", "worker:t1", "do it this way");
+    read(an);
+    assert!(block_reason(&worker_stop(&s, "worker", false)).is_some());
+    assert_eq!(block_reason(&worker_stop(&s, "worker", true)), None);
+    // a removed task is not blocked, even in a new stretch
+    let rw = s.insert_message("rework", "lead", "worker:t1", "once more");
+    read(rw);
+    s.db()
+        .execute("UPDATE tasks SET removed_at=1 WHERE task='t1'", [])
+        .unwrap();
+    assert_eq!(block_reason(&worker_stop(&s, "worker", false)), None);
+    assert_eq!(block_reason(&worker_stop(&s, "worker", true)), None);
+    assert_eq!(sent_by(&s, "worker:t1"), 1, "only the one report message");
+    s.wait_redelivers_done();
+}
+
+#[test]
+fn stop_with_unread_keeps_the_unread_block_for_worker() {
+    let s = worker_t1("worker");
+    let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    let r = block_reason(&worker_stop(&s, "worker", false)).expect("blocks on unread");
+    assert!(r.contains("1 unread"), "{r}");
+    assert!(r.contains(&format!("rework {id}")), "{r}");
+    assert!(!r.contains("BLOCKED"), "{r}");
+    // the continued turn as before (no second block on the same unread)
+    assert_eq!(block_reason(&worker_stop(&s, "worker", true)), None);
+    assert_eq!(sent_by(&s, "worker:t1"), 0);
+    s.wait_redelivers_done();
+}
+
+#[test]
+fn stop_blocks_unreported_reviewer_only_once() {
+    let s = worker_t1("reviewer");
+    let r = block_reason(&worker_stop(&s, "reviewer", false))
+        .expect("blocks a reviewer's Stop before the report");
+    assert_unreported_reason(&r);
+    assert!(r.contains("reviewer t1"), "{r}");
+    assert_eq!(block_reason(&worker_stop(&s, "reviewer", true)), None);
+    assert_eq!(block_reason(&worker_stop(&s, "reviewer", false)), None);
+    assert_eq!(sent_by(&s, "reviewer:t1"), 0);
+    s.wait_redelivers_done();
+}
+
+/// After the reviewer is launched again (events note op=reviewer), a Stop without a report is prompted once, even with a report from the earlier run
+#[test]
+fn stop_blocks_recalled_reviewer_once_even_after_previous_reviewer_report() {
+    let s = worker_t1("reviewer");
+    let now = banto_cli::timefmt::now_ms();
+    s.insert_message_at(
+        "report",
+        "reviewer:t1",
+        "lead",
+        "VERDICT: needs-fix",
+        now - 60_000,
+    );
+    // the first reviewer has reported: not prompted
+    assert_eq!(block_reason(&worker_stop(&s, "reviewer", false)), None);
+    // the lead launched it again with bnt reviewer t1
+    s.db()
+        .execute(
+            "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'lead', 'note', ?3)",
+            rusqlite::params![
+                now,
+                JOB,
+                json!({"op": "reviewer", "task": "t1", "term": "demox-t1-reviewer", "model": "opus"})
+                    .to_string()
+            ],
+        )
+        .unwrap();
+    let r = block_reason(&worker_stop(&s, "reviewer", false))
+        .expect("blocks the Stop of the relaunched reviewer");
+    assert_unreported_reason(&r);
+    assert_eq!(block_reason(&worker_stop(&s, "reviewer", true)), None);
+    assert_eq!(block_reason(&worker_stop(&s, "reviewer", false)), None);
+    // after the second reviewer reported: nothing
+    s.insert_message("report", "reviewer:t1", "lead", "VERDICT: OK");
+    assert_eq!(block_reason(&worker_stop(&s, "reviewer", false)), None);
+    s.wait_redelivers_done();
+}
+
+/// After a Stop without a report was blocked, report passes even with processes left (a warning only), and the Stop
+/// after it is not blocked
+#[test]
+fn stop_after_escalate_block_then_report_with_stray_process_does_not_block() {
+    let s = worker_t1("worker");
+    assert!(block_reason(&worker_stop(&s, "worker", false)).is_some());
+    let term: String = s
+        .db()
+        .query_row("SELECT name FROM terms WHERE bind=?1", [WORKER_BIND], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let fake = FakeClaude::spawn(&s.dir, true, "sleep");
+    set_term_pid(&s, &term, fake.pid());
+    let path = banto_cli::workers::worker_report_path(&s.root(), JOB, "t1");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "STATUS: DONE\n").unwrap();
+    let mut c = s.worker("t1", WORKER_BIND, WORKER_SID);
+    c.env("CLAUDE_PID", fake.pid().to_string());
+    let o = run(s.with_hc(c.args(["report"])), None);
+    o.ok();
+    assert!(
+        o.stderr.contains(&format!("pid {}", fake.child)),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(stray_events(&s).len(), 1);
+    assert_eq!(sent_by(&s, "worker:t1"), 1);
+    for active in [false, true, false] {
+        assert_eq!(block_reason(&worker_stop(&s, "worker", active)), None);
+    }
+    drop(fake);
+    s.wait_redelivers_done();
+}
+
+// ---- session-start ------------------------------------------------------------------------
+
+/// The pid of the first claude of the terminal (tests replace it with BANTO_DEV_CLAUDE_PID)
+const PARENT_PID: u32 = 1000;
+/// The pid of a child claude in the same terminal
+const CHILD_PID: u32 = 2000;
+
+fn session_start(s: &Sandbox, sid: &str, source: &str, hc_term: Option<&str>) -> Out {
+    session_start_from(s, sid, source, hc_term, PARENT_PID)
+}
+
+fn session_start_from(
+    s: &Sandbox,
+    sid: &str,
+    source: &str,
+    hc_term: Option<&str>,
+    pid: u32,
+) -> Out {
+    let mut c = s.lead_with(JOB, BIND, "");
+    c.env_remove("CLAUDE_CODE_SESSION_ID")
+        .env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), pid.to_string());
+    if let Some(t) = hc_term {
+        c.env("HC_TERMINAL_ID", t);
+    }
+    let o = run(
+        c.args(["hook", "session-start"]),
+        Some(&input(&json!({"session_id": sid, "source": source}))),
+    );
+    o.ok();
+    o
+}
+
+fn unbound() -> Sandbox {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    s.bind(JOB, "lead", None, BIND, None);
+    s
+}
+
+#[test]
+fn startup_binds_only_unbound() {
+    let s = unbound();
+    session_start(&s, "S1", "startup", None);
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S1"));
+    let o = run(s.lead_with(JOB, BIND, "S1").arg("whoami"), None);
+    o.ok();
+    assert!(o.stdout.contains("binding=yes"), "{}", o.stdout);
+    // the startup of a child claude (the same bind, another session_id) does not rebind
+    session_start(&s, "S2", "startup", Some(LEAD_TERM));
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S1"));
+}
+
+#[test]
+fn clear_resume_rebind_only_on_same_terminal_and_same_claude() {
+    let s = unbound();
+    session_start(&s, "S1", "startup", Some("t77"));
+    // a clear from another terminal does not rebind
+    session_start(&s, "S2", "clear", Some("t99"));
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S1"));
+    // a resume without HC_TERMINAL_ID does not rebind either
+    session_start(&s, "S2", "resume", None);
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S1"));
+    // the same terminal as terms.name
+    session_start(&s, "S3", "clear", Some(LEAD_TERM));
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S3"));
+    // the hc address stored at startup
+    session_start(&s, "S4", "resume", Some("t77"));
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S4"));
+    // compact is not a rebind case
+    session_start(&s, "S5", "compact", Some("t77"));
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S4"));
+}
+
+/// The compact, resume and clear of a child claude in the same terminal (it inherits HC_TERMINAL_ID, another pid) do not rebind
+#[test]
+fn child_claude_on_same_terminal_never_rebinds() {
+    let s = unbound();
+    session_start(&s, "PARENT", "startup", Some("t77"));
+    for src in ["startup", "compact", "resume", "clear"] {
+        session_start_from(&s, "CHILD", src, Some("t77"), CHILD_PID);
+        assert_eq!(session_of(&s, BIND).as_deref(), Some("PARENT"), "{src}");
+    }
+    // the parent can write
+    run(
+        s.lead_with(JOB, BIND, "PARENT")
+            .args(["post", "info", "--wake"]),
+        Some("x"),
+    )
+    .ok();
+}
+
+/// The claude pid is the first ancestor past the shells (the same when the hook command is wrapped in sh -c)
+#[test]
+fn claude_pid_skips_wrapping_shell() {
+    let s = unbound();
+    let mut c = std::process::Command::new("/bin/sh");
+    c.env_clear()
+        .env("HOME", &s.dir)
+        .env(names::env_var("ROOT"), s.root())
+        .env(names::env_var("ROLE"), "lead")
+        .env(names::env_var("JOB"), JOB)
+        .env(names::env_var("BIND"), BIND)
+        .args([
+            "-c",
+            "\"$0\" hook session-start; exit $?",
+            env!("CARGO_BIN_EXE_bnt"),
+        ]);
+    run(
+        &mut c,
+        Some(&input(&json!({"session_id": "S1", "source": "startup"}))),
+    )
+    .ok();
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S1"));
+    let pid: String = s
+        .db()
+        .query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [format!("term_pid:{LEAD_TERM}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pid, std::process::id().to_string());
+}
+
+#[test]
+fn clear_does_not_bind_a_never_bound_term() {
+    let s = unbound();
+    session_start(&s, "S1", "resume", Some(LEAD_TERM));
+    assert_eq!(session_of(&s, BIND), None);
+}
+
+fn context_of(o: &Out) -> Option<String> {
+    if o.stdout.trim().is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    Some(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
+}
+
+fn put_link(s: &Sandbox, target: &std::path::Path) {
+    let link = s.dir.join(names::BIN_LINK_REL);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(target, &link).unwrap();
+}
+
+#[test]
+fn session_start_checks_that_the_linked_banto_is_real() {
+    let s = unbound();
+    // ~/.claude/banto/bin/bnt is missing
+    let c = context_of(&session_start(&s, "S1", "startup", None)).expect("tells about it");
+    assert!(c.contains(names::BIN_LINK_REL), "{c}");
+    // it points at itself (the real one)
+    put_link(&s, std::path::Path::new(env!("CARGO_BIN_EXE_bnt")));
+    // the real one: no warning (the context has only the always-ask list)
+    let c = context_of(&session_start(&s, "S1", "startup", None)).expect("the list");
+    assert!(!c.contains("Note:"), "{c}");
+    assert!(c.starts_with("Always-ask"), "{c}");
+    // it points at another binary
+    let fake = s.dir.join("other-bnt");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\necho '{\"name\":\"banto\",\"bin\":\"bnt\",\"schema\":\"1.0\"}'\n",
+    )
+    .unwrap();
+    make_executable(&fake);
+    put_link(&s, &fake);
+    let c = context_of(&session_start(&s, "S1", "startup", None))
+        .expect("tells about the other binary");
+    assert!(c.contains("is not the real"), "{c}");
+    // the binding happens even with another binary
+    assert_eq!(session_of(&s, BIND).as_deref(), Some("S1"));
+}
+
+// ---- watch --------------------------------------------------------------------------------
+
+fn watch_cmd(s: &Sandbox, term: &str) -> std::process::Command {
+    let mut c = s.cmd();
+    s.with_hc(&mut c);
+    c.env("HC_TERMINAL_ID", term)
+        .env(names::env_var("WATCH_SETTLE_MS"), "100")
+        .env(names::env_var("WATCH_POLL_MS"), "100")
+        .args(["hook", "watch"]);
+    c
+}
+
+fn watch_input(sid: &str, event: &str, source: Option<&str>) -> String {
+    let mut v = json!({"session_id": sid, "hook_event_name": event});
+    if let Some(src) = source {
+        v["source"] = json!(src);
+    }
+    v.to_string()
+}
+
+fn watch(s: &Sandbox) -> Bg {
+    Bg::spawn(
+        &mut watch_cmd(s, BANTO_TERM),
+        &watch_input(BANTO_SID, "Stop", None),
+    )
+}
+
+fn lock_pid(s: &Sandbox) -> Option<u32> {
+    std::fs::read_to_string(s.root().join(names::LOCKS_DIR).join("watch"))
+        .ok()?
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Puts an "unread" message in the old root (the watcher does not look at it)
+fn old_root_message(s: &Sandbox) {
+    let d = s.dir.join(".local/state/cos/20261116-old/to-banto");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("1.md"), "old message").unwrap();
+}
+
+#[test]
+fn watch_wakes_with_exit_2_on_unread_to_banto() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .ok();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes and ends");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("2 unread"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains(&format!("{} inbox", names::BIN)),
+        "{}",
+        o.stderr
+    );
+}
+
+#[test]
+fn watch_does_not_wake_without_new_root_unread_then_wakes_on_post() {
+    let s = Sandbox::seeded();
+    s.hc();
+    old_root_message(&s);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(
+        &s,
+        &mut w,
+        "nothing unread, so no wake (the old root is not read)",
+    );
+    // a ledger write is not an hc event, but the watcher reads again on ledger changes
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    let o = w.wait_for(Duration::from_secs(5)).expect("a post wakes it");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("1 unread"), "{}", o.stderr);
+}
+
+#[test]
+fn watch_does_nothing_on_other_terminal_or_without_register() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    let o = Bg::spawn(
+        &mut watch_cmd(&s, "term-other"),
+        &watch_input(BANTO_SID, "Stop", None),
+    )
+    .wait_for(Duration::from_secs(3))
+    .expect("ends at once");
+    assert_eq!((o.code, o.stderr.as_str()), (0, ""));
+    assert!(lock_pid(&s).is_none());
+
+    // no register
+    let n = Sandbox::new();
+    n.hc();
+    n.seed_job(JOB, "active");
+    let o = Bg::spawn(
+        &mut watch_cmd(&n, BANTO_TERM),
+        &watch_input(BANTO_SID, "Stop", None),
+    )
+    .wait_for(Duration::from_secs(3))
+    .expect("ends at once");
+    assert_eq!((o.code, o.stderr.as_str()), (0, ""));
+    // no ledger is made in a root without one
+    let e = Sandbox::new();
+    let o = Bg::spawn(
+        &mut watch_cmd(&e, BANTO_TERM),
+        &watch_input(BANTO_SID, "Stop", None),
+    )
+    .wait_for(Duration::from_secs(3))
+    .expect("ends at once");
+    assert_eq!(o.code, 0);
+    assert!(!e.root().join(names::DB_FILE).exists());
+}
+
+#[test]
+fn new_watch_stops_the_old_one_and_takes_the_lock() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let mut a = watch(&s);
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(a.pid())));
+    let mut b = watch(&s);
+    let oa = a
+        .wait_for(Duration::from_secs(5))
+        .expect("the old watcher stops");
+    assert_ne!(oa.code, 2, "the old watcher does not wake");
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(b.pid())));
+    assert!(b.wait_for(Duration::from_millis(300)).is_none());
+}
+
+/// One message wakes the banto once (the wake is marked delivered, the same mark as a Posted SDK input)
+#[test]
+fn watch_wakes_once_for_the_same_message() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    let o = watch(&s).wait_for(Duration::from_secs(5)).unwrap();
+    assert_eq!(o.code, 2);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "no second wake");
+    // a new message wakes it
+    run(
+        s.lead().args(["post", "info", "--wake"]),
+        Some("the next notice"),
+    )
+    .ok();
+    let o = w.wait_for(Duration::from_secs(5)).unwrap();
+    assert_eq!(o.code, 2);
+    assert!(o.stderr.contains("2 unread"), "{}", o.stderr);
+}
+
+#[test]
+fn watch_ends_itself_before_the_hook_timeout() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.env(names::env_var("WATCH_MAX_MS"), "500");
+    let o = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None))
+        .wait_for(Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(o.code, 2);
+    assert!(o.stderr.contains("watcher restart"), "{}", o.stderr);
+    assert_eq!(lock_pid(&s), None, "the lock pid is removed");
+}
+
+#[test]
+fn watch_mirrors_terminal_status_from_hc_events() {
+    let s = Sandbox::seeded();
+    s.hc();
+    std::fs::write(
+        s.dir.join("hc-events.jsonl"),
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t5","type":"status",
+                "data":{"name": LEAD_TERM, "state":"live","status":{"state":"blocked"}}}})
+        ),
+    )
+    .unwrap();
+    let _w = watch(&s);
+    assert!(s.wait_until(Duration::from_secs(5), || {
+        s.db()
+            .query_row("SELECT status FROM terms WHERE name=?1", [LEAD_TERM], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+            .as_deref()
+            == Some("blocked")
+    }));
+}
+
+// ---- panic --------------------------------------------------------------------------------
+
+#[test]
+fn panic_in_any_hook_is_exit_0_with_incident() {
+    let s = Sandbox::seeded();
+    for hook in ["stop", "session-start", "watch"] {
+        let mut c = s.lead();
+        c.env(names::env_var("DEV"), "1")
+            .env(names::env_var("DEV_PANIC"), hook)
+            .env("HC_TERMINAL_ID", BANTO_TERM)
+            .args(["hook", hook]);
+        let o = run(&mut c, Some(&stop_input(SID, false)));
+        assert_eq!(o.code, 0, "{hook}: {}", o.stderr);
+        assert_eq!(o.stdout, "", "{hook}");
+        assert_eq!(o.stderr, "", "{hook}");
+    }
+    let inc = incidents(&s);
+    assert_eq!(inc.len(), 3, "{inc:?}");
+    assert_eq!(inc[0].0, "hook:stop");
+    assert!(inc[0].1.contains("panic"), "{inc:?}");
+    // without a ledger it writes nothing and exits 0
+    let n = Sandbox::new();
+    let o = run(
+        n.dev()
+            .env(names::env_var("DEV_PANIC"), "stop")
+            .args(["hook", "stop"]),
+        Some("{}"),
+    );
+    assert_eq!(o.code, 0);
+    assert!(!n.root().join(names::DB_FILE).exists());
+}
+
+#[test]
+fn unknown_hook_or_broken_input_is_exit_0() {
+    let s = Sandbox::seeded();
+    let o = run(s.lead().args(["hook", "nope"]), Some("{}"));
+    assert_eq!(o.code, 0);
+    let o = run(s.lead().args(["hook", "stop"]), Some("not json"));
+    assert_eq!(o.code, 0);
+    assert_eq!(
+        incidents(&s).len(),
+        1,
+        "an unknown hook is left in incident"
+    );
+}
+
+// ---- the hook under a held ledger lock, and other cases ---------------------------------------------
+
+/// Even when the ledger's write lock is held elsewhere, stop returns the block within 100 ms.
+///
+/// 100 ms is the promise of the hook. bnt controls only its own waits (the ledger lock waits up to `STOP_BUSY_MS`); the
+/// process start (the exec of a debug build) depends on the machine's load, and one wall-clock run failed under load
+/// (107.5 ms) because only the start was slow. So runs with and without the held lock alternate, and the median
+/// difference (the time the lock adds) stays within 100 ms. The 100 ms of the runs without it is `stop_returns_within_100ms`
+#[test]
+fn stop_blocks_within_100ms_even_when_ledger_write_lock_is_held() {
+    let s = Sandbox::seeded();
+    let id = run(s.banto().args(["post", "request", JOB]), Some("x")).message_id();
+    let db = s.db();
+    let stop = || {
+        let t = Instant::now();
+        let o = run(
+            s.lead().args(["hook", "stop"]),
+            Some(&stop_input(SID, false)),
+        );
+        let took = t.elapsed();
+        o.ok();
+        let r = block_reason(&o).expect("blocks even with the lock held");
+        assert!(r.contains(&format!("request {id}")), "{r}");
+        took
+    };
+    // the first run includes loading right after the build, so it is not measured
+    stop();
+    let (mut free, mut held) = (Vec::new(), Vec::new());
+    for _ in 0..5 {
+        free.push(stop());
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        held.push(stop());
+        db.execute_batch("COMMIT").unwrap();
+    }
+    free.sort();
+    held.sort();
+    let extra = held[2].saturating_sub(free[2]);
+    eprintln!("hook stop took: free {free:?}, held {held:?}");
+    assert!(
+        extra < Duration::from_millis(100),
+        "the lock added {extra:?} (the lock wait limit is {}ms); free {free:?}, held {held:?}",
+        banto_cli::hook::STOP_BUSY_MS
+    );
+}
+
+/// A delivered (sent) message is not sent again at each Stop of the sender
+#[test]
+fn stop_does_not_resend_already_delivered_message() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.bind(
+        JOB,
+        "worker",
+        Some("t1"),
+        "bind-worker-1",
+        Some("session-worker-1"),
+    );
+    s.set_status("demox-t1", "idle");
+    let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    lead_stop(&s, false);
+    // before the next Stop, wait until the child process has recorded result='sent' (hc-sent.log alone is not enough)
+    assert!(s.wait_until(
+        Duration::from_secs(10),
+        || s.delivery_count(id, Some("sent")) == 1
+    ));
+    // wait until the redelivery child of the next Stop ends (0 if it sends nothing), not a fixed sleep
+    for _ in 0..2 {
+        run(
+            s.trace_redeliver(s.with_hc(s.lead().args(["hook", "stop"]))),
+            Some(&stop_input(SID, false)),
+        )
+        .ok();
+    }
+    s.wait_redelivers_done();
+    assert_eq!(s.sent().len(), 1, "{:?}", s.sent());
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM deliveries WHERE message=?1 AND result='sent'",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// The watcher of a child claude in the banto's terminal (the same HC_TERMINAL_ID, another session_id) does not stop the
+/// banto's watcher and does not run itself
+#[test]
+fn child_claude_watch_does_not_take_over_banto_watch() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let mut a = watch(&s);
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(a.pid())));
+    let ob = Bg::spawn(
+        &mut watch_cmd(&s, BANTO_TERM),
+        &watch_input("CHILD-P", "SessionStart", Some("startup")),
+    )
+    .wait_for(Duration::from_secs(3))
+    .expect("the child's watcher ends at once");
+    assert_eq!((ob.code, ob.stderr.as_str()), (0, ""));
+    assert_eq!(
+        lock_pid(&s),
+        Some(a.pid()),
+        "the banto's watcher keeps the lock"
+    );
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    let oa = a
+        .wait_for(Duration::from_secs(5))
+        .expect("the banto's watcher wakes");
+    assert_eq!(oa.code, 2, "{}", oa.stderr);
+}
+
+/// The banto's clear and resume (SessionStart in the same terminal) update the banto's session_id and run. A Stop or a
+/// startup with another session_id does not update it
+#[test]
+fn banto_session_moves_only_on_clear_or_resume() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let fsid = || -> Option<String> {
+        s.db()
+            .query_row("SELECT session_id FROM terms WHERE role='banto'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(fsid().as_deref(), Some(BANTO_SID), "register stores it");
+    for (ev, src) in [("Stop", None), ("SessionStart", Some("startup"))] {
+        let o = Bg::spawn(&mut watch_cmd(&s, BANTO_TERM), &watch_input("NEW", ev, src))
+            .wait_for(Duration::from_secs(3))
+            .expect("ends at once");
+        assert_eq!(o.code, 0);
+        assert_eq!(fsid().as_deref(), Some(BANTO_SID), "{ev}");
+    }
+    // a clear in another terminal does not update it
+    let o = Bg::spawn(
+        &mut watch_cmd(&s, "term-other"),
+        &watch_input("NEW", "SessionStart", Some("clear")),
+    )
+    .wait_for(Duration::from_secs(3))
+    .unwrap();
+    assert_eq!(o.code, 0);
+    assert_eq!(fsid().as_deref(), Some(BANTO_SID));
+    // a clear in the same terminal updates it and its watcher runs; the watcher of the old session_id does not
+    let mut w = Bg::spawn(
+        &mut watch_cmd(&s, BANTO_TERM),
+        &watch_input("NEW", "SessionStart", Some("clear")),
+    );
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(w.pid())));
+    assert_eq!(fsid().as_deref(), Some("NEW"));
+    let o = watch(&s).wait_for(Duration::from_secs(3)).unwrap();
+    assert_eq!(o.code, 0, "the watcher of the old session_id does not run");
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    assert_eq!(w.wait_for(Duration::from_secs(5)).unwrap().code, 2);
+}
+
+#[test]
+fn banto_register_without_session_warns_and_watch_stays_quiet() {
+    let s = Sandbox::new();
+    s.hc();
+    let mut c = s.cmd();
+    c.env("HC_TERMINAL_ID", BANTO_TERM)
+        .args(["banto", "register"]);
+    let o = run(&mut c, None);
+    o.ok();
+    assert!(o.stdout.contains("watcher"), "{}", o.stdout);
+    let o = watch(&s).wait_for(Duration::from_secs(3)).unwrap();
+    assert_eq!(o.code, 0);
+}
+
+/// Writing to a pipe whose reader closed still exits 0 (stop) or 2 (watch)
+#[test]
+fn closed_pipes_do_not_break_the_exit_code() {
+    use std::process::Stdio;
+    let s = Sandbox::seeded();
+    run(s.banto().args(["post", "request", JOB]), Some("x")).ok();
+    let mut c = s.lead();
+    c.args(["hook", "stop"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut ch = c.spawn().unwrap();
+    drop(ch.stdout.take());
+    write_stdin(&mut ch, &stop_input(SID, false));
+    assert_eq!(ch.wait().unwrap().code(), Some(0));
+
+    s.hc();
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut ch = c.spawn().unwrap();
+    drop(ch.stderr.take());
+    write_stdin(&mut ch, &watch_input(BANTO_SID, "Stop", None));
+    assert_eq!(ch.wait().unwrap().code(), Some(2));
+}
+
+// ---- child claudes and restarted claudes in the banto's terminal -----------------------------------
+
+fn banto_sid(s: &Sandbox) -> Option<String> {
+    s.db()
+        .query_row("SELECT session_id FROM terms WHERE role='banto'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// The watcher of a child claude (another pid) in the same terminal
+fn child_watch_cmd(s: &Sandbox) -> std::process::Command {
+    let mut c = watch_cmd(s, BANTO_TERM);
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), CHILD_PID.to_string());
+    c
+}
+
+fn status_text(s: &Sandbox) -> String {
+    let o = run(s.banto().arg("status"), None);
+    o.ok();
+    o.stdout
+}
+
+/// A resume or clear SessionStart from a child claude in the banto's terminal does not take the banto's session_id and
+/// does not stop the banto's watcher
+#[test]
+fn child_claude_resume_or_clear_cannot_steal_banto_session() {
+    for src in ["resume", "clear"] {
+        let s = Sandbox::seeded();
+        s.hc();
+        let mut a = watch(&s);
+        assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(a.pid())));
+        let ob = Bg::spawn(
+            &mut child_watch_cmd(&s),
+            &watch_input("CHILD-R", "SessionStart", Some(src)),
+        )
+        .wait_for(Duration::from_secs(3))
+        .expect("the child's watcher ends at once");
+        assert_eq!((ob.code, ob.stderr.as_str()), (0, ""), "{src}");
+        assert_eq!(banto_sid(&s).as_deref(), Some(BANTO_SID), "{src}");
+        assert_eq!(lock_pid(&s), Some(a.pid()), "{src}");
+        run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+        let oa = a
+            .wait_for(Duration::from_secs(5))
+            .expect("the banto's watcher wakes");
+        assert_eq!(oa.code, 2, "{src}: {}", oa.stderr);
+        // the child's watcher does not make status say "not running" (the banto's claude is alive)
+        assert!(
+            !status_text(&s).contains("Banto watcher: not running"),
+            "{src}"
+        );
+    }
+}
+
+/// A watcher that ended silently because its session_id differs from the banto's stays in events and shows in status.
+/// It goes away after register again
+#[test]
+fn mismatched_banto_watch_is_noted_and_shown_in_status() {
+    let s = Sandbox::seeded();
+    s.hc();
+    // the banto's clear (the same claude) moves the session_id to NEW
+    let w = Bg::spawn(
+        &mut watch_cmd(&s, BANTO_TERM),
+        &watch_input("NEW", "SessionStart", Some("clear")),
+    );
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(w.pid())));
+    drop(w);
+    // register again with the old CLAUDE_CODE_SESSION_ID of Bash (an unconfirmed case)
+    run(s.banto().args(["banto", "register"]), None).ok();
+    assert_eq!(banto_sid(&s).as_deref(), Some(BANTO_SID));
+    assert!(!status_text(&s).contains("Banto watcher"));
+    // the Stop watcher of the banto (NEW) ends silently on the mismatch
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    let o = Bg::spawn(
+        &mut watch_cmd(&s, BANTO_TERM),
+        &watch_input("NEW", "Stop", None),
+    )
+    .wait_for(Duration::from_secs(3))
+    .unwrap();
+    assert_eq!((o.code, o.stderr.as_str()), (0, ""));
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE actor='hook:watch' AND ev='note'
+               AND json_extract(data,'$.op')='watch-mismatch'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let st = status_text(&s);
+    assert!(st.contains("Banto watcher: not running"), "{st}");
+    assert!(st.contains("banto register"), "{st}");
+    // brief shows it too
+    let o = run(s.banto().args(["status", "--brief"]), None);
+    assert!(
+        o.stdout.contains("Banto watcher: not running"),
+        "{}",
+        o.stdout
+    );
+    // register again with the right session_id: it goes away and the watcher runs
+    run(
+        s.banto()
+            .env("CLAUDE_CODE_SESSION_ID", "NEW")
+            .args(["banto", "register"]),
+        None,
+    )
+    .ok();
+    assert!(!status_text(&s).contains("Banto watcher"));
+    let o = Bg::spawn(
+        &mut watch_cmd(&s, BANTO_TERM),
+        &watch_input("NEW", "Stop", None),
+    )
+    .wait_for(Duration::from_secs(5))
+    .unwrap();
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+/// When the banto restarted claude in the same terminal (the registered claude ended), the new claude's watcher does
+/// not run (another pid) and status shows it
+#[test]
+fn restarted_banto_claude_is_shown_in_status_until_reregister() {
+    let s = Sandbox::new();
+    s.hc();
+    s.seed_job(JOB, "active");
+    // make the pid of an ended process the pid of the registered claude
+    let mut gone = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let gone_pid = gone.id();
+    gone.wait().unwrap();
+    run(
+        s.banto()
+            .env(names::env_var("DEV"), "1")
+            .env(names::env_var("DEV_CLAUDE_PID"), gone_pid.to_string())
+            .args(["banto", "register"]),
+        None,
+    )
+    .ok();
+    run(
+        s.dev().args([
+            "dev",
+            "bind",
+            "--job",
+            JOB,
+            "--role",
+            "lead",
+            "--bind",
+            BIND,
+            "--session",
+            SID,
+        ]),
+        None,
+    )
+    .ok();
+    run(s.lead().args(["post", "info", "--wake"]), Some("notice")).ok();
+    for (ev, src) in [("SessionStart", Some("startup")), ("Stop", None)] {
+        let o = Bg::spawn(
+            &mut watch_cmd(&s, BANTO_TERM),
+            &watch_input("RESTARTED", ev, src),
+        )
+        .wait_for(Duration::from_secs(3))
+        .unwrap();
+        assert_eq!(o.code, 0, "{ev}");
+    }
+    let st = status_text(&s);
+    assert!(st.contains("Banto watcher: not running"), "{st}");
+    assert!(st.contains("has ended"), "{st}");
+    // register again from the new claude (here the test process): the watcher runs
+    run(
+        s.banto()
+            .env("CLAUDE_CODE_SESSION_ID", "RESTARTED")
+            .args(["banto", "register"]),
+        None,
+    )
+    .ok();
+    assert!(!status_text(&s).contains("Banto watcher"));
+    let o = Bg::spawn(
+        &mut watch_cmd(&s, BANTO_TERM),
+        &watch_input("RESTARTED", "Stop", None),
+    )
+    .wait_for(Duration::from_secs(5))
+    .unwrap();
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+// ---- redelivery by the watcher: a lead that ended its turn (done) and the input box ----------------
+
+/// The watcher's minute stays the default (shortening it shortens the 30 minutes of undelivered too, and under load the
+/// watcher would pass it and end). The post time is moved back a little over a minute to make it the first redelivery
+fn watch_with_due_message(
+    s: &Sandbox,
+    kind: &str,
+    sender: &str,
+    recipient: &str,
+    body: &str,
+) -> (i64, Bg) {
+    let at = banto_cli::timefmt::now_ms() - banto_cli::deliver::MINUTE_MS - 1000;
+    let id = s.insert_message_at(kind, sender, recipient, body, at);
+    let mut c = watch_cmd(s, BANTO_TERM);
+    (id, Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None)))
+}
+
+#[test]
+fn watch_redelivers_to_done_lead_clearing_own_leftover_wake() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "done");
+    s.set_input(
+        LEAD_TERM,
+        &banto_cli::deliver::wake_text(&[(1, "answer".into())]),
+    );
+    let (id, _w) = watch_with_due_message(&s, "answer", "banto", "lead", "go with A");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(id, Some("sent"))
+            == 1),
+        "delivered by the watcher's redelivery: {:?} {:?}",
+        s.delivery_rows(id),
+        s.hc_calls()
+    );
+    let sent = s.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].1.matches("new message").count(), 1, "{sent:?}");
+    assert!(
+        s.hc_calls()
+            .iter()
+            .any(|c| c.starts_with("keys") && c.ends_with(" ctrl+u")),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
+/// When the child ends before reading stdin (under load the hook can panic and end first), the BrokenPipe of the write
+/// does not fail the test (it judges by the child's exit code and output)
+#[test]
+fn write_stdin_tolerates_child_that_exited_without_reading() {
+    use std::process::{Command, Stdio};
+    let mut ch = Command::new("/bin/sh")
+        .args(["-c", "exec 0<&-; exit 0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // write after the child has ended (a pipe without a reader)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ch.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the child does not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    write_stdin(&mut ch, &"x".repeat(200_000));
+    assert_eq!(ch.wait().unwrap().code(), Some(0));
+}
+
+// ---- the "not asked" lines per role ----------------------------------------------------------------
+
+/// A config that removes other-decisions and pr-create (like the brief example), so the "not asked" lines show
+const REMOVE_TWO: &str = "schema = 1\n[ask]\nremove = [\"pr-create\", \"other-decisions\"]\n";
+
+/// The additionalContext of session-start with only the role (BANTO_ROLE; no binding)
+fn role_context(s: &Sandbox, role: &str) -> String {
+    let mut c = s.cmd();
+    c.env(names::env_var("ROLE"), role)
+        .env(names::env_var("JOB"), JOB);
+    let o = run(
+        c.args(["hook", "session-start"]),
+        Some(&input(&json!({"session_id": "S1", "source": "startup"}))),
+    );
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).expect(&o.stdout);
+    v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The lines after "Not asked (removed in the config):"
+fn removed_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|l| !l.starts_with("Not asked (removed in the config):"))
+        .skip(1)
+        .take_while(|l| l.starts_with("- "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The always-ask lines (the `- ` lines before the "Not asked" heading)
+fn ask_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|l| !l.starts_with("Always-ask ("))
+        .skip(1)
+        .take_while(|l| l.starts_with("- "))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn worker_and_reviewer_get_assumed_for_removed_items() {
+    let s = Sandbox::new();
+    s.write_config(REMOVE_TWO);
+    let lead = role_context(&s, "lead");
+    let lead_removed = removed_lines(&lead);
+    assert_eq!(lead_removed.len(), 2, "{lead}");
+    // the lead as before (tells in an info)
+    assert!(
+        lead_removed.iter().all(|l| l.contains("info")) && !lead.contains("ASSUMED"),
+        "{lead}"
+    );
+    assert!(
+        lead.contains(&{
+            let a = banto_cli::config::ask_item("other-decisions").unwrap();
+            format!("- other-decisions: {}. {}", a.what, a.when_removed)
+        }),
+        "{lead}"
+    );
+    for role in ["worker", "reviewer"] {
+        let t = role_context(&s, role);
+        let removed = removed_lines(&t);
+        assert_eq!(removed.len(), 2, "{role}:\n{t}");
+        for l in &removed {
+            assert!(
+                !l.contains("in an info") && l.contains("ASSUMED"),
+                "{role}: {l}"
+            );
+        }
+        // the always-ask lines do not change by role
+        assert_eq!(ask_lines(&t), ask_lines(&lead), "{role}");
+    }
+    // the SessionStart of a bound worker has the ASSUMED lines too
+    s.seed_job(JOB, "active");
+    s.bind(JOB, "worker", Some("t1"), BIND, None);
+    let mut c = s.cmd();
+    c.env(names::env_var("ROLE"), "worker")
+        .env(names::env_var("JOB"), JOB)
+        .env(names::env_var("TASK"), "t1")
+        .env(names::env_var("BIND"), BIND)
+        .env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string());
+    let o = run(
+        c.args(["hook", "session-start"]),
+        Some(&input(&json!({"session_id": "S9", "source": "startup"}))),
+    );
+    o.ok();
+    assert!(!o.stdout.contains("in an info"), "{}", o.stdout);
+    assert!(o.stdout.contains("ASSUMED"), "{}", o.stdout);
+}
+
+// ---- only messages that need an answer and urgent infos wake the banto --------------------------------
+
+/// After making sure the watcher took the lock and is watching, no exit 2 comes for a while
+fn assert_watch_stays_quiet(s: &Sandbox, w: &mut Bg, why: &str) {
+    s.assert_watch_stays_quiet(w, why);
+}
+
+fn post_info(s: &Sandbox, body: &str) {
+    run(s.lead().args(["post", "info"]), Some(body)).ok();
+}
+
+/// An ordinary info (also `Decided:` and the later one) does not wake, whatever the job's state. A question wakes, and
+/// inbox shows the question in full and each info bundled into one line
+#[test]
+fn watch_does_not_wake_on_plain_info_and_inbox_bundles_it() {
+    let s = Sandbox::seeded();
+    s.hc();
+    post_info(&s, "notice\nthe second line is not in the bundle");
+    post_info(&s, "Decided: named it foo\nundo: back to bar");
+    post_info(&s, "Decided (later): swapped the order");
+    s.db()
+        .execute("UPDATE jobs SET state='held' WHERE name=?1", [JOB])
+        .unwrap();
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "ordinary infos only: no wake");
+    s.db()
+        .execute("UPDATE jobs SET state='active' WHERE name=?1", [JOB])
+        .unwrap();
+    run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .ok();
+    let o = w
+        .wait_for(Duration::from_secs(5))
+        .expect("a question wakes");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    let o = run(s.banto().arg("inbox"), None);
+    o.ok();
+    assert!(o.stdout.contains("## Decision 1:"), "{}", o.stdout);
+    assert!(o.stdout.contains(&format!("{JOB} notice")), "{}", o.stdout);
+    assert!(o.stdout.contains("named it foo"), "{}", o.stdout);
+    assert!(
+        !o.stdout.contains("the second line is not in the bundle"),
+        "{}",
+        o.stdout
+    );
+    assert!(!o.stdout.contains("undo: back to bar"), "{}", o.stdout);
+}
+
+#[test]
+fn watch_wakes_on_info_posted_with_wake() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let mut w = watch(&s);
+    run(s.lead().args(["post", "info", "--wake"]), Some("merged")).ok();
+    let o = w
+        .wait_for(Duration::from_secs(5))
+        .expect("an info with --wake wakes");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+/// The info of finish (here wait) wakes even without --wake. A `Decided:` info under the same conditions does not
+#[test]
+fn watch_wakes_on_finish_info_without_wake_flag() {
+    let s = Sandbox::seeded();
+    s.hc();
+    post_info(&s, "Decided: named it foo");
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "a Decided: info does not wake");
+    s.db()
+        .execute("UPDATE jobs SET wait_ok=1 WHERE name=?1", [JOB])
+        .unwrap();
+    run(
+        s.lead().args(["finish", "wait"]),
+        Some("waiting for the PR"),
+    )
+    .ok();
+    let o = w
+        .wait_for(Duration::from_secs(5))
+        .expect("the info of finish wakes");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+/// done --digest marks done only the bundled infos that inbox showed; it does not touch questions, urgent infos or unread infos
+#[test]
+fn done_info_closes_only_read_bundled_info() {
+    let s = Sandbox::seeded();
+    post_info(&s, "notice 1");
+    run(s.lead().args(["post", "info", "--wake"]), Some("urgent")).ok();
+    run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .ok();
+    run(s.banto().arg("inbox"), None).ok();
+    post_info(&s, "notice 2 (not read yet)");
+    run(s.banto().args(["done", "--digest"]), None).ok();
+    let done: Vec<(String, String, bool)> = {
+        let db = s.db();
+        let mut st = db
+            .prepare("SELECT kind, body, done_at IS NOT NULL FROM messages WHERE recipient='banto' ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let flags: Vec<(&str, bool)> = done.iter().map(|(k, _, d)| (k.as_str(), *d)).collect();
+    assert_eq!(
+        flags,
+        vec![
+            ("info", true),
+            ("info", false),
+            ("question", false),
+            ("info", false)
+        ],
+        "{done:?}"
+    );
+}
+
+// ---- waking on a free slot and the queue -------------------------------------------------------------
+
+/// Queues a kind scratch item (the title is `<short>-theme`)
+fn queue_add(s: &Sandbox, short: &str) {
+    run(
+        s.banto().args([
+            "queue",
+            "add",
+            "--project",
+            "p",
+            "--kind",
+            "scratch",
+            short,
+            &format!("{short}-theme"),
+        ]),
+        Some("queued job"),
+    )
+    .ok();
+}
+
+/// Wakes the watcher with the limit and extra environment (seeded has one running job). The load average and free
+/// space limits are fixed through the test switches (not the real machine's). `extra` overrides them after
+fn queue_watch(s: &Sandbox, max: &str, extra: &[(&str, &str)]) -> Bg {
+    let mut c = watch_cmd(s, BANTO_TERM);
+    c.env(names::env_var("MAX_LEADS"), max);
+    gate_env(&mut c, "0.5", "0");
+    for (k, v) in extra {
+        c.env(names::env_var(k), v);
+    }
+    Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None))
+}
+
+fn wake_line(n: u32, max: u32, id: i64, short: &str) -> String {
+    format!(
+        "{bin} free slot: leads {n}/{max}, queue {id} can start ({short}-theme). {bin} start --from-queue {id}",
+        bin = names::BIN
+    )
+}
+
+#[test]
+fn watch_wakes_once_when_a_slot_is_free_and_queue_has_a_startable_item() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_add(&s, "qa");
+    let o = queue_watch(&s, "4", &[])
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes on a free slot and an item that can start");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&wake_line(1, 4, 1, "qa")), "{}", o.stderr);
+    // no second wake for the same queue ID and the same free count
+    let mut w = queue_watch(&s, "4", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "after waking for the same pair");
+    // wakes when the head changes (cancel, then the next item)
+    run(
+        s.banto()
+            .args(["queue", "cancel", "1", "--reason", "not needed"]),
+        None,
+    )
+    .ok();
+    queue_add(&s, "qb");
+    let o = w
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes for another item");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&wake_line(1, 4, 2, "qb")), "{}", o.stderr);
+    // wakes for the same ID when the free count changes
+    let o = queue_watch(&s, "5", &[])
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes when the free count changes");
+    assert!(o.stderr.contains(&wake_line(1, 5, 2, "qb")), "{}", o.stderr);
+}
+
+/// When the queue does not wake (nothing can start, hold, pause, load, free space, no lead slot), and that it wakes when
+/// that clears. Checked one after another on the same ledger. The same queue ID and free count do not wake twice, so
+/// each step that clears and wakes changes the limit (the free count)
+#[test]
+fn watch_does_not_wake_for_queue_until_startable() {
+    let s = Sandbox::seeded();
+    s.hc();
+    // nothing queued
+    let mut w = queue_watch(&s, "4", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "queue empty");
+    drop(w);
+    // only cancelled ones
+    queue_add(&s, "qa");
+    run(
+        s.banto()
+            .args(["queue", "cancel", "1", "--reason", "not needed"]),
+        None,
+    )
+    .ok();
+    let mut w = queue_watch(&s, "4", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "only cancelled ones");
+    drop(w);
+
+    // a held item does not wake; unhold wakes
+    queue_add(&s, "qb");
+    run(s.banto().args(["queue", "hold", "2"]), None).ok();
+    let mut w = queue_watch(&s, "4", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "held item");
+    run(s.banto().args(["queue", "unhold", "2"]), None).ok();
+    let o = w.wait_for(Duration::from_secs(5)).expect("unhold wakes");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&wake_line(1, 4, 2, "qb")), "{}", o.stderr);
+
+    // paused: no wake; resume wakes
+    run(s.banto().args(["pause", "--reason", "maintenance"]), None).ok();
+    let mut w = queue_watch(&s, "5", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "paused");
+    run(s.banto().arg("resume"), None).ok();
+    let o = w.wait_for(Duration::from_secs(5)).expect("resume wakes");
+    assert!(o.stderr.contains(&wake_line(1, 5, 2, "qb")), "{}", o.stderr);
+
+    // load and free space
+    let mut w = queue_watch(&s, "6", &[("DEV_LOADAVG", "20.0")]);
+    assert_watch_stays_quiet(&s, &mut w, "1-minute load average 20");
+    drop(w);
+    let mut w = queue_watch(&s, "6", &[("WORKTREE_MIN_FREE_MB", "999999999")]);
+    assert_watch_stays_quiet(&s, &mut w, "worktree free space under the limit");
+    drop(w);
+    // a load that cannot be read leans to not waking (start and worker lean to passing)
+    let mut w = queue_watch(&s, "6", &[("DEV_LOADAVG", "unreadable")]);
+    assert_watch_stays_quiet(&s, &mut w, "load average cannot be read");
+    drop(w);
+    // a load under the watcher's limit (gate limit - margin) wakes (no wake record while it did not wake)
+    let o = queue_watch(&s, "6", &[("DEV_LOADAVG", "17.9")])
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes when the load goes down");
+    assert!(o.stderr.contains(&wake_line(1, 6, 2, "qb")), "{}", o.stderr);
+
+    // no lead slot
+    let mut w = queue_watch(&s, "1", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "1 running job, limit 1");
+    drop(w);
+    // live lead terminals count too (the same count as start)
+    for t in ["h1", "h2"] {
+        s.set_status(t, "idle");
+        s.set_labels(t, &json!({ names::label("role"): "lead" }));
+    }
+    let mut w = queue_watch(&s, "2", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "ledger 1 but 2 live lead terminals, limit 2");
+}
+
+/// When the watcher sees the load at or over the limit after waking, it drops the wake mark. When the load goes down, it
+/// wakes again for the same pair
+#[test]
+fn watch_wakes_again_for_the_same_queue_item_after_the_load_gate_closed() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_add(&s, "qa");
+    let o = queue_watch(&s, "4", &[("DEV_LOADAVG", "10")])
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes at load 10");
+    assert!(o.stderr.contains(&wake_line(1, 4, 1, "qa")), "{}", o.stderr);
+    let mut w = queue_watch(&s, "4", &[("DEV_LOADAVG", "25")]);
+    assert_watch_stays_quiet(&s, &mut w, "load 25");
+    drop(w);
+    let o = queue_watch(&s, "4", &[("DEV_LOADAVG", "10")])
+        .wait_for(Duration::from_secs(5))
+        .expect("after the gate closed, wakes again for the same pair when the load goes down");
+    assert!(o.stderr.contains(&wake_line(1, 4, 1, "qa")), "{}", o.stderr);
+}
+
+/// While the ledger has a free slot but live lead terminals in hc fill it, it does not wake and does not remember the
+/// pair as woken. When a terminal goes away, it wakes for the same pair (right after a job is done its lead terminal is still live)
+#[test]
+fn watch_wakes_for_queue_after_a_lingering_lead_terminal_goes() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_add(&s, "qa");
+    for t in ["h1", "h2"] {
+        s.set_status(t, "idle");
+        s.set_labels(t, &json!({ names::label("role"): "lead" }));
+    }
+    let mut w = queue_watch(&s, "2", &[]);
+    assert_watch_stays_quiet(&s, &mut w, "ledger 1 but 2 live lead terminals, limit 2");
+    s.set_status("h2", "finished");
+    // the watcher reads again when the ledger changes (the queued item is not the head, so the pair is the same)
+    queue_add(&s, "qb");
+    let o = w
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes when a terminal goes away and frees a slot");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&wake_line(1, 2, 1, "qa")), "{}", o.stderr);
+}
+
+// ---- the banto's context breaks ---------------------------------------------------------------------
+
+/// Writes a fake transcript (the earlier assistant lines are large; the usage of the last assistant line is `last`)
+fn transcript(s: &Sandbox, last: u64) -> std::path::PathBuf {
+    let p = s.dir.join("transcript.jsonl");
+    let usage = |n: u64| json!({"input_tokens": n / 2, "cache_creation_input_tokens": n / 4, "cache_read_input_tokens": n - n / 2 - n / 4, "output_tokens": 10});
+    let lines = [
+        json!({"type": "assistant", "message": {"role": "assistant", "usage": usage(900_000)}}),
+        json!({"type": "user", "message": {"role": "user", "content": "x"}}),
+        json!({"type": "assistant", "message": {"role": "assistant", "usage": usage(last)}}),
+        json!({"type": "system", "subtype": "stop_hook_summary"}),
+    ];
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&p, body).unwrap();
+    p
+}
+
+/// The banto's Stop (the limit is 1k)
+fn banto_stop(s: &Sandbox, tr: &std::path::Path) -> Out {
+    let mut c = s.banto();
+    c.env(names::env_var("CONTEXT_K"), "1")
+        .args(["hook", "stop"]);
+    let o = run(
+        &mut c,
+        Some(&input(
+            &json!({"session_id": BANTO_SID, "hook_event_name": "Stop",
+                            "stop_hook_active": false, "transcript_path": tr}),
+        )),
+    );
+    o.ok();
+    o
+}
+
+#[test]
+fn banto_stop_blocks_once_over_the_threshold() {
+    let s = Sandbox::seeded();
+    let tr = transcript(&s, 5_000);
+    let r = block_reason(&banto_stop(&s, &tr)).expect("blocks over the limit");
+    assert!(r.contains("banto handoff --file"), "{r}");
+    assert_eq!(block_reason(&banto_stop(&s, &tr)), None, "no second block");
+}
+
+#[test]
+fn banto_stop_below_the_threshold_does_nothing() {
+    let s = Sandbox::seeded();
+    let tr = transcript(&s, 500);
+    assert_eq!(block_reason(&banto_stop(&s, &tr)), None);
+}
+
+#[test]
+fn banto_stop_waits_while_a_question_is_unanswered() {
+    let s = Sandbox::seeded();
+    run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .ok();
+    let tr = transcript(&s, 5_000);
+    assert_eq!(block_reason(&banto_stop(&s, &tr)), None);
+}
+
+const MEMO_OK: &str =
+    "## Where we left off\nworking on A\n\n## On hold\nnone\n\n## User preferences\nshort\n";
+
+fn handoff(s: &Sandbox, body: &str) -> Out {
+    let p = s.dir.join("memo.md");
+    std::fs::write(&p, body).unwrap();
+    run(s.banto().args(["banto", "handoff", "--file"]).arg(&p), None)
+}
+
+#[test]
+fn handoff_refuses_missing_heading_and_keeps_one_previous_memo() {
+    let s = Sandbox::seeded();
+    let dir = s.root().join(names::BANTO_DIR);
+    let o = handoff(&s, "## Where we left off\nA\n\n## On hold\nnone\n");
+    assert_ne!(o.code, 0);
+    assert!(o.stderr.contains("User preferences"), "{}", o.stderr);
+    assert!(!dir.join(names::HANDOFF_FILE).exists());
+
+    handoff(&s, MEMO_OK).ok();
+    let second = MEMO_OK.replace("working on A", "working on B");
+    handoff(&s, &second).ok();
+    assert_eq!(
+        std::fs::read_to_string(dir.join(names::HANDOFF_FILE)).unwrap(),
+        second
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(names::HANDOFF_PREV_FILE)).unwrap(),
+        MEMO_OK
+    );
+    assert!(dir.join(names::HANDOFF_PENDING_FILE).exists());
+}
+
+/// The banto's SessionStart (no BANTO_ROLE; the pid fixed to PARENT_PID)
+fn banto_session_start(s: &Sandbox, sid: &str, source: &str) -> Out {
+    let mut c = s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .args(["hook", "session-start"]);
+    let o = run(
+        &mut c,
+        Some(&input(
+            &json!({"session_id": sid, "source": source, "hook_event_name": "SessionStart"}),
+        )),
+    );
+    o.ok();
+    o
+}
+
+/// The banto's SessionStart gives no permission mode warning even when `permission_mode` is default (the field does
+/// not come in practice; only UserPromptSubmit warns)
+#[test]
+fn banto_session_start_does_not_warn_about_mode() {
+    let s = Sandbox::new();
+    let v = json!({"session_id": "S1", "source": "startup", "hook_event_name": "SessionStart",
+        "permission_mode": "default"});
+    let o = run(s.banto().args(["hook", "session-start"]), Some(&input(&v)));
+    o.ok();
+    assert!(
+        !context_of(&o)
+            .unwrap_or_default()
+            .contains("permission mode")
+    );
+}
+
+/// When the banto is not in auto, UserPromptSubmit tells too. In auto, or without the field, it stays silent as before
+#[test]
+fn banto_user_prompt_warns_when_not_auto() {
+    let s = Sandbox::new();
+    let prompt = |mode: Option<&str>| {
+        let mut v =
+            json!({"session_id": "S1", "hook_event_name": "UserPromptSubmit", "prompt": "go on"});
+        if let Some(m) = mode {
+            v["permission_mode"] = json!(m);
+        }
+        let o = run(s.banto().args(["hook", "user-prompt"]), Some(&input(&v)));
+        o.ok();
+        o.stdout
+    };
+    let v: Value = serde_json::from_str(prompt(Some("default")).trim()).unwrap();
+    assert!(
+        v["hookSpecificOutput"]["additionalContext"].is_string(),
+        "{v}"
+    );
+    assert_eq!(prompt(Some("auto")), "");
+    assert_eq!(prompt(None), "");
+}
+
+/// Waking again: with the handoff note's mark, the clear SessionStart gets the note and the unread count, and the
+/// banto's registration moves to the new conversation. A second SessionStart does not get them
+#[test]
+fn banto_wake_reads_the_memo_once_and_registers() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    s.bind(JOB, "lead", None, BIND, Some(SID));
+    let mut c = s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .args(["banto", "register"]);
+    run(&mut c, None).ok();
+    run(s.lead().args(["post", "info"]), Some("notice")).ok();
+    // handoff runs from the registered claude (PARENT_PID) too (the banto role also checks the pid)
+    let p = s.dir.join("memo.md");
+    std::fs::write(
+        &p,
+        MEMO_OK.replace("working on A", "counting swallow nests"),
+    )
+    .unwrap();
+    let mut c = s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .args(["banto", "handoff", "--file"])
+        .arg(&p);
+    run(&mut c, None).ok();
+
+    let ctx = context_of(&banto_session_start(&s, "NEW", "clear")).expect("the note is in");
+    assert!(ctx.contains("counting swallow nests"), "{ctx}");
+    assert!(ctx.contains("Unread for the banto: 1"), "{ctx}");
+    assert_eq!(banto_sid(&s).as_deref(), Some("NEW"));
+
+    let again = context_of(&banto_session_start(&s, "NEW2", "clear")).unwrap_or_default();
+    assert!(!again.contains("counting swallow nests"), "{again}");
+}
+
+/// Registers the banto with PARENT_PID, puts a handoff note, then wakes it again with the clear SessionStart (NEW)
+fn banto_cleared_after_handoff() -> Sandbox {
+    let s = Sandbox::new();
+    s.hc();
+    s.seed_job(JOB, "active");
+    s.bind(JOB, "lead", None, BIND, Some(SID));
+    let mut c = s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .args(["banto", "register"]);
+    run(&mut c, None).ok();
+    // the role is also checked by the pid of the registered claude, so put it from the same pid
+    let p = s.dir.join("memo.md");
+    std::fs::write(&p, MEMO_OK).unwrap();
+    let mut h = s.banto();
+    h.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .args(["banto", "handoff", "--file"])
+        .arg(&p);
+    run(&mut h, None).ok();
+    assert!(context_of(&banto_session_start(&s, "NEW", "clear")).is_some());
+    s
+}
+
+/// The watcher of the banto's claude (PARENT_PID)
+fn banto_watch(s: &Sandbox, event: &str, source: Option<&str>) -> Bg {
+    let mut c = watch_cmd(s, BANTO_TERM);
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string());
+    Bg::spawn(&mut c, &watch_input("NEW", event, source))
+}
+
+/// Waking again after /clear: even with nothing unread, the SessionStart watcher wakes once
+#[test]
+fn watch_kicks_the_banto_once_after_clear_with_handoff() {
+    let s = banto_cleared_after_handoff();
+    let o = banto_watch(&s, "SessionStart", Some("clear"))
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes again");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
+/// When the user sent first and the turn went round (the Stop watcher ran first), the SessionStart watcher does not wake
+#[test]
+fn watch_does_not_kick_after_the_turn_already_ran() {
+    let s = banto_cleared_after_handoff();
+    let mut stop = banto_watch(&s, "Stop", None);
+    assert!(s.wait_until(Duration::from_secs(5), || lock_pid(&s) == Some(stop.pid())));
+    let mut w = banto_watch(&s, "SessionStart", Some("clear"));
+    assert_watch_stays_quiet(&s, &mut w, "no wake after the turn went round");
+    assert_ne!(
+        stop.wait_for(Duration::from_secs(5)).map(|o| o.code),
+        Some(2)
+    );
+}
+
+/// Waking again: while the registered banto's claude (this test process) is alive, the startup of another claude does
+/// not overwrite the registration and returns a failure warning
+#[test]
+fn banto_wake_does_not_take_over_live_banto() {
+    let s = Sandbox::new();
+    run(s.banto().args(["banto", "register"]), None).ok();
+    let p = s.dir.join("memo.md");
+    std::fs::write(&p, MEMO_OK).unwrap();
+    run(s.banto().args(["banto", "handoff", "--file"]).arg(&p), None).ok();
+    let mut c = s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), "41004")
+        .args(["hook", "session-start"]);
+    let o = run(
+        &mut c,
+        Some(&input(
+            &json!({"session_id": "OTHER", "source": "startup", "hook_event_name": "SessionStart"}),
+        )),
+    );
+    o.ok();
+    let ctx = context_of(&o).expect("the warning is in");
+    assert!(ctx.contains("failed"), "{ctx}");
+    assert_eq!(banto_sid(&s).as_deref(), Some(BANTO_SID));
+}
+
+// ---- the approval notice ----------------------------------------------------------------------------
+
+/// A fake transcript (the text of the last assistant line is `text`; small usage, so no context break)
+fn transcript_text(s: &Sandbox, text: &str) -> std::path::PathBuf {
+    let p = s.dir.join("transcript-notify.jsonl");
+    let usage = json!({"input_tokens": 10, "output_tokens": 10});
+    let lines = [
+        json!({"type": "user", "message": {"role": "user", "content": "merge it"}}),
+        json!({"type": "assistant", "message": {"role": "assistant", "usage": usage,
+            "content": [{"type": "text", "text": text}]}}),
+        json!({"type": "system", "subtype": "stop_hook_summary"}),
+    ];
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&p, body).unwrap();
+    p
+}
+
+fn banto_stop_plain(s: &Sandbox, tr: &std::path::Path) -> Out {
+    let o = run(
+        s.banto().args(["hook", "stop"]),
+        Some(&input(
+            &json!({"session_id": BANTO_SID, "hook_event_name": "Stop",
+                            "stop_hook_active": false, "transcript_path": tr}),
+        )),
+    );
+    o.ok();
+    o
+}
+
+/// The banto's conversation that recorded an approval: a reply without the fixed line is blocked, one with it passes. A conversation without an approval passes
+#[test]
+fn banto_stop_makes_the_approval_line_reach_the_reply() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on with the merge.");
+    assert_eq!(
+        block_reason(&banto_stop_plain(&s, &tr)),
+        None,
+        "passes without an approval"
+    );
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    );
+    q.ok();
+    let qid = q.message_id().to_string();
+    s.approve_button(JOB);
+    run(
+        s.banto()
+            .args(["post", "answer", &qid, "--approve", "merge"]),
+        Some("go on"),
+    )
+    .ok();
+    assert!(
+        block_reason(&banto_stop_plain(&s, &tr)).is_some(),
+        "a reply without the line is blocked"
+    );
+    let line = format!("Recorded as approval: {JOB} merge via=button");
+    let tr = transcript_text(&s, &format!("Going on with the merge.\n{line}\n"));
+    assert_eq!(
+        block_reason(&banto_stop_plain(&s, &tr)),
+        None,
+        "a reply with the line passes"
+    );
+}
+
+/// After `[[delegate]]` changes, the banto's Stop blocks once with "the delegation config changed" and names the changed items
+#[test]
+fn banto_stop_tells_delegate_config_change_once() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    let conf = |until: &str| {
+        s.write_config(&format!(
+            "[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"/r\"]\nuntil = {until}\nwhy = \"w\"\n\n[[delegate]]\nname = \"keep\"\napprove = [\"merge\"]\nrepos = [\"/k\"]\nuntil = 2099-12-31\nwhy = \"w\"\n"
+        ));
+    };
+    let changed = |o: &Out| {
+        block_reason(o)
+            .filter(|r| r.contains("Delegation changed"))
+            .map(|r| {
+                let line = r
+                    .lines()
+                    .find(|l| l.contains("Delegation changed"))
+                    .unwrap()
+                    .to_string();
+                (line.contains("docs"), line.contains("keep"))
+            })
+    };
+    assert_eq!(
+        changed(&banto_stop_plain(&s, &tr)),
+        None,
+        "passes without the config"
+    );
+    conf("2099-12-31");
+    assert_eq!(changed(&banto_stop_plain(&s, &tr)), Some((true, true)));
+    assert_eq!(
+        changed(&banto_stop_plain(&s, &tr)),
+        None,
+        "nothing for the same config"
+    );
+    conf("2098-12-31");
+    assert_eq!(
+        changed(&banto_stop_plain(&s, &tr)),
+        Some((true, false)),
+        "only the changed items"
+    );
+}
+
+// ---- asks whose answer was not passed on to the lead -------------------------------------------------
+
+/// Posts a lead's question and puts an ask that refers to that message in the ledger (state `state`). Returns the message ID
+fn question_with_ask(s: &Sandbox, state: &str) -> i64 {
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    );
+    q.ok();
+    let qid = q.message_id();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state, answers, answered_at, answered_by)
+               VALUES (1, ?1, ?2, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+               ?3, CASE WHEN ?3='answered' THEN '[{"question":"q1","answer":"A"}]' END,
+               CASE WHEN ?3='answered' THEN 2 END, CASE WHEN ?3='answered' THEN 'ui' END)"#,
+            rusqlite::params![JOB, qid, state],
+        )
+        .unwrap();
+    qid
+}
+
+/// While the message of an ask the user answered has no post answer, it blocks and names the message ID. After post answer it passes
+#[test]
+fn banto_stop_blocks_until_the_answered_ask_is_relayed() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    let qid = question_with_ask(&s, "answered");
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("blocks on an answer not passed on");
+    assert!(r.contains(&qid.to_string()), "{r}");
+    run(
+        s.banto().args(["post", "answer", &qid.to_string()]),
+        Some("go with A"),
+    )
+    .ok();
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+}
+
+/// An open ask or an info only passes. On the same ledger, it blocks when the answer comes
+#[test]
+fn banto_stop_passes_open_asks_and_info_then_blocks_once_answered() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    run(s.lead().args(["post", "info"]), Some("progress so far")).ok();
+    let qid = question_with_ask(&s, "open");
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+    s.db()
+        .execute(
+            r#"UPDATE asks SET state='answered', answers='[{"question":"q1","answer":"A"}]', answered_at=2 WHERE ref=?1"#,
+            [qid],
+        )
+        .unwrap();
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("blocks when the answer comes");
+    assert!(r.contains("a1"), "{r}");
+}
+
+// ---- The Herdr status for a claude that does not report it ----------------------------------------
+
+const WORKER_HC_TERM: &str = "t7";
+
+/// The worker's pre-tool with its hc terminal and the door file that replaces its pty; returns the bytes written there
+fn worker_pre_tool_osc(s: &Sandbox, hc_word: &str) -> Vec<u8> {
+    s.set_status(WORKER_HC_TERM, hc_word);
+    let door = s.dir.join("worker-pty");
+    std::fs::write(&door, b"").unwrap();
+    let mut c = s.worker("t1", WORKER_BIND, WORKER_SID);
+    c.env("HC_TERMINAL_ID", WORKER_HC_TERM)
+        .env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .env(names::env_var("DEV_CLAUDE_TTY"), &door);
+    let tool =
+        json!({"session_id": WORKER_SID, "tool_name": "Read", "tool_input": {"file_path": "x"}});
+    run(s.with_hc(c.args(["hook", "pre-tool"])), Some(&input(&tool))).ok();
+    std::fs::read(&door).unwrap()
+}
+
+#[test]
+fn pre_tool_writes_working_for_a_claude_that_does_not_report() {
+    let s = worker_t1("worker");
+    assert_eq!(
+        worker_pre_tool_osc(&s, "unreported"),
+        b"\x1b]7501;state=working:app=claude-code\x07".to_vec()
+    );
+}
+
+#[test]
+fn pre_tool_writes_nothing_for_a_claude_that_reports() {
+    let s = worker_t1("worker");
+    assert_eq!(worker_pre_tool_osc(&s, "reportedidle"), Vec::<u8>::new());
+}
+
+// ---- The watcher's timed re-read --------------------------------------------------------------
+
+/// An answered, unrelayed ask that is due for a rewake wakes the Herdr banto on the timed re-read. The answer is
+/// put 4 minutes back after the watcher's first read; that write itself makes the watcher read again, but only
+/// the timed re-read gives the rewake, so without it the watcher stays quiet
+#[test]
+fn watch_rewakes_for_unrelayed_answer_on_the_timed_re_read() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let qid = question_with_ask(&s, "answered");
+    let now = banto_cli::timefmt::now_ms();
+    let db = s.db();
+    db.execute("UPDATE messages SET read_at=1 WHERE id=?1", [qid])
+        .unwrap();
+    db.execute(
+        "UPDATE asks SET answered_at=?1 WHERE ref=?2",
+        rusqlite::params![now, qid],
+    )
+    .unwrap();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.env(names::env_var("WATCH_TICK_MS"), "100");
+    let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
+    assert_watch_stays_quiet(&s, &mut w, "answered just now");
+    db.execute(
+        "UPDATE asks SET answered_at=?1 WHERE ref=?2",
+        rusqlite::params![now - 4 * 60_000, qid],
+    )
+    .unwrap();
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .expect("the timed re-read wakes once the ask is due");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains(&format!("{} post answer {qid}", names::BIN)),
+        "{}",
+        o.stderr
+    );
+}
+
+/// The free-slot wake fires when the load falls under the gate, which is neither a ledger write nor an hc event
+#[test]
+fn watch_wakes_for_queue_when_the_load_falls_on_the_timed_re_read() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_add(&s, "qa");
+    let load = s.dir.join("loadavg");
+    std::fs::write(&load, "25").unwrap();
+    let load_s = load.display().to_string();
+    let mut w = queue_watch(
+        &s,
+        "4",
+        &[(names::DEV_LOADAVG_FILE, &load_s), ("WATCH_TICK_MS", "100")],
+    );
+    assert_watch_stays_quiet(&s, &mut w, "load 25");
+    std::fs::write(&load, "10").unwrap();
+    let o = w
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes after the load falls");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&wake_line(1, 4, 1, "qa")), "{}", o.stderr);
+}
+
+// ---- the approval ledger (button answers, the user's words) -------------------------------------------
+
+/// The data of events with ev (in seq order)
+fn event_data(s: &Sandbox, ev: &str) -> Vec<Value> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT data FROM events WHERE ev=?1 ORDER BY seq")
+        .unwrap();
+    st.query_map([ev], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+        .collect()
+}
+
+fn ask_answer(s: &Sandbox, sid: &str, v: &Value) -> Out {
+    let mut base = json!({"session_id": sid, "hook_event_name": "PostToolUse",
+                          "tool_name": "AskUserQuestion", "tool_use_id": "toolu_1"});
+    for (k, x) in v.as_object().unwrap() {
+        base[k] = x.clone();
+    }
+    let o = run(s.banto().args(["hook", "ask-answer"]), Some(&input(&base)));
+    o.ok();
+    assert_eq!(o.stdout, "", "the hook prints nothing");
+    o
+}
+
+#[test]
+fn ask_answer_records_answers_from_tool_response() {
+    let s = Sandbox::seeded();
+    ask_answer(
+        &s,
+        BANTO_SID,
+        &json!({"tool_input": {"questions": [{"question": "merge into main?"}]},
+               "tool_response": {"answers": {"merge into main?": "merge"}}}),
+    );
+    let d = event_data(&s, names::ASK_ANSWER_EVENT);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0]["session"], BANTO_SID);
+    assert_eq!(d[0]["tool_use_id"], "toolu_1");
+    assert_eq!(
+        d[0]["answers"],
+        json!([{"question": "merge into main?", "answer": "merge"}])
+    );
+}
+
+#[test]
+fn ask_answer_reads_the_transcript_when_the_input_has_no_answers() {
+    let s = Sandbox::seeded();
+    let tr = s.dir.join("ask.jsonl");
+    let lines = [
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_0"}]},
+               "toolUseResult": {"answers": {"the earlier question": "the earlier answer"}}}),
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]},
+               "toolUseResult": {"answers": {"put it in?": "put it in"}}}),
+        json!({"type": "assistant", "message": {"role": "assistant", "content": "x"}}),
+    ];
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&tr, body).unwrap();
+    ask_answer(
+        &s,
+        BANTO_SID,
+        &json!({"transcript_path": tr, "tool_input": {"questions": []}, "tool_response": "ok"}),
+    );
+    let d = event_data(&s, names::ASK_ANSWER_EVENT);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(
+        d[0]["answers"],
+        json!([{"question": "put it in?", "answer": "put it in"}])
+    );
+}
+
+#[test]
+fn approval_ledger_hooks_write_nothing_for_other_sessions() {
+    let s = Sandbox::seeded();
+    let before = s
+        .db()
+        .query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    ask_answer(
+        &s,
+        SID,
+        &json!({"tool_response": {"answers": {"question": "answer"}}}),
+    );
+    let o = run(
+        s.banto().args(["hook", "user-prompt"]),
+        Some(&input(
+            &json!({"session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": "go on"}),
+        )),
+    );
+    o.ok();
+    let after = s
+        .db()
+        .query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    assert_eq!(after, before);
+    // in the banto's session the words are kept in full
+    let o = run(
+        s.banto().args(["hook", "user-prompt"]),
+        Some(&input(
+            &json!({"session_id": BANTO_SID, "hook_event_name": "UserPromptSubmit", "prompt": "go on\nmerge too"}),
+        )),
+    );
+    o.ok();
+    assert_eq!(o.stdout, "");
+    let d = event_data(&s, names::USER_PROMPT_EVENT);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0]["session"], BANTO_SID);
+    assert_eq!(d[0]["prompt"], "go on\nmerge too");
+}
+
+// ---- sync-settings ------------------------------------------------------------------------
+
+/// With CLAUDE_CONFIG_DIR (an absolute path), bnt's hooks are removed from the settings.json under it, and
+/// ~/.claude/settings.json is not made
+#[test]
+fn sync_settings_follows_claude_config_dir() {
+    let s = Sandbox::new();
+    let home = s.dir.display().to_string();
+    let cc = s.dir.join("cc");
+    std::fs::create_dir_all(&cc).unwrap();
+    std::fs::write(
+        cc.join("settings.json"),
+        format!(
+            r#"{{"hooks": {{"Stop": [{{"hooks": [{{"type": "command", "command": "{home}/.claude/banto/bin/bnt hook stop"}}]}}]}}}}"#
+        ),
+    )
+    .unwrap();
+    let o = run(
+        s.cmd()
+            .env("CLAUDE_CONFIG_DIR", &cc)
+            .args(["hook", names::HOOK_SYNC_SETTINGS]),
+        None,
+    );
+    o.ok();
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(cc.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(v, serde_json::json!({"hooks": {}}));
+    assert!(!s.dir.join(".claude/settings.json").exists());
+}

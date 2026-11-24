@@ -1,0 +1,113 @@
+# Template of bnt's personal config (with comments). Copy it to use it:
+#   mkdir -p ~/.config/banto && cp share/config.example.toml ~/.config/banto/config.toml
+#
+# By default bnt asks about every always-ask item (publishing outside, deleting data, merging into main, deploying ~/.claude,
+# billing, secrets and permissions, repo settings, creating a PR, other decisions). Copying this file as it is
+# gives the defaults, so bnt asks about all of them.
+# Remove with remove in [ask] only what need not be asked (IDs and the current list: bnt help ask-rules).
+#
+# - bnt works without this file (all defaults). After writing it, check it with bnt doctor (unknown keys and IDs are NG with line numbers)
+# - Place read: only one of BANTO_CONFIG → $XDG_CONFIG_HOME/banto/config.toml (when absolute) → ~/.config/banto/config.toml
+# - Precedence: environment variable (BANTO_<KEY>, in parentheses on each line) > this file > default. For models the brief's MODEL comes first
+# - "key = value" lines starting with "#" are examples. Values are defaults or examples; remove "# " only to use them
+# - A short version of the same content is bnt help config (display only). A key missing here is a bnt version difference; bnt help config is the source of truth
+schema = 1
+
+# Where hc (Herdr) is (BANTO_HC_BIN. Absolute or starting with ~/).
+# Search order: BANTO_HC_BIN → this hc_bin → ~/.local/bin/hc → hc on PATH
+# hc_bin = "~/.local/bin/hc"
+
+# Launch shell (terminals, SETUP, VERIFY, bnt slot. BANTO_SHELL. Absolute).
+# Default $SHELL (when sh, bash, zsh, dash or ksh), else /bin/sh. fish users write bash or zsh
+# shell = "/bin/zsh"
+
+[ask]
+# Add to or remove from the always-ask items. By default bnt asks about all of them
+# ID: external-publish, data-delete, main-merge, claude-home-deploy, billing, secrets-perms, repo-settings, pr-create, other-decisions
+# Removing external-publish, data-delete or main-merge makes bnt doctor warn (operations that are hard to undo)
+# remove = ["pr-create", "repo-settings"]   # example: create PRs and change repo settings without asking
+# add = []                                   # IDs added back after remove
+# one_at_a_time = true     # the banto asks the decisions one at a time. false asks them all at once (BANTO_ASK_ONE_AT_A_TIME). Default true
+# later_option = true      # the banto adds a "later" option last in its asks (BANTO_ASK_LATER_OPTION). Default true
+# channel = "dialog"       # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with bnt ask, answered on a card in the UI screen (BANTO_ASK_CHANNEL). Default dialog
+
+[models]
+# claude model per role. Defaults are the values below
+# worker = "sonnet"        # worker (BANTO_WORKER_MODEL)
+# reviewer = "opus"        # reviewer (BANTO_REVIEWER_MODEL)
+# lead = "opus"            # lead (default of --model of bnt start. BANTO_LEAD_MODEL)
+
+[launch]
+# surface = "term"         # where the lead is launched. term is claude in a Herdr terminal, sdk is the Agent SDK host (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals
+
+[output]
+# narration = false        # whether leads, workers and reviewers may write prose (progress) on the screen. false adds a rule not to (BANTO_NARRATION). Default false
+
+[limits]
+# Many number defaults come from the CPU count and memory (values and origins are on the Limits line of bnt doctor)
+# wave_parallel = 2        # workers run in parallel in one wave (BANTO_WAVE_PARALLEL). Default 2
+# max_leads = 4            # leads running at once (BANTO_MAX_LEADS). Default max(1, min(CPU count, memory GiB / 2))
+# load_max = 8             # start and worker refuse while the 1-minute load average is at or above this (BANTO_LOAD_MAX). Default CPU count
+# wake_load_margin = 0.8   # the watcher wakes "free slot" below gate − this (BANTO_WAKE_LOAD_MARGIN). Default gate × 0.1
+# On a small machine (such as 8GiB of memory), add the next 2 to run heavy checks one at a time. By default there is no limit
+# verify_slots = 1         # heavy checks (VERIFY, bnt slot) run at once on the whole machine. 0 means no limit (BANTO_VERIFY_SLOTS). Default 0
+# heavy_cmds = ["mise run ci", "mise run test", "mise run test-changed"]   # heavy checks. Stopped when a worker or reviewer runs them without wrapping in bnt slot -- (BANTO_HEAVY_CMDS. Comma-separated). Default empty
+# min_free_mb = 100        # minimum free space in MB before writing the ledger (BANTO_MIN_FREE_MB). Default 100
+# worktree_min_free_mb = 2048   # minimum free space in MB before making a worker's worktree (BANTO_WORKTREE_MIN_FREE_MB). Default 2048
+# backup_max_mb = 300      # total limit in MB of ledger backups. Over it, the oldest are removed (BANTO_BACKUP_MAX_MB). Default the smaller of ledger size × 20 and 300
+# cargo_incremental = false   # false sets CARGO_INCREMENTAL=0 for the children of terminals, VERIFY and bnt slot (BANTO_CARGO_INCREMENTAL). If unset, it is set only when the work root has Cargo.toml
+# sweep_dirs = ["target"]  # folders removed from the worktree root at finish cleanup and after merge (relative paths. BANTO_SWEEP_DIRS). Default ["target"]. Example ["target", "node_modules"]
+# sweep_on_merge = true    # after a successful merge, remove sweep_dirs from that task's worktree (BANTO_SWEEP_ON_MERGE). Default true
+# setup_timeout_s = 1200   # limit of a worker's SETUP (seconds). Raise it on a slow machine (BANTO_SETUP_TIMEOUT_S). Default 1200
+# trust_wait_ms = 40000    # limit of waiting for the trust screen when launching a worker or reviewer (milliseconds. BANTO_TRUST_WAIT_MS). Default 40000
+# git_timeout_s = 120      # limit of one git run (seconds, push included. BANTO_GIT_TIMEOUT_S). Default 120
+# gh_timeout_s = 60        # limit of one gh run (seconds. BANTO_GH_TIMEOUT_S). Default 60
+# sdk_claim_grace_ms = 120000   # grace until the SDK banto claims (milliseconds). After it, lost (BANTO_SDK_CLAIM_GRACE_MS). Default 120000
+# banto_context_k = 150    # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note (BANTO_CONTEXT_K). Default 150
+
+[banto]
+# SDK banto (bnt banto start --sdk. Talk to it in the UI screen)
+# cwd = "~/work"           # folder of the banto's claude (BANTO_CWD. Absolute or ~/). Default the previous SDK banto's folder, else the folder where start was run
+# subscriptions = ["Claude Max"]   # subscription kinds allowed (BANTO_SUBSCRIPTIONS. Comma-separated). By default any; bnt only checks that the login is a subscription
+
+[mcp]
+# For an --mcp job, after the lead starts, bnt mcp check checks from the conversation log whether the MCP tools work
+# required = ["example-mcp"]   # names of the servers to check (BANTO_MCP_REQUIRED. Comma-separated). Default all servers in the log
+# wait_s = 90              # limit of waiting for loading (seconds. BANTO_MCP_WAIT_S). Default 90
+
+# Below are arrays of tables and similar, not settable by environment variables. None of them exist by default
+
+# A section per project (the name in bnt start --project).
+# verify_full is one line that runs all tests. If set, the integration verify runs it once.
+# contract_readers are what the readers' versions are compared with when the JSON version (JSON_VERSION in src/jsonout.rs) changes on the job branch
+# [projects.example]
+# verify_full = "make test"
+# contract_readers = [{ name = "screen", repo = "~/src/github.com/example/screen", file = "internal/version.go", pattern = "const JSONVersion = {v}" }]
+
+# Approval delegation (what bnt post answer <ID> --approve X --via delegated lets through). One per item.
+# Delegation is refused when the integration diff touches the approval core or after a conflict. Only banto-cli has a built-in core table
+# (delegating in other repos leaves the core unguarded. Use delegation only in banto-cli)
+# [[delegate]]
+# name = "docs"                         # name kept as by of approve in events
+# approve = ["merge"]                   # merge, install, pr (not discard)
+# repos = ["/home/user/src/github.com/example/banto-cli"]    # job repos (absolute paths; not ~/)
+# jobs = ["20260101-example"]           # optional. Job names as they are (no glob)
+# until = 2026-12-31                    # until this day (inclusive)
+# why = "docs-only jobs"                # reason for the delegation
+
+# Approval gate (bnt hook pre-tool). One per item. Default none, which stops nothing.
+# If the job has no approval for the category of the first rule that matches from the top (--approve <category>), workers, reviewers and leads are stopped,
+# and for the banto, the user is asked to confirm every call. Patterns are globs with * and ?, matched case-insensitively against the whole tool input text (Bash: command)
+# [[guard]]
+# category = "billing"                  # name of an always-ask category (an ID of [ask] above)
+# tools = ["Bash"]                      # tool names (exact match. A trailing * matches the prefix. Example "mcp__example__*")
+# match = ["*example-cli * charge *"]   # matches if any one matches
+# why = "charged per call"              # optional. One line shown as the reason for stopping
+
+# CLI that replaces an MCP server. One per item. For an --mcp job, after the server is recorded as unavailable,
+# a Bash input that matches match leaves a "fell back to CLI" mark and posts an info to the banto (the tool is not stopped)
+# [[mcp_fallback]]
+# server = "example-mcp"                # MCP server name
+# match = ["example-cli *"]             # matches if any one matches
+
+# The section for developing bnt itself (dev) is in bnt help config
