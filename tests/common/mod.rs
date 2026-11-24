@@ -126,6 +126,20 @@ fn no_ident_guess(c: &mut Command) -> &mut Command {
         .env("GIT_CONFIG_VALUE_0", "true")
 }
 
+/// A VERIFY command that waits for the test's signal file `go` and then runs `then`, so "while it runs" is not made
+/// with the length of a `sleep` (a slow next command under load still finds it running). If the test fails without
+/// the signal and the throwaway root is removed, the folder of `go` is gone and the wait stops (no VERIFY child is
+/// left behind).
+#[allow(dead_code)]
+pub fn verify_until(go: &Path, then: &str) -> String {
+    let dir = go.parent().expect("the signal file has a parent");
+    format!(
+        "while [ ! -e '{}' ]; do [ -d '{}' ] || exit 1; sleep 0.05; done; {then}",
+        go.display(),
+        dir.display()
+    )
+}
+
 /// A git run directly by a test (HOME and PATH only, no system config, no guessed ident).
 #[allow(dead_code)]
 pub fn git_cmd(home: &Path, path: &str) -> Command {
@@ -161,6 +175,12 @@ pub fn git_in(home: &Path, path: &str, dir: &Path, args: &[&str]) -> String {
 pub fn init_repo(home: &Path, path: &str, dir: &Path, branch: &str) {
     std::fs::create_dir_all(dir).unwrap();
     git_in(home, path, dir, &["init", "-q", "-b", branch]);
+    set_git_ident(home, path, dir);
+}
+
+/// Sets a local name and email in a repository (for clones, which do not get them from [`init_repo`]).
+#[allow(dead_code)]
+pub fn set_git_ident(home: &Path, path: &str, dir: &Path) {
     git_in(home, path, dir, &["config", "user.name", GIT_NAME]);
     git_in(home, path, dir, &["config", "user.email", GIT_EMAIL]);
 }
@@ -609,6 +629,40 @@ fn swap_in(dir: &Path, name: &str, body: &str) {
     std::fs::rename(&tmp, dir.join(name)).unwrap();
 }
 
+/// Waits until the ms clock (`timefmt::now_ms`, the ledger's clock) is past `ms` and returns the new time. It ends as
+/// soon as the clock moves (not a fixed sleep), so records written after it are later than `ms`.
+#[allow(dead_code)]
+pub fn clock_past(ms: i64) -> i64 {
+    assert!(
+        ms < banto_cli::timefmt::now_ms() + 60_000,
+        "{ms} is in the future; it would not end"
+    );
+    loop {
+        let now = banto_cli::timefmt::now_ms();
+        if now > ms {
+            return now;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[allow(dead_code)]
+impl Sandbox {
+    /// Waits until the clock is past the newest record of the ledger (`events.at`, `messages.created_at`), so what is
+    /// written next is ordered after it.
+    pub fn after_last_record(&self) -> i64 {
+        let last: i64 = self
+            .db()
+            .query_row(
+                "SELECT max(coalesce((SELECT max(at) FROM events), 0), coalesce((SELECT max(created_at) FROM messages), 0))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        clock_past(last)
+    }
+}
+
 /// A child process (the watcher) that is killed when dropped.
 #[allow(dead_code)]
 pub struct Bg {
@@ -969,6 +1023,34 @@ pub fn run_key() -> u64 {
         Err(_) => std::process::id().hash(&mut h),
     }
     h.finish()
+}
+
+/// Copies the Sandbox that `build` makes into a prepared directory once per run ([`template`]) and returns a Sandbox
+/// made from that copy, with the absolute dir of the original Sandbox (the caller fixes the paths that moved).
+#[allow(dead_code)]
+pub fn cached_sandbox(name: &str, build: impl FnOnce() -> Sandbox) -> (Sandbox, String) {
+    let tpl = template(name, run_key(), |dst| {
+        let s = build();
+        copy_tree(&s.dir, &dst.join("s"));
+        std::fs::write(dst.join("dir"), s.dir.display().to_string()).unwrap();
+    });
+    let s = Sandbox::new();
+    // an empty Sandbox has the default fake claude too; remove it all, the copy has the original's fake claude
+    std::fs::remove_dir_all(&s.dir).unwrap();
+    copy_tree(&tpl.join("s"), &s.dir);
+    let old = std::fs::read_to_string(tpl.join("dir")).unwrap();
+    // the prepared banto was registered with the pid of the test process that built it, and the banto role checks the
+    // pid too, so point it at this test process (the parent of bnt)
+    s.db()
+        .execute(
+            "UPDATE meta SET value=?2 WHERE key=?1",
+            rusqlite::params![
+                format!("term_pid:{BANTO_TERM}"),
+                std::process::id().to_string()
+            ],
+        )
+        .unwrap();
+    (s, old)
 }
 
 /// Sets the modified time of a file in UNIX seconds (to order times without a fixed sleep).
