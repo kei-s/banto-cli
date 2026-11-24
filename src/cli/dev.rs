@@ -4,8 +4,9 @@ use crate::context::{self, Role};
 use crate::ctx::{Args, no_args, open};
 use crate::env::Env;
 use crate::error::{Fail, Res};
-use crate::message::{self, state_label};
+use crate::message;
 use crate::names::{self, BIN};
+use crate::records::JobState;
 use crate::timefmt;
 
 use super::start::valid_job_name;
@@ -56,7 +57,7 @@ pub(super) fn cmd_dev(rest: &[String], env: &Env) -> Res<()> {
             })?;
             println!(
                 "Created the job: {name} (short {short}, {})",
-                state_label(&state)
+                JobState::parse(&state).map_or(state.as_str(), |s| s.label())
             );
             println!(
                 "{}{BIN} dev bind --job {name} --role lead --bind <B> --session <SID>",

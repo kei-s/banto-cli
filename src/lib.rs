@@ -69,6 +69,7 @@ pub mod sys;
 pub mod timefmt;
 pub mod verify;
 pub mod wait;
+pub mod word;
 pub mod workercmd;
 pub mod workers;
 

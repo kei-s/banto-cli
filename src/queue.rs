@@ -33,7 +33,7 @@ use crate::ledger::Ledger;
 use crate::lifecycle;
 use crate::message;
 use crate::names::{self, BIN, NEXT_MARK as NEXT};
-use crate::records::{self, first_line};
+use crate::records::{self, JobState, first_line};
 use crate::startargs::{StartArgs, parse_start, warn_exclusive};
 use crate::timefmt;
 
@@ -296,7 +296,7 @@ enum NameState {
 /// A job has finished when its state is done (finish done) and its result is success. done with failure or abort, held
 /// and waiting still wait.
 fn job_state(conn: &Connection, name: &str) -> Res<NameState> {
-    let r: Option<(String, Option<String>)> = conn
+    let r: Option<(JobState, Option<String>)> = conn
         .query_row(
             "SELECT state, result FROM jobs WHERE name=?1",
             params![name],
@@ -306,18 +306,16 @@ fn job_state(conn: &Connection, name: &str) -> Res<NameState> {
     Ok(match r {
         None => NameState::Missing,
         Some((s, res))
-            if s == "done"
+            if s == JobState::Done
                 && lifecycle::stored_outcome(res.as_deref())
                     == Some(lifecycle::Outcome::Success) =>
         {
             NameState::Done(name.to_string())
         }
-        Some((s, Some(res))) if s == "done" => NameState::Pending(format!(
-            "{}, {}",
-            message::state_label(&s),
-            lifecycle::result_label(&res)
-        )),
-        Some((s, _)) => NameState::Pending(message::state_label(&s).to_string()),
+        Some((s, Some(res))) if s == JobState::Done => {
+            NameState::Pending(format!("{}, {}", s.label(), lifecycle::result_label(&res)))
+        }
+        Some((s, _)) => NameState::Pending(s.label().to_string()),
     })
 }
 
@@ -651,7 +649,7 @@ fn overlap(conn: &Connection, sa: &StartArgs) -> Res<Result<Vec<records::Overlap
         ..Default::default()
     });
     // compare under a job name that does not exist yet (a name the rule that skips oneself does not match)
-    match records::check_declare(conn, "", &sa.kind, &d) {
+    match records::check_declare(conn, "", sa.kind, &d) {
         Ok(o) => Ok(Ok(o)),
         Err(f) if f.code == Code::Gate => Ok(Err(f.msg)),
         Err(f) => Err(f),

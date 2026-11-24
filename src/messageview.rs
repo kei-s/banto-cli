@@ -4,7 +4,7 @@
 use crate::context::Ctx;
 use crate::deliver::Delivery;
 use crate::error::{Code, Res};
-use crate::message::{self, Posted, state_label};
+use crate::message::{self, Posted};
 use crate::names::{self, BIN};
 
 pub(crate) fn print_post(r: &message::PostResult, d: &Delivery) {
@@ -14,13 +14,13 @@ pub(crate) fn print_post(r: &message::PostResult, d: &Delivery) {
             names::POSTED_MARK,
             r.kind,
             r.recipient,
-            state_label(&r.state)
+            r.state.label()
         ),
         Posted::Rerun(id) => println!(
             "{}{id} ({}. Rerun: same as before). State: {}",
             names::POSTED_MARK,
             r.kind,
-            state_label(&r.state)
+            r.state.label()
         ),
     }
     for n in &r.notes {

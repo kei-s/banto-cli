@@ -18,18 +18,71 @@ pub const NOTE_MAX: usize = 200;
 
 // ---------------------------------------------------------------- jobs
 
+crate::word::word_enum! {
+    /// `jobs.state` (the words of the CHECK of the jobs table).
+    pub enum JobState {
+        Starting => "starting",
+        Active => "active",
+        AwaitingFinal => "awaiting_final",
+        Waiting => "waiting",
+        Closing => "closing",
+        Held => "held",
+        Done => "done",
+    }
+}
+
+impl JobState {
+    /// The shown name.
+    pub fn label(self) -> &'static str {
+        match self {
+            JobState::AwaitingFinal => "awaiting final",
+            JobState::Starting
+            | JobState::Active
+            | JobState::Waiting
+            | JobState::Closing
+            | JobState::Held
+            | JobState::Done => self.as_str(),
+        }
+    }
+
+    /// Finished or held: no lead is behind the job.
+    pub fn is_closed(self) -> bool {
+        matches!(self, JobState::Done | JobState::Held)
+    }
+}
+
+crate::word::word_enum! {
+    /// `jobs.kind` (`start --kind`; the words of the CHECK of the jobs table).
+    pub enum JobKind {
+        Repo => "repo",
+        Machine => "machine",
+        Scratch => "scratch",
+        External => "external",
+    }
+}
+
+impl JobKind {
+    /// Kinds that need `--rollback` (they change things outside a repository).
+    pub fn needs_rollback(self) -> bool {
+        match self {
+            JobKind::Machine | JobKind::External => true,
+            JobKind::Repo | JobKind::Scratch => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct JobFull {
     pub name: String,
     pub short: String,
     pub theme: String,
     pub project: String,
-    pub kind: String,
+    pub kind: JobKind,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub base: Option<String>,
     pub model: String,
-    pub state: String,
+    pub state: JobState,
     pub note: String,
     pub epoch: i64,
     pub wait_ok: bool,
@@ -83,7 +136,7 @@ pub fn must_job_full(conn: &Connection, name: &str) -> Res<JobFull> {
 }
 
 /// The jobs in the given states (for the concurrency count and the check of terminals waiting for final).
-pub fn jobs_in(conn: &Connection, states: &[&str]) -> Res<Vec<JobFull>> {
+pub fn jobs_in(conn: &Connection, states: &[JobState]) -> Res<Vec<JobFull>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {JOB_FULL_COLS} FROM jobs ORDER BY created_at, name"
     ))?;
@@ -92,7 +145,7 @@ pub fn jobs_in(conn: &Connection, states: &[&str]) -> Res<Vec<JobFull>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(all
         .into_iter()
-        .filter(|r| states.contains(&r.state.as_str()))
+        .filter(|r| states.contains(&r.state))
         .collect())
 }
 
@@ -518,9 +571,6 @@ pub fn get_declare(conn: &Connection, job: &str) -> Res<Option<Declare>> {
         .optional()?)
 }
 
-/// The declarations of held jobs do not count for overlaps (the rows stay and work again on reopen).
-pub const HELD_STATE: &str = crate::lifecycle::STATE_HELD;
-
 /// The form in which paths are compared: drops `./` and a trailing `/`, `/**` or `/*`, and cuts from the part that holds
 /// `*`.
 pub fn norm_path(p: &str) -> String {
@@ -576,7 +626,7 @@ pub struct Overlap {
 pub fn declare_overlaps(
     conn: &Connection,
     job: &str,
-    kind: &str,
+    kind: JobKind,
     d: &Declare,
 ) -> Res<Vec<Overlap>> {
     let mut stmt = conn.prepare(&format!(
@@ -585,7 +635,7 @@ pub fn declare_overlaps(
          WHERE r.name<>?1 AND {} ORDER BY r.name",
         crate::lifecycle::sql_not_closed("r.state")
     ))?;
-    let others: Vec<(String, String, Option<String>)> = stmt
+    let others: Vec<(String, JobKind, Option<String>)> = stmt
         .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
@@ -601,7 +651,7 @@ pub fn declare_overlaps(
             continue;
         }
         let od = get_declare(conn, &o)?.unwrap_or_default();
-        let block = !(kind == "repo" && okind == "repo");
+        let block = !(kind == JobKind::Repo && okind == JobKind::Repo);
         for (mine, theirs, why) in [
             (&d.paths, &od.paths, Why::Paths),
             (&d.paths, &od.shared, Why::Shared),
@@ -622,7 +672,12 @@ pub fn declare_overlaps(
 
 /// Checks the overlaps: exit 12 for an overlap that stops; otherwise returns the overlaps to tell (kind repo with kind
 /// repo).
-pub fn check_declare(conn: &Connection, job: &str, kind: &str, d: &Declare) -> Res<Vec<Overlap>> {
+pub fn check_declare(
+    conn: &Connection,
+    job: &str,
+    kind: JobKind,
+    d: &Declare,
+) -> Res<Vec<Overlap>> {
     let o = declare_overlaps(conn, job, kind, d)?;
     let blocks: Vec<&Overlap> = o.iter().filter(|x| x.block).collect();
     let Some(f) = blocks.first() else {

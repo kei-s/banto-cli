@@ -524,7 +524,7 @@ fn run_verify(
     };
     // without a free VERIFY slot, do not run (record the run that did not happen, so that wait --integration can wait for a
     // slot)
-    if let Some(line) = verify::refuse_if_busy(l, env, &r.kind, "lead", &plan, &phase)? {
+    if let Some(line) = verify::refuse_if_busy(l, env, r.kind, "lead", &plan, &phase)? {
         return Err(Fail::new(
             Code::Later,
             format!("no free VERIFY slot ({line}; the integration VERIFY did not run). {left}"),

@@ -25,7 +25,7 @@ use crate::launch;
 use crate::message;
 use crate::names::{self, BIN};
 use crate::queue;
-use crate::records::{self, JobFull, TaskRow};
+use crate::records::{self, JobFull, JobKind, JobState, TaskRow};
 use crate::report;
 use crate::timefmt;
 use crate::verify;
@@ -918,7 +918,7 @@ pub fn is_banto_repo(repo: &Path) -> bool {
 /// set; the caller checks). None when not running or there is no PR URL; view is None when there is no gh, it fails or it
 /// is not JSON.
 fn read_pr(env: &Env, root: &Path, r: &JobFull) -> Option<PrRead> {
-    if r.state != "active" {
+    if r.state != JobState::Active {
         return None;
     }
     let url = r.pr_url.clone()?;
@@ -1408,7 +1408,11 @@ fn banto_next(conn: &Connection, limit: u32) -> Res<Next> {
             )),
         }
     }
-    let active = sum.jobs.iter().filter(|r| r.state != "done").count();
+    let active = sum
+        .jobs
+        .iter()
+        .filter(|r| r.state != JobState::Done)
+        .count();
     nexts.sort_by_key(|x| x.0);
     let why = format!(
         "running jobs {active}, unanswered {}, unread {unread}",
@@ -1469,7 +1473,7 @@ pub enum Step {
     /// cleaned up without a merge (a discard of `cleanup --discard` and the like; removed_at; counts as an ended task)
     Removed,
     /// checked, in a job without an integration branch (scratch, external, …; no merge; the kind)
-    Checked(String),
+    Checked(JobKind),
 }
 
 /// The rework limit (the third becomes a question).
@@ -1783,7 +1787,7 @@ pub fn unchecked(
     root: &Path,
     job: &str,
     row: &TaskRow,
-    kind: &str,
+    kind: JobKind,
 ) -> Res<Option<String>> {
     let t = task_view(conn, root, job, row.clone(), None)?;
     let step = step_of(&t, i64::MAX, Some(kind));
@@ -1801,15 +1805,15 @@ pub fn unchecked(
 }
 
 /// The kind of a job without an integration branch (scratch, external, …): no merge; it ends checked (flow::git_target).
-fn no_merge_kind(r: &JobFull) -> Option<&str> {
-    r.branch.is_none().then_some(r.kind.as_str())
+fn no_merge_kind(r: &JobFull) -> Option<JobKind> {
+    r.branch.is_none().then_some(r.kind)
 }
 
 /// Whether the task has ended (so a later wave may go on). Both the current wave of bnt next and the gate of bnt worker
 /// ([`open_earlier_waves`]) use it. Merged, cleaned up (discards included), and checked in a job without an integration
 /// branch (`no_merge` is the kind) count as ended ([`Step::Checked`]). In a job with an integration branch, reported or
 /// checked is not ended before the merge (the worktrees of later waves are made from the integration branch).
-fn finished(t: &TaskView, no_merge: Option<&str>) -> bool {
+fn finished(t: &TaskView, no_merge: Option<JobKind>) -> bool {
     t.row.merged_at.is_some()
         || t.row.removed_at.is_some()
         || (no_merge.is_some() && matches!(step_of(t, i64::MAX, no_merge), Step::Checked(_)))
@@ -1914,9 +1918,9 @@ pub fn task_state_word(
 
 /// The stage of a task. `kind` is the kind of a job without an integration branch (with Some, [`Step::Checked`] instead
 /// of merge).
-fn step_of(t: &TaskView, wave: i64, kind: Option<&str>) -> Step {
+fn step_of(t: &TaskView, wave: i64, kind: Option<JobKind>) -> Step {
     let merge = || match kind {
-        Some(k) => Step::Checked(k.to_string()),
+        Some(k) => Step::Checked(k),
         None => Step::Merge,
     };
     let r = &t.row;
@@ -2166,7 +2170,7 @@ fn blocked_next(blocked: &BlockedWorkers) -> Option<Next> {
 fn closed_next(r: &JobFull) -> Next {
     Next::new(
         "closed",
-        message::state_label(&r.state),
+        r.state.label(),
         "nothing to do (the job is closed; you may close this terminal)",
     )
 }
@@ -2192,7 +2196,7 @@ fn lead_next(
         "start" => n
             .lines
             .extend(crate::recordcheck::relevant_lines(conn, root, &r)?),
-        "final-ready" | "awaiting-final" if r.kind != "repo" => n
+        "final-ready" | "awaiting-final" if r.kind != JobKind::Repo => n
             .lines
             .extend(crate::recordcheck::stale_lines(conn, root, &r)?),
         _ => {}
@@ -2325,7 +2329,7 @@ fn project_records_line(phase: &str, r: &JobFull, root: &Path) -> Option<String>
             r.project,
             p.paths_text()
         )),
-        "final-ready" | "awaiting-final" if r.kind != "repo" => Some(format!(
+        "final-ready" | "awaiting-final" if r.kind != JobKind::Repo => Some(format!(
             "Records (kind {}): one line per failure that can happen again in {} as {}, one line per decision in {} (no duplicates; create the file if missing)",
             r.kind,
             p.pitfalls.display(),
@@ -2372,9 +2376,8 @@ fn lead_step(
     install: &Install,
 ) -> Res<Next> {
     let r = records::must_job_full(conn, job)?;
-    match r.state.as_str() {
-        "held" | "done" => return Ok(closed_next(&r)),
-        _ => {}
+    if r.state.is_closed() {
+        return Ok(closed_next(&r));
     }
     // unread (job, answer, report, stop)
     let mut st = conn.prepare(
@@ -2407,8 +2410,8 @@ fn lead_step(
         return Ok(n);
     }
     // closing reads the unread messages first (with unread ones finish stops with exit 5)
-    match r.state.as_str() {
-        "closing" => {
+    match r.state {
+        JobState::Closing => {
             let last: Option<(Option<String>, Option<String>)> = conn
                 .query_row(
                     "SELECT json_extract(data, '$.route'), json_extract(data, '$.result') FROM events
@@ -2434,7 +2437,7 @@ fn lead_step(
             )
             .help("finish"));
         }
-        "awaiting_final" => {
+        JobState::AwaitingFinal => {
             return Ok(Next::new(
                 "awaiting-final",
                 "waiting for the final answer",
@@ -2442,7 +2445,7 @@ fn lead_step(
             )
             .help("finish"));
         }
-        "waiting" => {
+        JobState::Waiting => {
             return Ok(Next::new(
                 "waiting",
                 "waiting",
@@ -2450,7 +2453,7 @@ fn lead_step(
             )
             .help("finish"));
         }
-        _ => {}
+        JobState::Starting | JobState::Active | JobState::Held | JobState::Done => {}
     }
     if let Some(n) = blocked_next(blocked) {
         return Ok(n);
@@ -2657,7 +2660,7 @@ fn lead_step(
                 );
                 n.help = Some("pr");
             }
-        } else if matches!(r.kind.as_str(), "repo" | "machine") {
+        } else if matches!(r.kind, JobKind::Repo | JobKind::Machine) {
             n.lines.push(format!("How to create the PR: {BIN} help pr"));
         }
         return Ok(n);
@@ -2768,7 +2771,7 @@ fn worker_rules(r: &JobFull, t: Option<&TaskRow>, root: &Path) -> Vec<String> {
         "Run the VERIFY target tests first. Make sure a new test fails before the change (if existing tests are already broken, change nothing and report NEEDS_CONTEXT)".to_string(),
     ];
     let no_wt =
-        matches!(r.kind.as_str(), "scratch" | "external") || t.is_none_or(|t| t.wt.is_none());
+        matches!(r.kind, JobKind::Scratch | JobKind::External) || t.is_none_or(|t| t.wt.is_none());
     if flow::is_nogit_machine(r) {
         let task = t.map_or("<task>", |t| t.task.as_str());
         v.push(format!(
@@ -2796,10 +2799,10 @@ fn worker_rules(r: &JobFull, t: Option<&TaskRow>, root: &Path) -> Vec<String> {
 }
 
 fn worker_closed(r: &JobFull) -> Option<Next> {
-    matches!(r.state.as_str(), "held" | "done" | "closing").then(|| {
+    matches!(r.state, JobState::Held | JobState::Done | JobState::Closing).then(|| {
         Next::new(
             "closed",
-            message::state_label(&r.state),
+            r.state.label(),
             "do nothing and stop (the job is closed or closing)",
         )
     })

@@ -297,7 +297,7 @@ fn declare_write(
     };
     let d = records::merge_declare(old, given);
     // a refusal (exit 12) posts nothing: check_declare returns first
-    let overlaps = records::check_declare(tx, job, &r.kind, &d)?;
+    let overlaps = records::check_declare(tx, job, r.kind, &d)?;
     // with no declaration, compare with the empty one (only the job's repo and base)
     let widened = records::declare_widening(before.as_ref().unwrap_or(&empty), &d);
     records::put_declare(tx, job, &d, "lead")?;

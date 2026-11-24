@@ -15,6 +15,7 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::names::{
     self, BIN, DECIDED_INFO_EVENT, DECLARE_INFO_EVENT, DECLARE_INFO_MARK, WAKE_INFO_EVENT,
 };
+use crate::records::{JobKind, JobState};
 use crate::timefmt;
 
 /// The size limit of a body in bytes.
@@ -279,27 +280,13 @@ pub fn is_declare_info(kind: &str, body: &str) -> bool {
 pub fn job_held(conn: &Connection, job: &str) -> Res<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM jobs WHERE name=?1 AND state=?2)",
-        params![job, crate::records::HELD_STATE],
+        params![job, JobState::Held],
         |r| r.get(0),
     )?)
 }
 
 /// The kinds that become done when read.
 pub const DONE_ON_READ: &[&str] = &["request", "answer", "report", "rework", "stop"];
-
-/// The shown name of a state.
-pub fn state_label(state: &str) -> &str {
-    match state {
-        "starting" => "starting",
-        "active" => "active",
-        "awaiting_final" => "awaiting final",
-        "waiting" => "waiting",
-        "closing" => "closing",
-        "held" => "held",
-        "done" => "done",
-        other => other,
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct MessageRow {
@@ -354,8 +341,8 @@ pub fn get_message(conn: &Connection, id: i64) -> Res<Option<MessageRow>> {
 pub struct JobRow {
     pub name: String,
     pub short: String,
-    pub kind: String,
-    pub state: String,
+    pub kind: JobKind,
+    pub state: JobState,
     pub note: String,
     pub epoch: i64,
     pub wait_ok: bool,
@@ -457,7 +444,7 @@ pub fn event(
 }
 
 /// Changes the state (moves the epoch on and writes a transition in events).
-pub fn transition(conn: &Connection, job: &str, to: &str, actor: &str, rule: &str) -> Res<()> {
+pub fn transition(conn: &Connection, job: &str, to: JobState, actor: &str, rule: &str) -> Res<()> {
     transition_note(conn, job, to, actor, rule, None)
 }
 
@@ -468,7 +455,7 @@ pub const NOTE_CHARS: usize = 30;
 pub fn transition_note(
     conn: &Connection,
     job: &str,
-    to: &str,
+    to: JobState,
     actor: &str,
     rule: &str,
     note: Option<&str>,
@@ -683,15 +670,15 @@ pub struct PostResult {
     pub kind: String,
     pub job: String,
     pub recipient: String,
-    pub state: String,
+    pub state: JobState,
     pub notes: Vec<String>,
     pub next: String,
 }
 
-fn transition_fail(state: &str, can: &str) -> Fail {
+fn transition_fail(state: JobState, can: &str) -> Fail {
     Fail::new(
         Code::Transition,
-        format!("the job is {}", state_label(state)),
+        format!("the job is {}", state.label()),
         format!("what you can do in this state: {can}"),
     )
 }
@@ -742,7 +729,7 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
     let actor = Role::Lead.addr();
     match kind {
         "final" => {
-            if job.state == "awaiting_final" {
+            if job.state == JobState::AwaitingFinal {
                 let same: Option<i64> = conn
                     .query_row(
                         "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL
@@ -757,19 +744,19 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
                         kind: kind.into(),
                         job: job.name,
                         recipient: "banto".into(),
-                        state: "awaiting_final".into(),
+                        state: JobState::AwaitingFinal,
                         notes: vec![],
                         next: "end the turn (wait for an answer or request from the banto)".into(),
                     });
                 }
                 return Err(transition_fail(
-                    &job.state,
+                    job.state,
                     "wait for an answer or request from the banto (a final cannot be posted again)",
                 ));
             }
-            if job.state != "active" {
+            if job.state != JobState::Active {
                 return Err(transition_fail(
-                    &job.state,
+                    job.state,
                     &format!("{BIN} post question or info"),
                 ));
             }
@@ -783,11 +770,8 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
             }
         }
         _ => {
-            if !matches!(
-                job.state.as_str(),
-                "starting" | "active" | "awaiting_final" | "waiting" | "closing"
-            ) {
-                return Err(transition_fail(&job.state, &format!("{BIN} show")));
+            if job.state.is_closed() {
+                return Err(transition_fail(job.state, &format!("{BIN} show")));
             }
         }
     }
@@ -807,7 +791,7 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
         },
         now,
     )?;
-    let mut state = job.state.clone();
+    let mut state = job.state;
     if kind == "final" && matches!(posted, Posted::New(_)) {
         let title = pts
             .as_deref()
@@ -816,12 +800,12 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
         transition_note(
             conn,
             &job.name,
-            "awaiting_final",
+            JobState::AwaitingFinal,
             &actor,
             "T3",
             title.as_deref(),
         )?;
-        state = "awaiting_final".into();
+        state = JobState::AwaitingFinal;
     }
     Ok(PostResult {
         posted,
@@ -1163,20 +1147,24 @@ fn has_token(hay: &str, w: &str) -> bool {
 
 /// exit 6 when the job is closed.
 pub(crate) fn require_open(job: &JobRow) -> Res<()> {
-    match job.state.as_str() {
-        "done" => Err(Fail::new(
+    match job.state {
+        JobState::Done => Err(Fail::new(
             Code::Closed,
             format!("job {} is done", job.name),
             "start a new lead (use the old branch as the base branch)",
         )
         .with_reason(Reason::JobDone)),
-        "held" => Err(Fail::new(
+        JobState::Held => Err(Fail::new(
             Code::Closed,
             format!("job {} is held", job.name),
             format!("reopen it with {BIN} reopen {}, then send", job.name),
         )
         .with_reason(Reason::JobHeld)),
-        _ => Ok(()),
+        JobState::Starting
+        | JobState::Active
+        | JobState::AwaitingFinal
+        | JobState::Waiting
+        | JobState::Closing => Ok(()),
     }
 }
 
@@ -1530,7 +1518,7 @@ pub fn post_to_lead(
     let job = resolve_job(conn, target)?;
     require_open(&job)?;
     let mut notes = Vec::new();
-    if job.state == "awaiting_final" && kind == "request" {
+    if job.state == JobState::AwaitingFinal && kind == "request" {
         let fin: Option<i64> = conn
             .query_row(
                 "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL
@@ -1543,7 +1531,7 @@ pub fn post_to_lead(
             notes.push(format!("final {f} is withdrawn when the lead reads it"));
         }
     }
-    if job.state == "closing" {
+    if job.state == JobState::Closing {
         notes.push("the job is closing (the lead reads it before closing)".into());
     }
     let actor = role.addr();
@@ -1855,18 +1843,18 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
         .take(NOTE_CHARS)
         .collect();
     let note = Some(note.as_str());
-    match (m.kind.as_str(), job.state.as_str()) {
-        ("answer", "awaiting_final") => {
+    match (m.kind.as_str(), job.state) {
+        ("answer", JobState::AwaitingFinal) => {
             let to_final = match m.ref_ {
                 Some(r) => get_message(conn, r)?.is_some_and(|o| o.kind == "final"),
                 None => false,
             };
             if to_final {
-                transition_note(conn, &job.name, "active", actor, "T4", note)?;
+                transition_note(conn, &job.name, JobState::Active, actor, "T4", note)?;
                 out.push("Read the answer to the final: awaiting final → active".into());
             }
         }
-        ("request", "awaiting_final") => {
+        ("request", JobState::AwaitingFinal) => {
             let mut stmt = conn.prepare(
                 "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL",
             )?;
@@ -1888,7 +1876,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                     &json!({"message": f, "by": "superseded", "request": m.id}),
                 )?;
             }
-            transition_note(conn, &job.name, "active", actor, "T4'", note)?;
+            transition_note(conn, &job.name, JobState::Active, actor, "T4'", note)?;
             out.push(format!(
                 "Read a request: awaiting final → active (final {} withdrawn)",
                 finals
@@ -1898,13 +1886,13 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                     .join(", ")
             ));
         }
-        ("request" | "answer", "waiting") => {
-            transition_note(conn, &job.name, "active", actor, "T6", note)?;
+        ("request" | "answer", JobState::Waiting) => {
+            transition_note(conn, &job.name, JobState::Active, actor, "T6", note)?;
             out.push(format!("Read a {}: waiting → active", m.kind));
         }
-        ("request", "closing") => {
+        ("request", JobState::Closing) => {
             // the banto's extra request is taken (the epoch moves on). The workers were stopped during finish, so new ones start
-            transition_note(conn, &job.name, "active", actor, "T12", note)?;
+            transition_note(conn, &job.name, JobState::Active, actor, "T12", note)?;
             out.push(format!(
                 "Read a request: closing → active (start extra work with a new {BIN} worker. When done, run {BIN} finish again)"
             ));

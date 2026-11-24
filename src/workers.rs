@@ -18,9 +18,9 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::flow;
 use crate::hc;
 use crate::ledger::Ledger;
-use crate::message::{self, BODY_MAX, NewMessage, PostResult, Posted, state_label};
+use crate::message::{self, BODY_MAX, NewMessage, PostResult, Posted};
 use crate::names::{self, BIN};
-use crate::records::{self, JobFull, TaskPatch};
+use crate::records::{self, JobFull, JobKind, JobState, TaskPatch};
 use crate::sha;
 use crate::space;
 use crate::timefmt;
@@ -209,8 +209,8 @@ pub fn check_worktree_space(env: &Env, at: &Path) -> Res<()> {
 pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
     let path = wt_path(root, &r.name, task);
     let repo = r.repo.as_deref().map(PathBuf::from);
-    let gitrepo = match r.kind.as_str() {
-        "repo" => {
+    let gitrepo = match r.kind {
+        JobKind::Repo => {
             let repo = repo
                 .clone()
                 .ok_or_else(|| Fail::internal(format!("job {} has no repo (kind repo)", r.name)))?;
@@ -223,8 +223,8 @@ pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
             }
             Some(repo)
         }
-        "machine" => repo.filter(|p| is_git(p)),
-        _ => None,
+        JobKind::Machine => repo.filter(|p| is_git(p)),
+        JobKind::Scratch | JobKind::External => None,
     };
     if path.exists() {
         let branch = gitrepo
@@ -721,10 +721,10 @@ pub fn worker_precheck(
         ));
     }
     let r = records::must_job_full(conn, ctx.job_name()?)?;
-    if r.state != "active" {
+    if r.state != JobState::Active {
         return Err(Fail::new(
             Code::Transition,
-            format!("the job is {} now", state_label(&r.state)),
+            format!("the job is {} now", r.state.label()),
             format!(
                 "workers and reviewers can be launched only while active (if awaiting final or waiting, read the banto's answer with {BIN} inbox)"
             ),
@@ -1145,9 +1145,9 @@ pub const SUMMARY_HEAD_LINES: usize = 40;
 
 /// Whether the worker's report goes into the message summarized (only for kind repo or machine and a report whose STATUS
 /// is DONE).
-pub fn report_summarized(kind: &str, role: &Role, text: &str) -> bool {
+pub fn report_summarized(kind: JobKind, role: &Role, text: &str) -> bool {
     matches!(role, Role::Worker(_))
-        && matches!(kind, "repo" | "machine")
+        && matches!(kind, JobKind::Repo | JobKind::Machine)
         && report_status(text).as_deref() == Some("DONE")
 }
 
@@ -1227,13 +1227,13 @@ pub fn report_tx(
     let role = ctx.require_role(&["worker", "reviewer"], &format!("{BIN} report"))?;
     let task = role.task().unwrap_or_default().to_string();
     let job = records::must_job_full(conn, ctx.job_name()?)?;
-    if job.state == "held" || job.state == "done" {
+    if job.state == JobState::Held || job.state == JobState::Done {
         return Err(Fail::new(
             Code::Closed,
             format!(
                 "job {} is {} (the report was not posted; the file is kept)",
                 job.name,
-                state_label(&job.state)
+                job.state.label()
             ),
             "the lead has already closed it. Leave the report file as it is and end the turn",
         ));
@@ -1288,7 +1288,7 @@ pub fn report_tx(
             }
         }
     }
-    let body = &report_body(path, text, sha, report_summarized(&job.kind, role, text));
+    let body = &report_body(path, text, sha, report_summarized(job.kind, role, text));
     let posted = message::insert_message(
         conn,
         &NewMessage {
@@ -1312,7 +1312,7 @@ pub fn report_tx(
         )?;
     }
     let mut notes = Vec::new();
-    if job.state == "closing" {
+    if job.state == JobState::Closing {
         notes.push("Delivery: closing (the job does not close until the lead reads it)".into());
     }
     Ok(PostResult {
@@ -1454,10 +1454,10 @@ pub fn answer_count(conn: &Connection, job: &str, task: &str) -> Res<i64> {
 pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<PostResult> {
     ctx.require_role(&["lead"], &format!("{BIN} post rework"))?;
     let job = records::must_job_full(conn, ctx.job_name()?)?;
-    if job.state != "active" {
+    if job.state != JobState::Active {
         return Err(Fail::new(
             Code::Transition,
-            format!("the job is {} now", state_label(&job.state)),
+            format!("the job is {} now", job.state.label()),
             "rework only while active",
         ));
     }
@@ -1598,7 +1598,7 @@ pub struct Stray {
     pub term: String,
     pub job: String,
     /// the job's state (done, held)
-    pub state: String,
+    pub state: JobState,
     pub task: String,
     /// worker or reviewer
     pub role: String,
@@ -1655,7 +1655,7 @@ pub fn stray_candidates_in(conn: &Connection, scope: Scope) -> Res<Vec<Stray>> {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, JobState>(2)?,
                 r.get::<_, String>(3)?,
             ))
         })?

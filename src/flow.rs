@@ -72,7 +72,8 @@ pub fn git_target(r: &JobFull) -> Res<(PathBuf, String)> {
 /// worktree is made, and `bnt merge` only records the check without integrating. It has no sync, pr, automerge or
 /// install.
 pub fn is_nogit_machine(r: &JobFull) -> bool {
-    r.kind == "machine" && r.repo.as_deref().is_some_and(|p| !is_git(Path::new(p)))
+    r.kind == crate::records::JobKind::Machine
+        && r.repo.as_deref().is_some_and(|p| !is_git(Path::new(p)))
 }
 
 /// Where the worker of a machine job outside git puts its copy from before the change (`jobs/<job>/backup/<task>`).
@@ -1051,7 +1052,7 @@ fn cleanup_rows(
         let no_merge = r.branch.is_none();
         let root = l.root.clone();
         if !discard && no_merge {
-            if let Some(why) = l.read(|tx| crate::guide::unchecked(tx, &root, &job, &t, &r.kind))? {
+            if let Some(why) = l.read(|tx| crate::guide::unchecked(tx, &root, &job, &t, r.kind))? {
                 return Err(Fail::new(
                     Code::Guard,
                     format!("task {} is not verified ({why})", t.task),
@@ -1136,7 +1137,7 @@ fn cleanup_rows(
         });
     }
     // kind external: a successful cleanup needs a line with the job name in ops.md; a discard only warns
-    if r.kind == "external" && !targets.is_empty() {
+    if r.kind == crate::records::JobKind::External && !targets.is_empty() {
         use crate::recordcheck::{OpsCheck, ops_check, ops_fix, ops_why};
         let c = ops_check(&l.root, &job);
         if c != OpsCheck::Ok {
@@ -1380,10 +1381,10 @@ impl Sweep {
 pub fn finish_sweep(l: &mut Ledger, env: &Env, job: &str) -> Res<Sweep> {
     let r = l.read(|tx| records::must_job_full(tx, job))?;
     let mut out = Sweep {
-        hold: r.state == "held",
+        hold: r.state == crate::records::JobState::Held,
         ..Sweep::default()
     };
-    if r.state != "done" && r.state != "held" {
+    if r.state != crate::records::JobState::Done && r.state != crate::records::JobState::Held {
         return Ok(out);
     }
     // 0. the worker and reviewer terminals (before the worktrees are removed, since they are their working folders)
@@ -1429,7 +1430,7 @@ pub fn finish_sweep(l: &mut Ledger, env: &Env, job: &str) -> Res<Sweep> {
         out.notes.extend(s.notes);
     }
     // 2. worktrees (done only)
-    if r.state == "done"
+    if r.state == crate::records::JobState::Done
         && let Ok((repo, int)) = git_target(&r)
     {
         sweep_worktrees(l, env, &r, &repo, &int, &base, &canon, &mut out)?;

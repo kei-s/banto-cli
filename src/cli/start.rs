@@ -229,7 +229,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     let name = format!("{date}-{theme}");
     let bind = launch::new_bind()?;
     let spec = lifecycle::StartSpec {
-        kind: kind.clone(),
+        kind,
         repo: repo.clone(),
         short: short.clone(),
         theme,

@@ -795,7 +795,7 @@ pub fn minute_ms(env: &Env) -> i64 {
 pub fn watched_undelivered(conn: &Connection) -> Res<Vec<Pending>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT name FROM jobs WHERE state='{}'",
-        crate::lifecycle::STATE_HELD
+        crate::records::JobState::Held
     ))?;
     let held = stmt
         .query_map([], |r| r.get::<_, String>(0))?

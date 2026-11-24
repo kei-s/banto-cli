@@ -243,7 +243,7 @@ fn final_precheck(
     crate::records::mcp_cli_final(l, job, body)?;
     let mut notes = Vec::new();
     if let Some(rq) = l.read(|tx| records::get_job_full(tx, job))?
-        && rq.state == "active"
+        && rq.state == crate::records::JobState::Active
     {
         let cfg = crate::config::Config::load(env);
         let o = crate::readers::check_job(env, &cfg, &rq);

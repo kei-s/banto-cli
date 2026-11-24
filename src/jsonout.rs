@@ -24,7 +24,7 @@ use crate::error::{Fail, Res};
 use crate::events;
 use crate::guide;
 use crate::lifecycle::Outcome;
-use crate::message::{self, MessageRow, state_label};
+use crate::message::{self, MessageRow};
 use crate::queue::QueueRow;
 use crate::records::{self, Allow, JobFull};
 use crate::report::Summary;
@@ -121,7 +121,7 @@ fn job_json(conn: &Connection, r: &JobFull, allow: &Allow) -> Res<Value> {
         "base": r.base,
         "model": r.model,
         "state": r.state,
-        "state_label": state_label(&r.state),
+        "state_label": r.state.label(),
         "note": r.note,
         "epoch": r.epoch,
         "wait_ok": r.wait_ok,
@@ -376,7 +376,11 @@ pub fn status(conn: &Connection, root: &Path, s: &Summary, o: StatusOpts) -> Res
         conn.query_row("SELECT count(*) FROM jobs WHERE state='done'", [], |x| {
             x.get(0)
         })?;
-    let done_shown = s.jobs.iter().filter(|r| r.state == "done").count();
+    let done_shown = s
+        .jobs
+        .iter()
+        .filter(|r| r.state == crate::records::JobState::Done)
+        .count();
     let done_shown = crate::num::count_i64(done_shown);
     for (k, val) in head(conn)? {
         v[k] = val;

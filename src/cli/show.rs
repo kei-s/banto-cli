@@ -9,7 +9,7 @@ use crate::error::{Fail, Res};
 use crate::hint;
 use crate::hook;
 use crate::ledger::Ledger;
-use crate::message::{self, state_label};
+use crate::message::{self};
 use crate::names::{self, BIN};
 use crate::records;
 use crate::report;
@@ -378,7 +378,7 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
                 "  {}: job {} ({}), task {}, {}",
                 x.term,
                 x.job,
-                state_label(&x.state),
+                x.state.label(),
                 x.task,
                 x.role_label()
             );

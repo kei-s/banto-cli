@@ -25,7 +25,7 @@ pub(crate) fn open_ctx(env: &Env) -> Res<(Ledger, Ctx)> {
         && ctx.binding == Binding::Bound
         && let Some(job) = ctx.job.as_deref()
         && l.read(|tx| message::get_job(tx, job))?
-            .is_some_and(|r| r.state == "starting")
+            .is_some_and(|r| r.state == crate::records::JobState::Starting)
     {
         match l.write(|tx| lifecycle::touch_t2(tx, &ctx)) {
             Ok(true) => eprintln!("{BIN}: first call: starting → active"),

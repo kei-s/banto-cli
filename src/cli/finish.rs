@@ -6,7 +6,6 @@ use crate::error::{Fail, Res};
 use crate::flowcmd;
 use crate::hc;
 use crate::lifecycle::{self, Begin, Outcome, Route};
-use crate::message::state_label;
 use crate::names::{self, BIN};
 use crate::records;
 
@@ -67,7 +66,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     let hc_path = hc::check(&mut l, env).ok().map(|i| i.path);
     match &begin {
         Begin::Closed { state } => {
-            println!("Already closed: {job} ({})", state_label(state));
+            println!("Already closed: {job} ({})", state.label());
         }
         Begin::Closing { again } => {
             if *again {

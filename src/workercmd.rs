@@ -1086,7 +1086,7 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
     let actor = role.addr();
     // without a free VERIFY slot it does not run (one run that did not happen is recorded, so wait --verify can wait for a
     // free slot)
-    if let Some(line) = verify::refuse_if_busy(l, env, &job.kind, &actor, &plan, &phase)? {
+    if let Some(line) = verify::refuse_if_busy(l, env, job.kind, &actor, &plan, &phase)? {
         let again = if matches!(role, Role::Worker(_)) {
             format!("{BIN} verify")
         } else {

@@ -10,7 +10,7 @@ use crate::context;
 use crate::deliver;
 use crate::error::Res;
 use crate::ledger::{self, Ledger};
-use crate::message::{self, JOB_COLS, state_label};
+use crate::message::{self, JOB_COLS};
 use crate::names::{self, BIN};
 use crate::timefmt;
 
@@ -18,8 +18,8 @@ use crate::timefmt;
 pub struct JobSummary {
     pub name: String,
     pub short: String,
-    pub kind: String,
-    pub state: String,
+    pub kind: crate::records::JobKind,
+    pub state: crate::records::JobState,
     pub state_label: String,
     pub note: String,
     pub epoch: i64,
@@ -111,7 +111,7 @@ pub fn summary_scoped(
             params![r.name],
             |x| x.get(0),
         )?;
-        let closing_since: Option<i64> = if r.state == "closing" {
+        let closing_since: Option<i64> = if r.state == crate::records::JobState::Closing {
             conn.query_row(
                 "SELECT max(at) FROM events WHERE job=?1 AND ev='transition'
                    AND json_extract(data, '$.to')='closing'",
@@ -124,7 +124,7 @@ pub fn summary_scoped(
         out.push(JobSummary {
             allow: crate::records::Allow::read(conn, &r.name)?,
             closing_since,
-            state_label: state_label(&r.state).to_string(),
+            state_label: r.state.label().to_string(),
             name: r.name,
             short: r.short,
             kind: r.kind,
@@ -187,7 +187,7 @@ pub fn brief_line(r: &JobSummary, now: i64) -> String {
             .unwrap_or(0);
         marks.push(format!("undelivered {m} min ({})", r.undelivered));
     }
-    if !r.bound && !matches!(r.state.as_str(), "done" | "held") {
+    if !r.bound && !r.state.is_closed() {
         marks.push("no binding".into());
     }
     if let Some(t) = r.closing_since

@@ -336,12 +336,12 @@ pub fn refuse_busy_tx(conn: &Connection, actor: &str, p: &Plan, ph: &Phase) -> R
 pub fn refuse_if_busy(
     l: &mut Ledger,
     env: &Env,
-    kind: &str,
+    kind: crate::records::JobKind,
     actor: &str,
     p: &Plan,
     ph: &Phase,
 ) -> Res<Option<String>> {
-    if kind == "scratch" {
+    if kind == crate::records::JobKind::Scratch {
         return Ok(None);
     }
     let slots = crate::slot::slots_of(env);
@@ -609,7 +609,7 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
     // no limit (0 slots): take none
     let slots = crate::slot::slots_of(env);
     let heavy = if !take_slot
-        || rq.as_ref().map(|r| r.kind.as_str()) == Some("scratch")
+        || rq.as_ref().map(|r| r.kind) == Some(crate::records::JobKind::Scratch)
         || crate::slot::unlimited(slots)
     {
         None

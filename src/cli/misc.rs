@@ -5,7 +5,7 @@ use crate::ctx::{Args, no_args, open_ctx};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::Ledger;
-use crate::message::{self, state_label};
+use crate::message::{self};
 use crate::names::BIN;
 use crate::{VERSION, version_json};
 
@@ -38,7 +38,7 @@ fn whoami_line(l: &mut Ledger, ctx: &Ctx) -> Res<String> {
             let job = ctx.job_name()?;
             let r = l.read(|tx| message::get_job(tx, job))?;
             let (short, state) = r
-                .map(|r| (r.short, state_label(&r.state).to_string()))
+                .map(|r| (r.short, r.state.label().to_string()))
                 .unwrap_or_default();
             let mut s = format!("role={} job={job} short={short} state={state}", role.kind());
             if let Some(t) = role.task() {

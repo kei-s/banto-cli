@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::ctx::Args;
 use crate::error::{Fail, Res};
 use crate::names::{self, BIN};
-use crate::records::Declare;
+use crate::records::{Declare, JobKind};
 
 pub(crate) fn valid_word(s: &str, max: usize, extra: &[char]) -> bool {
     !s.is_empty()
@@ -25,12 +25,10 @@ pub(crate) fn split_list(s: Option<&str>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-pub const KINDS: &[&str] = &["repo", "machine", "scratch", "external"];
-
 /// The arguments of start after their types are checked. `bnt queue add` checks them the same way before it queues.
 #[derive(Debug, Clone)]
 pub(crate) struct StartArgs {
-    pub(crate) kind: String,
+    pub(crate) kind: JobKind,
     pub(crate) project: String,
     /// `--model` (None when absent; start fills it with [`crate::config::Config::lead_model`]).
     pub(crate) model: Option<String>,
@@ -91,10 +89,10 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         ],
         &usage,
     )?;
-    let kind = a.val("kind").unwrap_or("repo").to_string();
-    if !KINDS.contains(&kind.as_str()) {
-        return Err(Fail::usage(format!("--kind {kind} is not allowed"), usage));
-    }
+    let word = a.val("kind").unwrap_or(JobKind::Repo.as_str());
+    let Some(kind) = JobKind::parse(word) else {
+        return Err(Fail::usage(format!("--kind {word} is not allowed"), usage));
+    };
     let surface = a.val(names::SURFACE_FLAG).map(str::to_string);
     if let Some(x) = &surface
         && !crate::config::SURFACES.contains(&x.as_str())
@@ -114,7 +112,7 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         .map(str::trim)
         .filter(|x| !x.is_empty())
         .map(str::to_string);
-    if rollback.is_none() && rollback_required(&kind) {
+    if rollback.is_none() && kind.needs_rollback() {
         return Err(Fail::usage(
             format!(
                 "kind {kind} needs --{} '<how to undo>' (not empty)",
@@ -139,7 +137,7 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
     {
         return Err(Fail::usage(format!("bad --model: {model}"), usage));
     }
-    let needs_repo = matches!(kind.as_str(), "repo" | "machine");
+    let needs_repo = matches!(kind, JobKind::Repo | JobKind::Machine);
     let (repo, short, theme) = match (needs_repo, a.pos.as_slice()) {
         (true, [r, s, t]) => (Some(r.clone()), s.clone(), t.clone()),
         (false, [s, t]) => (None, s.clone(), t.clone()),
@@ -209,9 +207,4 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         surface,
         external: None,
     })
-}
-
-/// The kinds that need `--rollback` (machine, external).
-pub(crate) fn rollback_required(kind: &str) -> bool {
-    matches!(kind, "machine" | "external")
 }
