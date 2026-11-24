@@ -1,0 +1,9 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/kei-s/banto-cli/security/advisories/new
+    about: Please report security problems privately here, not in a public issue.
+  # TODO: add when GitHub Discussions is enabled
+  # - name: Ask a question
+  #   url: https://github.com/kei-s/banto-cli/discussions
+  #   about: Questions and ideas that are not bug reports.

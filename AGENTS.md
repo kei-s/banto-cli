@@ -1,0 +1,100 @@
+# banto-cli (bnt)
+
+banto-cli is a single Rust binary, `bnt`: the ledger and command line for running many coding agents on top of Claude Code (a banto talks with the owner; leads, workers and reviewers do the jobs). This repository is built in stages from an empty tree.
+
+This file is the source of truth for how to work in this repository, for people and for agents. `CLAUDE.md` only imports it. Keep it short (under 200 lines); put details in `docs/` and link them.
+
+## Commands
+
+Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
+
+| task | what it runs | status |
+|---|---|---|
+| `mise run fmt` | `cargo fmt` | |
+| `mise run lint` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` | |
+| `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) | TODO: add nextest to `mise.toml` and the config file |
+| `mise run ci` | `lint` and `test`; the same checks as CI | |
+| `mise run test-changed [<base>]` | only the tests that touch the change | TODO: not in this repository yet |
+| `mise run lint-sh` | shellcheck on shell scripts | TODO: add when the first shell script lands |
+| `mise run sdk-test` | tests and type check of the TypeScript host | TODO: add when the host lands |
+
+- Build: `cargo build`. One test file: `cargo test --test <name>`.
+- Before you open a PR, `mise run ci` passes locally.
+- There is no install task here. Installing `bnt` for daily use is not part of development and never runs from tests.
+
+## Branches, commits and pull requests
+
+- Work on a branch, never on `main`. Name it `<type>/<short-topic>` in kebab case (`fix/wait-timeout`). Branches that `bnt` itself makes for its jobs use the prefix `banto/` (a constant in `src/names.rs`).
+- Commit messages follow Conventional Commits: `<type>: <summary>` in the imperative, at most 72 characters (`feat`, `fix`, `refactor`, `docs`, `test`, `ci`, `chore`; `!` or a `BREAKING CHANGE:` footer for breaking changes). The body says why.
+- Commit with your GitHub noreply address, not a personal email.
+- One topic per PR. The title is written like a commit summary. The body has: what and why, how you checked it (commands and their result), the decision record if you added one, and what is unverified.
+- `main` only takes changes through PRs whose CI passes.
+- GitHub Actions are pinned in `.github/workflows/actions.lock` (`gh actions-lock`), and CI checks the lockfile is current. When you change a workflow, update the lockfile in the same PR.
+
+## Code
+
+- Deterministic first: when a procedure would break if an agent forgot a step, make it a `bnt` command, a hook or a check instead of prose. A judgment left to an agent gets its inputs from one `bnt` output and answers in a fixed form (an option number, a status line), not free text.
+- Names (the binary, the state directories, environment variable prefix, labels, branch prefix) live as constants in `src/names.rs` and are not hard-coded elsewhere (exceptions: `Cargo.toml`, and `CARGO_BIN_EXE_bnt` in tests).
+- Keep dependencies few. When you add one, write the reason in `Cargo.toml` and in a decision record.
+- A log that several processes append to is written one line per `write` call.
+- Personal values come from the user's config file and environment variables (environment > config > default), never from the shipped docs or code.
+- Follow the Rust API Guidelines for naming (`snake_case` functions and modules, `UpperCamelCase` types, `SCREAMING_SNAKE_CASE` constants).
+
+## Principles
+
+These shape every change. The rules in Code and Tests are their concrete form.
+
+- **Laziness protocol.** Make the smallest change that solves the problem. Decide a thing in one place (a constant in `src/names.rs`, one function) and pass the result; do not repeat the choice.
+- **Subtract before you add.** Delete dead code, unused dependencies and stale comments first, then build on the smaller base. Do not add validators, options or guards that no current caller needs.
+- **Prove it works.** Check the real result: run `bnt`, read the ledger row, read the diff. "It compiles", a cached output or your own summary is not proof. Script a check you will need again.
+- **Test behavior, not implementation.** Drive the code through what users see: `bnt` output, exit code, values read back from the ledger, and what a fake tool received. A test must fail when that behavior breaks and keep passing when only the internals change.
+- **Boundary discipline.** Parse command-line arguments, config, environment variables, JSON and ledger rows once, where they enter, into typed values. Inside the crate, trust those types and do not check them again. Keep decisions in plain functions that the command handlers call.
+- **Type-system discipline.** Make wrong states impossible to write: an enum instead of a set of bools or a role string, a newtype when two `String`s mean different things, `match` over every variant without a catch-all `_`.
+- **Encode lessons in structure.** When the same review comment comes up twice, turn it into a clippy lint in `[lints]`, a type, a test or a `mise run lint` check, then drop the prose. See "Deterministic first" in Code.
+- **Fix root causes.** Reproduce the fault first, then fix the first place where the code did the wrong thing, and every place with the same fault. Do not hide it with a retry, a default value or a swallowed error unless that state is legitimate.
+
+Based on the pstack principles (https://github.com/cursor/plugins, pstack/skills/principle-*/SKILL.md), MIT, Copyright (c) 2026 Lauren Tan.
+
+## Tests
+
+- Add a test only when it fails if you put the change back. Write the expected value by hand. Test one layer. Do not test wording, constants, times or counts.
+- Every command a test runs starts from `Command::env_clear()` and gets only the variables it needs.
+- Tests use a throwaway HOME and state root. Never open the real state, config or installed files of `bnt` while developing; a development build refuses the real state root.
+- External tools (terminal host, `gh`, `claude`) are fakes passed in by environment variables. Never send anything to a real terminal or service from a test.
+- Fix the time zone in tests and write expected times in it.
+- Git repositories made by tests set `user.name` and `user.email` locally.
+- Do not wait with a fixed sleep: wait for a signal file or a ready mark. Do not add artificial load to check flakiness.
+- A test that starts a long-running process puts it in its own process group, stops it on exit, and checks nothing is left. Never use `pkill` or `killall`.
+
+Details: `docs/testing.md` (TODO: write it when the test helpers land).
+
+## Docs
+
+- Everything in this repository is in English: code, comments, docs, commit messages, PRs and issues. Write simple English; many readers are not native speakers.
+- Words: use the glossary in `docs/i18n-glossary.md` (TODO: add it). Write `bnt`, banto, lead, worker, reviewer, autopilot, judge, job, message(s), digest. Do not write these words: foreman, herder, dog, vet, conductor, mail, or the Japanese role names. Where such a word must stay (a Japanese form that a lead may type), keep it in a constant and say why next to it.
+
+## Decision records
+
+- A decision that changes behavior, a dependency or a rule gets one file in `docs/decisions/`, named `YYYYMMDD-<short-topic>.md`. One PR adds at most one new file and does not edit shared lines, so parallel PRs do not conflict.
+- There is no hand-written index. The list is the directory (sorted by date); if an index is needed, generate it.
+- Form:
+
+  ```
+  # <short title>
+
+  Date: YYYY-MM-DD. PR: #<n>
+
+  ## Context
+  ## Decision
+  ## Options not chosen
+  ## Unverified
+  ```
+
+- To change a decision, add a new file and add one line `Superseded by <file>` at the top of the old one. Do not rewrite old records.
+- Small choices go in the PR body instead.
+
+## Secrets and personal data
+
+- Never commit secrets, tokens or keys, and never print them in logs or test output.
+- Do not write personal data anywhere in the repository, commits, PRs or CI logs: real names, emails, home directory paths, machine or host names, network names, or copies of a real ledger or real messages. Use example values such as `$HOME/.local/state/bnt` or `/home/user`.
+- Shipped docs and example config hold no personal values.
