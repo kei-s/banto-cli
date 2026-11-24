@@ -45,14 +45,15 @@ Run these before you open a pull request. CI runs the same checks.
 |---|---|
 | `mise run fmt` | Format the code (`cargo fmt`) |
 | `mise run lint-rust` | Check formatting (`cargo fmt --check`) and run `cargo clippy --all-targets -- -D warnings` |
-| `mise run lint` | `lint-rust` and the spelling check (`typos`) |
+| `mise run lint-sh` | `shellcheck` on the shell scripts, and a check for `$name` right before a non-ASCII character |
+| `mise run lint` | `lint-rust`, `lint-sh` and the spelling check (`typos`) |
 | `mise run test` | Run the tests (`cargo nextest run`) |
 | `mise run scan` | Look for secrets and personal data in the files and the history (`scripts/scan`) |
 | `mise run deny` | Check the licenses and advisories of the dependencies (`cargo deny check`) |
 | `mise run ci` | Everything above except `fmt` (`lint`, `test`, `scan` and `deny`) |
 
-<!-- TODO: keep this table the same as the Commands table in AGENTS.md. Add `lint-sh`
-(shellcheck) and `sdk-test` (TypeScript host) when they land. -->
+<!-- TODO: keep this table the same as the Commands table in AGENTS.md. Add `sdk-test` (TypeScript host) when it
+lands. -->
 One test file: `cargo test --test <name>`.
 
 ## Pull requests

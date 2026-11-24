@@ -5,6 +5,7 @@ gitleaks = "8.30.1"
 trufflehog = "3.100.0"
 cargo-deny = "0.22.0"
 typos = "1.52.2"
+shellcheck = "0.11.0"
 
 [env]
 # Limit parallel builds by memory: max(1, min(CPUs, floor(memory GiB / 4))), so 2 on an 8 GiB machine.
@@ -22,9 +23,20 @@ run = [
   "cargo clippy --all-targets -- -D warnings",
 ]
 
+[tasks.lint-sh]
+description = "shellcheck and the check for a $name followed by a non-ASCII character in shell scripts"
+run = [
+  # every file under scripts/ (also those without an extension) and the shell fakes of the tests; the dialect comes
+  # from the shebang
+  "find scripts tests/common -type f ! -name '*.rs' -exec shellcheck {} +",
+  # bash 3.2 with a UTF-8 locale reads a non-ASCII character right after $name as part of the name, so write ${name}.
+  # Comment lines are skipped. perl reads bytes, so it works the same on macOS and ubuntu.
+  '''find scripts tests/common -type f ! -name '*.rs' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
+]
+
 [tasks.lint]
-description = "All lints: lint-rust and the spelling check (typos)"
-depends = ["lint-rust"]
+description = "All lints: lint-rust, lint-sh and the spelling check (typos)"
+depends = ["lint-rust", "lint-sh"]
 run = "typos"
 
 [tasks.test]

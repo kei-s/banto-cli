@@ -1,0 +1,1613 @@
+//! The conversation owner table convs, the `bnt sdk claim|state|closed` that the host runs, the lost check when a host
+//! died, and the convs of `status --json`.
+
+// clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use banto_cli::names;
+use common::fakehost::*;
+use common::*;
+use serde_json::Value;
+
+const TERM: &str = "term-sdk-1";
+const CONV_SID: &str = "session-sdk-1";
+
+/// Puts one surface sdk row in convs, straight into the ledger.
+fn insert_conv(s: &Sandbox, term: &str, epoch: i64, sock: &str, owner_pid: Option<u32>) {
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, owner_pid, sock, state, state_at)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', ?3, '/work', ?4, ?5, 'working', 1)",
+            rusqlite::params![format!("sid-{term}"), term, epoch, owner_pid, sock],
+        )
+        .unwrap();
+}
+
+fn conv_state(s: &Sandbox, term: &str) -> Option<String> {
+    s.db()
+        .query_row("SELECT state FROM convs WHERE term=?1", [term], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// The pid of a child that was started and waited for (no longer alive).
+fn dead_pid() -> u32 {
+    let mut c = std::process::Command::new("/usr/bin/true")
+        .env_clear()
+        .spawn()
+        .unwrap();
+    let pid = c.id();
+    c.wait().unwrap();
+    pid
+}
+
+/// A 1.2 ledger (no convs) runs the 1.3 step, gets convs and ends at 1.3.
+#[test]
+fn ledger_migrates_1_2_to_1_3_with_convs() {
+    let s = Sandbox::seeded();
+    s.db()
+        .execute_batch(
+            "DROP TABLE IF EXISTS convs;
+             UPDATE meta SET value='1.2' WHERE key='schema_version';",
+        )
+        .unwrap();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    let db = s.db();
+    let v: String = db
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(v, "1.9");
+    let n: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='convs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// A ledger ask (`bnt ask`) can be put only by an SDK banto with `[ask] channel = ledger`. A Herdr banto, and an SDK
+/// banto with channel dialog, get exit 5 and nothing is put.
+#[test]
+fn ask_is_put_only_by_sdk_banto_on_ledger_channel() {
+    let s = Sandbox::seeded();
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .message_id();
+    let ask = |s: &Sandbox, channel: &str| {
+        let mut c = s.banto();
+        c.env(names::env_var(names::ASK_CHANNEL), channel)
+            .args(["ask", "--ref", &q.to_string()]);
+        run(&mut c, None)
+    };
+    let n = |s: &Sandbox| -> i64 {
+        s.db()
+            .query_row("SELECT count(*) FROM asks", [], |r| r.get(0))
+            .unwrap()
+    };
+    ask(&s, "ledger").fails(5);
+    assert_eq!(n(&s), 0);
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state, state_at)
+             VALUES ('sid-ask', ?1, NULL, 'banto', 'sdk', 1, '/work', 'idle', 1)",
+            [BANTO_TERM],
+        )
+        .unwrap();
+    ask(&s, "dialog").fails(5);
+    assert_eq!(n(&s), 0);
+    ask(&s, "ledger").ok();
+    let (job, r, state, qs): (String, i64, String, String) = s
+        .db()
+        .query_row("SELECT job, ref, state, questions FROM asks", [], |x| {
+            Ok((x.get(0)?, x.get(1)?, x.get(2)?, x.get(3)?))
+        })
+        .unwrap();
+    assert_eq!((job.as_str(), r, state.as_str()), (JOB, q, "open"));
+    let qs: Value = serde_json::from_str(&qs).unwrap();
+    assert!(qs[0]["question"].as_str().unwrap().starts_with(JOB), "{qs}");
+}
+
+/// A claim with an --epoch other than the row's generation is exit 7 and the row stays; a matching one writes the owner and registers the banto.
+#[test]
+fn sdk_claim_refuses_other_epoch() {
+    let s = Sandbox::new();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work')",
+            [CONV_SID, TERM],
+        )
+        .unwrap();
+    let row = |s: &Sandbox| -> (i64, Option<i64>, Option<String>, Option<String>) {
+        s.db()
+            .query_row(
+                "SELECT epoch, owner_pid, cc_version, state FROM convs WHERE term=?1",
+                [TERM],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    };
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            "2",
+            "--pid",
+            "4242",
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .fails(7);
+    assert_eq!(row(&s), (1, None, None, None));
+
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            "1",
+            "--pid",
+            "4242",
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    let (epoch, pid, ver, _) = row(&s);
+    assert_eq!((epoch, pid, ver.as_deref()), (1, Some(4242), Some("9.9.9")));
+    let (role, sid, status): (String, Option<String>, Option<String>) = s
+        .db()
+        .query_row(
+            "SELECT role, session_id, status FROM terms WHERE name=?1",
+            [TERM],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (role.as_str(), sid.as_deref(), status.as_deref()),
+        ("banto", Some(CONV_SID), Some("idle"))
+    );
+}
+
+/// `status --json` has the convs array.
+#[test]
+fn status_json_has_convs() {
+    let s = Sandbox::new();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    // the owner pid is alive (this test process), so it is not lost
+    let me = std::process::id();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, owner_pid, sock, state, state_at,
+               pending, cc_version)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 3, '/work', ?3, '/no/such.sock', 'idle', 1, 2, '2.1.0')",
+            rusqlite::params![CONV_SID, TERM, me],
+        )
+        .unwrap();
+    let o = run(s.cmd().args(["status", "--json", "--no-hc"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    let c = v["convs"].as_array().expect("convs is an array");
+    assert_eq!(c.len(), 1, "{}", o.stdout);
+    let c = &c[0];
+    assert_eq!(c["term"], TERM);
+    assert_eq!(c["role"], "banto");
+    assert_eq!(c["job"], Value::Null);
+    assert_eq!(c["session_id"], CONV_SID);
+    assert_eq!(c["surface"], "sdk");
+    assert_eq!(c["sock"], "/no/such.sock");
+    assert_eq!(c["state"], "idle");
+    assert_eq!(c["pending"], 2);
+    assert_eq!(c["epoch"], 3);
+    assert_eq!(c["cwd"], "/work");
+    assert_eq!(c["cc_version"], "2.1.0");
+}
+
+/// A row whose sock does not connect and whose owner pid is dead is made lost by status (--json or --no-hc) before it
+/// reads, with op=lost in events. A row whose socket listens is not lost even with a dead pid.
+#[test]
+fn status_marks_lost_when_host_gone() {
+    let s = Sandbox::new();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    let live = Sock::listen();
+    let gone_sock = s.dir.join("gone.sock");
+    insert_conv(
+        &s,
+        "term-gone",
+        1,
+        &gone_sock.to_string_lossy(),
+        Some(dead_pid()),
+    );
+    insert_conv(
+        &s,
+        "term-live",
+        1,
+        &live.path.to_string_lossy(),
+        Some(dead_pid()),
+    );
+
+    let o = run(s.cmd().args(["status", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    let st = |term: &str| {
+        v["convs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["term"] == term)
+            .map(|c| c["state"].clone())
+            .unwrap()
+    };
+    assert_eq!(st("term-gone"), "lost", "{}", o.stdout);
+    assert_eq!(st("term-live"), "working");
+
+    // --no-hc (the text status) runs the same check
+    s.db()
+        .execute(
+            "UPDATE convs SET state='working' WHERE term='term-gone'",
+            [],
+        )
+        .unwrap();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    assert_eq!(conv_state(&s, "term-gone").as_deref(), Some("lost"));
+    assert_eq!(conv_state(&s, "term-live").as_deref(), Some("working"));
+
+    let lost: Vec<String> = {
+        let db = s.db();
+        let mut st = db
+            .prepare(
+                "SELECT data FROM events WHERE ev='conv' AND json_extract(data, '$.op')='lost' ORDER BY seq",
+            )
+            .unwrap();
+        st.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(lost.len(), 2, "{lost:?}");
+    for d in &lost {
+        let j: Value = serde_json::from_str(d).unwrap();
+        assert_eq!(j["term"], "term-gone");
+        assert_eq!(j["why"], "host-gone");
+    }
+}
+
+// ---- banto start --sdk, delivery to the socket, the watcher -------------------------------------------------------
+
+/// A command that runs `banto start --sdk` with a fake claude and host (their content is not used; they only have to exist).
+fn start_cmd(s: &Sandbox) -> std::process::Command {
+    s.hc();
+    for f in ["claude", "bnt-sdk-host"] {
+        let p = s.dir.join(f);
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        make_executable(&p);
+    }
+    let mut c = s.cmd();
+    s.with_hc(&mut c);
+    c.env(Tool::Claude.var(), s.dir.join("claude"))
+        .env(Tool::SdkHost.var(), s.dir.join("bnt-sdk-host"))
+        .args(["banto", "start", "--sdk"]);
+    c
+}
+
+/// The arguments the fake hc's run wrote (the first call).
+fn run_args(s: &Sandbox) -> Vec<String> {
+    std::fs::read_to_string(s.dir.join("hc-run.0.args"))
+        .expect("hc run was called")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The value after the argument `name` (the host's arguments come after `--`, so the first one after `--`).
+fn arg_after(args: &[String], name: &str) -> Option<String> {
+    let host = args.iter().position(|a| a.ends_with("bnt-sdk-host"))?;
+    let rest = &args[host..];
+    rest.iter()
+        .position(|a| a == name)
+        .and_then(|i| rest.get(i + 1).cloned())
+}
+
+/// The banto's convs row (session_id, term, epoch, cwd, state).
+fn banto_conv(s: &Sandbox) -> (String, String, i64, String, Option<String>) {
+    s.db()
+        .query_row(
+            "SELECT session_id, term, epoch, cwd, state FROM convs WHERE role='banto' AND surface='sdk'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap()
+}
+
+/// A live banto makes it exit 7. Otherwise it picks a UUID, makes a convs row and starts the host with
+/// `--session-id <UUID>`. A row that never claimed is made lost by status after the wait (`BANTO_SDK_CLAIM_GRACE_MS`).
+#[test]
+fn banto_start_sdk_launches_host_with_session_id() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    // the claude that registered (this test process) is alive
+    run(s.banto().args(["banto", "register"]), None).ok();
+    run(&mut start_cmd(&s), None).fails(7);
+    assert!(!s.dir.join("hc-run.0.args").exists());
+
+    // the claude that registered has ended (a register over a live one is refused, so the ledger pid is pointed away)
+    set_term_pid(&s, BANTO_TERM, dead_pid());
+    run(&mut start_cmd(&s), None).ok();
+    let args = run_args(&s);
+    let sid = arg_after(&args, "--session-id").expect("has --session-id");
+    // UUID v4 (8-4-4-4-12 hex, version digit 4, variant digit 8 to b)
+    let parts: Vec<&str> = sid.split('-').collect();
+    assert_eq!(
+        parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+        vec![8, 4, 4, 4, 12],
+        "{sid}"
+    );
+    assert!(
+        sid.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
+        "{sid}"
+    );
+    assert!(parts[2].starts_with('4'), "{sid}");
+    assert!("89ab".contains(&parts[3][..1]), "{sid}");
+
+    let (csid, term, epoch, _, state) = banto_conv(&s);
+    assert_eq!(csid, sid);
+    assert_eq!(arg_after(&args, "--term").as_deref(), Some(term.as_str()));
+    assert_eq!(arg_after(&args, "--role").as_deref(), Some("banto"));
+    assert_eq!(arg_after(&args, "--epoch"), Some(epoch.to_string()));
+    assert_eq!(state, None);
+    // the host's env and the banto hooks given to claude
+    assert!(args.iter().any(|a| a == "BANTO_SURFACE=sdk"), "{args:?}");
+    assert!(
+        args.iter().any(|a| a
+            == &format!(
+                "{}={}",
+                names::CLAUDE_SILENT_TURN_REMINDER_VAR,
+                names::CLAUDE_SILENT_TURN_REMINDER_OFF
+            )),
+        "{args:?}"
+    );
+    assert!(
+        args.iter()
+            .any(|a| a == &format!("BANTO_ROOT={}", s.root().display())),
+        "{args:?}"
+    );
+    assert!(
+        args.iter().any(|a| a.starts_with("BANTO_BIN=/")),
+        "{args:?}"
+    );
+    assert_eq!(
+        arg_after(&args, "--plugin-dir"),
+        Some(s.dir.join(".claude/banto/plugin").display().to_string())
+    );
+    let dash = args.iter().rposition(|a| a == "--").unwrap();
+    assert_eq!(args[dash + 1], s.dir.join("claude").display().to_string());
+
+    // a row before its claim is not lost within the wait; after it, lost
+    run(s.cmd().args(["status", "--json"]), None).ok();
+    assert_eq!(banto_conv(&s).4, None);
+    run(
+        s.cmd()
+            .env(names::env_var("SDK_CLAIM_GRACE_MS"), "0")
+            .args(["status", "--json"]),
+        None,
+    )
+    .ok();
+    assert_eq!(banto_conv(&s).4.as_deref(), Some("lost"));
+}
+
+/// The banto cwd of the personal config shows in the host's arguments and convs.cwd. claude always gets
+/// `--permission-mode auto`, and start passes even with the retired `[banto] permission_mode` left in the config. The
+/// default cwd is the folder start ran in.
+#[test]
+fn banto_start_sdk_uses_cwd_from_config_and_always_auto() {
+    let s = Sandbox::new();
+    let work = s.dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work = work.canonicalize().unwrap();
+    s.write_config(&format!(
+        "schema = 1\n[banto]\ncwd = \"{}\"\npermission_mode = \"default\"\n",
+        work.display()
+    ));
+    run(&mut start_cmd(&s), None).ok();
+    let args = run_args(&s);
+    assert_eq!(arg_after(&args, "--cwd"), Some(work.display().to_string()));
+    assert_eq!(
+        arg_after(&args, "--permission-mode").as_deref(),
+        Some("auto")
+    );
+    assert_eq!(banto_conv(&s).3, work.display().to_string());
+    // the banto's start arguments remove the tools that make artifacts
+    assert!(
+        args.iter().any(|a| a
+            == "--disallowedTools=Artifact,mcp__claude_ai_Claude_Docs__create,mcp__claude_ai_Claude_Docs__update,mcp__claude_ai_Claude_Docs__delete,mcp__claude_ai_Claude_Docs__batch"),
+        "{args:?}"
+    );
+    // the banto's built-in tools are an allow list
+    assert!(
+        args.iter().any(|a| a
+            == "--tools=Bash,Read,Edit,Write,Glob,Grep,AskUserQuestion,Agent,ToolSearch,WebSearch,WebFetch,Monitor,TaskStop,EndConversation"),
+        "{args:?}"
+    );
+
+    // the default
+    let d = Sandbox::new();
+    let here = d.dir.join("here");
+    std::fs::create_dir_all(&here).unwrap();
+    let here = here.canonicalize().unwrap();
+    run(start_cmd(&d).current_dir(&here), None).ok();
+    let args = run_args(&d);
+    assert_eq!(arg_after(&args, "--cwd"), Some(here.display().to_string()));
+    assert_eq!(
+        arg_after(&args, "--permission-mode").as_deref(),
+        Some("auto")
+    );
+    assert_eq!(banto_conv(&d).3, here.display().to_string());
+}
+
+/// Makes the banto's conversation (surface sdk) and claims it as the host (the owner is this test process).
+fn claimed_banto(s: &Sandbox, sock: &std::path::Path) {
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', ?3)",
+            rusqlite::params![CONV_SID, TERM, sock.to_string_lossy()],
+        )
+        .unwrap();
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            "1",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+}
+
+fn term_status(s: &Sandbox, term: &str) -> Option<String> {
+    s.db()
+        .query_row("SELECT status FROM terms WHERE name=?1", [term], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// `sdk state` writes convs and terms.status, and only when idle hands undelivered messages for the banto to the host.
+#[test]
+fn sdk_state_updates_terms_status_and_delivers_when_idle() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let id = s.insert_message("question", "lead", "banto", "note");
+
+    run(s.cmd().args(["sdk", "state", TERM, "working"]), None).ok();
+    assert_eq!(term_status(&s, TERM).as_deref(), Some("working"));
+    assert_eq!(conv_state(&s, TERM).as_deref(), Some("working"));
+    assert!(h.inputs().is_empty());
+    assert_eq!(s.delivery_count(id, Some("sent")), 0);
+
+    let o = run(s.cmd().args(["sdk", "state", TERM, "idle"]), None);
+    o.ok();
+    assert_eq!(term_status(&s, TERM).as_deref(), Some("idle"));
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("question {id}")),
+        "{inputs:?}"
+    );
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
+}
+
+/// A lead's post goes to an SDK host banto as POST /input on the socket, not hc send.
+#[test]
+fn deliver_to_sdk_host_posts_input() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let o = run(s.lead().args(["post", "info", "--wake"]), Some("note"));
+    o.ok();
+    let id = o.message_id();
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?} {}", o.stdout);
+    let text = inputs[0]["text"].as_str().unwrap();
+    assert!(text.contains(&format!("info {id}")), "{text}");
+    assert!(
+        !inputs[0]["input_id"].as_str().unwrap_or("").is_empty(),
+        "{inputs:?}"
+    );
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
+}
+
+/// A host that closes without input_passed leaves it undelivered; with it, delivered.
+#[test]
+fn deliver_marks_done_only_after_input_passed() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(false);
+    claimed_banto(&s, &h.path);
+    let id = s.insert_message("question", "lead", "banto", "note");
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    assert_eq!(h.inputs().len(), 1);
+    assert_eq!(s.delivery_count(id, Some("sent")), 0);
+
+    h.pass.store(true, std::sync::atomic::Ordering::SeqCst);
+    let o = run(s.cmd().args(["sdk", "state", TERM, "idle"]), None);
+    o.ok();
+    assert_eq!(h.inputs().len(), 2);
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
+}
+
+/// While the registered banto is an SDK conversation in the ledger (convs), the watcher does nothing even without
+/// `BANTO_SURFACE=sdk` and with message that wakes the banto (`ask::banto_is_sdk`)
+#[test]
+fn watch_noop_for_sdk_surface() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(s.lead().args(["post", "info", "--wake"]), Some("note")).ok();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', 'idle')",
+            rusqlite::params![CONV_SID, BANTO_TERM],
+        )
+        .unwrap();
+    let mut c = s.cmd();
+    s.with_hc(&mut c);
+    c.env("HC_TERMINAL_ID", BANTO_TERM).args(["hook", "watch"]);
+    let o = Bg::spawn(
+        &mut c,
+        &serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "Stop"}).to_string(),
+    )
+    .wait_for(std::time::Duration::from_secs(5))
+    .expect("ends at once");
+    assert_eq!((o.code, o.stderr.as_str()), (0, ""));
+}
+
+/// The host's tab goes in the space of the ledger's current banto terminal (not of the terminal that ran it).
+#[test]
+fn banto_start_sdk_uses_banto_space() {
+    let s = Sandbox::new();
+    let mut c = start_cmd(&s);
+    run(
+        s.banto()
+            .env(names::env_var(names::DEV), "1")
+            .env(names::env_var("DEV_CLAUDE_PID"), dead_pid().to_string())
+            .args(["banto", "register"]),
+        None,
+    )
+    .ok();
+    for (t, sp) in [(BANTO_TERM, "space-a"), ("term-shell-b", "space-b")] {
+        s.set_status(t, "idle");
+        s.set_labels(t, &serde_json::json!({ (names::HERDR_SPACE_LABEL): sp }));
+    }
+    run(c.env("HC_TERMINAL_ID", "term-shell-b"), None).ok();
+    let args = run_args(&s);
+    assert!(
+        args.iter()
+            .any(|a| a == &format!("{}=space-a", names::HERDR_SPACE_LABEL)),
+        "{args:?}"
+    );
+}
+
+// ---- banto handoff -----------------------------------------------------------------------------------------------
+
+/// Puts a handoff memo as the SDK banto (the conversation is CONV_SID of claimed_banto).
+fn sdk_handoff(s: &Sandbox) {
+    let p = s.dir.join("memo.md");
+    std::fs::write(
+        &p,
+        "## Where we left off\nA\n\n## On hold\nnone\n\n## User preferences\nshort\n",
+    )
+    .unwrap();
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var("SURFACE"), "sdk")
+            .args(["banto", "handoff", "--file"])
+            .arg(&p),
+        None,
+    )
+    .ok();
+}
+
+/// Reports a status as the host (with the fakes of the host, claude and hc that the handoff starts).
+fn host_state(s: &Sandbox, state: &str, epoch: i64) -> Out {
+    for f in ["claude", "bnt-sdk-host"] {
+        let p = s.dir.join(f);
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        make_executable(&p);
+    }
+    let mut c = s.cmd();
+    s.with_hc(&mut c);
+    c.env(Tool::Claude.var(), s.dir.join("claude"))
+        .env(Tool::SdkHost.var(), s.dir.join("bnt-sdk-host"))
+        .args(["sdk", "state", TERM, state, "--epoch", &epoch.to_string()]);
+    let o = run(&mut c, None);
+    o.ok();
+    o
+}
+
+/// When an SDK banto passes handoff --file, at the end of the turn (idle) it closes the conversation, makes a row with
+/// a new session-id and generation + 1 for the same terminal and starts the host again. A message posted during the
+/// handoff is not given to the old conversation, and given once to the new one.
+#[test]
+fn sdk_banto_handoff_relaunches_with_new_session() {
+    relaunch_flow(true);
+}
+
+/// A message posted while the host is idle after the handoff request also skips the old conversation and goes once to the new one.
+#[test]
+fn sdk_banto_handoff_holds_message_posted_while_idle() {
+    relaunch_flow(false);
+}
+
+/// `working`: whether the host is working (in a turn) or idle at the post.
+fn relaunch_flow(working: bool) {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    // put the memo; no restart yet
+    if working {
+        h.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        host_state(&s, "working", 1);
+    }
+    sdk_handoff(&s);
+    let o = run(
+        s.lead().args(["post", "info", "--wake"]),
+        Some("during the handoff"),
+    );
+    o.ok();
+    let id = o.message_id();
+    assert!(!s.dir.join("hc-run.0.args").exists());
+
+    // the turn ends
+    h.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+    host_state(&s, "idle", 1);
+    // the fake hc's run makes the argument file, writes it, and only then puts the terminal status (hc-status)
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(30), || s
+            .dir
+            .join("hc-status")
+            .join(TERM)
+            .exists()),
+        "the host starts again"
+    );
+    assert!(
+        h.inputs().is_empty(),
+        "not given to the old conversation: {:?}",
+        h.inputs()
+    );
+    let rows: Vec<(String, i64, Option<String>)> = {
+        let db = s.db();
+        let mut st = db
+            .prepare("SELECT session_id, epoch, state FROM convs WHERE term=?1 ORDER BY epoch")
+            .unwrap();
+        st.query_map([TERM], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[0].0.as_str(), rows[0].1, rows[0].2.as_deref()),
+        (CONV_SID, 1, Some("closed"))
+    );
+    let new_sid = rows[1].0.clone();
+    assert_ne!(new_sid, CONV_SID);
+    assert_eq!((rows[1].1, rows[1].2.as_deref()), (2, None));
+    let args = run_args(&s);
+    assert_eq!(arg_after(&args, "--session-id"), Some(new_sid.clone()));
+    assert_eq!(arg_after(&args, "--epoch").as_deref(), Some("2"));
+    assert_eq!(arg_after(&args, "--term").as_deref(), Some(TERM));
+    assert_eq!(
+        arg_after(&args, "--permission-mode").as_deref(),
+        Some("auto")
+    );
+    let ev: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev=?1 AND json_extract(data,'$.op')='relaunch'",
+            [names::BANTO_HANDOFF_EVENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ev, 1);
+
+    // when the new host claims on the same socket and reports idle, the message from the handoff is given once
+    drop(h);
+    let h2 = FakeHost::start_at(&std::path::PathBuf::from(
+        s.db()
+            .query_row(
+                "SELECT sock FROM convs WHERE session_id=?1",
+                [&new_sid],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+    ));
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            "2",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    host_state(&s, "idle", 2);
+    host_state(&s, "idle", 2);
+    let inputs = h2.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("info {id}")),
+        "{inputs:?}"
+    );
+    assert_eq!(s.delivery_count(id, Some("sent")), 1);
+    assert_eq!(run_args_count(&s), 1, "one restart");
+}
+
+fn run_args_count(s: &Sandbox) -> usize {
+    (0..10)
+        .filter(|n| s.dir.join(format!("hc-run.{n}.args")).exists())
+        .count()
+}
+
+/// The hold of that conversation's row in the convs of status --json.
+fn conv_hold(s: &Sandbox, sid: &str) -> Value {
+    let o = run(s.cmd().args(["status", "--json", "--no-hc"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    v["convs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["session_id"] == sid)
+        .unwrap_or_else(|| panic!("no row for {sid}: {}", o.stdout))["hold"]
+        .clone()
+}
+
+/// The handoff block: handoff --file blocks the host, starts the new host blocked too, hands the unprocessed prompts of
+/// the old conversation through the block to the new one, then lifts it. Meanwhile status convs has a hold; then null.
+#[test]
+fn sdk_banto_handoff_holds_until_first_prompt_and_carries_unprocessed() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    *h.close_reply.lock().unwrap() = serde_json::json!({"ok": true,
+        "unprocessed": [{"input_id": "in-1", "text": "the prompt just before the handoff"}]})
+    .to_string();
+    claimed_banto(&s, &h.path);
+    sdk_handoff(&s);
+    let holds = h.holds();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(holds[0]["reason"], "handoff");
+    assert!(holds[0]["ttl_ms"].as_u64().unwrap() > 0, "{holds:?}");
+    assert_eq!(conv_hold(&s, CONV_SID)["reason"], "handoff");
+
+    host_state(&s, "idle", 1);
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(30), || s
+            .dir
+            .join("hc-status")
+            .join(TERM)
+            .exists()),
+        "the host starts again"
+    );
+    let args = run_args(&s);
+    assert_eq!(arg_after(&args, "--hold").as_deref(), Some("handoff"));
+    assert!(
+        arg_after(&args, "--hold-ttl-ms")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|n| n > 0),
+        "{args:?}"
+    );
+    let new_sid = arg_after(&args, "--session-id").unwrap();
+    assert_eq!(conv_hold(&s, &new_sid)["reason"], "handoff");
+
+    drop(h);
+    let h2 = FakeHost::start_at(&std::path::PathBuf::from(
+        s.db()
+            .query_row(
+                "SELECT sock FROM convs WHERE session_id=?1",
+                [&new_sid],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap(),
+    ));
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            "2",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    host_state(&s, "idle", 2);
+    let inputs = h2.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(inputs[0]["text"], "the prompt just before the handoff");
+    assert_eq!(inputs[0]["through_hold"], true);
+    assert_eq!(h2.holds(), vec![serde_json::json!({"release": true})]);
+    assert_eq!(conv_hold(&s, &new_sid), Value::Null);
+    assert_eq!(conv_hold(&s, CONV_SID), Value::Null);
+}
+
+/// A Herdr (terminal) banto is not restarted after handoff --file (it only suggests /clear).
+#[test]
+fn herdr_banto_handoff_does_not_relaunch() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let p = s.dir.join("memo.md");
+    std::fs::write(
+        &p,
+        "## Where we left off\nA\n\n## On hold\nnone\n\n## User preferences\nshort\n",
+    )
+    .unwrap();
+    let o = run(s.banto().args(["banto", "handoff", "--file"]).arg(&p), None);
+    o.ok();
+    assert!(o.stdout.contains("/clear"), "{}", o.stdout);
+    assert_eq!(run_args_count(&s), 0);
+    let n: i64 = s
+        .db()
+        .query_row("SELECT count(*) FROM convs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+/// The banto's bnt with a fake hc, claude and host (start and reopen that start a job's lead in the host).
+fn lead_host_cmd(s: &Sandbox) -> std::process::Command {
+    for f in ["claude", "bnt-sdk-host"] {
+        let p = s.dir.join(f);
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        make_executable(&p);
+    }
+    let mut c = s.banto();
+    s.with_hc(&mut c);
+    c.env(Tool::Claude.var(), s.dir.join("claude"))
+        .env(Tool::SdkHost.var(), s.dir.join("bnt-sdk-host"));
+    c
+}
+
+/// Claims as the host of a surface sdk lead and reports idle (the owner is this test process).
+fn lead_host_idle(s: &Sandbox, term: &str, epoch: i64) {
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            term,
+            "--epoch",
+            &epoch.to_string(),
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    run(s.cmd().args(["sdk", "state", term, "idle"]), None).ok();
+}
+
+/// A surface sdk lead also gets Artifact in claude's `--tools=` only for an --artifact job.
+#[test]
+fn sdk_lead_gets_artifact_only_when_asked() {
+    for (artifact, short) in [(true, "alpha"), (false, "beta")] {
+        let s = Sandbox::new();
+        s.hc();
+        run(s.banto().args(["banto", "register"]), None).ok();
+        let mut c = lead_host_cmd(&s);
+        c.args([
+            "start",
+            "--project",
+            "proj",
+            "--kind",
+            "scratch",
+            "--surface",
+            "sdk",
+        ]);
+        if artifact {
+            c.arg("--artifact");
+        }
+        run(
+            c.args([short, &format!("{short}-x")]),
+            Some("job that builds"),
+        )
+        .ok();
+        let t = tools_of(&run_args(&s));
+        assert!(!t.is_empty(), "no --tools=");
+        assert_eq!(t.iter().any(|x| x == "Artifact"), artifact, "{t:?}");
+    }
+}
+
+/// The start text of an sdk lead goes to POST /input at the idle after the claim, before messages; the message goes at
+/// the next idle. After reopen (resume) the start text is not given again, only the resume notice, once.
+#[test]
+fn sdk_lead_first_prompt_before_message_and_not_again_on_resume() {
+    let s = Sandbox::new();
+    s.hc();
+    run(s.banto().args(["banto", "register"]), None).ok();
+    run(
+        lead_host_cmd(&s)
+            .args(["start", "--project", "proj", "--kind", "scratch"])
+            .args(["--surface", "sdk", "alpha", "alpha-x"]),
+        Some("first job"),
+    )
+    .ok();
+    let h = FakeHost::start(true);
+    let (sid, job): (String, String) = s
+        .db()
+        .query_row(
+            "SELECT session_id, job FROM convs WHERE term='alpha'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    s.db()
+        .execute(
+            "UPDATE convs SET sock=?1 WHERE session_id=?2",
+            rusqlite::params![h.path.display().to_string(), sid],
+        )
+        .unwrap();
+    let first: String = s
+        .db()
+        .query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [format!("{}{sid}", names::SDK_PROMPT_META)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let message: i64 = s
+        .db()
+        .query_row(
+            "SELECT id FROM messages WHERE job=?1 AND kind='request'",
+            [&job],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let text = |i: usize| h.inputs()[i]["text"].as_str().unwrap().to_string();
+
+    lead_host_idle(&s, "alpha", 1);
+    assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
+    assert_eq!(text(0), first);
+    run(s.cmd().args(["sdk", "state", "alpha", "idle"]), None).ok();
+    assert_eq!(h.inputs().len(), 2, "{:?}", h.inputs());
+    assert!(
+        text(1).contains(&format!("request {message}")),
+        "{}",
+        text(1)
+    );
+
+    // reopen after the host died is a resume of the same conversation (generation 2); the start text is not given again
+    run(s.cmd().args(["sdk", "state", "alpha", "lost"]), None).ok();
+    s.set_status("alpha", "finished");
+    run(lead_host_cmd(&s).args(["reopen", &job]), None).ok();
+    lead_host_idle(&s, "alpha", 2);
+    run(s.cmd().args(["sdk", "state", "alpha", "idle"]), None).ok();
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 3, "{inputs:?}");
+    assert!(!text(2).contains(&first), "{}", text(2));
+    assert!(
+        text(2).contains(&format!("request {message}")),
+        "{}",
+        text(2)
+    );
+}
+
+/// The banto's registered terminal.
+fn registered_banto(s: &Sandbox) -> String {
+    s.db()
+        .query_row("SELECT name FROM terms WHERE role='banto'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// With another live banto (registered by this test process) `banto start --sdk` is exit 7. With `--take-over` it
+/// starts, the registration moves to the new terminal, and events keep take_over and the previous pid.
+#[test]
+fn banto_start_sdk_take_over_replaces_live_banto() {
+    let s = Sandbox::new();
+    run(s.banto().args(["banto", "register"]), None).ok();
+    let me = std::process::id().to_string();
+    run(&mut start_cmd(&s), None).fails(7);
+    assert_eq!(registered_banto(&s), BANTO_TERM);
+
+    run(start_cmd(&s).arg("--take-over"), None).ok();
+    let (_, term, _, _, _) = banto_conv(&s);
+    assert_ne!(term, BANTO_TERM);
+    assert_eq!(registered_banto(&s), term);
+    let ev: String = s
+        .db()
+        .query_row(
+            "SELECT data FROM events WHERE json_extract(data, '$.op')='banto-register' ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let ev: Value = serde_json::from_str(&ev).unwrap();
+    assert_eq!(ev["take_over"], true, "{ev}");
+    assert_eq!(ev["prev_pid"].to_string(), me, "{ev}");
+    assert_eq!(ev["term"], term.as_str(), "{ev}");
+}
+
+/// The Stop of a banto that was taken over tells the new terminal once and then no longer nags, even over the context limit.
+#[test]
+fn taken_over_banto_stop_tells_once_then_stays_quiet() {
+    let s = Sandbox::new();
+    run(s.banto().args(["banto", "register"]), None).ok();
+    run(start_cmd(&s).arg("--take-over"), None).ok();
+    let term = registered_banto(&s);
+    // a context far over the 1k limit
+    let tr = s.dir.join("transcript.jsonl");
+    let usage = serde_json::json!({"input_tokens": 50_000, "output_tokens": 10});
+    std::fs::write(
+        &tr,
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "assistant", "message": {"role": "assistant", "usage": usage}})
+        ),
+    )
+    .unwrap();
+    let stop = || {
+        let mut c = s.banto();
+        c.env(names::env_var("CONTEXT_K"), "1")
+            .args(["hook", "stop"]);
+        let o = run(
+            &mut c,
+            Some(
+                &serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "Stop",
+                    "stop_hook_active": false, "transcript_path": tr})
+                .to_string(),
+            ),
+        );
+        o.ok();
+        o.stdout.trim().to_string()
+    };
+    let first: Value = serde_json::from_str(&stop()).expect("the first one blocks");
+    assert_eq!(first["decision"], "block");
+    assert!(first["reason"].as_str().unwrap().contains(&term), "{first}");
+    assert_eq!(stop(), "", "no nag the second time");
+}
+
+/// When hc run fails in a start that takes over from a live SDK banto, the old conversation stays open and the registration stays.
+#[test]
+fn failed_take_over_keeps_previous_sdk_banto_open() {
+    let s = Sandbox::new();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    claimed_banto(&s, &s.dir.join("no.sock"));
+    let mut c = start_cmd(&s);
+    std::fs::write(s.dir.join("hc-run-fail"), "").unwrap();
+    let o = run(c.arg("--take-over"), None);
+    assert_ne!(o.code, 0, "{}", o.stdout);
+    assert_eq!(conv_state(&s, TERM).as_deref(), Some("idle"));
+    assert_eq!(registered_banto(&s), TERM);
+}
+
+/// The banto claude started by `banto start --sdk` (with or without `--take-over`) has the hc address (not the terminal
+/// name) in `HC_TERMINAL_ID`. After the host's claim (with the same address), `bnt inbox` with that env passes as the banto.
+#[test]
+fn sdk_banto_is_banto_by_hc_address() {
+    const ADDR: &str = "t2g7";
+    for take_over in [false, true] {
+        let s = Sandbox::new();
+        if take_over {
+            run(s.banto().args(["banto", "register"]), None).ok();
+        }
+        let mut c = start_cmd(&s);
+        if take_over {
+            c.arg("--take-over");
+        }
+        run(&mut c, None).ok();
+        let (sid, term, _, _, _) = banto_conv(&s);
+        assert_ne!(term, ADDR);
+        let me = std::process::id().to_string();
+        run(
+            s.cmd().env("HC_TERMINAL_ID", ADDR).args([
+                "sdk",
+                "claim",
+                &term,
+                "--epoch",
+                "1",
+                "--pid",
+                &me,
+                "--cc-version",
+                "9.9.9",
+            ]),
+            None,
+        )
+        .ok();
+        run(
+            s.cmd()
+                .env("HC_TERMINAL_ID", ADDR)
+                .env("CLAUDE_CODE_SESSION_ID", &sid)
+                .env(names::env_var(names::SURFACE), "sdk")
+                .arg("inbox"),
+            None,
+        )
+        .ok();
+        // another address is not the banto
+        run(
+            s.cmd()
+                .env("HC_TERMINAL_ID", "t9z9")
+                .env("CLAUDE_CODE_SESSION_ID", &sid)
+                .arg("inbox"),
+            None,
+        )
+        .fails(3);
+    }
+}
+
+/// When the ui answers a ledger ask, a wake text goes to the idle SDK banto (not while working; at a later idle). Once
+/// per conversation, and not at all after the banto read it in the inbox, even in a new conversation.
+#[test]
+fn answered_ask_wakes_idle_sdk_banto_until_inbox() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, asker, questions, state) VALUES (1, ?1, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""},{"label":"B","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            [JOB],
+        )
+        .unwrap();
+    h.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut ui = s.cmd();
+    ui.env(names::env_var("ROLE"), "ui")
+        .args(["ask", "answer", "a1", "--choice", "1=2"]);
+    run(&mut ui, None).ok();
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+
+    h.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+    let idle = |s: &Sandbox| {
+        run(s.cmd().args(["sdk", "state", TERM, "idle"]), None)
+            .ok()
+            .stdout
+            .clone()
+    };
+    let o = idle(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?} {o}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("a1"),
+        "{inputs:?}"
+    );
+    let woke = |s: &Sandbox| -> Option<String> {
+        s.db()
+            .query_row("SELECT woke_session FROM asks WHERE id=1", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(woke(&s).as_deref(), Some(CONV_SID));
+    idle(&s);
+    assert_eq!(h.inputs().len(), 1);
+
+    // as if woken in the earlier conversation; the banto reads it in the inbox
+    s.db()
+        .execute("UPDATE asks SET woke_session='sid-before' WHERE id=1", [])
+        .unwrap();
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk")
+            .arg("inbox"),
+        None,
+    )
+    .ok();
+    idle(&s);
+    assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
+}
+
+// ---- the register of an SDK banto and where deliveries go ---------------------------------------------------------
+
+const SDK_ADDR: &str = "t4k1";
+
+/// Makes the banto's conversation (terminal TERM) and claims it as the host from the env of the hc address SDK_ADDR (the owner is this test process).
+fn claimed_banto_at_addr(s: &Sandbox) {
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', '/no/such.sock')",
+            rusqlite::params![CONV_SID, TERM],
+        )
+        .unwrap();
+    run(
+        s.cmd().env("HC_TERMINAL_ID", SDK_ADDR).args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            "1",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+}
+
+/// Even when the registration is the conversation's hc address (a ledger left by an older register), the answer of an
+/// ask wakes it as an SDK banto (it is not read as non-SDK and left unwoken or withdrawn).
+#[test]
+fn answered_ask_wakes_sdk_banto_registered_by_addr() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    let db = s.db();
+    db.execute("UPDATE terms SET name=?1 WHERE role='banto'", [SDK_ADDR])
+        .unwrap();
+    db.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)",
+        [format!("term_addr:{TERM}"), SDK_ADDR.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        r#"INSERT INTO asks(at, job, asker, questions, state) VALUES (1, ?1, 'banto',
+           '[{"question":"q1","header":"","options":[{"label":"A","description":""},{"label":"B","description":""}],"recommend_index":1,"multi_select":false}]',
+           'open')"#,
+        [JOB],
+    )
+    .unwrap();
+    let mut ui = s.cmd();
+    ui.env(names::env_var("ROLE"), "ui")
+        .args(["ask", "answer", "a1", "--choice", "1=2"]);
+    run(&mut ui, None).ok();
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+}
+
+/// When a claimed SDK banto runs `banto register` from the env of its hc address (HC_TERMINAL_ID=address), the
+/// registered terminal stays the conversation's terminal name (the address does not overwrite it).
+#[test]
+fn sdk_banto_register_from_hc_address_keeps_conv_term() {
+    let s = Sandbox::new();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    claimed_banto_at_addr(&s);
+    for sdk in [false, true] {
+        let mut c = s.cmd();
+        c.env("HC_TERMINAL_ID", SDK_ADDR)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID);
+        if sdk {
+            c.env(names::env_var(names::SURFACE), "sdk");
+        }
+        run(c.args(["banto", "register"]), None).ok();
+        let o = run(s.cmd().args(["status", "--json", "--no-hc"]), None);
+        o.ok();
+        let v: Value = serde_json::from_str(&o.stdout).unwrap();
+        assert_eq!(v["banto"], "term-sdk-1", "sdk={sdk}: {}", o.stdout);
+    }
+}
+
+/// The SessionStart of an SDK banto's claude before its claim does not read its own conversation waiting for the claim as
+/// "another banto", and finishes the restart (the handoff memo). Started with `--take-over`, the registration is a
+/// claim-waiting one without a pid until the claim.
+#[test]
+fn sdk_banto_wake_before_claim_is_not_refused_by_itself() {
+    let s = Sandbox::new();
+    run(s.banto().args(["banto", "register"]), None).ok();
+    run(start_cmd(&s).arg("--take-over"), None).ok();
+    let (sid, _, _, _, state) = banto_conv(&s);
+    assert_eq!(state, None);
+    let dir = s.root().join(names::BANTO_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(names::HANDOFF_FILE), "## Where we left off\nA\n").unwrap();
+    std::fs::write(dir.join(names::HANDOFF_PENDING_FILE), "").unwrap();
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", SDK_ADDR)
+            .env(names::env_var(names::SURFACE), "sdk")
+            .args(["hook", "session-start"]),
+        Some(
+            &serde_json::json!({"session_id": sid, "source": "startup", "hook_event_name": "SessionStart"})
+                .to_string(),
+        ),
+    )
+    .ok();
+    let woke: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev=?1 AND json_extract(data, '$.op')='wake'",
+            [names::BANTO_HANDOFF_EVENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(woke, 1);
+}
+
+/// When the banto's registration is an SDK banto's hc address (no conversation, no watcher), a delivery to the banto is
+/// not silent: it leaves an incident and shows in banto_watch of status.
+#[test]
+fn banto_message_to_sdk_address_registration_is_not_silent() {
+    let s = Sandbox::seeded();
+    claimed_banto_at_addr(&s);
+    // the state that an older register left by overwriting with the address (pid and session_id are the banto claude's)
+    let db = s.db();
+    db.execute("UPDATE terms SET name=?1 WHERE role='banto'", [SDK_ADDR])
+        .unwrap();
+    db.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)",
+        rusqlite::params![
+            format!("term_pid:{SDK_ADDR}"),
+            std::process::id().to_string()
+        ],
+    )
+    .unwrap();
+    run(s.lead().args(["post", "info", "--wake"]), Some("note")).ok();
+    let n: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev='incident' AND json_extract(data, '$.term')=?1",
+            [SDK_ADDR],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let o = run(s.cmd().args(["status", "--json", "--no-hc"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    assert!(v["banto_watch"].is_string(), "{}", o.stdout);
+}
+
+/// The SDK banto gets the free-slot wake from `sdk tick` once the load gate opens, once only
+#[test]
+fn sdk_tick_wakes_sdk_banto_once_after_the_gate_opens() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(
+        s.banto().args([
+            "queue",
+            "add",
+            "--project",
+            "p",
+            "--kind",
+            "scratch",
+            "qa",
+            "qa-theme",
+        ]),
+        Some("queued request"),
+    )
+    .ok();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let load = s.dir.join("loadavg");
+    let banto = |args: &[&str]| {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        gate_env(&mut c, "0", "0");
+        c.env(names::env_var(names::DEV_LOADAVG_FILE), &load)
+            .env(names::env_var("MAX_LEADS"), "4")
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .args(args);
+        run(&mut c, None)
+    };
+    std::fs::write(&load, "25").unwrap();
+    banto(&["start", "--from-queue", "1"]).fails(12);
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]).ok();
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+
+    std::fs::write(&load, "10").unwrap();
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]).ok();
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    let want = format!(
+        "{bin} free slot: leads 1/4, queue 1 can start (qa-theme). {bin} start --from-queue 1",
+        bin = names::BIN
+    );
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains(&want),
+        "{inputs:?}"
+    );
+
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]).ok();
+    banto(&["sdk", "state", TERM, "idle"]).ok();
+    assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
+}
+
+// ---- Rewake for answered asks that were not relayed ----------------------------
+
+/// A lead question message and an ask on it, answered `ago_ms` before now. Returns the message ID
+fn answered_ask(s: &Sandbox, ago_ms: i64) -> i64 {
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    );
+    q.ok();
+    let qid = q.message_id();
+    let now = banto_cli::timefmt::now_ms();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state, answers, answered_at, answered_by)
+               VALUES (1, ?1, ?2, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+               'answered', '[{"question":"q1","answer":"A"}]', ?3, 'ui')"#,
+            rusqlite::params![JOB, qid, now - ago_ms],
+        )
+        .unwrap();
+    qid
+}
+
+fn tick(s: &Sandbox) {
+    run(s.cmd().args(["sdk", "tick", TERM, "--epoch", "1"]), None).ok();
+}
+
+/// An answer left unrelayed for 4 minutes wakes the idle SDK banto again, naming the message; after the third
+/// rewake it stops even when the interval has passed
+#[test]
+fn sdk_tick_rewakes_banto_for_unrelayed_answer_up_to_the_limit() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let qid = answered_ask(&s, 4 * 60_000);
+    // The question message itself was passed to the banto when it was posted
+    let before = h.inputs().len();
+    tick(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), before + 1, "{inputs:?}");
+    let want = format!("{} post answer {qid}", names::BIN);
+    assert!(
+        inputs[before]["text"].as_str().unwrap().contains(&want),
+        "{inputs:?}"
+    );
+    let rewind = |s: &Sandbox| {
+        s.db()
+            .execute(
+                "UPDATE meta SET value = substr(value, 1, instr(value, ':'))
+                   || (CAST(substr(value, instr(value, ':') + 1) AS INTEGER) - 660000)
+                 WHERE key LIKE 'ask_rewake:%'",
+                [],
+            )
+            .unwrap();
+    };
+    for _ in 0..3 {
+        rewind(&s);
+        tick(&s);
+    }
+    assert_eq!(h.inputs().len(), before + 3, "{:?}", h.inputs());
+}
+
+/// No rewake for an answer younger than 3 minutes, nor after `post answer` relayed it
+#[test]
+fn sdk_tick_does_not_rewake_young_or_relayed_answer() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let qid = answered_ask(&s, 60_000);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(h.inputs().len(), before, "{:?}", h.inputs());
+    s.db()
+        .execute("UPDATE asks SET answered_at = answered_at - 240000", [])
+        .unwrap();
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk")
+            .args(["post", "answer", &qid.to_string()]),
+        Some("go with A"),
+    )
+    .ok();
+    tick(&s);
+    assert_eq!(h.inputs().len(), before, "{:?}", h.inputs());
+}
+
+// ---- The stale notice for the SDK banto --------------------------------------------
+
+/// Message to a worker left undelivered past 30 minutes wakes the idle SDK banto from `sdk tick`, naming the message, and
+/// the same message does not wake it again on the next tick
+#[test]
+fn sdk_tick_gives_stale_notice_once() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let now = banto_cli::timefmt::now_ms();
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    let before = h.inputs().len();
+    tick(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), before + 1, "{inputs:?}");
+    let text = inputs[before]["text"].as_str().unwrap();
+    assert!(text.contains(&format!("{id} request → worker:a")), "{text}");
+    tick(&s);
+    assert_eq!(h.inputs().len(), before + 1, "{:?}", h.inputs());
+}
+
+// ---- Relayed asks are not shown again ----------------------------------------
+
+/// The user answers an ask on the UI, the banto relays it with `post answer`, and the next conversation of the
+/// banto is neither woken for the ask nor shown it by `inbox` (its seen_at is still NULL)
+#[test]
+fn relayed_ask_is_not_woken_nor_shown_in_next_session() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    );
+    q.ok();
+    let qid = q.message_id();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state) VALUES (1, ?1, ?2, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            rusqlite::params![JOB, qid],
+        )
+        .unwrap();
+    let mut ui = s.cmd();
+    ui.env(names::env_var("ROLE"), "ui")
+        .args(["ask", "answer", "a1", "--choice", "1=1"]);
+    run(&mut ui, None).ok();
+    let banto = |s: &Sandbox| {
+        let mut c = s.cmd();
+        c.env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk");
+        c
+    };
+    run(
+        banto(&s).args(["post", "answer", &qid.to_string()]),
+        Some("go with A"),
+    )
+    .ok();
+    // The conversation that was woken is gone (a new session of the banto)
+    s.db()
+        .execute("UPDATE asks SET woke_session='sid-before' WHERE id=1", [])
+        .unwrap();
+    let before = h.inputs().len();
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    assert_eq!(h.inputs().len(), before, "{:?}", h.inputs());
+    let o = run(banto(&s).arg("inbox"), None);
+    o.ok();
+    assert!(!o.stdout.contains("a1"), "{}", o.stdout);
+}

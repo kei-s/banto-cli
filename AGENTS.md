@@ -12,13 +12,13 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 |---|---|---|
 | `mise run fmt` | `cargo fmt` | |
 | `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` | |
-| `mise run lint` | `lint-rust` and `typos` (spelling; coined words in `_typos.toml`) | |
+| `mise run lint-sh` | `shellcheck` on `scripts/` and `tests/common/`, and a check for `$name` right before a non-ASCII character | |
+| `mise run lint` | `lint-rust`, `lint-sh` and `typos` (spelling; coined words in `_typos.toml`) | |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) | |
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails | |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) | |
 | `mise run ci` | `lint`, `test`, `scan` and `deny`; run it before every commit | |
 | `mise run test-changed [<base>]` | only the tests that touch the change | TODO: not in this repository yet |
-| `mise run lint-sh` | shellcheck on shell scripts | TODO: add when the shell scripts of the tests land |
 | `mise run sdk-test` | tests and type check of the TypeScript host | TODO: add when the host lands |
 
 - Build: `cargo build`. One test file: `cargo test --test <name>`.
@@ -69,7 +69,7 @@ Based on the pstack principles (https://github.com/cursor/plugins, pstack/skills
 - Do not wait with a fixed sleep: wait for a signal file or a ready mark. Do not add artificial load to check flakiness.
 - A test that starts a long-running process puts it in its own process group, stops it on exit, and checks nothing is left. Never use `pkill` or `killall`.
 
-Details: `docs/testing.md` (TODO: write it when the test helpers land).
+Details: `docs/testing.md`.
 
 ## Docs
 
