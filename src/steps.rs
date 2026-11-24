@@ -12,31 +12,36 @@ use crate::ledger::Ledger;
 use crate::names::{self, BIN};
 use crate::timefmt;
 
-pub mod state {
-    /// queued, nobody has taken it yet
-    pub const TODO: &str = "todo";
-    /// taken (owner_pid runs it)
-    pub const RUNNING: &str = "running";
-    /// ended with success (exit 0 and so on)
-    pub const DONE: &str = "done";
-    /// failed (a nonzero exit, or the owner died)
-    pub const FAILED: &str = "failed";
-    /// a step that is not idempotent and whose owner died (the caller decides whether to run it again)
-    pub const LOST: &str = "lost";
+crate::word::word_enum! {
+    /// `steps.state`.
+    pub enum StepState {
+        /// queued, nobody has taken it yet
+        Todo => "todo",
+        /// taken (owner_pid runs it)
+        Running => "running",
+        /// ended with success (exit 0 and so on)
+        Done => "done",
+        /// failed (a nonzero exit, or the owner died)
+        Failed => "failed",
+        /// a step that is not idempotent and whose owner died (the caller decides whether to run it again)
+        Lost => "lost",
+    }
 }
 
-pub mod kind {
-    /// start a worker (`bnt worker`)
-    pub const WORKER: &str = "worker";
-    pub const VERIFY: &str = "verify";
-    pub const MERGE: &str = "merge";
-    pub const CLEANUP: &str = "cleanup";
-    pub const INTEGRATION: &str = "integration";
-    pub const PR: &str = "pr";
+crate::word::word_enum! {
+    /// `steps.kind`.
+    pub enum StepKind {
+        /// start a worker (`bnt worker`)
+        Worker => "worker",
+        Verify => "verify",
+        Merge => "merge",
+        Cleanup => "cleanup",
+        Integration => "integration",
+    }
 }
 
 /// The key of a step (`job/task/kind/attempt/head`); `-` for a step without a head (worker, cleanup, wake, …).
-pub fn key(job: &str, task: &str, kind: &str, attempt: u32, head: Option<&str>) -> String {
+pub fn key(job: &str, task: &str, kind: StepKind, attempt: u32, head: Option<&str>) -> String {
     format!("{job}/{task}/{kind}/{attempt}/{}", head.unwrap_or("-"))
 }
 
@@ -45,9 +50,9 @@ pub struct StepRow {
     pub id: i64,
     pub job: String,
     pub task: String,
-    pub kind: String,
+    pub kind: StepKind,
     pub key: String,
-    pub state: String,
+    pub state: StepState,
     pub owner_pid: Option<i64>,
     pub attempt: u32,
     pub started_at: Option<i64>,
@@ -79,7 +84,7 @@ pub fn insert_todo(
     conn: &Connection,
     job: &str,
     task: &str,
-    kind: &str,
+    kind: StepKind,
     attempt: u32,
     head: Option<&str>,
 ) -> Res<bool> {
@@ -87,7 +92,7 @@ pub fn insert_todo(
     let n = conn.execute(
         "INSERT INTO steps(job, task, kind, key, state, attempt) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(key) DO NOTHING",
-        params![job, task, kind, k, state::TODO, attempt],
+        params![job, task, kind, k, StepState::Todo, attempt],
     )?;
     Ok(n > 0)
 }
@@ -97,11 +102,11 @@ pub fn claim(conn: &Connection, key: &str, owner_pid: u32) -> Res<bool> {
     let n = conn.execute(
         "UPDATE steps SET state=?1, owner_pid=?2, started_at=?3 WHERE key=?4 AND state=?5",
         params![
-            state::RUNNING,
+            StepState::Running,
             owner_pid,
             timefmt::now_ms(),
             key,
-            state::TODO
+            StepState::Todo
         ],
     )?;
     Ok(n > 0)
@@ -110,13 +115,20 @@ pub fn claim(conn: &Connection, key: &str, owner_pid: u32) -> Res<bool> {
 /// Ends a running row (done for exit 0, else failed). True when ended (nothing when it is not running).
 pub fn finish(conn: &Connection, key: &str, exit: i64, out_path: Option<&str>) -> Res<bool> {
     let st = if exit == 0 {
-        state::DONE
+        StepState::Done
     } else {
-        state::FAILED
+        StepState::Failed
     };
     let n = conn.execute(
         "UPDATE steps SET state=?1, exit=?2, out_path=?3, ended_at=?4 WHERE key=?5 AND state=?6",
-        params![st, exit, out_path, timefmt::now_ms(), key, state::RUNNING],
+        params![
+            st,
+            exit,
+            out_path,
+            timefmt::now_ms(),
+            key,
+            StepState::Running
+        ],
     )?;
     Ok(n > 0)
 }
@@ -136,19 +148,13 @@ pub fn get(conn: &Connection, key: &str) -> Res<Option<StepRow>> {
 pub struct Spec {
     pub job: String,
     pub task: String,
-    pub kind: &'static str,
+    pub kind: StepKind,
     pub attempt: u32,
     pub head: Option<String>,
 }
 
 impl Spec {
-    pub fn new(
-        job: &str,
-        task: &str,
-        kind: &'static str,
-        attempt: u32,
-        head: Option<&str>,
-    ) -> Spec {
+    pub fn new(job: &str, task: &str, kind: StepKind, attempt: u32, head: Option<&str>) -> Spec {
         Spec {
             job: job.into(),
             task: task.into(),
@@ -176,7 +182,7 @@ pub enum Take {
     /// someone else has it (running)
     Busy,
     /// already ended (done, failed or lost: the state). Take it with `retake` to run it again
-    Ended(String),
+    Ended(StepState),
 }
 
 /// Takes a step: inserts the todo row (nothing when the key exists) and takes it when todo. With `retake`, an ended row
@@ -188,10 +194,8 @@ pub fn take(conn: &Connection, s: &Spec, owner_pid: u32, retake: bool) -> Res<Ta
     if claim(conn, &k, owner_pid)? {
         return Ok(Take::Took);
     }
-    let st = get(conn, &k)?
-        .map(|r| r.state)
-        .unwrap_or_else(|| state::TODO.into());
-    if st == state::RUNNING {
+    let st = get(conn, &k)?.map(|r| r.state).unwrap_or(StepState::Todo);
+    if st == StepState::Running {
         return Ok(Take::Busy);
     }
     if retake {
@@ -199,13 +203,13 @@ pub fn take(conn: &Connection, s: &Spec, owner_pid: u32, retake: bool) -> Res<Ta
             "UPDATE steps SET state=?1, owner_pid=?2, started_at=?3, ended_at=NULL, exit=NULL
              WHERE key=?4 AND state IN (?5, ?6, ?7)",
             params![
-                state::RUNNING,
+                StepState::Running,
                 owner_pid,
                 timefmt::now_ms(),
                 k,
-                state::DONE,
-                state::FAILED,
-                state::LOST
+                StepState::Done,
+                StepState::Failed,
+                StepState::Lost
             ],
         )?;
         if n > 0 {
@@ -219,7 +223,7 @@ pub fn take(conn: &Connection, s: &Spec, owner_pid: u32, retake: bool) -> Res<Ta
 pub fn release(conn: &Connection, key: &str) -> Res<bool> {
     let n = conn.execute(
         "UPDATE steps SET state=?1, owner_pid=NULL, started_at=NULL WHERE key=?2 AND state=?3",
-        params![state::TODO, key, state::RUNNING],
+        params![StepState::Todo, key, StepState::Running],
     )?;
     Ok(n > 0)
 }
@@ -228,7 +232,7 @@ pub fn release(conn: &Connection, key: &str) -> Res<bool> {
 pub fn set_owner(conn: &Connection, key: &str, owner_pid: u32) -> Res<()> {
     conn.execute(
         "UPDATE steps SET owner_pid=?1 WHERE key=?2 AND state=?3",
-        params![owner_pid, key, state::RUNNING],
+        params![owner_pid, key, StepState::Running],
     )?;
     Ok(())
 }
@@ -278,7 +282,7 @@ pub enum Guarded<T> {
     /// someone else runs it (running)
     Busy,
     /// already ended (the state)
-    Ended(String),
+    Ended(StepState),
 }
 
 /// Guards step `f` by its key: when taken, writes events op=start, runs it and writes the end (exit 0 or the code of the

@@ -108,7 +108,7 @@ pub fn title_wrong_lang(lang: &str, body: &str) -> bool {
 }
 
 /// The warning line (no newline).
-pub fn warning_line(kind: &str, lang: &str) -> String {
+pub fn warning_line(kind: crate::message::MessageKind, lang: &str) -> String {
     format!(
         "Warning: the body of this post {kind} has no {lang} text, but the User language is {lang}. Fix: write the user-facing text in {lang} next time (withdraw and post again if the reader needs it); ignore this if English was intended"
     )

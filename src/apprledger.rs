@@ -145,7 +145,7 @@ pub fn answered_asks(
             params![
                 names::ASK_EVENT,
                 names::OP_ASK_ANSWER,
-                crate::ask::STATE_ANSWERED,
+                crate::ask::AskState::Answered,
                 crate::ask::ASKER,
                 context::UI,
                 after_ms,

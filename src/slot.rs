@@ -289,7 +289,9 @@ fn worker_of(env: &Env) -> Option<WorkerCtx> {
         return None;
     }
     let (mut l, ctx) = open_ctx(env).ok()?;
-    let Ok(Role::Worker(task)) = ctx.require_role(&["worker"], &format!("{BIN} slot")) else {
+    let Ok(Role::Worker(task)) =
+        ctx.require_role(&[crate::context::RoleKind::Worker], &format!("{BIN} slot"))
+    else {
         return None;
     };
     let task = task.clone();

@@ -389,7 +389,7 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
     }
     // the merged always-ask list and the output rule (given again on every startup, clear, compact and resume; the banto
     // sees them in inbox)
-    if env.banto("ROLE") != Some(Role::Banto.kind()) {
+    if env.banto("ROLE") != Some(Role::Banto.kind().as_str()) {
         let cfg = Config::load(env);
         notes.push(cfg.ask_block_for(env.banto("ROLE")).trim_end().to_string());
         // the output rule (config [output]; the guides only say "follow this")

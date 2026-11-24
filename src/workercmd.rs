@@ -153,7 +153,7 @@ fn worker_spec(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<steps::Spec> {
     Ok(steps::Spec::new(
         &r.name,
         task,
-        steps::kind::WORKER,
+        steps::StepKind::Worker,
         u32::try_from(rework).unwrap_or(0),
         None,
     ))
@@ -169,8 +169,8 @@ fn held_worker_key(conn: &rusqlite::Connection, job: &str, task: &str) -> Res<Op
             rusqlite::params![
                 job,
                 task,
-                steps::kind::WORKER,
-                steps::state::RUNNING,
+                steps::StepKind::Worker,
+                steps::StepState::Running,
                 std::process::id()
             ],
             |x| x.get(0),
@@ -533,7 +533,13 @@ pub fn cmd_report(rest: &[String], env: &Env) -> Res<()> {
         return Err(f);
     }
     let role = ctx
-        .require_role(&["worker", "reviewer"], &format!("{BIN} report"))?
+        .require_role(
+            &[
+                crate::context::RoleKind::Worker,
+                crate::context::RoleKind::Reviewer,
+            ],
+            &format!("{BIN} report"),
+        )?
         .clone();
     let job = ctx.job_name()?.to_string();
     let task = role.task().unwrap_or_default().to_string();
@@ -693,7 +699,10 @@ pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
         ));
     }
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["lead"], &format!("{BIN} post rework"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} post rework"),
+    )?;
     let body = if from_pr {
         let job = ctx.job_name()?.to_string();
         let rf = l.read(|tx| {
@@ -842,7 +851,13 @@ fn verify_in(
     let usage = usage.to_string();
     let timeout_s = v.timeout_s;
     let role = ctx
-        .require_role(&["lead", "worker"], &format!("{BIN} verify"))?
+        .require_role(
+            &[
+                crate::context::RoleKind::Lead,
+                crate::context::RoleKind::Worker,
+            ],
+            &format!("{BIN} verify"),
+        )?
         .clone();
     let task = match (&role, v.pos, v.integration) {
         (Role::Worker(t), [], false) => t.clone(),
@@ -934,9 +949,9 @@ fn verify_in(
     // the step lock (a verify the worker runs itself is not a step)
     let step = (!matches!(role, Role::Worker(_))).then(|| {
         let kind = if task == INTEGRATION {
-            steps::kind::INTEGRATION
+            steps::StepKind::Integration
         } else {
-            steps::kind::VERIFY
+            steps::StepKind::Verify
         };
         steps::Spec::new(&job.name, &task, kind, attempt, head.as_deref())
     });

@@ -53,7 +53,7 @@ pub fn unrelayed(conn: &Connection) -> Res<Vec<Unrelayed>> {
            JOIN jobs r ON r.name = m.job
          WHERE a.state='{}' AND a.asker=?1 AND NOT {}
          ORDER BY a.id",
-        ask::STATE_ANSWERED,
+        ask::AskState::Answered,
         ask::relayed_sql("a")
     ))?;
     let rows = st

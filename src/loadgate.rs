@@ -188,7 +188,7 @@ pub fn pending_refusals(conn: &Connection, job: Option<&str>) -> Res<Vec<GateWai
     let rows = st.query_map(
         params![
             names::OP_GATE_REFUSE,
-            steps::state::TODO,
+            steps::StepState::Todo,
             job,
             names::STEP_EVENT
         ],

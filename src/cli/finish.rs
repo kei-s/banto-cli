@@ -45,7 +45,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
             })?),
         };
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["lead"], &format!("{BIN} finish"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} finish"))?;
     let body = read_body_opt()?.unwrap_or_default();
     let job = ctx.job_name()?.to_string();
     if route == Route::Wait {

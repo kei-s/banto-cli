@@ -421,7 +421,7 @@ pub fn render_job(
             out.push_str(&format!(
                 "  {} {} state={} bound={}\n",
                 t.name,
-                t.role,
+                t.role.addr(),
                 if gone.contains(&t.name) {
                     "gone"
                 } else {

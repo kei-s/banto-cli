@@ -18,12 +18,33 @@ use crate::names::{self, BIN, NEXT_MARK as NEXT};
 use crate::records::first_line;
 use crate::timefmt;
 
-pub const KIND_CAND: &str = "cand";
-pub const KIND_CHECK: &str = "check";
-pub const STATE_NEW: &str = "new";
-pub const STATE_KEPT: &str = "kept";
-pub const STATE_CLOSED: &str = "closed";
-pub const STATE_DROPPED: &str = "dropped";
+crate::word::word_enum! {
+    /// `backlog.kind` (the words of the CHECK of the backlog table).
+    pub enum BacklogKind {
+        Cand => "cand",
+        Check => "check",
+    }
+}
+
+impl BacklogKind {
+    /// The shown name.
+    pub fn label(self) -> &'static str {
+        match self {
+            BacklogKind::Cand => "candidate",
+            BacklogKind::Check => "check",
+        }
+    }
+}
+
+crate::word::word_enum! {
+    /// `backlog.state` (the words of the CHECK of the backlog table).
+    pub enum BacklogState {
+        New => "new",
+        Kept => "kept",
+        Closed => "closed",
+        Dropped => "dropped",
+    }
+}
 
 /// The open states (the default of list, what queue add --closes takes and what finish closes).
 const OPEN_SQL: &str = "state IN ('new','kept')";
@@ -32,8 +53,8 @@ const OPEN_SQL: &str = "state IN ('new','kept')";
 pub struct Item {
     pub id: i64,
     pub at: i64,
-    pub kind: String,
-    pub state: String,
+    pub kind: BacklogKind,
+    pub state: BacklogState,
     pub title: String,
     pub reason: Option<String>,
     pub body: Option<String>,
@@ -47,15 +68,15 @@ pub struct Item {
 
 impl Item {
     pub fn is_open(&self) -> bool {
-        self.state == STATE_NEW || self.state == STATE_KEPT
+        matches!(self.state, BacklogState::New | BacklogState::Kept)
     }
 }
 
 /// An item to add (the final's import uses it too; with its source, and a choice of state).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct NewItem<'a> {
-    pub kind: &'a str,
-    pub state: &'a str,
+    pub kind: BacklogKind,
+    pub state: BacklogState,
     pub title: &'a str,
     pub reason: Option<&'a str>,
     pub body: Option<&'a str>,
@@ -166,7 +187,7 @@ fn must_open(conn: &Connection, id: i64) -> Res<Item> {
             format!(
                 "backlog {} is {} ({})",
                 fmt_id(id),
-                state_label(&it.state),
+                it.state,
                 it.note.as_deref().unwrap_or("no reason")
             ),
             format!(
@@ -180,12 +201,12 @@ fn must_open(conn: &Connection, id: i64) -> Res<Item> {
 /// Keeps it (new → kept; kept stays). Closed or dropped items are exit 7.
 pub fn keep(conn: &Connection, actor: &str, id: i64) -> Res<bool> {
     let it = must_open(conn, id)?;
-    if it.state == STATE_KEPT {
+    if it.state == BacklogState::Kept {
         return Ok(false);
     }
     conn.execute(
         "UPDATE backlog SET state=?2 WHERE id=?1",
-        params![id, STATE_KEPT],
+        params![id, BacklogState::Kept],
     )?;
     message::event(
         conn,
@@ -198,13 +219,13 @@ pub fn keep(conn: &Connection, actor: &str, id: i64) -> Res<bool> {
 }
 
 /// Closes (closed) or drops (dropped) it. Closed or dropped items are exit 7.
-pub fn end(conn: &Connection, actor: &str, id: i64, state: &str, why: &str) -> Res<Item> {
+pub fn end(conn: &Connection, actor: &str, id: i64, state: BacklogState, why: &str) -> Res<Item> {
     let it = must_open(conn, id)?;
     conn.execute(
         "UPDATE backlog SET state=?2, closed_at=?3, closed_by=?4, note=?5 WHERE id=?1",
         params![id, state, timefmt::now_ms(), actor, why],
     )?;
-    let op = if state == STATE_CLOSED {
+    let op = if state == BacklogState::Closed {
         names::OP_BACKLOG_CLOSE
     } else {
         names::OP_BACKLOG_DROP
@@ -229,7 +250,7 @@ pub fn link_queue(conn: &Connection, ids: &[i64], qid: i64) -> Res<()> {
                 format!(
                     "backlog {} is {} (only open items can be linked)",
                     fmt_id(id),
-                    state_label(&it.state)
+                    it.state
                 ),
                 format!("find the open item IDs with {BIN} backlog list and fix --closes"),
             ));
@@ -289,7 +310,7 @@ pub fn close_for_finished(conn: &Connection, job: &str) -> Res<Vec<i64>> {
         let note = format!("job {job} of queue {qid} finished with done, success");
         conn.execute(
             "UPDATE backlog SET state=?2, closed_at=?3, closed_by=?4, note=?5 WHERE id=?1",
-            params![id, STATE_CLOSED, now, job, note],
+            params![id, BacklogState::Closed, now, job, note],
         )?;
         message::event(
             conn,
@@ -353,30 +374,12 @@ pub fn counts(conn: &Connection) -> Res<Counts> {
     )?)
 }
 
-pub fn kind_label(k: &str) -> &str {
-    match k {
-        KIND_CAND => "candidate",
-        KIND_CHECK => "check",
-        o => o,
-    }
-}
-
-pub fn state_label(s: &str) -> &str {
-    match s {
-        STATE_NEW => "new",
-        STATE_KEPT => "kept",
-        STATE_CLOSED => "closed",
-        STATE_DROPPED => "dropped",
-        o => o,
-    }
-}
-
 fn row_line(it: &Item) -> String {
     let mut s = format!(
         "{} {} {} {}",
         fmt_id(it.id),
-        kind_label(&it.kind),
-        state_label(&it.state),
+        it.kind.label(),
+        it.state,
         first_line(&it.title, 60)
     );
     if let Some(w) = &it.when_job {
@@ -394,7 +397,7 @@ fn row_line(it: &Item) -> String {
     if !it.is_open() {
         s.push_str(&format!(
             " {}={}",
-            state_label(&it.state),
+            it.state,
             it.note.as_deref().unwrap_or("no reason")
         ));
     }
@@ -464,17 +467,27 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             }
             let reason = nonempty(a.val("reason"));
             let (mut l, ctx) = open_ctx(env)?;
-            let role = ctx.require_role(&["banto", "lead"], &format!("{BIN} backlog add"))?;
-            let actor = role.kind();
+            let role = ctx.require_role(
+                &[
+                    crate::context::RoleKind::Banto,
+                    crate::context::RoleKind::Lead,
+                ],
+                &format!("{BIN} backlog add"),
+            )?;
+            let actor = role.kind().as_str();
             let body = read_body_opt()?;
-            let kind = if check { KIND_CHECK } else { KIND_CAND };
+            let kind = if check {
+                BacklogKind::Check
+            } else {
+                BacklogKind::Cand
+            };
             let id = l.write(|tx| {
                 add_item(
                     tx,
                     actor,
                     &NewItem {
                         kind,
-                        state: STATE_KEPT,
+                        state: BacklogState::Kept,
                         title,
                         reason: reason.as_deref(),
                         body: body.as_deref(),
@@ -483,11 +496,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                     },
                 )
             })?;
-            println!(
-                "Added: backlog {} ({}) {title}",
-                fmt_id(id),
-                kind_label(kind)
-            );
+            println!("Added: backlog {} ({}) {title}", fmt_id(id), kind.label());
             println!(
                 "{NEXT}when you start it, link it with {BIN} queue add --{} {} … (closed when that job finishes with done, success)",
                 names::QUEUE_CLOSES_FLAG,
@@ -518,7 +527,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 println!("{}", row_line(it));
             }
             println!("Backlog: {}", rows.len());
-            if rows.iter().any(|it| it.state == STATE_NEW) {
+            if rows.iter().any(|it| it.state == BacklogState::New) {
                 println!(
                     "{NEXT}keep the new ones with {BIN} backlog keep <B> or drop them with {BIN} backlog drop <B> --why '<reason>'"
                 );
@@ -534,7 +543,10 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             };
             let id = parse_id(id)?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(&["banto"], &format!("{BIN} backlog keep"))?;
+            ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} backlog keep"),
+            )?;
             let changed = l.write(|tx| keep(tx, "banto", id))?;
             if changed {
                 println!("Kept: backlog {}", fmt_id(id));
@@ -560,16 +572,19 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 )
             })?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(&["banto"], &format!("{BIN} backlog {sub}"))?;
+            ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} backlog {sub}"),
+            )?;
             let state = if sub == "close" {
-                STATE_CLOSED
+                BacklogState::Closed
             } else {
-                STATE_DROPPED
+                BacklogState::Dropped
             };
             let it = l.write(|tx| end(tx, "banto", id, state, &why))?;
             println!(
                 "Marked {}: backlog {} ({}) reason={why}",
-                state_label(state),
+                state,
                 fmt_id(id),
                 first_line(&it.title, 60)
             );
@@ -764,7 +779,7 @@ pub fn import_cands(conn: &Connection, actor: &str, job: &str, cands: &[Cand]) -
         let have: Option<i64> = conn
             .query_row(
                 "SELECT id FROM backlog WHERE kind=?1 AND source_job=?2 AND title=?3 LIMIT 1",
-                params![KIND_CAND, job, c.title],
+                params![BacklogKind::Cand, job, c.title],
                 |r| r.get(0),
             )
             .optional()?;
@@ -775,8 +790,8 @@ pub fn import_cands(conn: &Connection, actor: &str, job: &str, cands: &[Cand]) -
             conn,
             actor,
             &NewItem {
-                kind: KIND_CAND,
-                state: STATE_NEW,
+                kind: BacklogKind::Cand,
+                state: BacklogState::New,
                 title: &c.title,
                 reason: Some(&c.reason),
                 body: Some(&c.body),
@@ -794,7 +809,7 @@ pub fn checks_for(conn: &Connection, job: &str) -> Res<Vec<Item>> {
         "SELECT {COLS} FROM backlog WHERE kind=?1 AND when_job=?2 AND {OPEN_SQL} ORDER BY id"
     ))?;
     let rows = st
-        .query_map(params![KIND_CHECK, job], row)?
+        .query_map(params![BacklogKind::Check, job], row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use crate::brief::{self, Brief};
-use crate::context::{Ctx, Role};
+use crate::context::{Ctx, Role, RoleKind};
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::flow;
@@ -560,7 +560,7 @@ fn should_answer(last: &mut Option<(Option<PathBuf>, u32)>, key: Option<PathBuf>
 /// SessionStart hook binds)
 pub struct Boot<'a> {
     pub job: &'a str,
-    pub role: &'a str,
+    pub role: crate::context::RoleKind,
     pub term: &'a str,
     pub bind: &'a str,
 }
@@ -713,7 +713,7 @@ pub fn worker_precheck(
     reviewer: bool,
 ) -> Res<(JobFull, String)> {
     let what = if reviewer { "reviewer" } else { "worker" };
-    ctx.require_role(&["lead"], &format!("{BIN} {what}"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} {what}"))?;
     if !records::valid_task_name(task) {
         return Err(Fail::usage(
             format!("bad task name: {task}"),
@@ -1224,7 +1224,13 @@ pub fn report_tx(
     text: &str,
     sha: &str,
 ) -> Res<PostResult> {
-    let role = ctx.require_role(&["worker", "reviewer"], &format!("{BIN} report"))?;
+    let role = ctx.require_role(
+        &[
+            crate::context::RoleKind::Worker,
+            crate::context::RoleKind::Reviewer,
+        ],
+        &format!("{BIN} report"),
+    )?;
     let task = role.task().unwrap_or_default().to_string();
     let job = records::must_job_full(conn, ctx.job_name()?)?;
     if job.state == JobState::Held || job.state == JobState::Done {
@@ -1416,11 +1422,11 @@ pub fn superseded_attempt(conn: &Connection, ctx: &Ctx, bind: Option<&str>) -> R
     Ok(Some(Fail::context(
         format!(
             "a {} of an earlier attempt (terminal {term} was relaunched with {BIN} {cmd} and the current attempt has another bind; the report was not posted; the file is kept)",
-            role.label()
+            role.kind()
         ),
         format!(
             "end the turn (the {} of the current attempt goes on; do not write from this terminal)",
-            role.label()
+            role.kind()
         ),
     )))
 }
@@ -1452,7 +1458,10 @@ pub fn answer_count(conn: &Connection, job: &str, task: &str) -> Res<i64> {
 /// `bnt post rework <task>` (lead → worker). Up to 2 reworks (the third is exit 5); answers and pre-report instructions
 /// up to 3 on their own.
 pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<PostResult> {
-    ctx.require_role(&["lead"], &format!("{BIN} post rework"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} post rework"),
+    )?;
     let job = records::must_job_full(conn, ctx.job_name()?)?;
     if job.state != JobState::Active {
         return Err(Fail::new(
@@ -1601,17 +1610,7 @@ pub struct Stray {
     pub state: JobState,
     pub task: String,
     /// worker or reviewer
-    pub role: String,
-}
-
-impl Stray {
-    pub fn role_label(&self) -> &'static str {
-        if self.role == "reviewer" {
-            "reviewer"
-        } else {
-            "worker"
-        }
-    }
+    pub role: crate::context::RoleKind,
 }
 
 /// Where the candidate worker and reviewer terminals are picked from.
@@ -1665,13 +1664,20 @@ pub fn stray_candidates_in(conn: &Connection, scope: Scope) -> Res<Vec<Stray>> {
         if out.iter().any(|s| s.term == term) {
             continue;
         }
+        // the rows are worker:<task> or reviewer:<task> (anything else reads as a worker)
         let (kind, task) = role.split_once(':').unwrap_or(("worker", ""));
+        let role = match crate::context::RoleKind::parse(kind) {
+            Some(RoleKind::Reviewer) => RoleKind::Reviewer,
+            Some(RoleKind::Worker | RoleKind::Banto | RoleKind::Lead | RoleKind::Ui) | None => {
+                RoleKind::Worker
+            }
+        };
         out.push(Stray {
             term,
             job,
             state,
             task: task.to_string(),
-            role: kind.to_string(),
+            role,
         });
     }
     Ok(out)
@@ -1788,7 +1794,10 @@ fn stop_term(
 /// `bnt cleanup --stray` (banto). Runs hc kill → rm on the left-behind terminals, sets terms.status to gone and writes
 /// events. Worktrees and branches are not removed. exit 13 when hc does not answer (nothing removed).
 pub fn cleanup_stray(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<Stray>> {
-    ctx.require_role(&["banto"], &format!("{BIN} cleanup --stray"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Banto],
+        &format!("{BIN} cleanup --stray"),
+    )?;
     let cands = l.read(|tx| stray_candidates(tx))?;
     if cands.is_empty() {
         return Ok(cands);

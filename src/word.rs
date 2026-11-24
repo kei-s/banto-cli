@@ -19,7 +19,7 @@ macro_rules! word_enum {
 
         impl $name {
             /// The stored word.
-            pub fn as_str(self) -> &'static str {
+            pub const fn as_str(self) -> &'static str {
                 match self {
                     $($name::$var => $word),+
                 }

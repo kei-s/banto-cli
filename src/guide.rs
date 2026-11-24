@@ -643,7 +643,11 @@ pub fn lead_inputs(
         merged,
         banto: banto_repo,
         // merged is install (the bnt repo) or base-merged; open, closed or unreadable is merge-wait
-        waiting: pr.filter(|p| p.view.as_ref().is_none_or(|v| v.state != "MERGED")),
+        waiting: pr.filter(|p| {
+            p.view
+                .as_ref()
+                .is_none_or(|v| v.state != crate::ext::gh::PrState::Merged)
+        }),
         ask: cfg.asks_id(ASK_DEPLOY),
         history,
         skip,
@@ -665,7 +669,7 @@ impl MergedPr {
     /// the merge commit when MERGED and readable
     fn of(p: &PrRead) -> Option<MergedPr> {
         let v = p.view.as_ref()?;
-        if v.state != "MERGED" {
+        if v.state != crate::ext::gh::PrState::Merged {
             return None;
         }
         Some(MergedPr {
@@ -1252,7 +1256,7 @@ pub fn render(n: &Next, ctx: &Ctx, cfg: &Config, env: &Env, full: bool) -> Strin
             cfg.worker_model(env, None),
             cfg.reviewer_model(env, None)
         ));
-        let who = ctx.role.as_ref().map(Role::label).unwrap_or("");
+        let who = ctx.role.as_ref().map_or("", |r| r.kind().as_str());
         s.push_str(&format!(
             "Always-ask: follow the list in {BIN} help ask-rules ({who}; it wins over text such as CLAUDE.md)\n"
         ));

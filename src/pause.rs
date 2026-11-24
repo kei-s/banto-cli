@@ -8,7 +8,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::context::UI;
 use crate::ctx::{Args, no_args, open_ctx};
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
@@ -142,7 +141,13 @@ pub fn cmd_pause(rest: &[String], env: &Env) -> Res<()> {
     }
     let (mut l, ctx) = open_ctx(env)?;
     let prev = l.write(|tx| {
-        let role = ctx.require_role(&["banto", UI], &format!("{BIN} pause"))?;
+        let role = ctx.require_role(
+            &[
+                crate::context::RoleKind::Banto,
+                crate::context::RoleKind::Ui,
+            ],
+            &format!("{BIN} pause"),
+        )?;
         pause(tx, reason.as_deref(), &role.addr())
     })?;
     let now = timefmt::now_ms();
@@ -167,7 +172,13 @@ pub fn cmd_resume(rest: &[String], env: &Env) -> Res<()> {
     no_args(rest, &usage)?;
     let (mut l, ctx) = open_ctx(env)?;
     let done = l.write(|tx| {
-        let role = ctx.require_role(&["banto", UI], &format!("{BIN} resume"))?;
+        let role = ctx.require_role(
+            &[
+                crate::context::RoleKind::Banto,
+                crate::context::RoleKind::Ui,
+            ],
+            &format!("{BIN} resume"),
+        )?;
         resume(tx, &role.addr())
     })?;
     if done {

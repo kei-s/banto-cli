@@ -228,30 +228,19 @@ pub fn code_of(conn: &Connection, id: i64) -> Res<Option<String>> {
         .optional()?)
 }
 
-/// Puts a routine kind code on a message (in the transaction that built it; never twice). `extra` holds what the kind
-/// needs (for example task).
-fn mark_routine(
-    conn: &Connection,
-    job: &str,
-    id: i64,
-    kind: &str,
-    extra: &serde_json::Value,
-) -> Res<()> {
+/// Puts the routine kind code on the question of an --mcp job whose MCP tools do not work (the message `bnt mcp check`
+/// built; in the transaction that built it; never twice).
+pub fn mark_mcp_load(conn: &Connection, job: &str, id: i64) -> Res<()> {
     if routine_kind(conn, id)?.is_none() {
-        let mut d = json!({"message": id, "kind": kind});
-        if let (Some(d), Some(x)) = (d.as_object_mut(), extra.as_object()) {
-            for (k, v) in x {
-                d.insert(k.clone(), v.clone());
-            }
-        }
-        event(conn, Some(job), "lead", names::ROUTINE_KIND_EVENT, &d)?;
+        event(
+            conn,
+            Some(job),
+            "lead",
+            names::ROUTINE_KIND_EVENT,
+            &json!({"message": id, "kind": names::ROUTINE_MCP_LOAD}),
+        )?;
     }
     Ok(())
-}
-
-/// Puts the kind code on the question of an --mcp job whose MCP tools do not work (the message `bnt mcp check` built).
-pub fn mark_mcp_load(conn: &Connection, job: &str, id: i64) -> Res<()> {
-    mark_routine(conn, job, id, names::ROUTINE_MCP_LOAD, &json!({}))
 }
 
 /// The routine kind code of a message (None without the mark).
@@ -1211,7 +1200,13 @@ pub(crate) fn require_open(job: &JobRow) -> Res<()> {
 /// place). [`post_answer`] uses it, and `cli` calls the same before it reads the body or git, to keep the order of
 /// refusals.
 pub fn answerer(ctx: &Ctx, approve: bool, wait_ok: bool) -> Res<&Role> {
-    let role = ctx.require_role(&["banto", context::UI], &format!("{BIN} post answer"))?;
+    let role = ctx.require_role(
+        &[
+            crate::context::RoleKind::Banto,
+            crate::context::RoleKind::Ui,
+        ],
+        &format!("{BIN} post answer"),
+    )?;
     ctx.refuse_ui_grants(approve, wait_ok)?;
     Ok(role)
 }
@@ -1545,7 +1540,10 @@ pub fn post_to_lead(
     body: &str,
     wait_ok: bool,
 ) -> Res<PostResult> {
-    let role = ctx.require_role(&["banto"], &format!("{BIN} post {kind}"))?;
+    let role = ctx.require_role(
+        &[crate::context::RoleKind::Banto],
+        &format!("{BIN} post {kind}"),
+    )?;
     body_check(body)?;
     if body.trim().is_empty() {
         return Err(Fail::usage(
@@ -1782,7 +1780,10 @@ pub fn bundled_open(conn: &Connection) -> Res<Vec<MessageRow>> {
 
 /// `bnt done --digest` (banto): marks every [`bundled_open`] done. Returns the IDs it marked.
 pub fn done_bundled(conn: &Connection, ctx: &Ctx) -> Res<Vec<i64>> {
-    ctx.require_role(&["banto"], &format!("{BIN} done --digest"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Banto],
+        &format!("{BIN} done --digest"),
+    )?;
     let addr = Role::Banto.addr();
     let now = timefmt::now_ms();
     let mut out = Vec::new();
@@ -2071,7 +2072,13 @@ pub enum Withdrawn {
 /// withdraws messages it (banto) sent and unread messages to workers and reviewers of any job. Already withdrawn does
 /// nothing (exit 0); a done message is exit 7.
 pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> Res<Withdrawn> {
-    let role = ctx.require_role(&["banto", "lead"], &format!("{BIN} withdraw"))?;
+    let role = ctx.require_role(
+        &[
+            crate::context::RoleKind::Banto,
+            crate::context::RoleKind::Lead,
+        ],
+        &format!("{BIN} withdraw"),
+    )?;
     let addr = role.addr();
     let m = get_message(conn, id)?.ok_or_else(|| {
         Fail::new(

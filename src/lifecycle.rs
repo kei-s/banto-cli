@@ -186,7 +186,7 @@ pub struct StartOut {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parallel {
     pub name: String,
-    pub kind: String,
+    pub kind: JobKind,
     pub repo: Option<String>,
 }
 
@@ -247,7 +247,7 @@ pub fn start_tx(
     final_live: &HashMap<String, bool>,
     mut gate: Gate,
 ) -> Res<StartOut> {
-    let role = ctx.require_role(&["banto"], &format!("{BIN} start"))?;
+    let role = ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} start"))?;
     let actor = role.addr();
     let same: Option<String> = conn
         .query_row(
@@ -552,7 +552,7 @@ fn unread_fail(ids: &[(i64, crate::message::MessageKind)], again: bool) -> Fail 
 }
 
 fn lead_job<'a>(ctx: &'a Ctx, what: &str) -> Res<&'a str> {
-    ctx.require_role(&["lead"], what)?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], what)?;
     ctx.job_name()
 }
 
@@ -758,7 +758,7 @@ pub const CLOSE_RESULT: Outcome = Outcome::Abort;
 /// done --result abort ([`close_state`]), and the reason goes in the events note (op=close). No info goes to the banto
 /// (the banto runs it). Returns the closed job's name.
 pub fn close_held_tx(conn: &Connection, ctx: &Ctx, target: &str, reason: &str) -> Res<String> {
-    let role = ctx.require_role(&["banto"], &format!("{BIN} close"))?;
+    let role = ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} close"))?;
     let actor = role.addr();
     let r = message::resolve_job(conn, target)?;
     let job = records::must_job_full(conn, &r.name)?;
@@ -840,7 +840,7 @@ pub fn reopen_tx(
     body: Option<&str>,
     bind: &str,
 ) -> Res<ReopenOut> {
-    let role = ctx.require_role(&["banto"], &format!("{BIN} reopen"))?;
+    let role = ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
     let actor = role.addr();
     let r = message::resolve_job(conn, target)?;
     let job = records::must_job_full(conn, &r.name)?;

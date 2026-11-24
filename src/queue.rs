@@ -1017,7 +1017,10 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             warn_exclusive(&args);
             let external = external.map(|p| load_external_file(&p)).transpose()?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(&["banto"], &format!("{BIN} queue add"))?;
+            ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} queue add"),
+            )?;
             let body = read_body()?;
             if body.trim().is_empty() {
                 return Err(Fail::usage(
@@ -1090,7 +1093,10 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                     )
                 })?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(&["banto"], &format!("{BIN} queue cancel"))?;
+            ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} queue cancel"),
+            )?;
             let q = l.write(|tx| cancel(tx, id, &reason))?;
             println!(
                 "Cancelled: queue {id} ({}) reason={reason}",
@@ -1113,7 +1119,10 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty());
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(&["banto"], &format!("{BIN} queue {sub}"))?;
+            ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} queue {sub}"),
+            )?;
             let q = l.write(|tx| set_hold(tx, id, on, reason.as_deref()))?;
             if on {
                 println!("On hold: queue {id} ({})", q.args.join(" "));
@@ -1160,7 +1169,10 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             let a = Args::parse(rest, &[], &[names::FORCE_FLAG], &usage)?;
             no_args(&a.pos, &usage)?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(&["banto"], &format!("{BIN} queue next"))?;
+            ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} queue next"),
+            )?;
             let limit = Config::load(env).max_leads(env);
             note_released(&mut l);
             let (p, paused) = l.read(|tx| {

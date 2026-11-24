@@ -142,10 +142,7 @@ pub fn cmd_cleanup(rest: &[String], env: &Env) -> Res<()> {
             for x in &done {
                 println!(
                     "{}: stopped and removed (job {}, task {}, {})",
-                    x.term,
-                    x.job,
-                    x.task,
-                    x.role_label()
+                    x.term, x.job, x.task, x.role
                 );
             }
         }
@@ -191,7 +188,7 @@ pub fn print_stop_workers(l: &mut crate::ledger::Ledger, env: &Env, job: &str) {
     match workers::stop_workers(l, env, workers::Scope::Job(job), "finish") {
         Ok(v) => {
             for s in v {
-                println!("Stopped: {} (task {}, {})", s.term, s.task, s.role_label());
+                println!("Stopped: {} (task {}, {})", s.term, s.task, s.role);
             }
         }
         Err(f) => println!(

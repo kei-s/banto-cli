@@ -140,7 +140,10 @@ fn post_from_lead(
     }
     no_args(&a.pos, usage)?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["lead"], &format!("{BIN} post {k}"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} post {k}"),
+    )?;
     let body = read_body()?;
     let job = ctx.job_name()?.to_string();
     // the next candidates section and the readers check (final only)
@@ -180,7 +183,7 @@ fn post_from_lead(
     })?;
     let (mut r, added) = r;
     if slip {
-        eprintln!("{}", crate::langcheck::warning_line(k, &lang));
+        eprintln!("{}", crate::langcheck::warning_line(kind.kind(), &lang));
     }
     if !added.is_empty() {
         let ids: Vec<String> = added.iter().map(|i| crate::backlog::fmt_id(*i)).collect();
@@ -220,7 +223,10 @@ fn post_from_banto(
         .map(load_external_file)
         .transpose()?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["banto"], &format!("{BIN} post {k}"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Banto],
+        &format!("{BIN} post {k}"),
+    )?;
     let body = append_external(&read_body()?, external.as_deref());
     let r = l.write(|tx| {
         message::post_to_lead(tx, &ctx, kind.kind(), target, &body, a.has("wait-ok"))

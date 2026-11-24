@@ -111,8 +111,8 @@ fn is_sdk(conn: &Connection, sid: &str) -> Res<bool> {
             "SELECT count(*) FROM convs WHERE session_id=?1 AND role=?2 AND surface='{}'
                AND (state IS NULL OR state NOT IN ('{}','{}'))",
             limits::SURFACE_SDK,
-            sdk::LOST,
-            sdk::CLOSED
+            sdk::ConvState::Lost,
+            sdk::ConvState::Closed
         ),
         params![sid, context::Role::Banto.kind()],
         |r| r.get(0),
@@ -381,7 +381,7 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
         .val("file")
         .ok_or_else(|| Fail::usage("no --file", usage.clone()))?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["banto"], &usage)?;
+    ctx.require_role(&[crate::context::RoleKind::Banto], &usage)?;
     let mut text = String::new();
     fs::File::open(file)
         .and_then(|f| f.take(MEMO_MAX_BYTES as u64 + 1).read_to_string(&mut text))
@@ -543,8 +543,8 @@ fn banto_term_for(
                     "SELECT term FROM convs WHERE session_id=?1 AND role=?2 AND surface='{}'
                        AND (state IS NULL OR state NOT IN ('{}','{}'))",
                     limits::SURFACE_SDK,
-                    sdk::LOST,
-                    sdk::CLOSED
+                    sdk::ConvState::Lost,
+                    sdk::ConvState::Closed
                 ),
                 params![sid, context::Role::Banto.kind()],
                 |r| r.get(0),

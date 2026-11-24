@@ -174,8 +174,8 @@ pub const WHEN_REMOVED_WORKER: &str = "Do not stop; decide by the recommendation
 /// Whether the role (`BANTO_ROLE`) is a worker or reviewer (then the "not asked" lines become the ASSUMED text).
 pub fn reports_by_assumed(role: Option<&str>) -> bool {
     role.is_some_and(|r| {
-        r == crate::context::Role::Worker(String::new()).kind()
-            || r == crate::context::Role::Reviewer(String::new()).kind()
+        r == crate::context::RoleKind::Worker.as_str()
+            || r == crate::context::RoleKind::Reviewer.as_str()
     })
 }
 

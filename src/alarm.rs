@@ -92,7 +92,7 @@ fn sdk_lost(l: &mut Ledger, unwritten: &[String]) -> Res<Vec<Alarm>> {
                                   AND (n.term=c.term OR (n.role=c.role AND n.job IS c.job)))
               ORDER BY c.rowid",
             sdk = crate::limits::SURFACE_SDK,
-            lost = crate::sdk::LOST,
+            lost = crate::sdk::ConvState::Lost,
         ))?;
         let rows = st
             .query_map(params![unwritten], |r| {

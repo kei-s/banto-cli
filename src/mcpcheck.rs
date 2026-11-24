@@ -541,7 +541,7 @@ fn cmd_check(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     }
     let (mut l, ctx) = open_ctx(env)?;
     let what = format!("{BIN} {} {}", names::MCP_CMD, names::MCP_CHECK_SUB);
-    ctx.require_role(&["lead"], &what)?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &what)?;
     let job = ctx.job_name()?.to_string();
     if !l.read(|tx| records::mcp_allowed(tx, &job))? {
         println!(

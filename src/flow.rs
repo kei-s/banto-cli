@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
-use crate::ext::gh::{FEEDBACK_KINDS, PrView, gh_bin, gh_json, gh_ok, pr_view};
+use crate::ext::gh::{FEEDBACK_KINDS, PrState, PrView, gh_bin, gh_json, gh_ok, pr_view};
 use crate::ext::git::{branch_head, git, git_ok, is_ancestor, is_git, same_sha};
 use crate::ext::proc::{Ran, gh_timeout, run_ext};
 use crate::launch;
@@ -311,13 +311,13 @@ pub fn merge(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<MergeOut> {
 }
 
 fn merge_spec(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<steps::Spec> {
-    ctx.require_role(&["lead"], &format!("{BIN} merge"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} merge"))?;
     let job = ctx.job_name()?.to_string();
     let t = l.read(|tx| must_task(tx, &job, task))?;
     Ok(steps::Spec::new(
         &job,
         task,
-        steps::kind::MERGE,
+        steps::StepKind::Merge,
         u32::try_from(t.rework).unwrap_or(0),
         None,
     ))
@@ -325,7 +325,7 @@ fn merge_spec(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<steps::Spec> {
 
 /// The body of merge (the caller takes the key).
 fn merge_task(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<MergeOut> {
-    ctx.require_role(&["lead"], &format!("{BIN} merge"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} merge"))?;
     let job = ctx.job_name()?.to_string();
     let (r, t) = l.read(|tx| {
         Ok((
@@ -680,7 +680,10 @@ fn integration_verified_at(conn: &Connection, job: &str, head: &str) -> Res<Opti
 /// `--approve merge` that came after that verify), and a work tree that has the base open without uncommitted changes.
 /// The work tree is not switched (it runs as `git -C <the work tree that has the base open>`).
 pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
-    ctx.require_role(&["lead"], &format!("{BIN} merge --to-base"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} merge --to-base"),
+    )?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (repo, int) = git_target(&r)?;
@@ -923,7 +926,7 @@ pub fn cleanup_step(
     pick: &Pick,
     retake: bool,
 ) -> Res<steps::Guarded<Vec<Cleaned>>> {
-    ctx.require_role(&["lead"], &format!("{BIN} cleanup"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} cleanup"))?;
     let job = ctx.job_name()?.to_string();
     let rows = pick_rows(l, &job, pick)?;
     let specs: Vec<steps::Spec> = rows
@@ -933,7 +936,7 @@ pub fn cleanup_step(
             steps::Spec::new(
                 &job,
                 &t.task,
-                steps::kind::CLEANUP,
+                steps::StepKind::Cleanup,
                 u32::try_from(t.rework).unwrap_or(0),
                 None,
             )
@@ -945,11 +948,11 @@ pub fn cleanup_step(
         for s in &specs {
             steps::insert_todo(tx, &s.job, &s.task, s.kind, s.attempt, None)?;
             let st = steps::get(tx, &s.key())?.map(|r| r.state);
-            match st.as_deref() {
-                Some(steps::state::RUNNING) => return Ok(Some(steps::Guarded::Busy)),
-                Some(steps::state::TODO) | None => {}
+            match st {
+                Some(steps::StepState::Running) => return Ok(Some(steps::Guarded::Busy)),
+                Some(steps::StepState::Todo) | None => {}
                 Some(other) if !retake => {
-                    return Ok(Some(steps::Guarded::Ended(other.to_string())));
+                    return Ok(Some(steps::Guarded::Ended(other)));
                 }
                 Some(_) => {}
             }
@@ -1333,12 +1336,7 @@ impl Sweep {
     pub fn lines(&self) -> Vec<String> {
         let mut v = Vec::new();
         for s in &self.stopped {
-            v.push(format!(
-                "Stopped: {} (task {}, {})",
-                s.term,
-                s.task,
-                s.role_label()
-            ));
+            v.push(format!("Stopped: {} (task {}, {})", s.term, s.task, s.role));
         }
         for (p, why) in &self.kept {
             v.push(format!("Kept: worktree {} ({why})", p.display()));
@@ -1556,7 +1554,7 @@ fn integration_done(env: &Env, r: &JobFull, repo: &Path, to_base: bool) -> Resul
     let gh = gh_bin(env).map_err(|f| format!("cannot read the PR state: {}", f.msg))?;
     let (st, _) =
         pr_state(&gh, repo, n).map_err(|f| format!("cannot read the PR state: {}", f.msg))?;
-    if st == "MERGED" || st == "CLOSED" {
+    if st.is_closed() {
         Ok(())
     } else {
         Err(format!("PR #{n} is {st} (not merged or closed)"))
@@ -1707,7 +1705,10 @@ pub struct SweptJob {
 /// where something was removed or noted, and writes one events note (op [`names::OP_SWEEP_DONE`]); this command exists to
 /// free space, so it writes without the free-space gate.
 pub fn sweep_done(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<SweptJob>> {
-    ctx.require_role(&["banto"], &format!("{BIN} cleanup --sweep-done"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Banto],
+        &format!("{BIN} cleanup --sweep-done"),
+    )?;
     let names = Config::load(env).sweep_dirs(env);
     let mut out = Vec::new();
     for job in closed_jobs(l)? {
@@ -1876,10 +1877,7 @@ pub fn pr_head(conn: &Connection, job: &str) -> Res<Option<String>> {
     )?)
 }
 
-/// The states of a closed PR (the mark that the auto-merge record is stale).
-pub const PR_CLOSED_STATES: &[&str] = &["MERGED", "CLOSED"];
-
-/// When the PR of the auto-merge record (pr_head) is closed ([`PR_CLOSED_STATES`]), clears pr_head, writes the automerge
+/// When the PR of the auto-merge record (pr_head) is closed ([`PrState::is_closed`]), clears pr_head, writes the automerge
 /// op=stale (PR number, state, via) in events and returns true. For an open PR or a record without a PR it does nothing
 /// and returns false. A gh failure is exit 13 (shared by `pr create` and `automerge disable`; sync does not use it).
 pub fn forget_if_closed(
@@ -1899,8 +1897,8 @@ pub fn forget_if_closed(
 
 /// When the state read is closed, clears pr_head, writes op=stale and returns true (the write side of
 /// [`forget_if_closed`]).
-pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &str, via: &str) -> Res<bool> {
-    if !PR_CLOSED_STATES.contains(&state) {
+pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &PrState, via: &str) -> Res<bool> {
+    if !state.is_closed() {
         return Ok(false);
     }
     l.write(|tx| {
@@ -1935,7 +1933,10 @@ pub struct PrOut {
 
 /// `bnt pr create --title T --file F` (lead).
 pub fn pr_create(l: &mut Ledger, env: &Env, ctx: &Ctx, title: &str, file: &Path) -> Res<PrOut> {
-    ctx.require_role(&["lead"], &format!("{BIN} pr create"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} pr create"),
+    )?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, int) = git_target(&r)?;
@@ -2541,10 +2542,10 @@ impl PrView {
     /// [`PrView::change`] with the way of waiting. Serial ([`Watch::Serial`]) does not look at auto-merge off and gives
     /// [`PrChange::Ready`] once the checks passed (bnt automerge enable runs again and merges).
     pub fn change_in(&self, w: &Watch) -> Option<PrChange> {
-        match self.state.as_str() {
-            "MERGED" => return Some(PrChange::Merged),
-            "CLOSED" => return Some(PrChange::Closed),
-            _ => {}
+        match self.state {
+            PrState::Merged => return Some(PrChange::Merged),
+            PrState::Closed => return Some(PrChange::Closed),
+            PrState::Open | PrState::Other(_) => {}
         }
         match self.merge_state.as_str() {
             "DIRTY" => return Some(PrChange::Dirty),
@@ -2559,7 +2560,9 @@ impl PrView {
         }
         match w {
             Watch::Auto if self.auto_merge == Some(false) => Some(PrChange::AutoOff),
-            Watch::Serial(job, ci) if self.state == "OPEN" && self.serial_ready(job, *ci) => {
+            Watch::Serial(job, ci)
+                if self.state == PrState::Open && self.serial_ready(job, *ci) =>
+            {
                 Some(PrChange::Ready)
             }
             _ => None,
@@ -2816,7 +2819,7 @@ pub fn pr_cwd(r: &JobFull, root: &Path) -> PathBuf {
 }
 
 /// The state and the head ([`pr_view`]; exit 13 when the head cannot be read).
-pub fn pr_state(gh: &Path, cwd: &Path, n: u64) -> Res<(String, String)> {
+pub fn pr_state(gh: &Path, cwd: &Path, n: u64) -> Res<(PrState, String)> {
     let v = pr_view(gh, cwd, n)?;
     let head = v.head.ok_or_else(|| {
         Fail::new(
@@ -2882,7 +2885,10 @@ pub fn automerge_enable(
     ctx: &Ctx,
     method: Option<&str>,
 ) -> Res<AutoOut> {
-    ctx.require_role(&["lead"], &format!("{BIN} automerge"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} automerge"),
+    )?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
@@ -2894,7 +2900,7 @@ pub fn automerge_enable(
     let iwt = integration_wt(&l.root, &r, false)?;
     let gh = gh_bin(env)?;
     let (state, head) = pr_state(&gh, &iwt, n)?;
-    if state != "OPEN" {
+    if state != PrState::Open {
         return Err(Fail::new(
             Code::Guard,
             format!("PR {n} is not open ({state})"),
@@ -3067,7 +3073,7 @@ fn serial_merge(
     }
     // only without required checks, look whether the repo has CI, so that a PR does not pass before checks are attached
     let ci = pb.required.is_empty() && base_has_ci(gh, iwt, &pb.pc.repo, base);
-    let ready = v.state == "OPEN" && v.serial_ready(&pb.required, ci);
+    let ready = v.state == PrState::Open && v.serial_ready(&pb.required, ci);
     let waiting: Vec<String> = if pb.required.is_empty() {
         if !ready && v.pending_checks.is_empty() && v.passed_checks.is_empty() {
             vec!["(waiting for checks on the PR)".to_string()]
@@ -3151,7 +3157,10 @@ pub fn merge_head(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> Re
 
 /// `bnt automerge disable` (lead).
 pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
-    ctx.require_role(&["lead"], &format!("{BIN} automerge"))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Lead],
+        &format!("{BIN} automerge"),
+    )?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;

@@ -164,10 +164,64 @@ pub fn check_passed(c: &Value) -> bool {
 /// Conclusions that count as passed (GitHub's required checks also count NEUTRAL and SKIPPED as passed).
 pub const CHECK_PASSED: &[&str] = &["SUCCESS", "NEUTRAL", "SKIPPED"];
 
+/// `state` of a PR in the JSON of gh (OPEN, CLOSED, MERGED; any other word, or none, is kept as it is).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrState {
+    Open,
+    Closed,
+    Merged,
+    /// another word (empty when absent)
+    Other(String),
+}
+
+impl Default for PrState {
+    fn default() -> Self {
+        PrState::Other(String::new())
+    }
+}
+
+impl std::fmt::Display for PrState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for PrState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl PrState {
+    pub fn parse(word: &str) -> PrState {
+        match word {
+            "OPEN" => PrState::Open,
+            "CLOSED" => PrState::Closed,
+            "MERGED" => PrState::Merged,
+            other => PrState::Other(other.to_string()),
+        }
+    }
+
+    /// The word as gh writes it.
+    pub fn as_str(&self) -> &str {
+        match self {
+            PrState::Open => "OPEN",
+            PrState::Closed => "CLOSED",
+            PrState::Merged => "MERGED",
+            PrState::Other(w) => w,
+        }
+    }
+
+    /// Merged or closed: the auto-merge record is stale.
+    pub fn is_closed(&self) -> bool {
+        matches!(self, PrState::Merged | PrState::Closed)
+    }
+}
+
 /// The state of a PR (`gh pr view <number> --json PR_VIEW_FIELDS`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrView {
-    pub state: String,
+    pub state: PrState,
     /// CLEAN, BEHIND, BLOCKED, DIRTY, UNSTABLE, HAS_HOOKS, UNKNOWN (empty when absent)
     pub merge_state: String,
     /// autoMergeRequest: None when the field is absent (not read), Some(false) for null, Some(true) otherwise
@@ -234,7 +288,7 @@ impl PrView {
             }
         }
         PrView {
-            state: s("state"),
+            state: PrState::parse(&s("state")),
             merge_state: s("mergeStateStatus"),
             auto_merge,
             merge_commit,

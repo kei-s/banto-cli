@@ -71,7 +71,7 @@ pub(super) fn cmd_task(rest: &[String], env: &Env) -> Res<()> {
                 allow: a.val("allow").map(str::to_string),
             };
             let created = l.write(|tx| {
-                ctx.require_role(&["lead"], &format!("{BIN} task"))?;
+                ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} task"))?;
                 records::upsert_task(tx, ctx.job_name()?, task, &p, "lead")
             })?;
             println!("{} task {task}", if created { "Added" } else { "Updated" });
@@ -114,7 +114,7 @@ fn cmd_task_drop(rest: &[String], env: &Env) -> Res<()> {
     })?;
     let brief_sha = crate::sha::hex(&text);
     let dropped = l.write(|tx| {
-        ctx.require_role(&["lead"], &format!("{BIN} task {}", names::TASK_DROP))?;
+        ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} task {}", names::TASK_DROP))?;
         if records::get_task(tx, &job, task)?.is_some() {
             return Err(Fail::new(
                 Code::Guard,
@@ -197,7 +197,7 @@ pub(super) fn cmd_note(rest: &[String], env: &Env) -> Res<()> {
     }
     let (mut l, ctx) = open_ctx(env)?;
     l.write(|tx| {
-        ctx.require_role(&["lead"], &format!("{BIN} note"))?;
+        ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} note"))?;
         records::set_note(tx, ctx.job_name()?, &text, "lead")
     })?;
     println!("Wrote the note: {text}");
@@ -280,7 +280,7 @@ fn declare_write(
     given: &Declare,
     replace: bool,
 ) -> Res<(Declare, Vec<records::Overlap>, Option<i64>)> {
-    ctx.require_role(&["lead"], &format!("{BIN} declare"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} declare"))?;
     let job = ctx.job_name()?;
     let r = records::must_job_full(tx, job)?;
     let before = records::get_declare(tx, job)?;

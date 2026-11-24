@@ -380,7 +380,7 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
                 x.job,
                 x.state.label(),
                 x.task,
-                x.role_label()
+                x.role
             );
         }
     }

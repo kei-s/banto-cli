@@ -95,7 +95,7 @@ pub(super) fn cmd_start(rest: &[String], env: &Env) -> Res<()> {
     let cfg = Config::load(env);
     cfg.require_sound("start")?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["banto"], &format!("{BIN} start"))?;
+    ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} start"))?;
     let out = start_in(env, &mut l, &ctx, from, force)?;
     for x in &out.lines {
         println!("{x}");
@@ -346,7 +346,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     // do not start with a broken config, so the child does not run with a config other than the parent's (as in start)
     Config::load(env).require_sound("reopen")?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["banto"], &format!("{BIN} reopen"))?;
+    ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
     let body = read_body_opt()?;
     let r = l.read(|tx| message::resolve_job(tx, target))?;
     let term = l
@@ -454,7 +454,10 @@ pub(super) fn cmd_close(rest: &[String], env: &Env) -> Res<()> {
         return Err(Fail::usage("--reason is required", usage));
     };
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&["banto"], &format!("{BIN} {}", names::CLOSE_CMD))?;
+    ctx.require_role(
+        &[crate::context::RoleKind::Banto],
+        &format!("{BIN} {}", names::CLOSE_CMD),
+    )?;
     let job = l.write(|tx| lifecycle::close_held_tx(tx, &ctx, target, reason))?;
     println!(
         "Closed: {job} ({}, {}). The lead was not started",

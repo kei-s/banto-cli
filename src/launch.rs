@@ -569,7 +569,7 @@ pub fn launch(env: &Env, hc_path: &Path, l: &Launch) -> Res<()> {
                 f.code,
                 format!(
                     "cannot launch the {} terminal {}: {}",
-                    l.role.label(),
+                    l.role.kind(),
                     l.term,
                     f.msg
                 ),

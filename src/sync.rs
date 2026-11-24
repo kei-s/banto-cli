@@ -81,7 +81,7 @@ pub enum AutoSync {
 
 /// `bnt sync` (lead).
 pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
-    ctx.require_role(&["lead"], &format!("{BIN} sync"))?;
+    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} sync"))?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (repo, int) = flow::git_target(&r)?;
@@ -152,7 +152,7 @@ pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
         let n = flow::pr_number_of(&r)?;
         let gh = crate::ext::gh::gh_bin(env)?;
         let (st, _) = flow::pr_state(&gh, &iwt, n)?;
-        if st != "OPEN" {
+        if st != crate::ext::gh::PrState::Open {
             // the record of the closed PR (pr_head) is kept: next reads the merged phase from pr_head
             return Err(Fail::new(
                 Code::Guard,

@@ -307,11 +307,11 @@ fn step_done(conn: &Connection, step: Option<&str>, rc: Option<i64>, later: bool
     Ok(())
 }
 
-fn kind_of(task: &str) -> &'static str {
+fn kind_of(task: &str) -> crate::steps::StepKind {
     if task == INTEGRATION {
-        crate::steps::kind::INTEGRATION
+        crate::steps::StepKind::Integration
     } else {
-        crate::steps::kind::VERIFY
+        crate::steps::StepKind::Verify
     }
 }
 

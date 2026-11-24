@@ -52,7 +52,13 @@ pub fn cmd_ask_delete(rest: &[String], env: &Env) -> Res<()> {
     }
     let (mut l, ctx) = open_ctx(env)?;
     let role = ctx
-        .require_role(&["lead", "worker"], &format!("{BIN} {ASK_DELETE_CMD}"))?
+        .require_role(
+            &[
+                crate::context::RoleKind::Lead,
+                crate::context::RoleKind::Worker,
+            ],
+            &format!("{BIN} {ASK_DELETE_CMD}"),
+        )?
         .clone();
     let job = ctx.job_name()?.to_string();
     let cwd = std::env::current_dir().map_err(|e| {

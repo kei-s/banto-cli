@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::context::{self, Ctx};
+use crate::context::{self, Ctx, RoleKind};
 use crate::ctx::{Args, no_args, open_ctx, read_body_opt};
 use crate::decisions;
 use crate::env::Env;
@@ -33,12 +33,17 @@ use crate::records::first_line;
 use crate::sdk;
 use crate::timefmt;
 
-pub const STATE_OPEN: &str = "open";
-pub const STATE_ANSWERED: &str = "answered";
-pub const STATE_WITHDRAWN: &str = "withdrawn";
+crate::word::word_enum! {
+    /// `asks.state` (the words of the CHECK of the asks table).
+    pub enum AskState {
+        Open => "open",
+        Answered => "answered",
+        Withdrawn => "withdrawn",
+    }
+}
 
 /// The role that puts asks (only the banto for now).
-pub(crate) const ASKER: &str = "banto";
+pub(crate) const ASKER: RoleKind = RoleKind::Banto;
 /// The events actor when bnt itself withdraws an ask.
 const ACTOR_BANTO: &str = "bnt";
 /// The length limit of a heading (the header of AskUserQuestion).
@@ -80,7 +85,7 @@ pub struct Ask {
     pub asker: String,
     pub session: Option<String>,
     pub questions: Vec<Question>,
-    pub state: String,
+    pub state: AskState,
     pub answers: Option<Vec<AnswerItem>>,
     pub answered_at: Option<i64>,
     pub answered_by: Option<String>,
@@ -150,7 +155,8 @@ pub fn get(conn: &Connection, id: i64) -> Res<Option<Ask>> {
 /// By default the open asks (oldest first); `all` gives all of them.
 pub fn list(conn: &Connection, all: bool) -> Res<Vec<Ask>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks WHERE (?1 OR state='{STATE_OPEN}') ORDER BY id"
+        "SELECT {COLS} FROM asks WHERE (?1 OR state='{open}') ORDER BY id",
+        open = AskState::Open
     ))?;
     let rows = st
         .query_map(params![all], row)?
@@ -170,7 +176,8 @@ pub fn of_job(conn: &Connection, job: &str) -> Res<Vec<Ask>> {
 /// The IDs of the open asks that have a message as ref (message ID → ask ID; open_messages[].ask of `status --json`).
 pub fn open_by_ref(conn: &Connection) -> Res<std::collections::HashMap<i64, i64>> {
     let mut st = conn.prepare(&format!(
-        "SELECT ref, min(id) FROM asks WHERE state='{STATE_OPEN}' AND ref IS NOT NULL GROUP BY ref"
+        "SELECT ref, min(id) FROM asks WHERE state='{open}' AND ref IS NOT NULL GROUP BY ref",
+        open = AskState::Open
     ))?;
     let rows = st
         .query_map([], |x| Ok((x.get(0)?, x.get(1)?)))?
@@ -179,7 +186,7 @@ pub fn open_by_ref(conn: &Connection) -> Res<std::collections::HashMap<i64, i64>
 }
 
 /// (id, state, answered_at) of the last ask of a ref ([`last_by_ref`]).
-pub type LastAsk = (i64, String, Option<i64>);
+pub type LastAsk = (i64, AskState, Option<i64>);
 
 /// (id, state, answered_at) of the last ask (largest id, any state) per ref: `last_ask`, `ask_state` and
 /// `ask_answered_at` of open_messages[] in `status --json`.
@@ -223,7 +230,7 @@ pub fn banto_is_sdk(conn: &Connection) -> Res<bool> {
 fn withdraw_row(conn: &Connection, a: &Ask, actor: &str, why: &str) -> Res<()> {
     conn.execute(
         "UPDATE asks SET state=?2, withdrawn_why=?3 WHERE id=?1",
-        params![a.id, STATE_WITHDRAWN, why],
+        params![a.id, AskState::Withdrawn, why],
     )?;
     message::event(
         conn,
@@ -240,11 +247,12 @@ fn withdraw_row(conn: &Connection, a: &Ask, actor: &str, why: &str) -> Res<()> {
 pub fn withdraw_closed_refs(conn: &Connection) -> Res<Vec<i64>> {
     let mut st = conn.prepare(&format!(
         "SELECT {} FROM asks a JOIN messages m ON m.id = a.ref
-         WHERE a.state='{STATE_OPEN}' AND (m.done_at IS NOT NULL OR m.superseded=1) ORDER BY a.id",
+         WHERE a.state='{open}' AND (m.done_at IS NOT NULL OR m.superseded=1) ORDER BY a.id",
         COLS.split(", ")
             .map(|c| format!("a.{c}"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        open = AskState::Open
     ))?;
     let hits = st
         .query_map([], row)?
@@ -264,7 +272,10 @@ pub fn withdraw_if_not_sdk(conn: &Connection) -> Res<Vec<i64>> {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for a in list(conn, false)?.into_iter().filter(|a| a.asker == ASKER) {
+    for a in list(conn, false)?
+        .into_iter()
+        .filter(|a| a.asker == ASKER.as_str())
+    {
         withdraw_row(conn, &a, ACTOR_BANTO, names::ASK_WHY_SURFACE_CHANGED)?;
         out.push(a.id);
     }
@@ -482,13 +493,13 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
     let now = timefmt::now_ms();
     conn.execute(
         "INSERT INTO asks(at, job, ref, asker, session, questions, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![now, job, ref_, ASKER, session, qjson, STATE_OPEN],
+        params![now, job, ref_, ASKER, session, qjson, AskState::Open],
     )?;
     let id = conn.last_insert_rowid();
     message::event(
         conn,
         job.as_deref(),
-        ASKER,
+        ASKER.as_str(),
         names::ASK_EVENT,
         &json!({"op": names::OP_ASK_ASK, "ask": id, "ref": ref_, "job": job}),
     )?;
@@ -572,9 +583,9 @@ pub fn answer(
     choice: Option<&BTreeMap<u32, u32>>,
     text: Option<&str>,
 ) -> Res<(Ask, bool)> {
-    let role = ctx.require_role(&[context::UI], &format!("{BIN} {} answer", names::ASK_CMD))?;
+    let role = ctx.require_role(&[RoleKind::Ui], &format!("{BIN} {} answer", names::ASK_CMD))?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
-    if a.state == STATE_WITHDRAWN {
+    if a.state == AskState::Withdrawn {
         return Err(Fail::new(
             Code::Already,
             format!(
@@ -586,7 +597,7 @@ pub fn answer(
         )
         .with_reason(Reason::Superseded));
     }
-    if a.state == STATE_ANSWERED {
+    if a.state == AskState::Answered {
         let again = build_answers(&a, choice, text).ok();
         if again.is_some() && again == a.answers {
             return Ok((a, true));
@@ -610,7 +621,7 @@ pub fn answer(
         "UPDATE asks SET state=?2, answers=?3, answered_at=?4, answered_by=?5 WHERE id=?1",
         params![
             id,
-            STATE_ANSWERED,
+            AskState::Answered,
             serde_json::to_string(&answers)?,
             now,
             actor
@@ -631,16 +642,21 @@ pub fn answer(
 pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> Res<bool> {
     ctx.require_role(&[ASKER], &format!("{BIN} {} withdraw", names::ASK_CMD))?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
-    match a.state.as_str() {
-        STATE_WITHDRAWN => Ok(false),
-        STATE_ANSWERED => Err(Fail::new(
+    match a.state {
+        AskState::Withdrawn => Ok(false),
+        AskState::Answered => Err(Fail::new(
             Code::Already,
             format!("ask {} has an answer (not withdrawn)", fmt_id(id)),
             format!("read the answer with {BIN} inbox"),
         )
         .with_reason(Reason::Answered)),
-        _ => {
-            withdraw_row(conn, &a, ASKER, reason.unwrap_or(names::ASK_WHY_WITHDRAW))?;
+        AskState::Open => {
+            withdraw_row(
+                conn,
+                &a,
+                ASKER.as_str(),
+                reason.unwrap_or(names::ASK_WHY_WITHDRAW),
+            )?;
             Ok(true)
         }
     }
@@ -666,9 +682,10 @@ pub(crate) fn relayed_sql(a: &str) -> String {
 /// seen_at (the same write as the read mark of inbox).
 pub fn answered_unseen(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks a WHERE state='{STATE_ANSWERED}' AND asker=?1 AND seen_at IS NULL
+        "SELECT {COLS} FROM asks a WHERE state='{answered}' AND asker=?1 AND seen_at IS NULL
            AND NOT {} ORDER BY id",
-        relayed_sql("a")
+        relayed_sql("a"),
+        answered = AskState::Answered
     ))?;
     let rows = st
         .query_map(params![ASKER], row)?
@@ -687,10 +704,11 @@ pub fn answered_unseen(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
 /// conversation ([`crate::deliver::wake_ask`], `sdk::after_idle`).
 pub fn to_wake(conn: &Connection, sid: &str, only: Option<i64>) -> Res<Vec<Ask>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks a WHERE state='{STATE_ANSWERED}' AND asker=?1 AND seen_at IS NULL
+        "SELECT {COLS} FROM asks a WHERE state='{answered}' AND asker=?1 AND seen_at IS NULL
            AND (woke_session IS NULL OR woke_session<>?2) AND (?3 IS NULL OR id=?3)
            AND NOT {} ORDER BY id",
-        relayed_sql("a")
+        relayed_sql("a"),
+        answered = AskState::Answered
     ))?;
     Ok(st
         .query_map(params![ASKER, sid, only], row)?
@@ -823,17 +841,8 @@ pub fn ask_json(conn: &Connection, a: &Ask) -> Res<Value> {
     }))
 }
 
-fn state_label(s: &str) -> &str {
-    match s {
-        STATE_OPEN => "open",
-        STATE_ANSWERED => "answered",
-        STATE_WITHDRAWN => "withdrawn",
-        o => o,
-    }
-}
-
 fn row_line(a: &Ask) -> String {
-    let mut s = format!("{} {}", fmt_id(a.id), state_label(&a.state));
+    let mut s = format!("{} {}", fmt_id(a.id), a.state);
     if let Some(r) = &a.job {
         s.push_str(&format!(" job={r}"));
     }
@@ -1243,7 +1252,7 @@ fn answer_do(
     let choice = a.val("choice").map(message::parse_choice).transpose()?;
     let (l, ctx) = open_ctx(env)?;
     let l = led.insert(l);
-    ctx.require_role(&[context::UI], &format!("{BIN} {} answer", names::ASK_CMD))?;
+    ctx.require_role(&[RoleKind::Ui], &format!("{BIN} {} answer", names::ASK_CMD))?;
     let text = read_body_opt()?;
     let text = text.as_deref().map(str::trim);
     if choice.is_none() && text.is_none() {

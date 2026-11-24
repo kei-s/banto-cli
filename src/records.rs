@@ -335,7 +335,7 @@ pub fn upsert_task(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermInfo {
     pub name: String,
-    pub role: String,
+    pub role: crate::context::Role,
     pub status: Option<String>,
     pub bound: bool,
 }

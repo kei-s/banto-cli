@@ -19,8 +19,20 @@ use crate::ledger;
 use crate::names::{self, BIN};
 use crate::timefmt;
 
+crate::word::word_enum! {
+    /// A role without its task: terms.role of the banto and the lead, convs.role, `BANTO_ROLE` and the label
+    /// `banto.role`.
+    pub enum RoleKind {
+        Banto => "banto",
+        Lead => "lead",
+        Worker => "worker",
+        Reviewer => "reviewer",
+        Ui => "ui",
+    }
+}
+
 /// The name of the ui role (the value of `BANTO_ROLE`, the sender of messages, the actor of events).
-pub const UI: &str = "ui";
+pub const UI: &str = RoleKind::Ui.as_str();
 
 /// What the ui role may run (for the refusal text).
 fn ui_only() -> String {
@@ -47,32 +59,36 @@ impl Role {
     /// The name used as a message recipient and an events actor (banto | lead | worker:<task> | reviewer:<task> | ui).
     pub fn addr(&self) -> String {
         match self {
-            Role::Banto => "banto".into(),
-            Role::Lead => "lead".into(),
-            Role::Worker(t) => format!("worker:{t}"),
-            Role::Reviewer(t) => format!("reviewer:{t}"),
-            Role::Ui => UI.into(),
+            Role::Worker(t) | Role::Reviewer(t) => format!("{}:{t}", self.kind()),
+            Role::Banto | Role::Lead | Role::Ui => self.kind().as_str().into(),
         }
     }
 
-    /// The name written in terms.role.
-    pub fn kind(&self) -> &'static str {
+    /// The role without its task.
+    pub fn kind(&self) -> RoleKind {
         match self {
-            Role::Banto => "banto",
-            Role::Lead => "lead",
-            Role::Worker(_) => "worker",
-            Role::Reviewer(_) => "reviewer",
-            Role::Ui => UI,
+            Role::Banto => RoleKind::Banto,
+            Role::Lead => RoleKind::Lead,
+            Role::Worker(_) => RoleKind::Worker,
+            Role::Reviewer(_) => RoleKind::Reviewer,
+            Role::Ui => RoleKind::Ui,
         }
     }
 
-    pub fn label(&self) -> &'static str {
-        match self {
-            Role::Banto => "banto",
-            Role::Lead => "lead",
-            Role::Worker(_) => "worker",
-            Role::Reviewer(_) => "reviewer",
-            Role::Ui => UI,
+    /// The role of an address ([`Role::addr`]; None for any other word).
+    pub fn from_addr(addr: &str) -> Option<Role> {
+        let (kind, task) = match addr.split_once(':') {
+            Some((k, t)) => (k, Some(t)),
+            None => (addr, None),
+        };
+        match (RoleKind::parse(kind)?, task) {
+            (RoleKind::Banto, None) => Some(Role::Banto),
+            (RoleKind::Lead, None) => Some(Role::Lead),
+            (RoleKind::Ui, None) => Some(Role::Ui),
+            (RoleKind::Worker, Some(t)) => Some(Role::Worker(t.to_string())),
+            (RoleKind::Reviewer, Some(t)) => Some(Role::Reviewer(t.to_string())),
+            (RoleKind::Banto | RoleKind::Lead | RoleKind::Ui, Some(_))
+            | (RoleKind::Worker | RoleKind::Reviewer, None) => None,
         }
     }
 
@@ -90,6 +106,16 @@ impl Role {
             ("reviewer", Some(t)) => Some(Role::Reviewer(t.to_string())),
             _ => None,
         }
+    }
+}
+
+/// terms.role holds the address ([`Role::addr`]).
+impl rusqlite::types::FromSql for Role {
+    fn column_result(v: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let s = v.as_str()?;
+        Role::from_addr(s).ok_or_else(|| {
+            rusqlite::types::FromSqlError::Other(format!("not a role address: {s}").into())
+        })
     }
 }
 
@@ -138,10 +164,7 @@ impl Ctx {
         let role = self.writer()?;
         if *role == Role::Ui {
             return Err(Fail::context(
-                format!(
-                    "this write cannot be run from the {} terminal",
-                    role.label()
-                ),
+                format!("this write cannot be run from the {} terminal", role.kind()),
                 ui_only(),
             ));
         }
@@ -164,7 +187,7 @@ impl Ctx {
         };
         if let Binding::Unbound(why) = &self.binding {
             return Err(Fail::context(
-                format!("called as {} but cannot write: {why}", role.label()),
+                format!("called as {} but cannot write: {why}", role.kind()),
                 fix_unbound(),
             ));
         }
@@ -172,18 +195,25 @@ impl Ctx {
     }
 
     /// Limits the writing roles (ui passes only when allowed has "ui").
-    pub fn require_role(&self, allowed: &[&str], what: &str) -> Res<&Role> {
+    pub fn require_role(&self, allowed: &[RoleKind], what: &str) -> Res<&Role> {
         let role = self.writer()?;
         if !allowed.contains(&role.kind()) {
             if *role == Role::Ui {
                 return Err(Fail::context(
-                    format!("{what} cannot be run from the {} terminal", role.label()),
+                    format!("{what} cannot be run from the {} terminal", role.kind()),
                     ui_only(),
                 ));
             }
             return Err(Fail::context(
-                format!("{what} cannot be run from the {} terminal", role.label()),
-                format!("run it from the terminal of: {}", allowed.join(", ")),
+                format!("{what} cannot be run from the {} terminal", role.kind()),
+                format!(
+                    "run it from the terminal of: {}",
+                    allowed
+                        .iter()
+                        .map(|k| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             ));
         }
         Ok(role)
@@ -205,7 +235,7 @@ impl Ctx {
             Code::Unanswerable,
             format!(
                 "the {} cannot give {what} (only the banto gives approvals and wait permission)",
-                Role::Ui.label()
+                Role::Ui.kind()
             ),
             format!(
                 "answer without {what} (the banto gives approvals and wait permission with {BIN} post answer from the banto's terminal)"
@@ -239,7 +269,7 @@ impl Ctx {
             format!(
                 "message {message_id} has decisions that need approval ({}), so the {} cannot answer it",
                 need.join("; "),
-                Role::Ui.label()
+                Role::Ui.kind()
             ),
             format!("answer from the banto's terminal with {BIN} post answer {message_id} --approve <kind> (ask with the buttons and put the job name or #PR in the question)"),
         )
@@ -258,7 +288,7 @@ impl Ctx {
 pub struct TermRow {
     pub name: String,
     pub job: Option<String>,
-    pub role: String,
+    pub role: Role,
     pub bind: Option<String>,
     pub session_id: Option<String>,
 }
@@ -385,12 +415,12 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
             });
         };
         // terms.role is the role and the task (worker:<task>, reviewer:<task>); changing BANTO_TASK cannot make it another task
-        if t.job.as_deref() != Some(job) || t.role != role.addr() {
+        if t.job.as_deref() != Some(job) || t.role != role {
             return Err(Fail::context(
                 format!(
                     "the ledger for bind (job {}, role {}) differs from the env (job {job}, role {})",
                     t.job.as_deref().unwrap_or("-"),
-                    t.role,
+                    t.role.addr(),
                     role.addr()
                 ),
                 "check that you are not calling from another job's terminal",
@@ -639,7 +669,7 @@ pub fn bind_session(
             event(
                 conn,
                 t.job.as_deref(),
-                &t.role,
+                &t.role.addr(),
                 &serde_json::json!({"op": names::OP_BOOT_CONFIRMED, "term": t.name, "bind": bind}),
             )?;
         }
@@ -653,7 +683,7 @@ pub fn bind_session(
     event(
         conn,
         t.job.as_deref(),
-        &t.role,
+        &t.role.addr(),
         &serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": claude_pid}),
     )?;
     Ok(outcome)
@@ -687,7 +717,7 @@ fn boot_pending(conn: &Connection, bind: &str) -> Res<bool> {
 pub fn record_boot_pending(
     conn: &Connection,
     job: &str,
-    role: &str,
+    role: RoleKind,
     term: &str,
     bind: &str,
     waited_ms: u64,
@@ -698,7 +728,7 @@ pub fn record_boot_pending(
     event(
         conn,
         Some(job),
-        role,
+        role.as_str(),
         &serde_json::json!({"op": names::OP_BOOT_PENDING, "term": term, "bind": bind, "waited_ms": waited_ms}),
     )?;
     Ok(true)
