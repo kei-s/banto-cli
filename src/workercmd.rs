@@ -1,0 +1,1692 @@
+//! The entries of the commands of workers and reviewers (`worker`, `reviewer`, `report`, `post rework`, `verify`,
+//! `wait`). The work is in `src/workers.rs`, `src/verify.rs` and `src/wait.rs`. The output rules are those of
+//! `src/cli.rs` (the first line is the result, the last is `Next: …`).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::basesha::{self, Via};
+use crate::brief;
+use crate::briefcheck;
+use crate::config::Config;
+use crate::context::Ctx;
+use crate::context::Role;
+use crate::ctx::{Args, no_args, open_ctx, read_body, read_body_opt};
+use crate::deliver::{self, Delivery};
+use crate::env::Env;
+use crate::error::{Code, Fail, Res};
+use crate::flow;
+use crate::hc;
+use crate::launch::{self, Launch};
+use crate::ledger::Ledger;
+use crate::message::{self, Posted};
+use crate::messageview::{print_post, worker_inbox};
+use crate::names::{self, BIN, NEXT_MARK};
+use crate::records;
+use crate::reportdoc;
+use crate::sha;
+use crate::steps;
+use crate::verify;
+use crate::wait::{self, Came, Want};
+use crate::workers::{self, INTEGRATION};
+
+fn model_ok(m: &str, from: &str) -> Res<()> {
+    if brief::valid_model(m) {
+        return Ok(());
+    }
+    Err(Fail::usage(
+        format!("wrong model form: {m} ({from})"),
+        "lower-case letters, digits, - and ., up to 32 characters",
+    ))
+}
+
+/// Makes the fix of a failed launch fit worker and reviewer (the default of launch suggests reopen).
+fn relaunch_fix(f: Fail, again: &str) -> Fail {
+    Fail::new(
+        f.code,
+        f.msg,
+        format!("written to the ledger. Check Herdr, then {again} again"),
+    )
+}
+
+/// True when the terminal is live (exit 13 when hc does not answer).
+fn live(hc_path: &Path, term: &str) -> Res<bool> {
+    hc::is_live(hc_path, term).ok_or_else(|| {
+        Fail::new(
+            Code::External,
+            format!("hc get {term} does not answer"),
+            "check that Herdr is running, then run again",
+        )
+    })
+}
+
+/// The wave check. Exit 5 when a task of a lower wave than this task's is not finished (a task's wave is the WAVE of its
+/// brief, else tasks.wave, else 0; tasks with no wave are 0). "Finished" is the same as in bnt next
+/// ([`crate::guide::open_earlier_waves`]: merged when there is an integration branch, else verified; cleaned up and
+/// discarded do not count). A task launched before (with tasks.worker) is not checked when it is launched again.
+fn wave_gate(
+    conn: &rusqlite::Connection,
+    root: &Path,
+    r: &records::JobFull,
+    task: &str,
+    brief_wave: Option<i64>,
+) -> Res<()> {
+    let row = records::get_task(conn, &r.name, task)?;
+    if row.as_ref().is_some_and(|t| t.worker.is_some()) {
+        return Ok(());
+    }
+    let wave = brief_wave.or(row.and_then(|t| t.wave)).unwrap_or(0);
+    let open = crate::guide::open_earlier_waves(conn, root, r, task, wave)?;
+    let Some(first) = open.first() else {
+        return Ok(());
+    };
+    let list = open
+        .iter()
+        .map(|t| format!("{} (wave {})", t.task, t.wave.unwrap_or(0)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (what, how) = if r.branch.is_some() {
+        (
+            "unmerged",
+            format!("{BIN} merge (to clean up: {BIN} cleanup)"),
+        )
+    } else {
+        (
+            "unverified",
+            format!("{BIN} verify (to clean up: {BIN} cleanup)"),
+        )
+    };
+    let first = &first.task;
+    Err(Fail::new(
+        Code::Guard,
+        format!(
+            "task {task} is in wave {wave}. Earlier waves are {what}: {list} (no worktree or terminal made)"
+        ),
+        format!(
+            "follow {BIN} next and finish the earlier waves with {how}, then {BIN} worker {task}. If the waves are wrong, {BIN} task {first} --wave {wave} (same wave) or fix the WAVE line in the brief of {task} (if none, {BIN} task {task} --wave N)"
+        ),
+    ))
+}
+
+/// Prints the warnings about the brief on stderr (pitfalls.md of the project records is compared only when it is there).
+fn brief_warnings(root: &Path, r: &records::JobFull, task: &str) {
+    let p = workers::brief_path(root, &r.name, task);
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return;
+    };
+    let pit = records::ProjectRecords::of(root, &r.project)
+        .map(|x| x.pitfalls)
+        .filter(|x| x.is_file());
+    for w in briefcheck::warnings(&text, &p, pit.as_deref()) {
+        eprintln!("{w}");
+    }
+}
+
+pub fn cmd_worker(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} worker <task> [--force] (brief: <root>/{}/<job>/briefs/<task>.md)",
+        names::JOBS_DIR
+    );
+    let a = Args::parse(rest, &[], &[names::FORCE_FLAG], &usage)?;
+    let [task] = a.pos.as_slice() else {
+        return Err(Fail::usage("give one task", usage));
+    };
+    let (mut l, ctx) = open_ctx(env)?;
+    let s = worker_spec(&mut l, &ctx, task)?;
+    steps::cli_guarded(
+        &mut l,
+        &ctx.actor(),
+        &s,
+        &format!("{BIN} worker {task}"),
+        |l| run_worker(l, &ctx, env, task, a.has(names::FORCE_FLAG)),
+    )
+}
+
+/// The step name of `bnt worker <task>`, after the role check (attempt is the number of reworks).
+fn worker_spec(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<steps::Spec> {
+    let (r, _) = l.read(|tx| workers::worker_precheck(tx, ctx, task, false))?;
+    let rework = l
+        .read(|tx| records::get_task(tx, &r.name, task))?
+        .map_or(0, |t| t.rework);
+    Ok(steps::Spec::new(
+        &r.name,
+        task,
+        steps::kind::WORKER,
+        u32::try_from(rework).unwrap_or(0),
+        None,
+    ))
+}
+
+/// The key of the running worker step this pid holds (the row [`steps::guarded`] took; None when called outside it).
+fn held_worker_key(conn: &rusqlite::Connection, job: &str, task: &str) -> Res<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .query_row(
+            "SELECT key FROM steps WHERE job=?1 AND task=?2 AND kind=?3 AND state=?4 AND owner_pid=?5
+              ORDER BY id DESC LIMIT 1",
+            rusqlite::params![
+                job,
+                task,
+                steps::kind::WORKER,
+                steps::state::RUNNING,
+                std::process::id()
+            ],
+            |x| x.get(0),
+        )
+        .optional()?)
+}
+
+/// The body of `bnt worker <task>` (the caller takes the lock).
+fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) -> Res<()> {
+    let (r, term) = l.read(|tx| workers::worker_precheck(tx, ctx, task, false))?;
+    let root = l.root.clone();
+    let cfg = Config::load(env);
+    cfg.require_sound("worker")?;
+    // a job with --mcp launches nothing until the MCP check (bnt mcp check) has passed
+    l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} worker {task}")))?;
+    let (b, brief_sha) = workers::load_brief(&root, &r.name, task)?;
+    // warnings about how the brief is written (one per line on stderr; the exit code and the launch do not change)
+    brief_warnings(&root, &r, task);
+    // a VERIFY whose pipe hides the exit code (no pipefail) is refused without a launch (exit 5, as a brief format error)
+    if let Some((msg, fix)) = briefcheck::verify_pipe_refusal(&b.verify) {
+        return Err(Fail::new(Code::Guard, msg, fix));
+    }
+    l.read(|tx| wave_gate(tx, &root, &r, task, b.wave))?;
+    let model = cfg.worker_model(env, b.model.as_deref());
+    model_ok(
+        &model,
+        "the brief MODEL line, BANTO_WORKER_MODEL or [models] worker in the config",
+    )?;
+    let hc_path = hc::check(l, env)?.path;
+    if live(&hc_path, &term)? {
+        println!("Already awake: worker {term} (nothing done)");
+        println!(
+            "{NEXT_MARK}{BIN} wait for the report (to ask for fixes: {BIN} post rework {task})"
+        );
+        return Ok(());
+    }
+    // the resource gates (load average exit 12, worktree free space exit 11; unreadable values pass; going past them with
+    // --force is recorded in events)
+    let gate_cmd = format!("worker {task}");
+    let mut refused = None;
+    let gated = crate::loadgate::enter_noted(
+        env,
+        &workers::job_dir(&root, &r.name),
+        &format!("{BIN} {gate_cmd}"),
+        force,
+        |g, why| refused = Some((g.clone(), why)),
+    );
+    // a step refused at a gate is kept in events (the key is that of the row the surrounding steps::guarded took)
+    if let Some((g, why)) = refused {
+        let _ = l.write_quiet(|tx| {
+            let key = held_worker_key(tx, &r.name, task)?;
+            let d = g.refused_event(crate::loadgate::CMD_WORKER, why, Some(task), key.as_deref());
+            message::event(tx, Some(&r.name), &ctx.actor(), "note", d).map(|_| ())
+        });
+    }
+    let forced = gated?;
+    launch::claude_bin(env)?;
+    if let Some((g, why)) = &forced {
+        let mut d = g.forced_event(&gate_cmd, *why);
+        d["task"] = json!(task);
+        l.write(|tx| message::event(tx, Some(&r.name), "lead", "note", d.clone()).map(|_| ()))?;
+        println!("{}", g.forced_line(*why));
+    }
+    launch::make_job_dir(&root, &r.name)?;
+    let wt = workers::ensure_worktree(&root, &r, task)?;
+    // the report template, not overwritten when it is there (a relaunch or a rework does not erase the worker's report)
+    let report_file = workers::worker_report_path(&root, &r.name, task);
+    if !report_file.exists() {
+        let step = worker_report_step(env, &root, &r.name, task, &b.verify)?;
+        let head = workers::head_of(&wt.path);
+        let t = reportdoc::template(wt.branch.as_deref(), head.as_deref(), &step);
+        if let Some(d) = report_file.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&report_file, t)?;
+    }
+    // a machine job outside git: the worker changes the repo directly, so prepare the place for the copies taken before
+    // the change and let it touch the repo
+    let nogit = flow::is_nogit_machine(&r);
+    let backup = flow::nogit_backup_dir(&root, &r.name, task);
+    let mut backup_line = None;
+    if nogit {
+        std::fs::create_dir_all(&backup)?;
+        // before the worker changes anything, copy the files that match the globs of the first SCOPE line (existing copies are
+        // not overwritten)
+        if let Some(repo) = &r.repo {
+            let max = env
+                .banto(names::NOGIT_BACKUP_MAX)
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(crate::limits::NOGIT_BACKUP_MAX_BYTES);
+            let rule = b.scope_paths();
+            let got = briefcheck::backup_scope(Path::new(repo), &rule, &backup, max)?;
+            if !got.over.is_empty() {
+                eprintln!(
+                    "Warning: not copied to backup, over the total limit of {max} bytes: {}: {} (copy them by hand if the worker changes them)",
+                    got.over.len(),
+                    briefcheck::few(&got.over, briefcheck::LIST_MAX)
+                );
+            }
+            l.write(|tx| {
+                message::event(
+                    tx,
+                    Some(&r.name),
+                    "lead",
+                    "note",
+                    json!({"op": briefcheck::OP_NOGIT_BACKUP, "task": task, "copied": got.copied,
+                           "kept": got.kept, "over": got.over.len(), "bytes": got.bytes}),
+                )
+                .map(|_| ())
+            })?;
+            backup_line = Some(if rule.globs.is_empty() {
+                format!(
+                    "Backup: the brief SCOPE has no paths:, so nothing was copied to {} (copy before the worker changes things)",
+                    backup.display()
+                )
+            } else {
+                format!(
+                    "Backup: copied {} files matching SCOPE to {} (already there, not overwritten: {}; over the limit, not copied: {})",
+                    got.copied,
+                    backup.display(),
+                    got.kept,
+                    got.over.len()
+                )
+            });
+        }
+    }
+    let mut setup_line = None;
+    if let Some(s) = &b.setup
+        && !l.read(|tx| workers::setup_done(tx, &r.name, task))?
+    {
+        let log = workers::reports_dir(&root, &r.name).join(format!("{task}.setup.log"));
+        workers::run_setup(env, &wt.path, s, &log)?;
+        l.write(|tx| {
+            message::event(
+                tx,
+                Some(&r.name),
+                "lead",
+                "note",
+                json!({"op": "setup-ok", "task": task}),
+            )
+            .map(|_| ())
+        })?;
+        setup_line = Some(format!("SETUP done (log {})", log.display()));
+    }
+    let bind = launch::new_bind()?;
+    // the origin/<base> this attempt starts from (the fetch runs outside the ledger transaction; when it cannot be read it is
+    // recorded as unknown, not dropped)
+    let declare = l.read(|tx| records::get_declare(tx, &r.name))?;
+    let base = basesha::reading(&r, declare.as_ref());
+    l.write(|tx| {
+        workers::worker_tx(tx, ctx, task, &b, &brief_sha, &term, &bind, &wt, &model)?;
+        basesha::record(tx, &r.name, task, Via::Worker, Some(&term), None, &base)
+    })?;
+    let home = env.home()?;
+    let lead_term = l
+        .read(|tx| records::lead_term(tx, &r.name))?
+        .unwrap_or_else(|| r.short.clone());
+    let la = Launch {
+        term: term.clone(),
+        role: Role::Worker(task.clone()),
+        job: r.name.clone(),
+        bind,
+        cwd: wt.path.clone(),
+        model: model.clone(),
+        prompt: {
+            let steps = l.read(|tx| crate::guide::worker_wake(tx, &root, &r.name, task))?;
+            workers::worker_prompt(env, &root, &r.name, task, &steps)?
+        },
+        add_dirs: {
+            let mut v = vec![
+                workers::job_dir(&root, &r.name),
+                home.join(names::DOCS_DIR_REL),
+            ];
+            if nogit && let Some(repo) = &r.repo {
+                v.push(PathBuf::from(repo));
+            }
+            v
+        },
+        herdr: launch::worker_herdr(&hc_path, &lead_term),
+        mcp: l.read(|tx| records::mcp_allowed(tx, &r.name))?,
+        web: l.read(|tx| records::web_allowed(tx, &r.name))?,
+        // only the lead gets --artifact (not workers and reviewers)
+        artifact: false,
+    };
+    launch::launch(env, &hc_path, &la)
+        .map_err(|f| relaunch_fix(f, &format!("{BIN} worker {task}")))?;
+    let allow_trust = la.cwd.starts_with(root.join(names::JOBS_DIR));
+    let answered = workers::wait_started(env, l, &hc_path, &la.boot(), allow_trust, &la.add_dirs)?;
+    println!(
+        "Launched: worker {term} (model {model}). Worktree {} (branch {})",
+        wt.path.display(),
+        wt.branch.as_deref().unwrap_or("none")
+    );
+    if wt.created {
+        println!(
+            "Made the worktree (copied {} from .worktreeinclude)",
+            wt.included
+        );
+    } else {
+        println!("Reused the earlier worktree");
+    }
+    if let Some(s) = setup_line {
+        println!("{s}");
+    }
+    println!("{}", base.line());
+    if nogit {
+        println!(
+            "Not under git: repo {} is not a git repository (no branch, no integration). The worker changes the repo directly and keeps copies from before the change in {}",
+            r.repo.as_deref().unwrap_or("-"),
+            backup.display()
+        );
+    }
+    if let Some(x) = backup_line {
+        println!("{x}");
+    }
+    for x in answered.lines() {
+        println!("{x}");
+    }
+    println!(
+        "Copied the brief to tasks: verify={} review={} (nonzero={} is not copied to tasks; it shows in the verify summary)",
+        b.verify,
+        if b.review { "yes" } else { "no" },
+        b.nonzero.word()
+    );
+    println!("{NEXT_MARK}{BIN} wait for the report");
+    Ok(())
+}
+
+pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!("{BIN} reviewer <task> [--again] (only tasks with REVIEW: yes)");
+    let a = Args::parse(rest, &[], &["again"], &usage)?;
+    let [task] = a.pos.as_slice() else {
+        return Err(Fail::usage("give one task", usage));
+    };
+    let (mut l, ctx) = open_ctx(env)?;
+    let (r, term) = l.read(|tx| workers::worker_precheck(tx, &ctx, task, true))?;
+    let t = l.read(|tx| workers::reviewer_task(tx, &r.name, task))?;
+    let cfg = Config::load(env);
+    cfg.require_sound("reviewer")?;
+    l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} reviewer {task}")))?;
+    let model = cfg.reviewer_model(env, None);
+    model_ok(
+        &model,
+        "BANTO_REVIEWER_MODEL or [models] reviewer in the config",
+    )?;
+    let hc_path = hc::check(&mut l, env)?.path;
+    if live(&hc_path, &term)? {
+        // a reviewer at work is left alone. A reviewer from an earlier round (the worker's report came after it was launched)
+        // and one with --again (say, a reviewer whose permission wait was cancelled) are stopped and removed, then a new one is
+        // launched
+        let peer = hc::get_peer(&hc_path, &term);
+        let stale = l
+            .read(|tx| workers::reviewer_older_than_report(tx, &r.name, task))?
+            .is_some();
+        let why = match peer {
+            Some(hc::Peer::Working) => None,
+            _ if stale => {
+                Some("reviewer of an earlier round (a worker report came after it was launched)")
+            }
+            _ if a.has("again") => Some("--again"),
+            _ => None,
+        };
+        let Some(why) = why else {
+            let state = match peer {
+                Some(hc::Peer::Working) => "working",
+                Some(hc::Peer::Blocked) => "waiting for permission",
+                _ => "awake",
+            };
+            println!("Already awake: reviewer {term} ({state}; nothing done)");
+            println!(
+                "{NEXT_MARK}{BIN} wait for the reviewer report (to review again with a cancelled or stopped reviewer: {BIN} reviewer {task} --again. If it is working, do nothing)"
+            );
+            return Ok(());
+        };
+        hc::kill_and_rm(&hc_path, &term)?;
+        println!("Stopped and removed: reviewer {term} ({why})");
+    }
+    launch::claude_bin(env)?;
+    let root = l.root.clone();
+    let bind = launch::new_bind()?;
+    l.write(|tx| workers::reviewer_tx(tx, &ctx, task, &term, &bind, &model))?;
+    let home = env.home()?;
+    let cwd = PathBuf::from(t.wt.clone().unwrap_or_default());
+    let lead_term = l
+        .read(|tx| records::lead_term(tx, &r.name))?
+        .unwrap_or_else(|| r.short.clone());
+    let la = Launch {
+        term: term.clone(),
+        role: Role::Reviewer(task.clone()),
+        job: r.name.clone(),
+        bind,
+        cwd: cwd.clone(),
+        model: model.clone(),
+        prompt: {
+            let steps = l.read(|tx| crate::guide::reviewer_wake(tx, &root, &r.name, task))?;
+            workers::reviewer_prompt(env, &root, &r, &t, &steps)?
+        },
+        add_dirs: vec![
+            workers::job_dir(&root, &r.name),
+            home.join(names::DOCS_DIR_REL),
+        ],
+        herdr: launch::worker_herdr(&hc_path, &lead_term),
+        mcp: l.read(|tx| records::mcp_allowed(tx, &r.name))?,
+        web: l.read(|tx| records::web_allowed(tx, &r.name))?,
+        // only the lead gets --artifact (not workers and reviewers)
+        artifact: false,
+    };
+    launch::launch(env, &hc_path, &la)
+        .map_err(|f| relaunch_fix(f, &format!("{BIN} reviewer {task}")))?;
+    let answered = workers::wait_started(
+        env,
+        &mut l,
+        &hc_path,
+        &la.boot(),
+        cwd.starts_with(root.join(names::JOBS_DIR)),
+        &la.add_dirs,
+    )?;
+    println!(
+        "Launched: reviewer {term} (model {model}). Report: {}",
+        workers::reviewer_report_path(&root, &r.name, task).display()
+    );
+    for x in answered.lines() {
+        println!("{x}");
+    }
+    println!("{NEXT_MARK}{BIN} wait for the reviewer report");
+    Ok(())
+}
+
+fn resolve_file(p: &str) -> PathBuf {
+    let p = PathBuf::from(p);
+    if p.is_absolute() {
+        return p;
+    }
+    std::env::current_dir().map(|d| d.join(&p)).unwrap_or(p)
+}
+
+/// The worker's report step line (`bnt slot -- <VERIFY> > <log> 2>&1; bnt report --verify-log <log>`, with bnt as an
+/// absolute path).
+fn worker_report_step(env: &Env, root: &Path, job: &str, task: &str, verify: &str) -> Res<String> {
+    let bin = env.home()?.join(names::BIN_LINK_REL);
+    let log = reportdoc::verify_log_path(&workers::reports_dir(root, job), task);
+    Ok(reportdoc::report_step(
+        &bin.display().to_string(),
+        verify,
+        &log,
+    ))
+}
+
+pub fn cmd_report(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} report [--file <path>] [--{} <VERIFY log>] (worker, reviewer. Default: reports/<task>.md, reports/<task>.reviewer.md. --{} is for the worker only)",
+        names::VERIFY_LOG_FLAG,
+        names::VERIFY_LOG_FLAG
+    );
+    let a = Args::parse(rest, &["file", names::VERIFY_LOG_FLAG], &[], &usage)?;
+    no_args(&a.pos, &usage)?;
+    let (mut l, ctx) = open_ctx(env)?;
+    // a terminal from before a relaunch (an earlier attempt) is refused as such, before it is told it has no binding
+    if let Some(f) = l.read(|tx| workers::superseded_attempt(tx, &ctx, env.banto("BIND")))? {
+        return Err(f);
+    }
+    let role = ctx
+        .require_role(&["worker", "reviewer"], &format!("{BIN} report"))?
+        .clone();
+    let job = ctx.job_name()?.to_string();
+    let task = role.task().unwrap_or_default().to_string();
+    let path = match a.val("file") {
+        Some(f) => resolve_file(f),
+        None => match role {
+            Role::Reviewer(_) => workers::reviewer_report_path(&l.root, &job, &task),
+            _ => workers::worker_report_path(&l.root, &job, &task),
+        },
+    };
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        Fail::new(
+            Code::Guard,
+            format!("no report file, or cannot read it: {}", path.display()),
+            format!(
+                "write the report to {}, then {BIN} report again",
+                path.display()
+            ),
+        )
+    })?;
+    if text.trim().is_empty() {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("the report file is empty: {}", path.display()),
+            "write STATUS: and the rest, then run again",
+        ));
+    }
+    let is_worker = matches!(role, Role::Worker(_));
+    let vlog = a.val(names::VERIFY_LOG_FLAG).map(resolve_file);
+    if vlog.is_some() && !is_worker {
+        return Err(Fail::usage(
+            format!("--{} is for worker reports only", names::VERIFY_LOG_FLAG),
+            usage,
+        ));
+    }
+    // worker: put the result of the VERIFY log in ## VERIFY, and for a report started from the template, write the current
+    // BRANCH and HEAD
+    let text = if is_worker {
+        let mut new = text.clone();
+        if let Some(log) = &vlog {
+            let verify = l
+                .read(|tx| records::get_task(tx, &job, &task))?
+                .map_or_else(|| "<VERIFY>".to_string(), |t| t.verify);
+            let step = worker_report_step(env, &l.root, &job, &task, &verify)?;
+            let v = reportdoc::read_verify_log(log, &step)?;
+            new = reportdoc::set_verify(&new, &v, log);
+        }
+        if reportdoc::is_from_template(&new) {
+            let wt = workers::wt_path(&l.root, &job, &task);
+            new = reportdoc::fill_heads(
+                &new,
+                workers::branch_of(&wt).as_deref(),
+                workers::head_of(&wt).as_deref(),
+            );
+        }
+        if new != text {
+            std::fs::write(&path, &new)?;
+        }
+        new
+    } else {
+        text
+    };
+    if let Some(f) = workers::report_format_problem(&role, &text) {
+        return Err(f);
+    }
+    if is_worker && let Some(f) = reportdoc::template_gaps(&text, &path) {
+        return Err(f);
+    }
+    let sha = sha::hex(text.as_bytes());
+    let r = l.write(|tx| workers::report_tx(tx, &ctx, &path, &text, &sha))?;
+    warn_strays(&mut l, env, &job, &role);
+    let d = deliver::deliver_posted(&mut l, env, r.posted.id()).unwrap_or_else(|f| {
+        Delivery::Deferred(format!("failed to record the delivery: {}", f.msg))
+    });
+    if let Some(m) = workers::report_mark(&text) {
+        println!("Report: {} ({m})", path.display());
+    }
+    print_post(&r, &d);
+    match d.as_fail(&r.job, &r.recipient) {
+        Some(f) => Err(f),
+        None => Ok(()),
+    }
+}
+
+/// Reports the processes left under the reporter's claude (in another process group) on stderr and in events
+/// (op=stray-proc). Not a gate: when it cannot read or write it goes on quietly, and the exit code does not change.
+fn warn_strays(l: &mut crate::ledger::Ledger, env: &Env, job: &str, role: &Role) {
+    let Ok(pids) = l.read(|tx| crate::context::worker_pids(tx)) else {
+        return;
+    };
+    let found = crate::stray::find(&pids, job, role, env);
+    if found.is_empty() {
+        return;
+    }
+    let shown = &found[..found.len().min(crate::stray::SHOW_MAX)];
+    eprintln!(
+        "Warning: {} processes you started are still running (in another process group; the report was posted)",
+        found.len()
+    );
+    for p in shown {
+        eprintln!(
+            "  pid {} elapsed {}: {}",
+            p.pid,
+            p.etime,
+            crate::stray::short_cmd(&p.command)
+        );
+    }
+    if found.len() > shown.len() {
+        eprintln!("  and {} more", found.len() - shown.len());
+    }
+    eprintln!(
+        "  If not needed, stop only your own group (kill -TERM -- -<pgid>). Do not stop by name with pkill or killall"
+    );
+    let task = role.task().unwrap_or_default().to_string();
+    let actor = role.addr();
+    let _ = l.write(|tx| {
+        for p in shown {
+            message::event(
+                tx,
+                Some(job),
+                &actor,
+                "note",
+                json!({
+                    "op": names::OP_STRAY_PROC,
+                    "task": task,
+                    "pid": p.pid,
+                    "pgid": p.pgid,
+                    "cmd": crate::stray::short_cmd(&p.command),
+                    "etime": p.etime,
+                }),
+            )?;
+        }
+        Ok(())
+    });
+}
+
+pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} post rework <task> [--file <path>] (body from stdin or --file) | {BIN} post rework <task> --from-pr"
+    );
+    let a = Args::parse(rest, &["file"], &["from-pr"], &usage)?;
+    let [task] = a.pos.as_slice() else {
+        return Err(Fail::usage("rework takes one task", usage));
+    };
+    let from_pr = a.has("from-pr");
+    if from_pr && a.val("file").is_some() {
+        return Err(Fail::usage(
+            "--from-pr and --file cannot be used together",
+            usage,
+        ));
+    }
+    // bnt builds the body of --from-pr; it is not combined with a body on stdin (so which one is sent is never unclear)
+    if from_pr && read_body_opt()?.is_some() {
+        return Err(Fail::usage(
+            "--from-pr and a body on stdin cannot be used together",
+            usage,
+        ));
+    }
+    let (mut l, ctx) = open_ctx(env)?;
+    ctx.require_role(&["lead"], &format!("{BIN} post rework"))?;
+    let body = if from_pr {
+        let job = ctx.job_name()?.to_string();
+        let rf = l.read(|tx| {
+            let rf = records::must_job_full(tx, &job)?;
+            // check the recipient before the JSON is written (refused the same way as rework_tx)
+            if records::get_task(tx, &job, task)?
+                .filter(|t| t.worker.is_some())
+                .is_none()
+            {
+                return Err(Fail::new(
+                    Code::Guard,
+                    format!("task {task} has no worker"),
+                    format!("launch it first with {BIN} worker {task}"),
+                ));
+            }
+            Ok(rf)
+        })?;
+        let w = crate::prfeedback::collect(env, &l.root, &rf, task)?;
+        println!(
+            "Wrote PR #{}: failed checks: {}, unresolved review threads: {}: {}",
+            w.number,
+            w.checks,
+            w.threads,
+            w.path.display()
+        );
+        w.body()
+    } else {
+        match a.val("file") {
+            Some(f) => {
+                let p = resolve_file(f);
+                std::fs::read_to_string(&p).map_err(|_| {
+                    Fail::usage(
+                        format!("cannot read --file: {}", p.display()),
+                        usage.clone(),
+                    )
+                })?
+            }
+            None => read_body()?,
+        }
+    };
+    // a rework is the next attempt of the same worker; record the origin/<base> of that moment (unknown when it cannot be
+    // read, not dropped)
+    let job = ctx.job_name()?.to_string();
+    let (rf, declare) = l.read(|tx| {
+        Ok((
+            records::must_job_full(tx, &job)?,
+            records::get_declare(tx, &job)?,
+        ))
+    })?;
+    let base = basesha::reading(&rf, declare.as_ref());
+    // wrap the lines of the writer's body (stdin, --file) that copy outside text bnt printed; bnt builds the body of
+    // --from-pr itself
+    let (body, wrapped) = if from_pr {
+        (body, Vec::new())
+    } else {
+        crate::external::rewrap_for(&l.root, &job, &body)
+    };
+    let r = l.write(|tx| {
+        let r = workers::rework_tx(tx, &ctx, task, &body)?;
+        if let Posted::New(id) = r.posted {
+            basesha::record(tx, &r.job, task, Via::Rework, None, Some(id), &base)?;
+        }
+        Ok(r)
+    });
+    let mut r = r?;
+    r.notes
+        .splice(0..0, wrapped.iter().map(crate::external::Rewrapped::note));
+    let d = deliver::deliver_posted(&mut l, env, r.posted.id()).unwrap_or_else(|f| {
+        Delivery::Deferred(format!("failed to record the delivery: {}", f.msg))
+    });
+    print_post(&r, &d);
+    match d.as_fail(&r.job, &r.recipient) {
+        Some(f) => Err(f),
+        None => Ok(()),
+    }
+}
+
+fn verify_arg(task: &str) -> String {
+    if task == INTEGRATION {
+        "--integration".into()
+    } else {
+        task.into()
+    }
+}
+
+/// The argument of `wait` that waits for the end of a verify. For the integration the form is `--integration`
+/// (`--verify --integration` is accepted but not suggested).
+fn wait_arg(task: &str) -> String {
+    if task == INTEGRATION {
+        "--integration".into()
+    } else {
+        format!("--verify {task}")
+    }
+}
+
+pub fn cmd_verify(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} verify [<task>|--integration] [--timeout <seconds>] [--again] (the worker gives no argument: its own task)"
+    );
+    let a = Args::parse(rest, &["timeout"], &["integration", "again"], &usage)?;
+    let timeout_s = match a.val("timeout") {
+        Some(t) => t
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| Fail::usage("--timeout takes seconds, 1 or more", usage.clone()))?,
+        None => verify::TIMEOUT_S,
+    };
+    let (mut l, ctx) = open_ctx(env)?;
+    let v = Verify {
+        pos: &a.pos,
+        integration: a.has("integration"),
+        timeout_s,
+        again: a.has("again"),
+    };
+    match verify_in(&mut l, &ctx, env, &v, &usage)? {
+        steps::Guarded::Ran(()) => Ok(()),
+        steps::Guarded::Busy | steps::Guarded::Ended(_) => Err(Fail::new(
+            Code::Already,
+            "someone else is running verify (the same step is running)",
+            format!("wait for it to end with {BIN} wait"),
+        )),
+    }
+}
+
+/// How `bnt verify` was called.
+struct Verify<'a> {
+    /// the task (empty for a worker)
+    pos: &'a [String],
+    integration: bool,
+    timeout_s: u64,
+    again: bool,
+}
+
+/// The body of `bnt verify` (for the CLI of the lead and the worker). A lead's verify takes the step lock (steps
+/// `job/task/verify/<number of reworks>/<HEAD>`, or `integration`), and the child (`__verify-run`) writes its end. When
+/// the lock cannot be taken it does not run and returns [`steps::Guarded::Busy`] or [`steps::Guarded::Ended`]. A verify
+/// the worker runs itself is not a step.
+fn verify_in(
+    l: &mut Ledger,
+    ctx: &Ctx,
+    env: &Env,
+    v: &Verify,
+    usage: &str,
+) -> Res<steps::Guarded<()>> {
+    let usage = usage.to_string();
+    let timeout_s = v.timeout_s;
+    let role = ctx
+        .require_role(&["lead", "worker"], &format!("{BIN} verify"))?
+        .clone();
+    let task = match (&role, v.pos, v.integration) {
+        (Role::Worker(t), [], false) => t.clone(),
+        (Role::Worker(_), _, _) => {
+            return Err(Fail::usage(
+                "the worker's verify takes no argument (its own task)",
+                usage,
+            ));
+        }
+        (_, [t], false) => t.clone(),
+        (_, [], true) => INTEGRATION.into(),
+        _ => return Err(Fail::usage("give one of a task or --integration", usage)),
+    };
+    let root = l.root.clone();
+    let job = l.read(|tx| records::must_job_full(tx, ctx.job_name()?))?;
+    let mut phase = verify::Phase::of(&task);
+    let (cmd, cwd, attempt) = if task == INTEGRATION {
+        let tasks = l.read(|tx| records::list_tasks(tx, &job.name))?;
+        let cfg = Config::load(env);
+        let full = cfg.verify_full(&job.project);
+        phase.full = full.is_some();
+        let Some(cmd) = verify::integration_cmd(full, &tasks) else {
+            return Err(Fail::new(
+                Code::Guard,
+                "no VERIFY to run for the integration (no tasks)",
+                format!("copy a brief first with {BIN} worker <task>"),
+            ));
+        };
+        // the integration worktree is the same as flow's (made when missing, after the free space for worktrees is checked)
+        let iwt = match crate::flow::integration_wt(&root, &job, false) {
+            Ok(p) => p,
+            Err(f) if f.code == Code::Guard && job.branch.is_some() => {
+                workers::check_worktree_space(env, &workers::job_dir(&root, &job.name))?;
+                crate::flow::integration_wt(&root, &job, true)?
+            }
+            Err(f) => return Err(f),
+        };
+        if let Some(line) = workers::prepare_integration(env, l, &job, &iwt)? {
+            println!("{line}");
+        }
+        (cmd, iwt, 0)
+    } else {
+        let t = l
+            .read(|tx| records::get_task(tx, &job.name, &task))?
+            .ok_or_else(|| {
+                Fail::new(
+                    Code::Guard,
+                    format!("no task {task}"),
+                    format!("copy the brief first with {BIN} worker {task}"),
+                )
+            })?;
+        let wt =
+            t.wt.clone()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| {
+                    Fail::new(
+                        Code::Guard,
+                        format!("task {task} has no worktree"),
+                        format!("make the worktree first with {BIN} worker {task}"),
+                    )
+                })?;
+        (t.verify, wt, u32::try_from(t.rework).unwrap_or(0))
+    };
+    let arg = verify_arg(&task);
+    let wait = wait_arg(&task);
+    if verify::is_running(&root, &job.name, &task)? {
+        return Err(Fail::new(
+            Code::Already,
+            format!("verify {arg} is running"),
+            format!("wait for it to end with {BIN} wait {wait}"),
+        ));
+    }
+    let state = workers::tree_state(&cwd);
+    if let Some((_, false)) = &state {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "{} has uncommitted changes (verify was not run). {}",
+                cwd.display(),
+                verify::dirty_line(&cwd).unwrap_or_default()
+            ),
+            format!(
+                "commit the changes, then {BIN} verify {arg} again (a pass with uncommitted changes cannot pass the merge guard)"
+            ),
+        ));
+    }
+    let head = state.map(|(h, _)| h);
+    // the step lock (a verify the worker runs itself is not a step)
+    let step = (!matches!(role, Role::Worker(_))).then(|| {
+        let kind = if task == INTEGRATION {
+            steps::kind::INTEGRATION
+        } else {
+            steps::kind::VERIFY
+        };
+        steps::Spec::new(&job.name, &task, kind, attempt, head.as_deref())
+    });
+    let actor = role.addr();
+    if let Some(s) = &step {
+        let pid = std::process::id();
+        let t = l.write(|tx| {
+            let t = steps::take(tx, s, pid, true)?;
+            if t == steps::Take::Took {
+                steps::event(tx, s, &actor, "start", json!({"pid": pid}))?;
+            }
+            Ok(t)
+        })?;
+        match t {
+            steps::Take::Busy => return Ok(steps::Guarded::Busy),
+            steps::Take::Ended(st) => return Ok(steps::Guarded::Ended(st)),
+            steps::Take::Took => {}
+        }
+    }
+    let mut handed = false;
+    let out = verify_go(
+        l,
+        env,
+        &role,
+        GoPlan {
+            job: &job,
+            task: &task,
+            cmd,
+            cwd,
+            head,
+            timeout_s,
+            again: v.again,
+            step: step.as_ref(),
+            phase,
+        },
+        &mut handed,
+    );
+    // when it ended before handing over to the child (waiting for a slot, cannot start), end the step here (after the
+    // handover the child ends it, and verify_go ends one that had already passed)
+    if let (Some(s), false) = (&step, handed) {
+        let k = s.key();
+        let _ = l.write_quiet(|tx| match &out {
+            Ok(()) => steps::end(tx, s, &actor, 0, None),
+            Err(f) if steps::is_later(f) => {
+                if steps::release(tx, &k)? {
+                    steps::event(tx, s, &actor, "release", json!({"exit": f.code.exit()}))?;
+                }
+                Ok(())
+            }
+            Err(f) => steps::end(tx, s, &actor, i64::from(f.code.exit()), None),
+        });
+    }
+    out.map(steps::Guarded::Ran)
+}
+
+/// What [`verify_go`] gets.
+struct GoPlan<'a> {
+    job: &'a records::JobFull,
+    task: &'a str,
+    cmd: String,
+    cwd: PathBuf,
+    head: Option<String>,
+    timeout_s: u64,
+    again: bool,
+    step: Option<&'a steps::Spec>,
+    /// the phase (scope and full of the verify-start note)
+    phase: verify::Phase,
+}
+
+/// Runs verify and waits (not when it already passed). Sets `handed` to true when it handed the step to the child, or
+/// ended the step because it had already passed.
+fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut bool) -> Res<()> {
+    let GoPlan {
+        job,
+        task,
+        cmd,
+        cwd,
+        head,
+        timeout_s,
+        again,
+        step,
+        phase,
+    } = g;
+    let task = task.to_string();
+    let root = l.root.clone();
+    let arg = verify_arg(&task);
+    let wait = wait_arg(&task);
+    let log = verify::log_path(&root, &job.name, &task);
+    // idempotent: the last run passed and the HEAD at its end (recorded only when the work tree stayed clean) is the same
+    // as now
+    if !again
+        && head.is_some()
+        && let Some(last) = l.read(|tx| verify::last_run(tx, &job.name, &task))?
+        && let Some(d) = &last.done
+        && d.rc == Some(0)
+        && !d.timed_out
+        && !d.dirty
+        && d.head == head
+    {
+        // record the end of the step and (when the pass is older than the worker's latest report) the one run carried over, in
+        // one write before anything is printed
+        let plan = verify::Plan {
+            job: job.name.clone(),
+            task: task.clone(),
+            cmd,
+            cwd,
+            head: head.clone(),
+            timeout_s,
+            step: step.map(steps::Spec::key),
+        };
+        let actor = role.addr();
+        l.write(|tx| {
+            let started: i64 =
+                tx.query_row("SELECT at FROM events WHERE seq=?1", [last.run], |r| {
+                    r.get(0)
+                })?;
+            if crate::guide::worker_report_at(tx, &job.name, &task)?.is_some_and(|r| started < r) {
+                verify::reuse_tx(tx, &actor, &plan, &phase, d)?;
+            }
+            if let Some(s) = step {
+                steps::end(tx, s, &actor, 0, None)?;
+            }
+            Ok(())
+        })?;
+        *handed = true;
+        println!(
+            "{}. Already passed at the same HEAD {} (not run)",
+            verify::result_line(&task, d),
+            head.as_deref().map(|h| &h[..h.len().min(12)]).unwrap_or("")
+        );
+        println!("Log: {}", log.display());
+        if let Some(sum) = verify::log_summary(&log) {
+            println!("{sum}");
+        }
+        println!("{NEXT_MARK}to run it again, {BIN} verify {arg} --again");
+        return Ok(());
+    }
+    let plan = verify::Plan {
+        job: job.name.clone(),
+        task: task.clone(),
+        cmd,
+        cwd,
+        head,
+        timeout_s,
+        step: step.map(steps::Spec::key),
+    };
+    let actor = role.addr();
+    // without a free VERIFY slot it does not run (one run that did not happen is recorded, so wait --verify can wait for a
+    // free slot)
+    if let Some(line) = verify::refuse_if_busy(l, env, &job.kind, &actor, &plan, &phase)? {
+        let again = if matches!(role, Role::Worker(_)) {
+            format!("{BIN} verify")
+        } else {
+            format!("{BIN} verify {arg}")
+        };
+        let fix = format!(
+            "join the VERIFY slot queue with {BIN} wait {wait}, then {again} again once the reservation is taken"
+        );
+        println!("Not run: {line}");
+        println!("{NEXT_MARK}{fix}");
+        return Err(Fail::new(
+            Code::Later,
+            format!("no free VERIFY slot ({line}). verify {arg} was not run"),
+            fix,
+        ));
+    }
+    let run = l.write(|tx| verify::start_tx_in(tx, &actor, &plan, &phase))?;
+    let mut child = verify::spawn(env, run)?;
+    if let Some(s) = step {
+        let pid = child.id();
+        l.write_quiet(|tx| steps::set_owner(tx, &s.key(), pid))?;
+        *handed = true;
+    }
+    verify::wait_spawned(l, &mut child, &job.name, &task, run)?;
+    let max = Duration::from_millis(
+        env.banto("VERIFY_RETURN_MS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(verify::RETURN_MS),
+    );
+    match verify::wait_done(l, &job.name, &task, run, max)? {
+        None => {
+            println!("Running: verify {arg} (run {run}). Log {}", log.display());
+            println!("{NEXT_MARK}{BIN} wait {wait} to wait for the rest");
+            Err(Fail::new(
+                Code::Later,
+                format!(
+                    "verify {arg} did not end in {} seconds (still running)",
+                    max.as_secs()
+                ),
+                format!("{BIN} wait {wait} to wait for the rest"),
+            ))
+        }
+        Some(d) => {
+            println!("{}", verify::result_line(&task, &d));
+            println!("Log: {} (last 10 lines)", log.display());
+            println!("{}", verify::log_report(&log, 10));
+            match verify::result_fail(&task, &d, &log) {
+                Some(f) => {
+                    println!("{NEXT_MARK}read the log and fix it");
+                    Err(f)
+                }
+                None => {
+                    println!(
+                        "{NEXT_MARK}{}",
+                        if matches!(role, Role::Worker(_)) {
+                            format!("write the report, then {BIN} report")
+                        } else {
+                            "go on as the result says".into()
+                        }
+                    );
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+pub fn cmd_verify_run(rest: &[String], env: &Env) -> Res<()> {
+    let [run] = rest else {
+        return Err(Fail::usage(
+            "give one run",
+            format!("{BIN} __verify-run <run> ({BIN} verify calls it; not for people)"),
+        ));
+    };
+    let run: i64 = run
+        .parse()
+        .map_err(|_| Fail::usage("run is not a number", "not for people"))?;
+    verify::run_child(env, run)
+}
+
+/// The heading of one unread message (a report shows its task and STATUS).
+fn message_item(id: i64, kind: &str, sender: &str, mark: Option<&str>) -> String {
+    let who = sender
+        .strip_prefix("worker:")
+        .map(str::to_string)
+        .or_else(|| {
+            sender
+                .strip_prefix("reviewer:")
+                .map(|t| format!("{t} reviewer"))
+        });
+    match (kind, who, mark) {
+        ("report", Some(w), Some(m)) => format!("report {id} {w} ({m})"),
+        ("report", Some(w), None) => format!("report {id} {w}"),
+        _ => format!("{kind} {id}"),
+    }
+}
+
+pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} wait [--message] [--pr] [--worker <task>] [--verify <task>|--integration] [--timeout <seconds>] (banto and worker: --message only)"
+    );
+    let a = Args::parse(
+        rest,
+        &["worker", "verify", "timeout"],
+        &["message", "integration", "pr"],
+        &usage,
+    )?;
+    no_args(&a.pos, &usage)?;
+    let given = match a.val("timeout") {
+        Some(t) => Some(
+            t.parse::<f64>()
+                .ok()
+                .filter(|n| *n > 0.0 && *n <= 86_400.0)
+                .ok_or_else(|| Fail::usage("--timeout takes positive seconds", usage.clone()))?,
+        ),
+        None => None,
+    };
+    let (mut l, ctx) = open_ctx(env)?;
+    let role = ctx.require_writer()?.clone();
+    let lead = role == Role::Lead;
+    // a lead's background wait (an explicit --timeout at or above the background limit BG_TIMEOUT_S) does not return when the
+    // limit passes with nothing (only the long limit stays). Without --timeout (foreground, 100 seconds by default), with a
+    // short --timeout, and with only --worker, it waits as before
+    let long = lead
+        && a.val("worker").is_none()
+        && given.is_some_and(|t| t >= f64::from(wait::BG_TIMEOUT_S));
+    let timeout = match given {
+        _ if long => wait::LEAD_MAX_S,
+        Some(t) => t,
+        None => wait::TIMEOUT_S,
+    };
+    // `--verify --integration` (the form earlier sync and verify messages suggested; now `--integration`) reads
+    // `--integration` as the value of --verify; take it as the integration, not as a task name
+    let verify_v = a.val("verify").filter(|v| *v != "--integration");
+    let integration = a.has("integration") || a.val("verify") == Some("--integration");
+    let verify_t = match (verify_v, integration) {
+        (Some(_), true) => return Err(Fail::usage("give one of --verify or --integration", usage)),
+        (Some(t), false) => Some(t.to_string()),
+        (None, true) => Some(INTEGRATION.to_string()),
+        (None, false) => None,
+    };
+    let any = !a.has("message") && !a.has("pr") && a.val("worker").is_none() && verify_t.is_none();
+    // a worker may also wait with --verify for its own task (when verify was refused for lack of a free slot)
+    let own_verify = matches!((&role, &verify_t), (Role::Worker(t), Some(v)) if t == v);
+    if role != Role::Lead
+        && (a.val("worker").is_some() || (verify_t.is_some() && !own_verify) || a.has("pr"))
+    {
+        return Err(Fail::usage(
+            format!(
+                "wait for the {} takes --message only (the worker also takes --verify for its own task)",
+                role.kind()
+            ),
+            usage,
+        ));
+    }
+    let job = match role {
+        Role::Banto => None,
+        _ => Some(ctx.job_name()?.to_string()),
+    };
+    let pr = match (&job, a.has("pr")) {
+        (Some(r), true) => Some(pr_watch(&mut l, env, r)?),
+        _ => None,
+    };
+    let base = match &job {
+        Some(r) => l
+            .read(|tx| records::must_job_full(tx, r))?
+            .base
+            .unwrap_or_else(|| crate::limits::BASE_DEFAULT.to_string()),
+        None => crate::limits::BASE_DEFAULT.to_string(),
+    };
+    let want = Want {
+        message: a.has("message") || (any && role != Role::Lead),
+        pr,
+        worker: a.val("worker").map(str::to_string),
+        verify: verify_t.clone(),
+        any: any && role == Role::Lead,
+        verify_slots: crate::slot::slots_of(env),
+        queue_times: crate::slotq::Times::of(env),
+        // a lead's wait with nothing given also watches for a worker step refused at a gate to become free; the background wait
+        // runs it again
+        gate: match &job {
+            Some(r) if any && lead => Some(wait::GateWatch {
+                env: env.clone(),
+                at: workers::job_dir(&l.root, r),
+                rerun: long,
+                turn_ms: crate::loadgate::GATE_TURN_MS,
+            }),
+            _ => None,
+        },
+    };
+    if let (Some(r), Some(t)) = (&job, &verify_t)
+        && l.read(|tx| verify::last_run(tx, r, t))?.is_none()
+    {
+        let arg = verify_arg(t);
+        let again = if matches!(role, Role::Worker(_)) {
+            format!("{BIN} verify")
+        } else {
+            format!("{BIN} verify {arg}")
+        };
+        return Err(Fail::new(
+            Code::Guard,
+            format!("verify {arg} has not started"),
+            format!("start it with {again}"),
+        ));
+    }
+    if let (Some(r), Some(t)) = (&job, &want.worker)
+        && !l.read(|tx| wait::worker_terms(tx, r))?.contains_key(t)
+    {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("task {t} has no worker"),
+            format!("launch it with {BIN} worker {t}"),
+        ));
+    }
+    let hc_path = hc::check(&mut l, env).ok().map(|i| i.path);
+    let poll = Duration::from_millis(
+        env.banto("WAIT_POLL_MS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(wait::POLL_MS),
+    );
+    let idle = wait::worker_idle_after(env);
+    let ready = env
+        .banto("DEV_WAIT_READY")
+        .filter(|_| env.dev_enabled())
+        .map(Path::new);
+    let started = std::time::Instant::now();
+    // the lines of the verify run from inside the lead's wait (at the head of the output)
+    let mut out: Vec<String> = Vec::new();
+    // hold the message lock while it runs and while it waits after that (delivery does not hc send; it goes on even when
+    // wait::wait cannot take the lock)
+    let mut _hold = None;
+    // a verify run from inside wait that is still running (when the limit is hit, show this, not "nothing came")
+    let mut running: Option<String> = None;
+    let came = loop {
+        let left = Duration::from_secs_f64(timeout).saturating_sub(started.elapsed());
+        let c = wait::wait(
+            &mut l,
+            hc_path.as_deref(),
+            &role.addr(),
+            job.as_deref(),
+            &want,
+            left,
+            poll,
+            // for tests: the mark file of entering the reread (only with `BANTO_DEV=1`)
+            ready,
+            idle,
+        )?;
+        // a lead's background wait: when a worker step was refused at a gate, and the gate opens and the turn is taken, run it
+        // again from inside wait with the same arguments
+        if let (Some(r), Some(Came::Gate(g))) = (job.as_deref(), &c)
+            && want.gate.as_ref().is_some_and(|w| w.rerun)
+        {
+            if _hold.is_none() {
+                _hold = wait::try_wait_lock(&l.root, r, &role.addr())?;
+            }
+            let (rc, text) = rerun_worker(env, &g.task)?;
+            out.push(format!(
+                "Ran: {BIN} worker {} (the gate opened, so the worker refused at the gate ran from inside wait with the same arguments; exit {rc})",
+                g.task
+            ));
+            if rc == i32::from(Code::Gate.exit()) || rc == i32::from(Code::Full.exit()) {
+                // refused at the gate again: a new refusal note was written (at the back of the line). Let the turn go and keep waiting
+                crate::loadgate::release_turn(&mut l, g)?;
+                continue;
+            }
+            if rc != 0 {
+                crate::loadgate::release_turn(&mut l, g)?;
+                out.push(format!(
+                    "Got: worker {} did not start (exit {rc}; output below)",
+                    g.task
+                ));
+                out.push(text.trim_end().to_string());
+            }
+            push_lead_next(&mut out, &mut l, env, &ctx);
+            emit_reason(&out)?;
+            return match rc {
+                0 => Ok(()),
+                n => Err(Fail::new(
+                    u8::try_from(n).map_or(Code::Internal, Code::from_exit),
+                    format!("worker {} run from inside wait ended with exit {n}", g.task),
+                    "follow the worker line and the next step in the output",
+                )),
+            };
+        }
+        // a lead's background wait: when a bnt verify step was refused for lack of a slot and its turn in the line is reserved,
+        // run it from inside wait with the same arguments (the rest of a sync, and a foreground wait whose limit is inside the
+        // Bash foreground limit, still return on the reservation)
+        let (Some(r), Some(Came::Verify(t, d))) = (job.as_deref(), &c) else {
+            break c;
+        };
+        if !long || !d.busy || crate::slot::unlimited(want.verify_slots) {
+            break c;
+        }
+        let Some(last) = l.read(|tx| verify::last_run(tx, r, t))? else {
+            break c;
+        };
+        let Some(vt) = l.read(|tx| verify::by_verify_step(tx, r, last.run))? else {
+            break c;
+        };
+        if _hold.is_none() && (want.message || want.any) {
+            _hold = wait::try_wait_lock(&l.root, r, &role.addr())?;
+        }
+        let (rc, text) = rerun_verify(env, t, vt)?;
+        out.push(format!(
+            "Ran: {BIN} verify {} (the VERIFY slot reservation was taken, so the refused verify ran from inside wait with the same arguments; exit {rc})",
+            verify_arg(t)
+        ));
+        if verify::is_running(&l.root, r, t)? {
+            // still running: wait until it ends (the next wait picks up a running verify)
+            running = Some(t.clone());
+            continue;
+        }
+        match l.read(|tx| verify::last_run(tx, r, t))? {
+            Some(n) if n.run != last.run => {
+                break Some(Came::Verify(
+                    t.clone(),
+                    n.done.unwrap_or_else(verify::Done::lost),
+                ));
+            }
+            // did not run (already passed, uncommitted changes, someone else runs it): return with the verify output as it is
+            _ => {
+                out.push(format!(
+                    "Got: verify {} did not run (exit {rc}; output below)",
+                    verify_arg(t)
+                ));
+                out.push(text.trim_end().to_string());
+                push_lead_next(&mut out, &mut l, env, &ctx);
+                emit_reason(&out)?;
+                return match rc {
+                    0 => Ok(()),
+                    n => Err(Fail::new(
+                        u8::try_from(n).map_or(Code::Internal, Code::from_exit),
+                        format!(
+                            "verify {} run from inside wait ended with exit {n}",
+                            verify_arg(t)
+                        ),
+                        "follow the verify line and the next step in the output",
+                    )),
+                };
+            }
+        }
+    };
+    // every return prints at least one line of reason on stdout and ends only after it was written (no exit 0 without
+    // output). For a lead, after the reason come the body of a message as inbox shows it (marked read at the same time),
+    // then the phase and next step as next shows them (so it need not run next and inbox again). That is why a lead gets no
+    // `Next:` line from wait
+    let hand = |x: String| -> Option<String> {
+        if lead {
+            None
+        } else {
+            Some(format!("{NEXT_MARK}{x}"))
+        }
+    };
+    let res = match came {
+        None if running.is_some() => {
+            let t = running.unwrap_or_default();
+            out.push(format!(
+                "Not yet: verify {} run from inside wait did not end in {timeout} seconds (still running)",
+                verify_arg(&t)
+            ));
+            let fix = format!("{BIN} wait {} to wait for the rest", wait_arg(&t));
+            out.push(format!("{NEXT_MARK}{fix}"));
+            emit_reason(&out)?;
+            return Err(Fail::new(
+                Code::Later,
+                format!("verify {} is still running", verify_arg(&t)),
+                fix,
+            ));
+        }
+        None => {
+            out.push(format!("Not yet: nothing came in {timeout} seconds"));
+            out.extend(hand(format!(
+                "{BIN} wait again (to wait in the background: {BIN} wait --timeout {} once with Bash run_in_background)",
+                wait::BG_TIMEOUT_S
+            )));
+            Err(Fail::new(
+                Code::Later,
+                "nothing came while waiting",
+                format!("{BIN} wait again"),
+            ))
+        }
+        Some(Came::Message(u)) => {
+            let items: Vec<String> = u
+                .iter()
+                .map(|(id, k, s, m)| message_item(*id, k, s, m.as_deref()))
+                .collect();
+            out.push(format!("Got: {} unread ({})", u.len(), items.join(", ")));
+            if lead {
+                let (body, _) = worker_inbox(&mut l, &ctx, false)?;
+                out.push(format!(
+                    "Message bodies (same as {BIN} inbox; marked as read):"
+                ));
+                out.push(body.trim_end().to_string());
+            }
+            out.extend(hand(format!("read it with {BIN} inbox")));
+            Ok(())
+        }
+        Some(Came::Term(k, p)) => {
+            out.push(format!("Got: terminal {k} is {}", peer_label(p)));
+            let next = match p {
+                hc::Peer::Blocked => {
+                    "hc read <terminal> to see the screen (waiting for permission; if unsure, question)".to_string()
+                }
+                hc::Peer::Gone => format!(
+                    "if there is no report, relaunch with {BIN} worker {} (the worktree is reused)",
+                    k.trim_end_matches("-reviewer")
+                ),
+                _ => format!("check the report with {BIN} inbox"),
+            };
+            // a lead also keeps the terminal step (shown next to the phase of next)
+            out.push(if lead {
+                format!("For this terminal: {next}")
+            } else {
+                format!("{NEXT_MARK}{next}")
+            });
+            Ok(())
+        }
+        Some(Came::Stopped(task, term, p)) => {
+            let n = wait::stopped_notice(&task, &term, p, idle);
+            out.push(n.came);
+            out.push(if lead {
+                format!("For this worker: {}", n.hand)
+            } else {
+                format!("{NEXT_MARK}{}", n.hand)
+            });
+            Ok(())
+        }
+        Some(Came::Gate(g)) => {
+            out.push(format!(
+                "Got: the gate opened for {BIN} worker {} (refused for {}; not run from this wait)",
+                g.task, g.why
+            ));
+            let again = format!("run {BIN} worker {} again", g.task);
+            out.push(if lead {
+                format!("For this worker: {again}")
+            } else {
+                format!("{NEXT_MARK}{again}")
+            });
+            Ok(())
+        }
+        Some(Came::Pr(c)) => {
+            out.push(format!("Got: {}", c.line(&base)));
+            out.extend(hand(format!("see the next step with {BIN} next")));
+            Ok(())
+        }
+        Some(Came::Verify(t, d)) => {
+            let log = verify::log_path(&l.root, job.as_deref().unwrap_or(""), &t);
+            if d.busy {
+                let again = if matches!(role, Role::Worker(_)) {
+                    format!("{BIN} verify")
+                } else if t == INTEGRATION {
+                    format!("{BIN} verify --integration (to continue a sync: {BIN} sync)")
+                } else {
+                    format!("{BIN} verify {}", verify_arg(&t))
+                };
+                if crate::slot::unlimited(want.verify_slots) {
+                    // no limit (0 slots): no line and no reservation; running it again runs at once
+                    out.push(format!(
+                        "Got: VERIFY slots are unlimited (the earlier verify {} was not run)",
+                        verify_arg(&t)
+                    ));
+                    out.push(format!("{NEXT_MARK}{again} again"));
+                } else {
+                    let key = crate::slotq::verify_key(job.as_deref().unwrap_or(""), &t);
+                    let left = crate::slotq::reserved_left(&l.root, &key)?
+                        .map(|ms| (ms + 999) / 1000)
+                        .unwrap_or(0);
+                    out.push(format!(
+                        "Got: a VERIFY slot is free (reserved for {key}, {left} seconds left; the earlier verify {} was not run)",
+                        verify_arg(&t)
+                    ));
+                    out.push(format!(
+                        "{NEXT_MARK}{again} again within {left} seconds (when the reservation ends, it goes to the next in the queue)"
+                    ));
+                }
+                emit_reason(&out)?;
+                return Ok(());
+            }
+            out.push(format!("Got: {}", verify::result_line(&t, &d)));
+            out.push(format!("Log: {} (last 10 lines)", log.display()));
+            out.push(verify::log_report(&log, 10));
+            out.extend(hand("go on as the result says".to_string()));
+            Ok(())
+        }
+    };
+    if lead {
+        push_lead_next(&mut out, &mut l, env, &ctx);
+    }
+    emit_reason(&out)?;
+    res
+}
+
+/// Adds the phase and next step that bnt next shows to the end of a lead's wait output (or one line that says it cannot).
+fn push_lead_next(out: &mut Vec<String>, l: &mut Ledger, env: &Env, ctx: &Ctx) {
+    match crate::guide::lead_next_text(l, env, ctx) {
+        Ok(t) => {
+            out.push(format!(
+                "{NEXT_MARK}{BIN} next (the same phase and next step, below; do not run next or inbox again)"
+            ));
+            out.push(t.trim_end().to_string());
+        }
+        Err(f) => out.push(format!(
+            "could not show the next step ({}). Check with {BIN} next",
+            f.msg
+        )),
+    }
+}
+
+/// Runs a bnt verify that was refused for lack of a slot again, from inside the lead's wait with the same arguments
+/// (like a foreground bnt verify, it returns when it ends or while it keeps running). Returns the exit code and stdout
+/// and stderr joined.
+fn rerun_verify(env: &Env, task: &str, timeout_s: u64) -> Res<(i32, String)> {
+    let mut c = std::process::Command::new(std::env::current_exe()?);
+    c.env_clear().envs(env.iter()).arg("verify");
+    if task == INTEGRATION {
+        c.arg("--integration");
+    } else {
+        c.arg(task);
+    }
+    if timeout_s != verify::TIMEOUT_S {
+        c.args(["--timeout", &timeout_s.to_string()]);
+    }
+    let o = c.stdin(std::process::Stdio::null()).output()?;
+    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok((
+        o.status.code().unwrap_or(i32::from(Code::Internal.exit())),
+        text,
+    ))
+}
+
+/// Runs a bnt worker that was refused at a gate again, from inside the lead's wait with the same arguments. Returns the
+/// exit code and stdout and stderr joined.
+fn rerun_worker(env: &Env, task: &str) -> Res<(i32, String)> {
+    let mut c = std::process::Command::new(std::env::current_exe()?);
+    c.env_clear().envs(env.iter()).args(["worker", task]);
+    let o = c.stdin(std::process::Stdio::null()).output()?;
+    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok((
+        o.status.code().unwrap_or(i32::from(Code::Internal.exit())),
+        text,
+    ))
+}
+
+/// Writes the reason of wait to stdout and flushes it. When it cannot be written (a pipe with no reader, …), returns
+/// exit 13 with the first line of the reason (it does not end with 0 silently and does not panic).
+fn emit_reason(lines: &[String]) -> Res<()> {
+    use std::io::Write;
+    let mut text = lines.join("\n");
+    text.push('\n');
+    let mut so = std::io::stdout().lock();
+    so.write_all(text.as_bytes())
+        .and_then(|()| so.flush())
+        .map_err(|e| {
+            Fail::new(
+                Code::External,
+                format!(
+                    "could not write the wait result to stdout ({e}): {}",
+                    lines.first().map(String::as_str).unwrap_or("")
+                ),
+                format!("check the next step with {BIN} next without closing stdout"),
+            )
+        })
+}
+
+/// The input of `wait --pr`. Exit 5 when auto-merge is not on (no pr_head).
+fn pr_watch(l: &mut crate::ledger::Ledger, env: &Env, job: &str) -> Res<wait::PrWatch> {
+    let (r, head) = l.read(|tx| Ok((records::must_job_full(tx, job)?, flow::pr_head(tx, job)?)))?;
+    if head.is_none() {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("job {job} has no auto-merge on (no PR to wait for)"),
+            format!(
+                "after the approval (--approve merge), turn it on with {BIN} automerge enable, then {BIN} wait --pr. The step for now: {BIN} next"
+            ),
+        ));
+    }
+    let number = flow::pr_number_of(&r)?;
+    let gh = crate::ext::gh::gh_bin(env)?;
+    let poll = Duration::from_millis(
+        env.banto(names::WAIT_PR_POLL_MS)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(wait::PR_POLL_MS),
+    );
+    Ok(wait::PrWatch {
+        cwd: flow::pr_cwd(&r, &l.root),
+        gh,
+        number,
+        poll,
+    })
+}
+
+fn peer_label(p: hc::Peer) -> &'static str {
+    match p {
+        hc::Peer::Idle => "waiting (idle)",
+        hc::Peer::Working => "working",
+        hc::Peer::Blocked => "waiting for permission (blocked)",
+        hc::Peer::Gone => "ended or gone",
+        hc::Peer::Done => "done with its turn (done)",
+        hc::Peer::Other => "in an unknown state",
+    }
+}

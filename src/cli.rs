@@ -1,0 +1,531 @@
+//! The entry of the subcommands. The first line of stdout is the result and the last is `Next: …`; on a nonzero exit,
+//! stderr has one `Fix:` line.
+
+use crate::config::{self, Config};
+use crate::context;
+use crate::deliver;
+use crate::env::Env;
+use crate::error::{Fail, Res, install_panic_fix, print_fail_as};
+use crate::flowcmd;
+use crate::hook;
+use crate::message;
+use crate::names::{self, BIN};
+
+mod dev;
+mod doctor;
+mod finish;
+mod inbox;
+mod misc;
+mod post;
+mod show;
+mod start;
+mod task;
+
+use dev::cmd_dev;
+use doctor::cmd_doctor;
+use finish::cmd_finish;
+use inbox::{cmd_done, cmd_inbox, cmd_withdraw};
+use misc::{cmd_version, cmd_whoami};
+use post::cmd_post;
+use show::{cmd_banto, cmd_show, cmd_status};
+use start::{cmd_close, cmd_reopen, cmd_start};
+use task::{cmd_declare, cmd_note, cmd_task};
+
+fn help() -> String {
+    format!(
+        "\
+{BIN}: the ledger and CLI
+
+Usage:
+  {BIN} <command>
+
+Commands:
+  version [--json]                    show the version (with the short git hash)
+  whoami                              this terminal's role and job
+  next [--full]                       the next step (from the caller's role and the ledger. --full also shows the standard lines: default, always-ask, details)
+  post question|info|final            lead → banto (body on stdin)
+  post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
+  post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
+  post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok] [--json]
+                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause and resume
+                                      bnt decides the approval route by checking the ledger (you need not write --via). button: after the message was
+                                      posted, the banto's session got a button answer, and the question text or the answer names the job
+                                      (#PR number, job name, theme, short, q<queueID>). text: --said is the part of the user's later message
+                                      that names the job. If none fits, exit 15 (reason no-approval-path; ask with a button).
+                                      delegated: only when the approval is within a [[delegate]] range in the config (repo, approve, until, jobs),
+                                      needs a decision, the integration diff does not touch the approval core, and it is not after a conflict
+                                      (a re-ask message passes). Otherwise exit 15 (reason outside-delegation).
+                                      Not readable as an approval is always exit 15 with a reason word: no-approval-path, outside-delegation,
+                                      ui-grant ({role}={ui} gave --approve or --wait-ok), needs-approval, answer-needs-approval
+  ask --ref <ID> [--json]             put a question in the ledger and end the turn (banto. Only for the Agent SDK banto with [ask] channel = ledger;
+                                      otherwise exit 5 and point to AskUserQuestion. Built from the message's decisions, with the job name and
+                                      #PR at the head of the question. --job <job> --question Q --option L[=description] … [--recommend N] is a question with no decision)
+  ask answer a<N> [--choice 1=2,…] [--json]
+                                      the screen ({role}={ui}) answers a question (text on stdin. One answer only; a different answer is exit 7)
+  ask withdraw a<N> [--reason R]|list [--all] [--json]
+                                      withdraw an open question (banto) / list questions (show a<N> [--json] for one). bnt withdraws a question
+                                      whose source message is closed, and the open questions of a non-SDK banto when one registers
+  post request <job> [--wait-ok] [--external-file <path>]
+                                      banto → lead (body on stdin)
+  post stop <job>                     banto → lead (body on stdin)
+  start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B]
+        [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--rollback '<how to roll back>'] [--force]
+        [--external-file <path>] [<repo>] <short> <theme>
+                                      start a lead (banto. Job text on stdin. --mcp allows MCP. --web allows WebFetch and the like. --artifact
+                                      allows Artifact and Claude Docs for the lead (a job that builds something). machine and external need
+                                      --rollback (exit 2 without it), and a running job of a different repo is let through. A high load average is
+                                      exit 12; too little free worktree space is exit 11. --force goes past them (recorded in events))
+  start --from-queue <ID> [--force]   start a queued job (banto)
+                                      --external-file <path> (start, queue add, post request): text the user pasted
+                                      (an issue, a log, someone else's message). bnt wraps it as external text
+                                      (from: user-paste) and appends it after the body; the body itself is not wrapped
+  queue add [--reason R] [--closes B1,B2] [--external-file <path>] <start args…>|list [--all] [--json]|next [--force]|cancel <ID> --reason R
+        |hold <ID> [--reason R]|unhold <ID>
+                                      queue a job to start later, list, take the free head, mark as put off (banto. Job text on stdin.
+                                      --closes ties it to open backlog items; when the started job ends with success they are closed)
+  backlog add [--check --when <job name>] [--reason R] <title>|list [--all] [--json]|keep <B>|drop <B> --why W|close <B> --why W
+                                      notes of next candidates and things to check later (add: banto and lead. Job text on stdin, optional.
+                                      --check needs --when. keep, drop and close: banto. Doing it again on a closed or dropped item is exit 7)
+  reopen <job>                        wake a failed or held lead again (banto. With stdin, it is posted as a request)
+  close <job> --result abort --reason R
+                                      close a held job without waking the lead (banto. The same ending as finish done --result abort.
+                                      The reason is kept in events. Refused unless the job is held (use post stop for a running one).
+                                      For stray terminals, cleanup --stray)
+  pause [--reason R]                  pause new starts (refuses only start, with exit 12. Running jobs go on. banto, ui)
+  resume                              lift the pause (banto, ui)
+  finish done|hold|wait [--result success|failure|abort]
+                                      close the job or go to standby (lead. The body for the banto is on stdin.
+                                      Standby only once, after a start, request or answer with --wait-ok)
+  task [<task> [--verify V] [--wave N] [--setup S] [--review yes|no] [--allow A]]
+                                      show or write the task table (lead)
+  note <text>                         write a one-line note on the job (lead)
+  declare [--paths a,b] [--shared c,d] [--replace] [--repo R] [--base B]
+                                      declare the paths you touch (lead. Adds to the current declaration: items you leave out stay, and
+                                      paths and shared are appended. --replace replaces with only the items you give (paths and shared you
+                                      leave out become empty). An overlap (paths, shared) between kind repo jobs is
+                                      reported and let through. An overlap involving a kind other than repo is exit 12. --exclusive warns and is ignored.
+                                      If you widen the scope, bnt posts the declaration info to the banto (do not post it yourself))
+  worker <task> [--force]             read the brief briefs/<task>.md, make a worktree and launch a worker (lead.
+                                      The load and free-space gates are the same as start)
+  reviewer <task> [--again]           launch the reviewer of a task with REVIEW: yes (lead. --again relaunches a stopped reviewer)
+  mcp check                           for an --mcp job, check from the conversation record whether the MCP tools work in the lead's session (lead.
+                                      If not, it posts a question to the banto, and worker and reviewer refuse until an answer comes)
+  ask-delete <path>… --why '<reason>' ask the user to delete what permissions cannot delete (lead, worker. bnt deletes nothing. It builds a question
+                                      to the banto with an `rm -rf -- '<path>'` block and the size. The answer reaches the lead)
+  report [--file <path>]              post a report to the lead (worker, reviewer. Default reports/<task>.md, <task>.reviewer.md)
+  report --verify-log <log>           write the exit code and tail of a bnt slot log into the report's ## VERIFY and post it (worker)
+  post rework <task> [--file <path>]  send work back to the worker (lead. Up to 2 times. Body on stdin or --file)
+  post rework <task> --from-pr        write the PR's failed checks and unresolved review threads to reports/<task>.pr-feedback.json and send back with that path
+  verify [<task>|--integration] [--timeout <sec>] [--again]
+                                      run VERIFY in the worktree (lead, worker. Returns once after 100 seconds)
+  wait [--message] [--pr] [--worker <task>] [--verify <task>|--integration] [--timeout <sec>]
+                                      wait for messages, the worker's state, the end of a verify, or a PR change (--pr. After auto-merge)
+                                      (default 100 seconds. To wait in the background, use run_in_background with --timeout 1800 once.
+                                      A lead's background wait does not return while nothing comes; on return it carries the message body and
+                                      the next phase and step). A verify that was not run for lack of a slot joins the VERIFY slot queue and
+                                      returns when its reservation is made
+                                      (the reservation is 120 seconds by default; during it only that verify or sync may use the slot. For a lead's
+                                      bnt verify step, wait runs it with the same arguments and waits until it ends)
+  slot [--timeout <sec>] -- <command…>  take one VERIFY slot, run the command and return its exit code (anyone.
+                                      Waits its turn in the queue; exit 16 if the turn does not come. A seat is held for 60 seconds, and
+                                      running again waits from the same place. The worker runs VERIFY with this)
+  merge <task>|--to-base              merge a verified task into the integration worktree. --to-base, for a repo with no remote,
+                                      merges the integration branch into base with --no-ff after the merge approval (lead)
+  cleanup [<task>…|--merged|--discard [<task>…]]
+                                      clean up merged worktrees, branches and worker terminals (lead)
+  cleanup --stray                     stop and remove only the worker and reviewer terminals left behind by a finished or held job (banto)
+  cleanup --sweep-done                remove only the build output (sweep_dirs) of the workplaces of finished or held jobs, and print the size
+                                      (banto. Worktrees, the ledger and reports stay. Free-space details are in doctor)
+  pr create --title T --file F        push the integration branch and create a PR (lead)
+  automerge enable [--method merge|squash|rebase]|disable
+                                      turn on auto-merge for the PR at the approved head, or turn it off (lead)
+  sync                                merge origin/<base> into the integration branch, rerun VERIFY and push (lead)
+  inbox [--full]                      read your unread messages (--full also shows the standard lines: counts and the always-ask note)
+  done <ID>…                          mark messages as processed (an info whose first line is a declaration goes after its answer)
+  done --digest                       mark the info bundled in the inbox as processed (banto)
+  withdraw <ID> [--reason R]          withdraw a message that is not closed (a lead: messages it sent in its own job.
+                                      The banto: messages it sent and unread messages to workers and reviewers. Already withdrawn is a no-op)
+  show [<job>|<message ID>] [--full] [--all] [--page N] [--json] [--no-hc]
+                                      one item in detail (a job shows a summary by default: state, tasks, messages that are not done. --full also shows
+                                      declarations, terminals, all messages and events; --all shows all events. --json is read-only JSON. Message shows
+                                      the whole body. For terminals, hc shows a finished terminal as gone. --no-hc does not call hc and shows the ledger as is)
+  show <message ID> --answer-line <decision>=<option>,… [--json]
+                                      build the post answer line from the options chosen for a question or final (--approve is the option's
+                                      --approve X, or the approval it needs, of the decision where the recommendation was chosen. No --via. The body is not built.
+                                      Put printf '%s' '<answer text>' | in front and run it. --json is JSON with one key, line)
+  status [--brief] [--json [--all [--done-since <ms>]] [--with-body]] [--no-hc]
+                                      the overall state (--all also shows finished jobs, up to {done}. --done-since shows jobs
+                                      closed at or after the epoch ms without cutting by count. --with-body puts the body in open_messages. --no-hc does not call hc).
+                                      Also shows VERIFY slot use and the queue (order, remaining reservation. --json has verify_queue).
+                                      Before reading, it marks conversations whose Agent SDK host died as lost (--json has convs)
+  events [--since <seq>] --json
+                                      events as JSON Lines in seq order (the UI's cursor)
+  banto register [--take-over]        record this terminal as the banto in the ledger (exit 7 if another banto is alive. --take-over only to take over)
+  banto start --sdk [--take-over]     launch the banto in an Agent SDK host (talk on the UI screen. Exit 7 if a banto is alive.
+                                      --take-over takes over the registration without stopping the previous claude. The hook tells the previous banto once)
+  banto handoff --file <path>         check and store a handoff note (headings: story so far, on hold, user's preferences) (banto.
+                                      The Stop hook asks for it when context passes the [limits] banto_context_k threshold)
+  sdk claim <terminal> --epoch N --pid <pid> --cc-version <version>
+                                      the Agent SDK host takes the conversation (a different epoch is exit 7, and the host stops claude and ends)
+  sdk state <terminal> idle|working|blocked|lost [--pending n] [--why <word>]
+                                      the host writes the conversation's state (convs and the terminal's state)
+  sdk closed <terminal>               record that the host closed the conversation (the host runs it. People do not)
+  doctor                              check yourself, the ledger, hc and the personal config
+  hook session-start|stop|watch|pre-tool
+                                      called from Claude Code hooks (people do not run it. pre-tool denies the forbidden operations of workers and reviewers,
+                                      a git checkout that writes a file back (fix: git show <rev>:./<path> > <path>),
+                                      a lead's {BIN} wait … & (fix: run_in_background), and a merge into main or a
+                                      publish that does not go through {BIN}; for the banto it asks on the latter)
+  help [<phase>|ask-rules [--json]|config [--json]]
+                                      this text, the short steps of each phase, the always-ask IDs and the current list, the personal config template
+                                      (config --json: the config file and the user language user_lang with its source)
+
+Phases ({BIN} help <phase>):
+{phases}"
+,
+        phases = crate::guide::phases_list(),
+        done = crate::jsonout::DONE_LIMIT,
+        role = names::env_var("ROLE"),
+        ui = context::UI,
+        ap = message::APPROVE_USAGE,
+    )
+}
+
+fn print_fail(f: &Fail) {
+    print_fail_as(BIN, f);
+}
+
+/// A subcommand of `bnt`: the first argument, read once in [`main`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cmd {
+    Help,
+    Version,
+    Whoami,
+    Next,
+    Queue,
+    Backlog,
+    Ask,
+    Events,
+    Post,
+    Inbox,
+    Done,
+    Withdraw,
+    Show,
+    Status,
+    Banto,
+    Start,
+    Reopen,
+    Close,
+    Pause,
+    Resume,
+    Finish,
+    Task,
+    Note,
+    Declare,
+    AskDelete,
+    Sdk,
+    Worker,
+    Reviewer,
+    Report,
+    Verify,
+    Wait,
+    VerifyRun,
+    Slot,
+    Mcp,
+    Merge,
+    Cleanup,
+    Pr,
+    Automerge,
+    Sync,
+    Doctor,
+    Dev,
+}
+
+/// What the first argument asks for: a hook (its own rules for exit codes and panics) or a subcommand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Hook,
+    Run(Cmd),
+}
+
+/// The words of each subcommand (some have more than one). `hook` is not one: see [`Entry`].
+const CMD_WORDS: &[(&str, Cmd)] = &[
+    ("help", Cmd::Help),
+    ("-h", Cmd::Help),
+    ("--help", Cmd::Help),
+    ("version", Cmd::Version),
+    ("-V", Cmd::Version),
+    ("--version", Cmd::Version),
+    ("whoami", Cmd::Whoami),
+    ("next", Cmd::Next),
+    ("queue", Cmd::Queue),
+    (names::BACKLOG_CMD, Cmd::Backlog),
+    (names::ASK_CMD, Cmd::Ask),
+    ("events", Cmd::Events),
+    ("post", Cmd::Post),
+    ("inbox", Cmd::Inbox),
+    ("done", Cmd::Done),
+    ("withdraw", Cmd::Withdraw),
+    ("show", Cmd::Show),
+    ("status", Cmd::Status),
+    ("banto", Cmd::Banto),
+    ("start", Cmd::Start),
+    ("reopen", Cmd::Reopen),
+    (names::CLOSE_CMD, Cmd::Close),
+    ("pause", Cmd::Pause),
+    ("resume", Cmd::Resume),
+    ("finish", Cmd::Finish),
+    ("task", Cmd::Task),
+    ("note", Cmd::Note),
+    ("declare", Cmd::Declare),
+    (names::ASK_DELETE_CMD, Cmd::AskDelete),
+    (names::SDK_CMD, Cmd::Sdk),
+    ("worker", Cmd::Worker),
+    ("reviewer", Cmd::Reviewer),
+    ("report", Cmd::Report),
+    ("verify", Cmd::Verify),
+    ("wait", Cmd::Wait),
+    ("__verify-run", Cmd::VerifyRun),
+    ("slot", Cmd::Slot),
+    (names::MCP_CMD, Cmd::Mcp),
+    ("merge", Cmd::Merge),
+    ("cleanup", Cmd::Cleanup),
+    ("pr", Cmd::Pr),
+    ("automerge", Cmd::Automerge),
+    ("sync", Cmd::Sync),
+    ("doctor", Cmd::Doctor),
+    ("dev", Cmd::Dev),
+];
+
+impl Entry {
+    fn parse(word: &str) -> Option<Entry> {
+        if word == "hook" {
+            return Some(Entry::Hook);
+        }
+        CMD_WORDS
+            .iter()
+            .find(|(w, _)| *w == word)
+            .map(|(_, c)| Entry::Run(*c))
+    }
+
+    /// Whether the command handles a closed stdout itself, so SIGPIPE stays ignored: a hook keeps its exit code
+    /// (0, or 2 to wake), `wait` reports the reason it could not write with exit 13, and `slot` returns the exit code
+    /// of its child.
+    fn keeps_sigpipe_ignored(self) -> bool {
+        matches!(self, Entry::Hook | Entry::Run(Cmd::Wait | Cmd::Slot))
+    }
+}
+
+impl Cmd {
+    /// Whether the command prints its own failure JSON (`ask` with a question and `ask answer`; `ask list` and
+    /// `ask withdraw` leave it to [`crate::jsonout::print_fail`]).
+    fn prints_own_fail_json(self, rest: &[String]) -> bool {
+        self == Cmd::Ask && !matches!(rest.first().map(String::as_str), Some("list" | "withdraw"))
+    }
+}
+
+/// The entry of `bnt`. Returns the exit code.
+pub fn main(args: &[String], env: &Env) -> u8 {
+    let (word, rest) = match args.split_first() {
+        Some((w, rest)) => (Some(w.as_str()), rest),
+        None => (None, args),
+    };
+    // None: no argument (print the help); Some(Err): a word that is no command
+    let entry = word.map(|w| Entry::parse(w).ok_or(w));
+    if !matches!(entry, Some(Ok(e)) if e.keeps_sigpipe_ignored()) {
+        // Rust ignores SIGPIPE, so println! panics on a closed stdout (`bnt show | head -1`). Restore the default so
+        // the process ends quietly instead.
+        // SAFETY: first thing in main, before any thread; it only restores the default (no handler).
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
+    let cmd = match entry {
+        None => None,
+        Some(Ok(Entry::Run(c))) => Some(c),
+        Some(Ok(Entry::Hook)) => return hook_entry(rest, env),
+        Some(Err(w)) => {
+            install_panic_fix();
+            return finish(Err(unknown_command(w)), None, rest, env);
+        }
+    };
+    install_panic_fix();
+    let out = match cmd {
+        None => {
+            print!("{}", help());
+            Ok(())
+        }
+        Some(c) => run(c, word.unwrap_or_default(), rest, env),
+    };
+    finish(out, cmd, rest, env)
+}
+
+/// Prints a failure (its JSON when asked, then the two stderr lines), sends what this call posted, and returns the exit
+/// code.
+fn finish(out: Res<()>, cmd: Option<Cmd>, rest: &[String], env: &Env) -> u8 {
+    let code = match out {
+        Ok(()) => 0,
+        Err(f) => {
+            if !cmd.is_some_and(|c| c.prints_own_fail_json(rest)) {
+                crate::jsonout::print_fail(&f);
+            }
+            print_fail(&f);
+            f.code.exit()
+        }
+    };
+    // every call ends by sending what it posted and is still undelivered, once (not to the banto)
+    deliver::flush_own(env);
+    code
+}
+
+/// `bnt hook …`. The two internal commands that bnt-install and bnt-rollback call report failures by their exit code
+/// and do not touch the ledger; every other hook exits 0 on a failure or a panic (2 only to wake).
+fn hook_entry(rest: &[String], env: &Env) -> u8 {
+    let internal: fn(&[String], &Env) -> Res<()> = match rest.split_first() {
+        Some((h, _)) if h == names::HOOK_SYNC_SETTINGS => crate::settings_hooks::cmd_sync,
+        Some((h, _)) if h == names::HOOK_INSTALL_PLUGIN => {
+            crate::settings_hooks::cmd_install_plugin
+        }
+        _ => return hook::main(rest, env),
+    };
+    install_panic_fix();
+    match internal(&rest[1..], env) {
+        Ok(()) => 0,
+        Err(f) => {
+            print_fail(&f);
+            f.code.exit()
+        }
+    }
+}
+
+fn unknown_command(word: &str) -> Fail {
+    Fail::usage(
+        format!("unknown command: {word}"),
+        format!("see {BIN} --help"),
+    )
+}
+
+#[expect(
+    clippy::panic,
+    reason = "a development-only seam: BANTO_DEV_PANIC=<command> panics on purpose, so tests see the fix line that \
+              follows a panic (exit 101)"
+)]
+fn run(cmd: Cmd, word: &str, rest: &[String], env: &Env) -> Res<()> {
+    if env.dev_enabled() && env.banto("DEV_PANIC") == Some(word) {
+        panic!("test panic from {}", names::env_var("DEV_PANIC"));
+    }
+    match cmd {
+        Cmd::Help => cmd_help(rest, env),
+        Cmd::Version => cmd_version(rest),
+        Cmd::Whoami => cmd_whoami(rest, env),
+        Cmd::Next => crate::guide::cmd_next(rest, env),
+        Cmd::Queue => crate::queue::cmd_queue(rest, env),
+        Cmd::Backlog => crate::backlog::cmd_backlog(rest, env),
+        Cmd::Ask => crate::ask::cmd_ask(rest, env),
+        Cmd::Events => crate::events::cmd_events(rest, env),
+        Cmd::Post => cmd_post(rest, env),
+        Cmd::Inbox => cmd_inbox(rest, env),
+        Cmd::Done => cmd_done(rest, env),
+        Cmd::Withdraw => cmd_withdraw(rest, env),
+        Cmd::Show => cmd_show(rest, env),
+        Cmd::Status => cmd_status(rest, env),
+        Cmd::Banto => cmd_banto(rest, env),
+        Cmd::Start => cmd_start(rest, env),
+        Cmd::Reopen => cmd_reopen(rest, env),
+        Cmd::Close => cmd_close(rest, env),
+        Cmd::Pause => crate::pause::cmd_pause(rest, env),
+        Cmd::Resume => crate::pause::cmd_resume(rest, env),
+        Cmd::Finish => cmd_finish(rest, env),
+        Cmd::Task => cmd_task(rest, env),
+        Cmd::Note => cmd_note(rest, env),
+        Cmd::Declare => cmd_declare(rest, env),
+        Cmd::AskDelete => crate::askdel::cmd_ask_delete(rest, env),
+        Cmd::Sdk => crate::sdk::cmd_sdk(rest, env),
+        Cmd::Worker => crate::workercmd::cmd_worker(rest, env),
+        Cmd::Reviewer => crate::workercmd::cmd_reviewer(rest, env),
+        Cmd::Report => crate::workercmd::cmd_report(rest, env),
+        Cmd::Verify => crate::workercmd::cmd_verify(rest, env),
+        Cmd::Wait => crate::workercmd::cmd_wait(rest, env),
+        Cmd::VerifyRun => crate::workercmd::cmd_verify_run(rest, env),
+        Cmd::Slot => crate::slot::cmd_slot(rest, env),
+        Cmd::Mcp => crate::mcpcheck::cmd_mcp(rest, env),
+        Cmd::Merge => flowcmd::cmd_merge(rest, env),
+        Cmd::Cleanup => flowcmd::cmd_cleanup(rest, env),
+        Cmd::Pr => flowcmd::cmd_pr(rest, env),
+        Cmd::Automerge => flowcmd::cmd_automerge(rest, env),
+        Cmd::Sync => flowcmd::cmd_sync(rest, env),
+        Cmd::Doctor => cmd_doctor(rest, env),
+        Cmd::Dev if env.dev_enabled() => cmd_dev(rest, env),
+        // dev exists only in a development build; elsewhere it is no command
+        Cmd::Dev => Err(unknown_command(word)),
+    }
+}
+
+/// The topic of `bnt help`.
+enum HelpTopic<'a> {
+    All,
+    AskRules { json: bool },
+    Config { json: bool },
+    Phase(&'a str),
+}
+
+impl<'a> HelpTopic<'a> {
+    fn parse(rest: &'a [String]) -> Res<HelpTopic<'a>> {
+        let json = |j: &[String]| match j {
+            [] => Some(false),
+            [j] if j == "--json" => Some(true),
+            _ => None,
+        };
+        let topic = match rest {
+            [] => Some(HelpTopic::All),
+            [t, more @ ..] if t == names::HELP_ASK_RULES => {
+                json(more).map(|json| HelpTopic::AskRules { json })
+            }
+            [t, more @ ..] if t == "config" => json(more).map(|json| HelpTopic::Config { json }),
+            [t] if crate::guide::phase(t).is_some() => Some(HelpTopic::Phase(t)),
+            _ => None,
+        };
+        topic.ok_or_else(|| {
+            Fail::usage(
+                format!("unknown help topic: {}", rest[0]),
+                format!(
+                    "{BIN} help [<phase>|{} [--json]|config [--json]] (phases: {})",
+                    names::HELP_ASK_RULES,
+                    crate::guide::PHASES
+                        .iter()
+                        .map(|p| p.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })
+    }
+}
+
+fn cmd_help(rest: &[String], env: &Env) -> Res<()> {
+    match HelpTopic::parse(rest)? {
+        HelpTopic::All => print!("{}", help()),
+        HelpTopic::AskRules { json: false } => print!(
+            "{}",
+            config::help_ask_rules(&Config::load(env), env.banto("ROLE"))
+        ),
+        // the JSON topics open no ledger (read-only, for any role); the head's schema is this version's
+        HelpTopic::AskRules { json: true } => {
+            let mut m = crate::jsonout::head_without_ledger();
+            m.extend(config::ask_rules_json(
+                &Config::load(env),
+                env.banto("ROLE"),
+            ));
+            println!("{}", serde_json::Value::Object(m));
+        }
+        HelpTopic::Config { json: false } => print!("{}", crate::configview::template()),
+        // the UI reads the user language from here
+        HelpTopic::Config { json: true } => {
+            let mut m = crate::jsonout::head_without_ledger();
+            m.extend(config::config_json(&Config::load(env), env));
+            println!("{}", serde_json::Value::Object(m));
+        }
+        HelpTopic::Phase(t) => print!("{}", crate::guide::help_phase(t)),
+    }
+    Ok(())
+}

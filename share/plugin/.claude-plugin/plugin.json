@@ -1,0 +1,8 @@
+{
+  "name": "banto",
+  "description": "bnt hooks for the banto, lead, worker and reviewer (session-start, watch, pre-tool, ask-answer, user-prompt, stop)",
+  "author": {
+    "name": "kei-s"
+  },
+  "homepage": "https://github.com/kei-s/banto-cli"
+}

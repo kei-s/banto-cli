@@ -29,7 +29,6 @@ pub const KINDS: &[&str] = &["repo", "machine", "scratch", "external"];
 
 /// The arguments of start after their types are checked. `bnt queue add` checks them the same way before it queues.
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "the command line reads the fields from stage 3")]
 #[expect(clippy::struct_excessive_bools, reason = "stage 6c")]
 pub(crate) struct StartArgs {
     pub(crate) kind: String,

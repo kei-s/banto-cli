@@ -1,0 +1,75 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook session-start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook watch",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook pre-tool",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook ask-answer",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook user-prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook stop",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "@HOME@/.claude/banto/bin/bnt hook watch",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ]
+  }
+}

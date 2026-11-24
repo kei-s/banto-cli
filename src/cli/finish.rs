@@ -1,0 +1,136 @@
+//! `finish` and its routes.
+
+use crate::ctx::{Args, open_ctx, read_body_opt};
+use crate::env::Env;
+use crate::error::{Fail, Res};
+use crate::flowcmd;
+use crate::hc;
+use crate::lifecycle::{self, Begin, Outcome, Route};
+use crate::message::state_label;
+use crate::names::{self, BIN};
+use crate::records;
+
+/// The English word of a finish route (the input word that `Route::parse` reads).
+pub(super) fn route_word(r: Route) -> &'static str {
+    match r {
+        Route::Done => "done",
+        Route::Hold => "hold",
+        Route::Wait => "wait",
+    }
+}
+
+pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} finish done|hold|wait [--result success|failure|abort] (done and hold need --result. Body for the banto on stdin)"
+    );
+    let a = Args::parse(rest, &["result"], &[], &usage)?;
+    let [route] = a.pos.as_slice() else {
+        return Err(Fail::usage("one route (done, hold or wait)", usage));
+    };
+    let route = Route::parse(route)
+        .ok_or_else(|| Fail::usage(format!("bad route: {route}"), usage.clone()))?;
+    let result =
+        match (route, a.val("result")) {
+            (Route::Wait, Some(_)) => {
+                return Err(Fail::usage("wait does not take --result", usage));
+            }
+            (Route::Wait, None) => None,
+            (_, None) => {
+                return Err(Fail::usage(
+                    format!("{} needs --result success|failure|abort", route_word(route)),
+                    usage,
+                ));
+            }
+            (_, Some(r)) => Some(Outcome::parse(r).ok_or_else(|| {
+                Fail::usage(format!("--result {r} is not allowed"), usage.clone())
+            })?),
+        };
+    let (mut l, ctx) = open_ctx(env)?;
+    ctx.require_role(&["lead"], &format!("{BIN} finish"))?;
+    let body = read_body_opt()?.unwrap_or_default();
+    let job = ctx.job_name()?.to_string();
+    if route == Route::Wait {
+        let p = l.write(|tx| lifecycle::finish_wait(tx, &ctx, &body))?;
+        println!("Waiting: {job}. Info {} to the banto", p.id());
+        println!(
+            "{}end the turn (a request or answer from the banto makes it active again)",
+            names::NEXT_MARK
+        );
+        return Ok(());
+    }
+    // every route but wait needs --result (the match above returns a usage error without it)
+    let Some(result) = result else {
+        return Err(Fail::usage("--result is required", usage));
+    };
+    // (1)
+    let begin = l.write(|tx| lifecycle::finish_begin(tx, &ctx, route, result.label()))?;
+    let hc_path = hc::check(&mut l, env).ok().map(|i| i.path);
+    match &begin {
+        Begin::Closed { state } => {
+            println!("Already closed: {job} ({})", state_label(state));
+        }
+        Begin::Closing { again } => {
+            if *again {
+                println!("Continuing from closing: {job}");
+            }
+            // (2) stop the worker and reviewer terminals, before the unread messages are counted again (any left over are picked up
+            // again by the cleanup in (4))
+            flowcmd::print_stop_workers(&mut l, env, &job);
+            // records not written, when closing with success or failure: printed only, it does not stop
+            if crate::recordcheck::result_checks_records(result) {
+                let root = l.root.clone();
+                let warn = l.read(|tx| {
+                    let r = records::must_job_full(tx, &job)?;
+                    crate::recordcheck::stale_lines(tx, &root, &r)
+                });
+                for line in warn.unwrap_or_default() {
+                    println!("{line}");
+                }
+            }
+            // (3)
+            let (info, closed) =
+                l.write(|tx| lifecycle::finish_close(tx, &ctx, route, result.label(), &body))?;
+            println!(
+                "Closed: {job} ({}, {}). Info {info} to the banto",
+                route_word(route),
+                result.word()
+            );
+            if !closed.is_empty() {
+                println!(
+                    "Closed backlog items: {} ({})",
+                    closed.len(),
+                    closed
+                        .iter()
+                        .map(|id| crate::backlog::fmt_id(*id))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+            }
+        }
+    }
+    // (4) remove the worktrees and targets of finished tasks (a failure does not stop)
+    flowcmd::print_finish_sweep(&mut l, env, &job);
+    // (5) fold the WAL before closing, then close the own terminal
+    let _ = l.checkpoint();
+    println!("{}nothing to do (this terminal closes)", names::NEXT_MARK);
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    // an SDK lead runs inside claude, so a detached child removes the terminal after it has seen the host's POST /close and
+    // the end of claude (the child must not stop when claude closes)
+    if let Some(t) = ctx.term.as_deref()
+        && l.read(|tx| crate::sdk::is_sdk_term(tx, t, &job))
+            .unwrap_or(false)
+    {
+        if let Err(e) = crate::sdk::spawn_close(env, t) {
+            eprintln!(
+                "{BIN}: Warning: cannot start the host cleanup: {e} (run {BIN} {} close {t})",
+                names::SDK_CMD
+            );
+        }
+        return Ok(());
+    }
+    if let (Some(p), Some(t)) = (&hc_path, ctx.term.as_deref()) {
+        let _ = hc::kill(p, t);
+    }
+    Ok(())
+}

@@ -1,0 +1,13 @@
+{
+  "name": "banto",
+  "owner": {
+    "name": "kei-s"
+  },
+  "plugins": [
+    {
+      "name": "banto",
+      "source": ".",
+      "description": "bnt hooks for the banto, lead, worker and reviewer"
+    }
+  ]
+}

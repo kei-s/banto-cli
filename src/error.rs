@@ -381,7 +381,6 @@ impl From<serde_json::Error> for Fail {
 }
 
 /// The two stderr lines of a failure, headed by `bin` (`bnt-stats` prints the same form).
-#[expect(dead_code, reason = "the command line uses it from stage 3")]
 pub(crate) fn print_fail_as(bin: &str, f: &Fail) {
     eprintln!("{bin}: {}", f.msg);
     eprintln!("{}{}", names::FIX_MARK, f.fix_line());
@@ -389,7 +388,6 @@ pub(crate) fn print_fail_as(bin: &str, f: &Fail) {
 
 /// After the default panic message (exit 101), also prints the shared fix line, outside the hooks too. Only for the
 /// main thread: the caller turns a panic of another thread into a `Fail`.
-#[expect(dead_code, reason = "the command line uses it from stage 3")]
 pub(crate) fn install_panic_fix() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

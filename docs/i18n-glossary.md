@@ -22,7 +22,8 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | Files and modules | state `~/.local/state/banto/`; config `~/.config/banto/config.toml` (or `$XDG_CONFIG_HOME/banto/`); guides `~/.claude/banto/`; binary link `~/.claude/banto/bin/bnt`; releases `~/.local/share/banto/releases/` |
 | Environment | prefix `BANTO_`: `BANTO_ROOT`, `BANTO_CONFIG`, `BANTO_DEV`, `BANTO_ROLE`, `BANTO_JOB`, `BANTO_TASK`, `BANTO_HC_BIN`, … |
 
-The UI is a separate screen app in its own repository.
+The UI is a separate screen app in its own repository. Text calls it "the UI" or "the UI app" (`the UI's cursor`), so
+it is not mistaken for the banto role.
 
 ### Roles
 
@@ -34,7 +35,7 @@ The UI is a separate screen app in its own repository.
 | Ledger tables and columns | none | none | `tasks.worker` | none | none |
 | JSON keys | role values as above | role values as above | `worker` | `reviewer` | none |
 | Screen words | banto | lead | worker | reviewer | autopilot |
-| Subcommands | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | none | `bnt worker <task>` | `bnt reviewer <task>` | none |
+| Subcommands | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | none | `bnt worker <task>`; `bnt wait --worker <task>` | `bnt reviewer <task>` | none |
 | Config | table `[banto]` (`subscriptions`); `[limits] banto_context_k` | `[models] lead`; `[limits] max_leads` | `[models] worker` | `[models] reviewer` | `[autopilot]` is retired: read only to warn |
 | Environment | `BANTO_SUBSCRIPTIONS`, `BANTO_CONTEXT_K`, `BANTO_CWD` (see the rule below) | `BANTO_LEAD_MODEL`, `BANTO_MAX_LEADS` | `BANTO_WORKER_MODEL`, `BANTO_WORKER_IDLE_MS` | `BANTO_REVIEWER_MODEL` | none |
 | Files and modules | `share/docs/banto.md`; state folder `banto/` (handoff notes); Herdr tab `banto` | `share/docs/lead.md`, `lead-start.md`, `lead-workers.md`, `lead-merge.md`, `lead-install.md`, `lead-decision.md`, `lead-finish.md` | `share/docs/worker.md`; `src/workers.rs`, `src/workercmd.rs`, `tests/worker.rs`; `reports/<task>.worker-verify.log`; Herdr tab suffix `-workers` | `share/docs/reviewer.md`; `reports/<task>.reviewer.md` | none |
@@ -61,7 +62,8 @@ Allowed: `watchdog` (not the role word).
 | JSON keys | `job` (also the job object of `show <job> --json`), `jobs` |
 | Screen words | job |
 | Files and modules | `~/.local/state/banto/jobs/<job>/` with `briefs/`, `reports/`, `wt/`, `backup/`, `external/`, `ops.md` |
-| Arguments and environment | `--job`; `BANTO_JOB`; label `banto.job` |
+| Arguments and environment | `--job`; `BANTO_JOB`; label `banto.job`; `bnt dev seed-job` |
+| Screen words of commands | `bnt whoami` prints `job=<job>` |
 | Config | `[[delegate]] jobs` |
 | Message bodies | the field `- Job:` of an item under `## Next candidates` |
 
@@ -79,6 +81,7 @@ job. Since jobs are called jobs, "request" has only this one meaning.
 | JSON keys | `message` (an ID; also the message object of `show <message ID> --json`), `messages` (the list of `show <job> --json`), `open_messages` |
 | Screen words | message (one), messages |
 | Files and modules | `src/message.rs`, `src/messageview.rs`, `tests/message.rs` |
+| Arguments | `bnt wait --message` |
 
 The message kinds are: question, info, final, answer, request, stop, report, rework.
 

@@ -66,7 +66,6 @@ pub(crate) fn head_without_ledger() -> serde_json::Map<String, Value> {
 /// `--json` was given to a command that takes it ([`crate::ctx::Args::parse`] sets it).
 static ASKED: AtomicBool = AtomicBool::new(false);
 /// The command printed its own JSON on stdout (`post answer --json`), so the failure JSON is not printed on top.
-#[expect(dead_code, reason = "the command line uses it from stage 3")]
 static PRINTED: AtomicBool = AtomicBool::new(false);
 
 /// Remembers that `--json` was given, so that a failure prints [`fail_json`].
@@ -75,7 +74,6 @@ pub(crate) fn mark_asked() {
 }
 
 /// Remembers that the command printed its own JSON ([`print_fail`] then prints no failure JSON).
-#[expect(dead_code, reason = "the command line uses it from stage 3")]
 pub(crate) fn mark_printed() {
     PRINTED.store(true, Ordering::Relaxed);
 }
@@ -92,7 +90,6 @@ pub fn fail_json(f: &Fail) -> Value {
 
 /// Called at the exit: when a command that took `--json` failed and has not printed its own JSON yet, prints
 /// [`fail_json`] as one line on stdout.
-#[expect(dead_code, reason = "the command line uses it from stage 3")]
 pub(crate) fn print_fail(f: &Fail) {
     if ASKED.load(Ordering::Relaxed) && !PRINTED.load(Ordering::Relaxed) {
         println!("{}", fail_json(f));

@@ -64,10 +64,13 @@ if hits=$(git grep -n -I -o -E --untracked -e "$email" | grep -v -E ":($noreply|
 	fail "email address that is not a GitHub noreply address"
 fi
 
-# The owner's account name may appear only in LICENSE (the copyright line) and in GitHub URLs.
+# The owner's account name may appear only in LICENSE (the copyright line), in GitHub URLs, and as the owner and author
+# name of the Claude Code plugin manifests (the manifest format asks for a name; it is the public account of the URL).
 owner='kei[-]s'
 owner_url="https://github[.]com/$owner/"
+manifest_name="^share/plugin/[.]claude-plugin/[a-z]+[.]json:[0-9]+: *\"name\": \"$owner\"\$"
 if hits=$(git grep -n -I -E --untracked -e "$owner" -- ':!LICENSE' |
+	grep -v -E "$manifest_name" |
 	sed -E "s#$owner_url##g" | grep -E "^[^:]+:[0-9]+:.*$owner"); then
 	printf '%s\n' "$hits" >&2
 	fail "account name outside LICENSE and GitHub URLs"

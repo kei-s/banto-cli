@@ -12,6 +12,10 @@ repository = "https://github.com/kei-s/banto-cli"
 name = "bnt"
 path = "src/main.rs"
 
+[[bin]]
+name = "bnt-stats"
+path = "src/bin/bnt-stats.rs"
+
 [dependencies]
 # Calls into the C library that std does not wrap: getpwuid_r (the real home), localtime_r (the local offset), sysconf
 # (memory size), kill (whether a process is alive, signals to process groups), statvfs (free space), flock (locks),

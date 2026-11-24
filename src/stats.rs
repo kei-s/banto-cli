@@ -1,0 +1,688 @@
+//! `bnt-stats [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json|--brief]`.
+//! A separate bin of the same crate (`src/bin/bnt-stats.rs`): it opens the ledger read-only ([`open_read_only`]), so it
+//! cannot write by construction. [`inbox_brief_line`] stays for `bnt inbox`.
+//!
+//! Counts from events that watch the quality of judgment (the rework rate, finals posted again, what was raised to a
+//! person).
+//! - read only: nothing is written to the ledger (not to events either). No role check and no gate, so any role can run it
+//! - the period is from `--since` (included) to `--until` (not included), as dates at 0:00 local time (TZ), the same as
+//!   the ledger's display. Without them, all time (since from the start, until up to now)
+//! - what it counts (only events in the period):
+//!   - reports: ev=post, kind=report, sent by a worker (`worker:<task>`). Per task
+//!   - rework: ev=post, kind=rework, to a worker. One followed right after by a note op=[`workers::OP_REWORK_ANSWER`]
+//!     (an answer to a question, or instructions before the report) is not rework but a rework_answer (counted as
+//!     `post rework` counts it)
+//!   - rework_rate = rework / reports (null when there are no reports). In total and per task
+//!   - finals: ev=post, kind=final. Per job, the second and later are final_resent. Rework after the first final of the
+//!     job is counted too
+//!   - holds: ev=transition with to=held (`finish hold`)
+//!   - questions to the banto: ev=post, kind=question, to=banto
+//!   - approvals: ev=post, kind=answer whose message (message.approve) has --approve. Delegated approvals have a field
+//!     that is null for now
+//!   - banto handoffs: ev=[`BANTO_HANDOFF_EVENT`], op=memo (the number of handoff notes stored)
+//!   - VERIFY: the note op=verify-done in the period, per phase (task, integration, sync). The phase is the `scope` of
+//!     the paired verify-start (an old row without it is integration when the task is [`INTEGRATION`], else task). The
+//!     pair is the `run` of verify-done (the seq of verify-start, also when that verify-start is outside the period), or
+//!     without a run the last verify-start before it for the same job and task. busy is how often it did not run for
+//!     lack of a slot; dirty (did not run because of uncommitted changes) is not counted. The rest: how often it ran,
+//!     the sum of ms, and how often verify-start had full true. The wait is the sum, per job and task, from the first
+//!     busy verify-start (else verify-done) to the next verify-start that ran
+
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::{Value, json};
+
+use crate::ctx::{Args, no_args};
+use crate::env::Env;
+use crate::error::{Fail, Res};
+use crate::error::{install_panic_fix, print_fail_as};
+use crate::handoff::OP_MEMO;
+use crate::jsonout;
+use crate::ledger::{self, Ledger};
+use crate::names::{BANTO_HANDOFF_EVENT, BIN, STATS_BIN, STATS_BRIEF_LABEL};
+use crate::workers::{INTEGRATION, OP_REWORK_ANSWER};
+
+/// Counts per task.
+#[derive(Debug, Default, Clone)]
+pub struct TaskCount {
+    pub reports: i64,
+    pub rework: i64,
+    pub rework_answers: i64,
+}
+
+/// Counts per job.
+#[derive(Debug, Default, Clone)]
+pub struct JobCount {
+    pub finals: i64,
+    pub rework_after_final: i64,
+    pub held: i64,
+    pub questions: i64,
+    pub approve: i64,
+}
+
+impl JobCount {
+    pub fn final_resent(&self) -> i64 {
+        (self.finals - 1).max(0)
+    }
+}
+
+/// Counts per VERIFY phase.
+#[derive(Debug, Default, Clone)]
+pub struct VerifyCount {
+    pub runs: i64,
+    pub ms: i64,
+    pub full: i64,
+    pub busy: i64,
+    pub wait_ms: i64,
+}
+
+/// The VERIFY phases (in the order printed).
+const VERIFY_SCOPES: [&str; 3] = ["task", "integration", "sync"];
+
+/// The counts in the period.
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    /// phase ([`VERIFY_SCOPES`]) → VERIFY counts
+    pub verify: BTreeMap<String, VerifyCount>,
+    /// (job, task) → counts
+    pub tasks: BTreeMap<(String, String), TaskCount>,
+    /// job → counts
+    pub jobs: BTreeMap<String, JobCount>,
+    /// questions to the banto that belong to no job (normally none)
+    pub questions_other: i64,
+    /// banto handoffs (handoff notes stored)
+    pub handoffs: i64,
+}
+
+fn rate(rework: i64, reports: i64) -> Value {
+    if reports == 0 {
+        Value::Null
+    } else {
+        json!(rework as f64 / reports as f64)
+    }
+}
+
+impl Stats {
+    pub fn reports(&self) -> i64 {
+        self.tasks.values().map(|t| t.reports).sum()
+    }
+    pub fn rework(&self) -> i64 {
+        self.tasks.values().map(|t| t.rework).sum()
+    }
+    pub fn rework_answers(&self) -> i64 {
+        self.tasks.values().map(|t| t.rework_answers).sum()
+    }
+    pub fn finals(&self) -> i64 {
+        self.jobs.values().map(|r| r.finals).sum()
+    }
+    pub fn final_resent(&self) -> i64 {
+        self.jobs.values().map(JobCount::final_resent).sum()
+    }
+    pub fn rework_after_final(&self) -> i64 {
+        self.jobs.values().map(|r| r.rework_after_final).sum()
+    }
+    pub fn held(&self) -> i64 {
+        self.jobs.values().map(|r| r.held).sum()
+    }
+    pub fn questions(&self) -> i64 {
+        self.jobs.values().map(|r| r.questions).sum::<i64>() + self.questions_other
+    }
+    pub fn approve(&self) -> i64 {
+        self.jobs.values().map(|r| r.approve).sum()
+    }
+}
+
+/// `YYYY-MM-DD` to 0:00 of that day in local time (TZ), as epoch ms.
+fn parse_day(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = &s[r];
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+        return None;
+    }
+    Some(crate::timefmt::local_midnight_ms(days_from_civil(y, m, d)))
+}
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// A date to days since 1970-01-01 (Howard Hinnant's days_from_civil; the inverse of civil_from_days in `timefmt`).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Counts the events in the period [since, until) (read only).
+pub fn collect(conn: &Connection, since: i64, until: i64) -> Res<Stats> {
+    let mut st = Stats::default();
+    // (job, task) → whether the last rework message came after the final (to count it again by the answer mark right after)
+    let mut last_rework_after_final: BTreeMap<(String, String), bool> = BTreeMap::new();
+    let mut q = conn.prepare(
+        "SELECT job, actor, ev, data FROM events
+          WHERE at >= ?1 AND at < ?2 AND ev IN ('post', 'note', 'transition', ?3) ORDER BY seq",
+    )?;
+    let rows = q.query_map(params![since, until, BANTO_HANDOFF_EVENT], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (job, actor, ev, data) = row?;
+        let data: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let s = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or("");
+        if ev == BANTO_HANDOFF_EVENT {
+            if s("op") == OP_MEMO {
+                st.handoffs += 1;
+            }
+            continue;
+        }
+        let Some(job) = job else {
+            if ev == "post" && s("kind") == "question" && s("to") == "banto" {
+                st.questions_other += 1;
+            }
+            continue;
+        };
+        match ev.as_str() {
+            "post" => match s("kind") {
+                "report" => {
+                    if let Some(task) = actor.strip_prefix("worker:") {
+                        st.tasks
+                            .entry((job.clone(), task.into()))
+                            .or_default()
+                            .reports += 1;
+                    }
+                }
+                "rework" => {
+                    if let Some(task) = s("to").strip_prefix("worker:") {
+                        let key = (job.clone(), task.to_string());
+                        st.tasks.entry(key.clone()).or_default().rework += 1;
+                        let r = st.jobs.entry(job.clone()).or_default();
+                        let after = r.finals > 0;
+                        if after {
+                            r.rework_after_final += 1;
+                        }
+                        last_rework_after_final.insert(key, after);
+                    }
+                }
+                "final" => st.jobs.entry(job).or_default().finals += 1,
+                "question" if s("to") == "banto" => {
+                    st.jobs.entry(job).or_default().questions += 1;
+                }
+                _ => {}
+            },
+            "note" if s("op") == OP_REWORK_ANSWER => {
+                let key = (job.clone(), s("task").to_string());
+                // count the rework just counted as an answer instead (nothing when that message is outside the period)
+                if let Some(after) = last_rework_after_final.remove(&key) {
+                    let t = st.tasks.entry(key).or_default();
+                    t.rework -= 1;
+                    t.rework_answers += 1;
+                    if after {
+                        st.jobs.entry(job).or_default().rework_after_final -= 1;
+                    }
+                }
+            }
+            "transition" if s("to") == "held" => st.jobs.entry(job).or_default().held += 1,
+            _ => {}
+        }
+    }
+    let mut q = conn.prepare(
+        "SELECT e.job, count(*) FROM events e JOIN messages m ON m.id = json_extract(e.data, '$.message')
+          WHERE e.at >= ?1 AND e.at < ?2 AND e.ev = 'post' AND e.job IS NOT NULL
+            AND json_extract(e.data, '$.kind') = 'answer'
+            AND m.approve IS NOT NULL AND m.approve != ''
+          GROUP BY e.job",
+    )?;
+    let rows = q.query_map(params![since, until], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    for row in rows {
+        let (job, n) = row?;
+        st.jobs.entry(job).or_default().approve += n;
+    }
+    collect_verify(conn, since, until, &mut st)?;
+    Ok(st)
+}
+
+/// The parts of a verify-start that matter.
+struct VStart {
+    at: i64,
+    scope: String,
+    full: bool,
+}
+
+fn scope_of(d: &Value, task: &str) -> String {
+    match d.get("scope").and_then(Value::as_str) {
+        Some(s) => s.to_string(),
+        None if task == INTEGRATION => "integration".into(),
+        None => "task".into(),
+    }
+}
+
+/// The VERIFY counts (counted as the module doc says).
+fn collect_verify(conn: &Connection, since: i64, until: i64, st: &mut Stats) -> Res<()> {
+    for s in VERIFY_SCOPES {
+        st.verify.insert(s.into(), VerifyCount::default());
+    }
+    let mut q = conn.prepare(
+        "SELECT seq, at, job, data FROM events
+          WHERE ev = 'note' AND job IS NOT NULL AND at < ?1
+            AND json_extract(data, '$.op') IN ('verify-start', 'verify-done') ORDER BY seq",
+    )?;
+    let rows = q.query_map(params![until], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    // seq → (job, task, parts)
+    let mut starts: BTreeMap<i64, (String, String, VStart)> = BTreeMap::new();
+    // (job, task) → seq of the last verify-start
+    let mut last: BTreeMap<(String, String), i64> = BTreeMap::new();
+    // (job, task) → time of the first busy
+    let mut pending: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for row in rows {
+        let (seq, at, job, data) = row?;
+        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let task = d
+            .get("task")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let key = (job.clone(), task.clone());
+        if d.get("op").and_then(Value::as_str) == Some("verify-start") {
+            let v = VStart {
+                at,
+                scope: scope_of(&d, &task),
+                full: d.get("full").and_then(Value::as_bool).unwrap_or(false),
+            };
+            starts.insert(seq, (job, task, v));
+            last.insert(key, seq);
+            continue;
+        }
+        if at < since {
+            continue;
+        }
+        let run = d
+            .get("run")
+            .and_then(Value::as_i64)
+            .or_else(|| last.get(&key).copied());
+        let start = run
+            .and_then(|r| starts.get(&r))
+            .filter(|(rq, t, _)| *rq == key.0 && *t == key.1)
+            .map(|x| &x.2);
+        let scope = start.map_or_else(|| scope_of(&Value::Null, &task), |v| v.scope.clone());
+        let flag = |k: &str| d.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let c = st.verify.entry(scope).or_default();
+        if flag("busy") {
+            c.busy += 1;
+            pending.entry(key).or_insert(start.map_or(at, |v| v.at));
+        } else if !flag("dirty") {
+            c.runs += 1;
+            c.ms += d.get("ms").and_then(Value::as_i64).unwrap_or(0);
+            if start.is_some_and(|v| v.full) {
+                c.full += 1;
+            }
+            if let Some(b) = pending.remove(&key) {
+                let s_at = start.map_or(at, |v| v.at);
+                c.wait_ms += (s_at - b).max(0);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_json(st: &Stats) -> Value {
+    let m: serde_json::Map<String, Value> = st
+        .verify
+        .iter()
+        .map(|(k, c)| {
+            (
+                k.clone(),
+                json!({"runs": c.runs, "ms": c.ms, "full": c.full, "busy": c.busy, "wait_ms": c.wait_ms}),
+            )
+        })
+        .collect();
+    Value::Object(m)
+}
+
+/// ms to minutes (one decimal).
+fn minutes(ms: i64) -> String {
+    format!("{:.1}", ms as f64 / 60_000.0)
+}
+
+fn period_label(since: Option<&str>, until: Option<&str>) -> String {
+    match (since, until) {
+        (None, None) => "all time".into(),
+        (Some(s), None) => format!("from {s}"),
+        (None, Some(u)) => format!("before {u}"),
+        (Some(s), Some(u)) => format!("from {s} until before {u}"),
+    }
+}
+
+fn pct(rework: i64, reports: i64) -> String {
+    if reports == 0 {
+        "-".into()
+    } else {
+        format!("{}%", (rework * 100 + reports / 2) / reports)
+    }
+}
+
+pub fn json_of(
+    conn: &Connection,
+    st: &Stats,
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Res<Value> {
+    let mut m = jsonout::head(conn)?;
+    let tasks: Vec<Value> = st
+        .tasks
+        .iter()
+        .map(|((job, task), t)| {
+            json!({
+                "job": job,
+                "task": task,
+                "reports": t.reports,
+                "rework": t.rework,
+                "rework_answers": t.rework_answers,
+                "rework_rate": rate(t.rework, t.reports),
+            })
+        })
+        .collect();
+    let jobs: Vec<Value> = st
+        .jobs
+        .iter()
+        .map(|(job, r)| {
+            json!({
+                "job": job,
+                "finals": r.finals,
+                "final_resent": r.final_resent(),
+                "rework_after_final": r.rework_after_final,
+                "held": r.held,
+                "questions": r.questions,
+                "approve": r.approve,
+            })
+        })
+        .collect();
+    let body = json!({
+        "since": since,
+        "until": until,
+        "reports": st.reports(),
+        "rework": st.rework(),
+        "rework_answers": st.rework_answers(),
+        "rework_rate": rate(st.rework(), st.reports()),
+        "finals": st.finals(),
+        "final_resent": st.final_resent(),
+        "rework_after_final": st.rework_after_final(),
+        "held": st.held(),
+        "questions": st.questions(),
+        "approve": st.approve(),
+        "approve_delegated": Value::Null,
+        "handoffs": st.handoffs,
+        "verify": verify_json(st),
+        "tasks": tasks,
+        "jobs": jobs,
+    });
+    if let Value::Object(b) = body {
+        m.extend(b);
+    }
+    Ok(Value::Object(m))
+}
+
+/// The `--brief` line (the form at the end of the banto's inbox).
+pub fn brief_line(st: &Stats, since: Option<&str>, until: Option<&str>) -> String {
+    format!(
+        "{STATS_BRIEF_LABEL} ({}): rework {}/{} ({}), final reposts {}, rework after final {}, held {}, questions to the banto {}, approvals {}, banto handoffs {}",
+        period_label(since, until),
+        st.rework(),
+        st.reports(),
+        pct(st.rework(), st.reports()),
+        st.final_resent(),
+        st.rework_after_final(),
+        st.held(),
+        st.questions(),
+        st.approve(),
+        st.handoffs,
+    )
+}
+
+/// The same line as `bnt-stats --brief` (all time) at the end of the banto's inbox. None when it is the same as the line
+/// the last inbox printed (meta [`crate::names::META_STATS_SHOWN`]). Remembers the line printed (when that cannot be
+/// written, the next inbox prints it again).
+pub fn inbox_brief_line(l: &mut crate::ledger::Ledger) -> Res<Option<String>> {
+    let key = crate::names::META_STATS_SHOWN;
+    let (line, prev) = l.read(|tx| {
+        let st = collect(tx, i64::MIN, i64::MAX)?;
+        let prev = crate::ledger::meta_get(tx, key).ok().flatten();
+        Ok((brief_line(&st, None, None), prev))
+    })?;
+    if prev.as_deref() == Some(line.as_str()) {
+        return Ok(None);
+    }
+    let _ = l.write_quiet(|tx| crate::ledger::meta_put(tx, key, &line));
+    Ok(Some(line))
+}
+
+/// The default table for people.
+pub fn table(st: &Stats, since: Option<&str>, until: Option<&str>) -> String {
+    let mut o = String::new();
+    o.push_str(&format!("Period: {}\n", period_label(since, until)));
+    o.push_str(&format!(
+        "Rework: {}/{} ({}; answers to questions and instructions before the report, {}, are not counted)\n",
+        st.rework(),
+        st.reports(),
+        pct(st.rework(), st.reports()),
+        st.rework_answers()
+    ));
+    o.push_str(&format!(
+        "Final: {} (reposts {}, rework after final {})\n",
+        st.finals(),
+        st.final_resent(),
+        st.rework_after_final()
+    ));
+    o.push_str(&format!("Held: {}\n", st.held()));
+    o.push_str(&format!("Questions to the banto: {}\n", st.questions()));
+    o.push_str(&format!(
+        "Approvals (answers with --approve): {} (delegation -)\n",
+        st.approve()
+    ));
+    o.push_str(&format!(
+        "Banto handoffs (handoff memos): {}\n",
+        st.handoffs
+    ));
+    o.push_str("VERIFY: (phase: runs, run minutes, full test runs, not run for lack of a slot, wait minutes)\n");
+    let others = st
+        .verify
+        .keys()
+        .filter(|k| !VERIFY_SCOPES.contains(&k.as_str()));
+    for scope in VERIFY_SCOPES
+        .iter()
+        .copied()
+        .chain(others.map(String::as_str))
+    {
+        let Some(c) = st.verify.get(scope) else {
+            continue;
+        };
+        o.push_str(&format!(
+            "  {scope}: {} {} {} {} {}\n",
+            c.runs,
+            minutes(c.ms),
+            c.full,
+            c.busy,
+            minutes(c.wait_ms)
+        ));
+    }
+    if !st.tasks.is_empty() {
+        o.push_str("\nBy task (job task: reports rework rate):\n");
+        for ((job, task), t) in &st.tasks {
+            o.push_str(&format!(
+                "  {job} {task}: {} {} {}\n",
+                t.reports,
+                t.rework,
+                pct(t.rework, t.reports)
+            ));
+        }
+    }
+    if !st.jobs.is_empty() {
+        o.push_str("\nBy job (final reposts rework-after-final held questions approvals):\n");
+        for (job, r) in &st.jobs {
+            o.push_str(&format!(
+                "  {job}: {} {} {} {} {} {}\n",
+                r.finals,
+                r.final_resent(),
+                r.rework_after_final,
+                r.held,
+                r.questions,
+                r.approve
+            ));
+        }
+    }
+    o
+}
+
+/// The usage line of `bnt-stats`
+pub fn usage() -> String {
+    format!("{STATS_BIN} [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json|--brief]")
+}
+
+/// The entry of the `bnt-stats` bin. Returns the exit code (0, 2 for a usage error, 3 for no ledger or a schema
+/// it cannot read). It does not flush undelivered message like `bnt` does (that writes the ledger)
+pub fn main(args: &[String], env: &Env) -> u8 {
+    install_panic_fix();
+    match cmd_stats(args, env) {
+        Ok(()) => 0,
+        Err(f) => {
+            jsonout::print_fail(&f);
+            print_fail_as(STATS_BIN, &f);
+            f.code.exit()
+        }
+    }
+}
+
+/// Opens the ledger read-only: SQLite refuses every write on this connection, and it never creates,
+/// migrates or backs up. A missing ledger, a newer major, or an older minor that `bnt` has not migrated yet is
+/// exit 3 (the queries assume the current schema)
+fn open_read_only(env: &Env) -> Res<Ledger> {
+    let root = env.state_root()?;
+    let path = Ledger::db_path(&root);
+    let fix = format!("run {BIN} status once (it creates or migrates the ledger)");
+    if !path.is_file() {
+        return Err(Fail::context(
+            format!("no ledger at {}", path.display()),
+            fix,
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(v) = v else {
+        return Err(Fail::context(
+            format!("cannot read the schema_version of {}", path.display()),
+            fix,
+        ));
+    };
+    ledger::check_version(&v)?;
+    if ledger::parse_version(&v) < ledger::parse_version(&ledger::schema_version()) {
+        return Err(Fail::context(
+            format!(
+                "the ledger schema {v} is older than this {STATS_BIN} ({})",
+                ledger::schema_version()
+            ),
+            fix,
+        ));
+    }
+    Ok(Ledger {
+        conn,
+        root,
+        space_guard: false,
+    })
+}
+
+fn cmd_stats(rest: &[String], env: &Env) -> Res<()> {
+    let usage = usage();
+    let a = Args::parse(rest, &["since", "until"], &["json", "brief"], &usage)?;
+    no_args(&a.pos, &usage)?;
+    if a.has("json") && a.has("brief") {
+        return Err(Fail::usage(
+            "--json and --brief cannot be used together",
+            usage,
+        ));
+    }
+    let day = |k: &str| -> Res<Option<(String, i64)>> {
+        match a.val(k) {
+            None => Ok(None),
+            Some(v) => parse_day(v)
+                .map(|ms| Some((v.to_string(), ms)))
+                .ok_or_else(|| {
+                    Fail::usage(
+                        format!("--{k} must be a YYYY-MM-DD date: {v}"),
+                        usage.clone(),
+                    )
+                }),
+        }
+    };
+    let since = day("since")?;
+    let until = day("until")?;
+    let (lo, hi) = (
+        since.as_ref().map_or(i64::MIN, |x| x.1),
+        until.as_ref().map_or(i64::MAX, |x| x.1),
+    );
+    if lo >= hi {
+        return Err(Fail::usage(
+            "make --until later than --since (the --until day is not included)",
+            usage,
+        ));
+    }
+    let (s, u) = (
+        since.as_ref().map(|x| x.0.as_str()),
+        until.as_ref().map(|x| x.0.as_str()),
+    );
+    let mut l = open_read_only(env)?;
+    let out = l.read(|tx| {
+        let st = collect(tx, lo, hi)?;
+        Ok(if a.has("json") {
+            format!("{}\n", json_of(tx, &st, s, u)?)
+        } else if a.has("brief") {
+            format!("{}\n", brief_line(&st, s, u))
+        } else {
+            table(&st, s, u)
+        })
+    })?;
+    print!("{out}");
+    Ok(())
+}

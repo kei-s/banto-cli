@@ -5,10 +5,11 @@ This repository is being built in stages; commands and install steps come in lat
 
 ## Status
 
-Today `bnt` only prints its version:
+The command line is in place, but the guides it installs (`share/docs`) and the install scripts come later. To see
+the commands:
 
 ```sh
-cargo run -q --bin bnt -- --version
+cargo run -q --bin bnt -- --help
 ```
 
 ## Development
