@@ -2358,8 +2358,10 @@ fn declare_flag_info_wakes_banto_and_needs_answer() {
     let d = d.message_id();
     let i = post_lead(&s, "info", bi).message_id();
     let db = s.db();
-    let wakes =
-        |id: i64, body: &str| banto_cli::message::wakes_banto(&db, id, "info", body).unwrap();
+    let wakes = |id: i64, body: &str| {
+        banto_cli::message::wakes_banto(&db, id, banto_cli::message::MessageKind::Info, body)
+            .unwrap()
+    };
     assert!(wakes(d, bd), "a --declare info wakes the banto");
     assert!(!wakes(i, bi), "a plain info does not wake");
     banto_inbox(&s);

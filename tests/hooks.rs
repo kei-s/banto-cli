@@ -1255,7 +1255,7 @@ fn watch_redelivers_to_done_lead_clearing_own_leftover_wake() {
     s.set_status(LEAD_TERM, "done");
     s.set_input(
         LEAD_TERM,
-        &banto_cli::deliver::wake_text(&[(1, "answer".into())]),
+        &banto_cli::deliver::wake_text(&[(1, banto_cli::message::MessageKind::Answer)]),
     );
     let (id, _w) = watch_with_due_message(&s, "answer", "banto", "lead", "go with A");
     assert!(

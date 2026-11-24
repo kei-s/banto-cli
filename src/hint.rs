@@ -11,18 +11,18 @@ use serde_json::Value;
 
 use crate::error::Res;
 use crate::flow;
-use crate::message::{self, MessageRow};
+use crate::message::{self, MessageKind, MessageRow};
 use crate::names::{self, BIN};
 
 /// Whether a message gets the line: an info or final to the banto (not a question, request, report, …).
 fn wants_hint(m: &MessageRow) -> bool {
-    m.recipient == "banto" && matches!(m.kind.as_str(), "info" | "final")
+    m.recipient == "banto" && matches!(m.kind, MessageKind::Info | MessageKind::Final)
 }
 
 /// The title of a decided info (None when empty): its first line when it is a decided info
 /// ([`message::has_decided_mark`]).
 pub fn decided_title(conn: &Connection, m: &MessageRow) -> Res<Option<String>> {
-    if !message::has_decided_mark(conn, m.id, &m.kind, &m.body)? {
+    if !message::has_decided_mark(conn, m.id, m.kind, &m.body)? {
         return Ok(None);
     }
     let Some(first) = m.body.lines().map(str::trim).find(|l| !l.is_empty()) else {

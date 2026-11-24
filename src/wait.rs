@@ -175,7 +175,7 @@ pub struct GateWatch {
 }
 
 /// One unread message (ID, kind, sender, report mark).
-pub type Unread = (i64, String, String, Option<String>);
+pub type Unread = (i64, crate::message::MessageKind, String, Option<String>);
 
 /// What came.
 #[derive(Debug, Clone, PartialEq, Eq)]

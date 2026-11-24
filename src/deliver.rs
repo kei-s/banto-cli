@@ -44,7 +44,7 @@ use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::hc::{self, Peer, SendOutcome};
 use crate::ledger::Ledger;
-use crate::message::{self, MessageRow};
+use crate::message::{self, MessageKind, MessageRow};
 use crate::names::{self, BIN};
 use crate::sdk;
 use crate::timefmt;
@@ -248,7 +248,7 @@ pub fn gone_fix(job: &str, recipient: &str) -> String {
 /// The text typed to the recipient (short, readable even when wrapped in `<hc from=…>`; no slash command). At the end it
 /// gets the mark [`WAKE_MARK`], which does not depend on the language, and the number of characters (without spaces) of
 /// the text before it, so that [`is_own_wake`] can tell it apart whatever the words.
-pub fn wake_text(messages: &[(i64, String)]) -> String {
+pub fn wake_text(messages: &[(i64, crate::message::MessageKind)]) -> String {
     let list: Vec<String> = messages.iter().map(|(id, k)| format!("{k} {id}")).collect();
     let text = format!("{}{}{}", wake_head(), list.join(", "), wake_tail());
     let n = squeeze(&text).chars().count();
@@ -373,7 +373,7 @@ pub fn gone_terms(
 
 fn record_all(
     l: &mut Ledger,
-    messages: &[(i64, String)],
+    messages: &[(i64, crate::message::MessageKind)],
     peer: Option<Peer>,
     d: &Delivery,
 ) -> Res<()> {
@@ -443,7 +443,7 @@ pub fn deliver_to(
     env: &Env,
     job: &str,
     recipient: &str,
-    messages: &[(i64, String)],
+    messages: &[(i64, crate::message::MessageKind)],
 ) -> Res<Delivery> {
     deliver_inner(l, env, job, recipient, messages, false)
 }
@@ -453,7 +453,7 @@ fn deliver_inner(
     env: &Env,
     job: &str,
     recipient: &str,
-    messages: &[(i64, String)],
+    messages: &[(i64, crate::message::MessageKind)],
     nudge: bool,
 ) -> Res<Delivery> {
     let banto = recipient == "banto";
@@ -490,12 +490,12 @@ fn deliver_inner(
     let waiting = conv.is_none() && wait::waiting_for_message(&l.root, job, recipient);
     // do not send messages that were read or delivered while waiting for the lock (after the previous delivery sent and
     // recorded them)
-    let messages: Vec<(i64, String)> = l.read(|tx| {
+    let messages: Vec<(i64, MessageKind)> = l.read(|tx| {
         let mut keep = Vec::new();
         for (id, kind) in messages {
             let unread = message::get_message(tx, *id)?.is_some_and(|m| m.read_at.is_none());
             if unread && !was_sent(tx, *id)? {
-                keep.push((*id, kind.clone()));
+                keep.push((*id, *kind));
             }
         }
         Ok(keep)
@@ -619,7 +619,12 @@ fn input_of(path: &Path, term: &str) -> Input {
 /// Sends with `--if idle` to an idle recipient, and without `--if` to one whose turn ended (done) or that has no status
 /// (hc refuses while it waits for a permission). Before sending it reads the input box: when only bnt's own signal is
 /// there it clears it with ctrl+u; when it does not start with `❯` it does not send. Other text is not cleared.
-fn send(path: &Path, term: &str, peer: Peer, messages: &[(i64, String)]) -> Delivery {
+fn send(
+    path: &Path,
+    term: &str,
+    peer: Peer,
+    messages: &[(i64, crate::message::MessageKind)],
+) -> Delivery {
     let term = term.to_string();
     match input_of(path, &term) {
         Input::Draft => return Delivery::Draft { term },
@@ -663,11 +668,11 @@ pub fn deliver_posted(l: &mut Ledger, env: &Env, id: i64) -> Res<Delivery> {
     if m.recipient == "banto" {
         // a bundled (ordinary) info does not wake the banto (the same as the watcher; `message::wakes_banto`). A banto that is
         // not SDK is woken by the watcher
-        if !l.read(|tx| message::wakes_banto(tx, m.id, &m.kind, &m.body))? {
+        if !l.read(|tx| message::wakes_banto(tx, m.id, m.kind, &m.body))? {
             return Ok(Delivery::Bundled);
         }
     }
-    let d = deliver_to(l, env, &m.job, &m.recipient, &[(m.id, m.kind.clone())])?;
+    let d = deliver_to(l, env, &m.job, &m.recipient, &[(m.id, m.kind)])?;
     if matches!(d, Delivery::Working { .. }) {
         // a failure leaves the post a success (the recipient's Stop hook passes it)
         let recheck = env
@@ -692,7 +697,7 @@ pub fn was_sent(conn: &Connection, id: i64) -> Res<bool> {
 #[derive(Debug, Clone)]
 pub struct Pending {
     pub id: i64,
-    pub kind: String,
+    pub kind: crate::message::MessageKind,
     pub job: String,
     pub sender: String,
     pub recipient: String,
@@ -920,7 +925,7 @@ pub fn redeliver(l: &mut Ledger, env: &Env, ids: &[i64]) -> Res<Vec<Delivery>> {
             rows.push(m);
         }
     }
-    let mut groups: Vec<(Group, Vec<(i64, String)>)> = Vec::new();
+    let mut groups: Vec<(Group, Vec<(i64, MessageKind)>)> = Vec::new();
     for m in rows {
         // messages to the banto are grouped into one across jobs (the recipient does not depend on the job; for a banto that
         // is not SDK, deliver_to leaves it to the watcher)
@@ -997,10 +1002,10 @@ mod tests {
 
     #[test]
     fn wake_text_is_recognized() {
-        let one = wake_text(&[(16, "answer".into())]);
+        let one = wake_text(&[(16, MessageKind::Answer)]);
         assert!(one.starts_with(&format!("{BIN} new message: ")), "{one}");
         assert!(is_own_wake(&one));
-        let two = wake_text(&[(1, "answer".into()), (2, "request".into())]);
+        let two = wake_text(&[(1, MessageKind::Answer), (2, MessageKind::Request)]);
         assert!(is_own_wake(&two));
         // two signals left, the hc wrap, spaces dropped by wrapping
         assert!(is_own_wake(&format!("{one}{two}")));
@@ -1014,7 +1019,7 @@ mod tests {
 
     #[test]
     fn other_text_is_a_draft() {
-        let one = wake_text(&[(16, "answer".into())]);
+        let one = wake_text(&[(16, MessageKind::Answer)]);
         for t in [
             "",
             "hello",

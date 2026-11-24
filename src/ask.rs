@@ -355,8 +355,8 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
                 )
                 .with_reason(Reason::NoMessage)
             })?;
-            let answerable = matches!(m.kind.as_str(), "question" | "final")
-                || message::is_declare(conn, m.id, &m.kind, &m.body)?;
+            let answerable =
+                m.kind.needs_answer() || message::is_declare(conn, m.id, m.kind, &m.body)?;
             if m.recipient != "banto" || !answerable {
                 return Err(Fail::new(
                     Code::Unanswerable,
@@ -811,7 +811,7 @@ pub fn ask_json(conn: &Connection, a: &Ask) -> Res<Value> {
         "at": a.at,
         "job": a.job,
         "ref": a.ref_,
-        "ref_kind": m.as_ref().map(|m| m.kind.clone()),
+        "ref_kind": m.as_ref().map(|m| m.kind),
         "state": a.state,
         "questions": a.questions,
         "needs_approval": needs_approval(m.as_ref()),

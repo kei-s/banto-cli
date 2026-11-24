@@ -904,7 +904,12 @@ pub fn unreported_reason(who: &str, task: &str) -> String {
     )
 }
 
-fn id_kinds(conn: &rusqlite::Connection, sql: &str, a: &str, b: &str) -> Res<Vec<(i64, String)>> {
+fn id_kinds(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    a: &str,
+    b: &str,
+) -> Res<Vec<(i64, message::MessageKind)>> {
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt
         .query_map(params![a, b], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -913,7 +918,7 @@ fn id_kinds(conn: &rusqlite::Connection, sql: &str, a: &str, b: &str) -> Res<Vec
 }
 
 /// Gathers the unread messages into one block (inbox gives the content 20KB at a time).
-pub fn block_reason(unread: &[(i64, String)]) -> String {
+pub fn block_reason(unread: &[(i64, crate::message::MessageKind)]) -> String {
     let mut list: Vec<String> = unread
         .iter()
         .take(REASON_LIST_MAX)
@@ -1112,7 +1117,7 @@ struct Watch {
 /// The unread messages to the banto, and those among them that trigger a wake (`message::banto_wakers`).
 struct Eligible {
     /// all unread messages (ID, kind); the wake text counts them (bundled info rides along)
-    unread: Vec<(i64, String)>,
+    unread: Vec<(i64, message::MessageKind)>,
     /// the IDs of the messages among them that trigger a wake and are not delivered yet, with the reason
     /// (`message::wakes_banto`)
     wakers: Vec<(i64, &'static str)>,
@@ -1551,12 +1556,12 @@ impl Watch {
             let w = message::banto_wakers(tx)?;
             let mut wakers = Vec::new();
             for id in &w.wakers {
-                let (kind, body): (String, String) = tx.query_row(
+                let (kind, body): (message::MessageKind, String) = tx.query_row(
                     "SELECT kind, body FROM messages WHERE id=?1",
                     params![id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                wakers.push((*id, waker_reason(tx, *id, &kind, &body)?));
+                wakers.push((*id, waker_reason(tx, *id, kind, &body)?));
             }
             Ok((w.unread, wakers))
         })?;
@@ -1566,9 +1571,14 @@ impl Watch {
 }
 
 /// The reason of a triggering message (the key in `reasons` of the events op=wake).
-fn waker_reason(conn: &Connection, id: i64, kind: &str, body: &str) -> Res<&'static str> {
+fn waker_reason(
+    conn: &Connection,
+    id: i64,
+    kind: message::MessageKind,
+    body: &str,
+) -> Res<&'static str> {
     Ok(match kind {
-        "question" => {
+        crate::message::MessageKind::Question => {
             let askdel: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE ev=?1 AND json_extract(data, '$.message')=?2)",
                 params![ASK_DELETE_EVENT, id],
@@ -1576,9 +1586,11 @@ fn waker_reason(conn: &Connection, id: i64, kind: &str, body: &str) -> Res<&'sta
             )?;
             if askdel { "ask-delete" } else { "question" }
         }
-        "final" => "final",
-        "info" if message::is_declare(conn, id, kind, body)? => "declare",
-        "info" => "wake-info",
+        crate::message::MessageKind::Final => "final",
+        crate::message::MessageKind::Info if message::is_declare(conn, id, kind, body)? => {
+            "declare"
+        }
+        crate::message::MessageKind::Info => "wake-info",
         _ => "other",
     })
 }
@@ -1591,12 +1603,12 @@ fn kick_reason() -> String {
 }
 
 /// The wake text (counts and kinds, `bnt inbox`).
-pub fn wake_reason(unread: &[(i64, String)]) -> String {
-    let mut kinds: Vec<(String, usize)> = Vec::new();
+pub fn wake_reason(unread: &[(i64, crate::message::MessageKind)]) -> String {
+    let mut kinds: Vec<(crate::message::MessageKind, usize)> = Vec::new();
     for (_, k) in unread {
         match kinds.iter_mut().find(|(x, _)| x == k) {
             Some((_, n)) => *n += 1,
-            None => kinds.push((k.clone(), 1)),
+            None => kinds.push((*k, 1)),
         }
     }
     let kinds: Vec<String> = kinds.iter().map(|(k, n)| format!("{k} {n}")).collect();

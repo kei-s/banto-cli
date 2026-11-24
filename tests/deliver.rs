@@ -311,7 +311,7 @@ fn own_leftover_wake_text_is_cleared_with_ctrl_u_then_sent() {
         s.set_status(LEAD_TERM, st);
         s.set_input(
             LEAD_TERM,
-            &banto_cli::deliver::wake_text(&[(3, "answer".into())]),
+            &banto_cli::deliver::wake_text(&[(3, banto_cli::message::MessageKind::Answer)]),
         );
         let before = s.sent().len();
         let o = request(&s, &format!("arrives after a left-over signal ({st})"));

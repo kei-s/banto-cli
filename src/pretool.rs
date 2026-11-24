@@ -91,8 +91,8 @@ pub struct Worker {
     pub verify: String,
     /// the job's workspace (`<state root>/jobs/<job>`)
     pub job_dir: PathBuf,
-    /// the job's kind (repo, machine, scratch, external; empty when not in the ledger)
-    pub job_kind: String,
+    /// the job's kind (None when the job is not in the ledger)
+    pub job_kind: Option<crate::records::JobKind>,
 }
 
 impl Worker {
@@ -267,7 +267,7 @@ fn scratch_allowlist(
     let Some(w) = find_worker(env)? else {
         return Ok(None);
     };
-    if w.job_kind != "scratch" {
+    if w.job_kind != Some(crate::records::JobKind::Scratch) {
         return Ok(None);
     }
     let mut roots = vec![w.job_dir.join(names::REPORTS_DIR), scratch_root()];
@@ -316,7 +316,7 @@ pub const WORKER_WRITE_TOOLS: &[&str] = &["Edit", "Write"];
 /// The deny JSON when Edit or Write of a worker or reviewer of a scratch job is outside the roots it may write (None for
 /// other kinds and inside the roots).
 fn worker_refuse_write(w: &Worker, input: &Value) -> Option<Value> {
-    if w.job_kind != "scratch" {
+    if w.job_kind != Some(crate::records::JobKind::Scratch) {
         return None;
     }
     let path = input
@@ -530,7 +530,7 @@ pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
         Option<String>,
         String,
         Option<String>,
-        String,
+        crate::records::JobKind,
     );
     let row: Option<Row> = l.read(|tx| {
         Ok(tx
@@ -542,7 +542,10 @@ pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
             )
             .optional()?)
     })?;
-    let (wt, branch, theme, verify, job_kind) = row.unwrap_or_default();
+    let (wt, branch, theme, verify, job_kind) = match row {
+        Some((wt, branch, theme, verify, kind)) => (wt, branch, theme, verify, Some(kind)),
+        None => (None, None, String::new(), None, None),
+    };
     let mcp = l.read(|tx| crate::records::mcp_allowed(tx, &job))?;
     let branch = branch.filter(|s| !s.is_empty()).or_else(|| {
         (!theme.is_empty() && !task.is_empty())
@@ -872,7 +875,8 @@ fn mcp_cli_mark(env: &Env, cfg: &crate::config::Config, input: &Value) -> Res<()
         )?;
         if first {
             let body = mcp_cli_info(tx, &job, server, &st, who, &head)?;
-            let out = crate::message::post_as_lead(tx, &job, "info", &body)?;
+            let out =
+                crate::message::post_as_lead(tx, &job, crate::message::MessageKind::Info, &body)?;
             // the decided info's mark goes into events, not the body (the same as `post info --decided`)
             crate::message::mark_decided(tx, &job, &role.addr(), out.posted.id(), false)?;
         }

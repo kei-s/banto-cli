@@ -21,7 +21,7 @@ use crate::flow;
 use crate::hc;
 use crate::launch::{self, Launch};
 use crate::ledger::Ledger;
-use crate::message::{self, Posted};
+use crate::message::{self, MessageKind, Posted};
 use crate::messageview::{print_post, worker_inbox};
 use crate::names::{self, BIN, NEXT_MARK};
 use crate::records;
@@ -1168,7 +1168,7 @@ pub fn cmd_verify_run(rest: &[String], env: &Env) -> Res<()> {
 }
 
 /// The heading of one unread message (a report shows its task and STATUS).
-fn message_item(id: i64, kind: &str, sender: &str, mark: Option<&str>) -> String {
+fn message_item(id: i64, kind: MessageKind, sender: &str, mark: Option<&str>) -> String {
     let who = sender
         .strip_prefix("worker:")
         .map(str::to_string)
@@ -1178,8 +1178,8 @@ fn message_item(id: i64, kind: &str, sender: &str, mark: Option<&str>) -> String
                 .map(|t| format!("{t} reviewer"))
         });
     match (kind, who, mark) {
-        ("report", Some(w), Some(m)) => format!("report {id} {w} ({m})"),
-        ("report", Some(w), None) => format!("report {id} {w}"),
+        (MessageKind::Report, Some(w), Some(m)) => format!("report {id} {w} ({m})"),
+        (MessageKind::Report, Some(w), None) => format!("report {id} {w}"),
         _ => format!("{kind} {id}"),
     }
 }
@@ -1471,7 +1471,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         Some(Came::Message(u)) => {
             let items: Vec<String> = u
                 .iter()
-                .map(|(id, k, s, m)| message_item(*id, k, s, m.as_deref()))
+                .map(|(id, k, s, m)| message_item(*id, *k, s, m.as_deref()))
                 .collect();
             out.push(format!("Got: {} unread ({})", u.len(), items.join(", ")));
             if lead {

@@ -2067,7 +2067,7 @@ pub fn pr_create(l: &mut Ledger, env: &Env, ctx: &Ctx, title: &str, file: &Path)
         }
         let body = format!("PR: {url}\n{title} (head {})", short(&head));
         // the role was checked at the start (lead)
-        let p = message::post_as_lead(tx, &job, "info", &body)?;
+        let p = message::post_as_lead(tx, &job, crate::message::MessageKind::Info, &body)?;
         Ok(Some(p.posted.id()))
     })?;
     Ok(PrOut {

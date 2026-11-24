@@ -22,7 +22,7 @@ use crate::error::{Fail, Res};
 use crate::flow;
 use crate::hc::{self, Peer};
 use crate::launch;
-use crate::message;
+use crate::message::{self, MessageKind};
 use crate::names::{self, BIN};
 use crate::queue;
 use crate::records::{self, JobFull, JobKind, JobState, TaskRow};
@@ -1520,7 +1520,7 @@ struct TaskView {
 fn last_message_at(
     conn: &Connection,
     job: &str,
-    kind: &str,
+    kind: MessageKind,
     col: &str,
     who: &str,
 ) -> Res<Option<i64>> {
@@ -1534,7 +1534,13 @@ fn last_message_at(
 /// When the worker's latest report came (None when none). next counts only verifies started after the report
 /// ([`step_of`]).
 pub fn worker_report_at(conn: &Connection, job: &str, task: &str) -> Res<Option<i64>> {
-    last_message_at(conn, job, "report", "sender", &format!("worker:{task}"))
+    last_message_at(
+        conn,
+        job,
+        crate::message::MessageKind::Report,
+        "sender",
+        &format!("worker:{task}"),
+    )
 }
 
 /// The first `VERDICT:` line of the body: true for OK, false for any other VERDICT, None without one.
@@ -1593,8 +1599,20 @@ fn task_view(
     };
     let worker = format!("worker:{}", row.task);
     let reviewer_addr = format!("reviewer:{}", row.task);
-    let worker_report_at = last_message_at(conn, job, "report", "sender", &worker)?;
-    let rework_at = last_message_at(conn, job, "rework", "recipient", &worker)?;
+    let worker_report_at = last_message_at(
+        conn,
+        job,
+        crate::message::MessageKind::Report,
+        "sender",
+        &worker,
+    )?;
+    let rework_at = last_message_at(
+        conn,
+        job,
+        crate::message::MessageKind::Rework,
+        "recipient",
+        &worker,
+    )?;
     let worker_unread = message::unread_instructions(conn, job, &worker)?;
     let worker_status = crate::workers::last_worker_report(conn, job, &row.task)?
         .and_then(|b| crate::workers::report_status(&b));
@@ -2826,8 +2844,20 @@ fn worker_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<Nex
             format!("read with {BIN} inbox and follow it"),
         )
     } else {
-        let report_at = last_message_at(conn, job, "report", "sender", &addr)?;
-        let rework_at = last_message_at(conn, job, "rework", "recipient", &addr)?;
+        let report_at = last_message_at(
+            conn,
+            job,
+            crate::message::MessageKind::Report,
+            "sender",
+            &addr,
+        )?;
+        let rework_at = last_message_at(
+            conn,
+            job,
+            crate::message::MessageKind::Rework,
+            "recipient",
+            &addr,
+        )?;
         match (report_at, rework_at) {
             (Some(rep), rw) if rw.is_none_or(|rw| rw < rep) => {
                 Next::new("reported", "reported", "end the turn (a rework wakes you)")
@@ -2880,8 +2910,20 @@ fn reviewer_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<N
     let worker = format!("worker:{task}");
     let t = records::get_task(conn, job, task)?;
     let dir = launch::job_dir(root, job);
-    let mine = last_message_at(conn, job, "report", "sender", &addr)?;
-    let worker_at = last_message_at(conn, job, "report", "sender", &worker)?;
+    let mine = last_message_at(
+        conn,
+        job,
+        crate::message::MessageKind::Report,
+        "sender",
+        &addr,
+    )?;
+    let worker_at = last_message_at(
+        conn,
+        job,
+        crate::message::MessageKind::Report,
+        "sender",
+        &worker,
+    )?;
     let mut n = match mine {
         Some(m) if worker_at.is_none_or(|d| d <= m) => Next::new(
             "reported",

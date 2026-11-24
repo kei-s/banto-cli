@@ -198,10 +198,7 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         // the banto sorts questions and finals by whether they hit the always-ask list (no hook reaches it, so inbox prints it).
         // Without such messages the whole list is not needed: one line of guidance (a broken config always warns)
         let cfg = Config::load(env);
-        let judge = res
-            .shown
-            .iter()
-            .any(|s| matches!(s.message.kind.as_str(), "question" | "final"));
+        let judge = res.shown.iter().any(|s| s.message.kind.needs_answer());
         if judge {
             print!("{}", cfg.ask_block());
             let sdk = l.read(|tx| crate::ask::banto_is_sdk(tx))?;
@@ -229,7 +226,7 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         let (mut declare, mut declare_held) = (false, false);
         for s in &res.shown {
             let m = &s.message;
-            if !l.read(|tx| message::is_declare(tx, m.id, &m.kind, &m.body))? {
+            if !l.read(|tx| message::is_declare(tx, m.id, m.kind, &m.body))? {
                 continue;
             }
             if l.read(|tx| message::job_held(tx, &m.job))? {

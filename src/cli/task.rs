@@ -310,7 +310,7 @@ fn declare_write(
             tx,
             &message::NewMessage {
                 job,
-                kind: "info",
+                kind: crate::message::MessageKind::Info,
                 sender: "lead",
                 recipient: "banto",
                 ref_: None,

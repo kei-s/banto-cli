@@ -37,7 +37,7 @@ fn show_answer_line(target: Option<&str>, sel: &str, json: bool, env: &Env) -> R
         Fail::usage(format!("no message {id}"), fix.clone())
             .with_reason(crate::error::Reason::NoMessage)
     })?;
-    if !matches!(m.kind.as_str(), "question" | "final") {
+    if !m.kind.needs_answer() {
         return Err(Fail::usage(
             format!(
                 "message {id} is a {} (--answer-line is only for a question or final)",

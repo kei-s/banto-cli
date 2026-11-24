@@ -10,7 +10,7 @@ use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::external::{append_external, load_external_file};
 use crate::ledger::Ledger;
-use crate::message::{self, Posted};
+use crate::message::{self, MessageKind, Posted};
 use crate::messageview::print_post;
 use crate::names::{self, BIN};
 use crate::records;
@@ -44,17 +44,21 @@ impl PostKind {
         PostKind::ALL.into_iter().find(|k| k.as_str() == word)
     }
 
-    /// The message kind as stored in the ledger.
-    fn as_str(self) -> &'static str {
+    /// The message kind it posts.
+    fn kind(self) -> MessageKind {
         match self {
-            PostKind::Question => "question",
-            PostKind::Info => "info",
-            PostKind::Final => "final",
-            PostKind::Answer => "answer",
-            PostKind::Request => "request",
-            PostKind::Stop => "stop",
-            PostKind::Rework => "rework",
+            PostKind::Question => MessageKind::Question,
+            PostKind::Info => MessageKind::Info,
+            PostKind::Final => MessageKind::Final,
+            PostKind::Answer => MessageKind::Answer,
+            PostKind::Request => MessageKind::Request,
+            PostKind::Stop => MessageKind::Stop,
+            PostKind::Rework => MessageKind::Rework,
         }
+    }
+
+    fn as_str(self) -> &'static str {
+        self.kind().as_str()
     }
 }
 
@@ -154,7 +158,7 @@ fn post_from_lead(
     let slip = crate::langcheck::likely_wrong_lang(&lang, &body)
         || crate::langcheck::title_wrong_lang(&lang, &body);
     let r = l.write(|tx| {
-        let out = lead_post_tx(tx, &job, k, &body, &cands, wake)?;
+        let out = lead_post_tx(tx, &job, kind.kind(), &body, &cands, wake)?;
         if slip && matches!(out.0.posted, Posted::New(_)) {
             message::event(
                 tx,
@@ -218,7 +222,9 @@ fn post_from_banto(
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(&["banto"], &format!("{BIN} post {k}"))?;
     let body = append_external(&read_body()?, external.as_deref());
-    let r = l.write(|tx| message::post_to_lead(tx, &ctx, k, target, &body, a.has("wait-ok")))?;
+    let r = l.write(|tx| {
+        message::post_to_lead(tx, &ctx, kind.kind(), target, &body, a.has("wait-ok"))
+    })?;
     crate::external::record_wraps(&l.root, &r.job, &body);
     Ok((l, r))
 }
@@ -260,7 +266,7 @@ fn final_precheck(
 fn lead_post_tx(
     tx: &rusqlite::Connection,
     job: &str,
-    kind: &str,
+    kind: MessageKind,
     body: &str,
     cands: &[crate::backlog::Cand],
     wake: bool,

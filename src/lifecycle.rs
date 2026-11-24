@@ -364,7 +364,7 @@ pub fn start_tx(
         conn,
         &NewMessage {
             job: name,
-            kind: "request",
+            kind: crate::message::MessageKind::Request,
             sender: &actor,
             recipient: "lead",
             ref_: None,
@@ -510,7 +510,7 @@ pub fn result_label(v: &str) -> &str {
 }
 
 /// The unread messages to the lead (ID and kind).
-pub fn unread_ids(conn: &Connection, job: &str) -> Res<Vec<(i64, String)>> {
+pub fn unread_ids(conn: &Connection, job: &str) -> Res<Vec<(i64, message::MessageKind)>> {
     let mut stmt = conn.prepare(
         "SELECT id, kind FROM messages WHERE job=?1 AND recipient='lead' AND read_at IS NULL ORDER BY id",
     )?;
@@ -520,14 +520,14 @@ pub fn unread_ids(conn: &Connection, job: &str) -> Res<Vec<(i64, String)>> {
     Ok(rows)
 }
 
-fn list_ids(ids: &[(i64, String)]) -> String {
+fn list_ids(ids: &[(i64, crate::message::MessageKind)]) -> String {
     ids.iter()
         .map(|(i, k)| format!("{k} {i}"))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn unread_fail(ids: &[(i64, String)], again: bool) -> Fail {
+fn unread_fail(ids: &[(i64, crate::message::MessageKind)], again: bool) -> Fail {
     let msg = if again {
         format!(
             "message came while closing: {} unread ({}). The job stays closing",
@@ -618,7 +618,7 @@ fn post_info(conn: &Connection, job: &str, body: &str) -> Res<Posted> {
         conn,
         &NewMessage {
             job,
-            kind: "info",
+            kind: crate::message::MessageKind::Info,
             sender: "lead",
             recipient: "banto",
             ref_: None,
@@ -825,7 +825,7 @@ pub struct ReopenOut {
     pub rule: Reopened,
     pub job: JobFull,
     /// the unread messages passed at start (with the posted message)
-    pub unread: Vec<(i64, String)>,
+    pub unread: Vec<(i64, message::MessageKind)>,
     pub posted: Option<i64>,
     /// overlaps of declarations with jobs that started while it was held (told, not stopped)
     pub overlaps: Vec<records::Overlap>,
@@ -918,7 +918,7 @@ pub fn reopen_tx(
                 conn,
                 &NewMessage {
                     job: &job.name,
-                    kind: "request",
+                    kind: crate::message::MessageKind::Request,
                     sender: &actor,
                     recipient: "lead",
                     ref_: None,

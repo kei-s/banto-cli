@@ -740,7 +740,8 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
             if let Some(id) = open_question(tx, job)? {
                 q = Some(id);
             } else {
-                let p = message::post_as_lead(tx, job, "question", body)?;
+                let p =
+                    message::post_as_lead(tx, job, crate::message::MessageKind::Question, body)?;
                 if let Posted::New(id) = p.posted {
                     crate::message::mark_mcp_load(tx, job, id)?;
                     new = true;

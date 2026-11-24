@@ -18,7 +18,7 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::flow;
 use crate::hc;
 use crate::ledger::Ledger;
-use crate::message::{self, BODY_MAX, NewMessage, PostResult, Posted};
+use crate::message::{self, BODY_MAX, MessageKind, NewMessage, PostResult, Posted};
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull, JobKind, JobState, TaskPatch};
 use crate::sha;
@@ -1293,7 +1293,7 @@ pub fn report_tx(
         conn,
         &NewMessage {
             job: &job.name,
-            kind: "report",
+            kind: crate::message::MessageKind::Report,
             sender: &role.addr(),
             recipient: "lead",
             ref_: None,
@@ -1317,7 +1317,7 @@ pub fn report_tx(
     }
     Ok(PostResult {
         posted,
-        kind: "report".into(),
+        kind: MessageKind::Report,
         job: job.name,
         recipient: "lead".into(),
         state: job.state,
@@ -1491,7 +1491,7 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
     let recipient = Role::Worker(task.into()).addr();
     let m = NewMessage {
         job: &job.name,
-        kind: "rework",
+        kind: crate::message::MessageKind::Rework,
         sender: "lead",
         recipient: &recipient,
         ref_: None,
@@ -1548,7 +1548,7 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
         notes.extend(reopen_merged(conn, &job.name, &t)?);
         return Ok(PostResult {
             posted,
-            kind: "rework".into(),
+            kind: MessageKind::Rework,
             job: job.name,
             recipient,
             state: job.state,
@@ -1580,7 +1580,7 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
     notes.extend(reopen_merged(conn, &job.name, &t)?);
     Ok(PostResult {
         posted,
-        kind: "rework".into(),
+        kind: MessageKind::Rework,
         job: job.name,
         recipient,
         state: job.state,

@@ -37,8 +37,8 @@ pub const DEFER_MARK: &str = "Decided (later):";
 /// ([`is_declare`]), and an info the sender posted with `--wake` ([`has_wake_mark`]). Other info (ordinary ones, decided
 /// info ([`has_decided_mark`])) never wakes it, whatever the job's state, and is bundled one line each into the banto's
 /// inbox the next time it wakes ([`is_bundled_info`]).
-pub fn wakes_banto(conn: &Connection, id: i64, kind: &str, body: &str) -> Res<bool> {
-    if kind != "info" || is_declare(conn, id, kind, body)? {
+pub fn wakes_banto(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<bool> {
+    if kind != crate::message::MessageKind::Info || is_declare(conn, id, kind, body)? {
         return Ok(true);
     }
     has_wake_mark(conn, id)
@@ -71,7 +71,7 @@ pub const UNREAD_WHERE: &str = unread_sql!();
 #[derive(Debug, Clone, Default)]
 pub struct BantoWake {
     /// All unread messages to the banto (ID, kind), oldest first. The wake text counts these (bundled infos ride along)
-    pub unread: Vec<(i64, String)>,
+    pub unread: Vec<(i64, MessageKind)>,
     /// The message that wakes the banto: [`wakes_banto`] and not delivered yet
     pub wakers: Vec<i64>,
 }
@@ -89,7 +89,7 @@ pub fn banto_wakers(conn: &Connection) -> Res<BantoWake> {
         .query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
+                r.get::<_, MessageKind>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, bool>(3)?,
             ))
@@ -97,7 +97,7 @@ pub fn banto_wakers(conn: &Connection) -> Res<BantoWake> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = BantoWake::default();
     for (id, kind, body, not_sent) in rows {
-        if not_sent && wakes_banto(conn, id, &kind, &body)? {
+        if not_sent && wakes_banto(conn, id, kind, &body)? {
             out.wakers.push(id);
         }
         out.unread.push((id, kind));
@@ -117,7 +117,9 @@ pub fn mark_banto_woken(conn: &Connection, ids: &[i64]) -> Res<()> {
 /// Whether the info is bundled into one line in the banto's inbox instead of shown whole (an info that is not
 /// [`wakes_banto`]).
 pub fn is_bundled_info(conn: &Connection, m: &MessageRow) -> Res<bool> {
-    Ok(m.kind == "info" && m.recipient == "banto" && !wakes_banto(conn, m.id, &m.kind, &m.body)?)
+    Ok(m.kind == crate::message::MessageKind::Info
+        && m.recipient == "banto"
+        && !wakes_banto(conn, m.id, m.kind, &m.body)?)
 }
 
 /// Whether the sender posted the info with `--wake` (the events mark [`WAKE_INFO_EVENT`]).
@@ -166,16 +168,16 @@ pub fn mark_decided(conn: &Connection, job: &str, actor: &str, id: i64, defer: b
 
 /// Whether it is a decided info (decided here only): kind info and the decided mark in events ([`mark_decided`]), or a
 /// first line with the decided body mark ([`is_decided_info`]).
-pub fn has_decided_mark(conn: &Connection, id: i64, kind: &str, body: &str) -> Res<bool> {
-    Ok(kind == "info"
+pub fn has_decided_mark(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<bool> {
+    Ok(kind == crate::message::MessageKind::Info
         && (is_decided_info(kind, body) || has_message_event(conn, DECIDED_INFO_EVENT, id)?))
 }
 
 /// Whether it is a decided info by its body mark: kind info, and the first line (the first non-empty line, spaces around
 /// it ignored) starts with [`names::DECIDED_MARK`] or [`DEFER_MARK`]. Where the ledger can be read, use
 /// [`has_decided_mark`].
-pub fn is_decided_info(kind: &str, body: &str) -> bool {
-    kind == "info"
+pub fn is_decided_info(kind: MessageKind, body: &str) -> bool {
+    kind == crate::message::MessageKind::Info
         && body
             .lines()
             .map(str::trim)
@@ -194,8 +196,8 @@ pub fn strip_decided_body_mark(first: &str) -> Option<&str> {
 /// Whether it is a declaration info (decided here only): kind info, and the declaration mark in events
 /// ([`mark_declare`]) or a first line with the declaration mark ([`is_declare_info`]). The banto answers it with post
 /// answer (go on, or hold and finish) before closing, and done refuses it before the answer.
-pub fn is_declare(conn: &Connection, id: i64, kind: &str, body: &str) -> Res<bool> {
-    Ok(kind == "info"
+pub fn is_declare(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<bool> {
+    Ok(kind == crate::message::MessageKind::Info
         && (is_declare_info(kind, body) || has_message_event(conn, DECLARE_INFO_EVENT, id)?))
 }
 
@@ -267,8 +269,8 @@ pub fn routine_kind(conn: &Connection, id: i64) -> Res<Option<String>> {
 /// Whether it is a declaration info by its body mark: kind info, and the first line (the first non-empty line, spaces
 /// around it ignored) starts with [`DECLARE_INFO_MARK`] (a declaration that wrote the mark in its body). Where the ledger
 /// can be read, use [`is_declare`], which also looks at the events mark.
-pub fn is_declare_info(kind: &str, body: &str) -> bool {
-    kind == "info"
+pub fn is_declare_info(kind: MessageKind, body: &str) -> bool {
+    kind == crate::message::MessageKind::Info
         && body
             .lines()
             .map(str::trim)
@@ -285,14 +287,44 @@ pub fn job_held(conn: &Connection, job: &str) -> Res<bool> {
     )?)
 }
 
-/// The kinds that become done when read.
-pub const DONE_ON_READ: &[&str] = &["request", "answer", "report", "rework", "stop"];
+crate::word::word_enum! {
+    /// `messages.kind` (the words of the CHECK of the messages table).
+    pub enum MessageKind {
+        Question => "question",
+        Info => "info",
+        Final => "final",
+        Answer => "answer",
+        Request => "request",
+        Stop => "stop",
+        Report => "report",
+        Rework => "rework",
+    }
+}
+
+impl MessageKind {
+    /// question and final: the lead waits for the banto's answer.
+    pub fn needs_answer(self) -> bool {
+        matches!(self, MessageKind::Question | MessageKind::Final)
+    }
+
+    /// The kinds that become done when read.
+    pub fn done_on_read(self) -> bool {
+        match self {
+            MessageKind::Request
+            | MessageKind::Answer
+            | MessageKind::Report
+            | MessageKind::Rework
+            | MessageKind::Stop => true,
+            MessageKind::Question | MessageKind::Info | MessageKind::Final => false,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct MessageRow {
     pub id: i64,
     pub job: String,
-    pub kind: String,
+    pub kind: MessageKind,
     pub sender: String,
     pub recipient: String,
     pub ref_: Option<i64>,
@@ -580,7 +612,7 @@ pub fn unanswered(conn: &Connection, job: Option<&str>) -> Res<(i64, Option<Olde
 
 pub struct NewMessage<'a> {
     pub job: &'a str,
-    pub kind: &'a str,
+    pub kind: MessageKind,
     pub sender: &'a str,
     pub recipient: &'a str,
     pub ref_: Option<i64>,
@@ -667,7 +699,7 @@ pub fn insert_message(conn: &Connection, m: &NewMessage, now: i64) -> Res<Posted
 #[derive(Debug, Clone)]
 pub struct PostResult {
     pub posted: Posted,
-    pub kind: String,
+    pub kind: MessageKind,
     pub job: String,
     pub recipient: String,
     pub state: JobState,
@@ -699,7 +731,12 @@ fn body_check(body: &str) -> Res<()> {
 
 /// Posts to the banto in the lead's name (the decision check, the state check and dedup are the same as post question,
 /// info and final). The role check is the caller's (`post` only for the lead, `ask-delete` for the lead and workers).
-pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -> Res<PostResult> {
+pub fn post_as_lead(
+    conn: &Connection,
+    job_name: &str,
+    kind: MessageKind,
+    body: &str,
+) -> Res<PostResult> {
     body_check(body)?;
     if body.trim().is_empty() {
         return Err(Fail::usage(
@@ -708,18 +745,20 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
         ));
     }
     let pts = match kind {
-        "question" | "final" => {
-            let p = decisions::parse(body, kind == "final").map_err(|e| match e {
-                decisions::ParseError::Approve(m) => Fail::usage(
-                    format!("decision approval format error: {m}"),
-                    decisions::FORMAT_FIX,
-                ),
-                decisions::ParseError::Format(m) => Fail::new(
-                    Code::Guard,
-                    format!("decision format error: {m}"),
-                    decisions::FORMAT_FIX,
-                ),
-            })?;
+        crate::message::MessageKind::Question | crate::message::MessageKind::Final => {
+            let p = decisions::parse(body, kind == crate::message::MessageKind::Final).map_err(
+                |e| match e {
+                    decisions::ParseError::Approve(m) => Fail::usage(
+                        format!("decision approval format error: {m}"),
+                        decisions::FORMAT_FIX,
+                    ),
+                    decisions::ParseError::Format(m) => Fail::new(
+                        Code::Guard,
+                        format!("decision format error: {m}"),
+                        decisions::FORMAT_FIX,
+                    ),
+                },
+            )?;
             Some(serde_json::to_string(&p)?)
         }
         _ => None,
@@ -728,7 +767,7 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
     let now = timefmt::now_ms();
     let actor = Role::Lead.addr();
     match kind {
-        "final" => {
+        crate::message::MessageKind::Final => {
             if job.state == JobState::AwaitingFinal {
                 let same: Option<i64> = conn
                     .query_row(
@@ -741,7 +780,7 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
                 if let Some(id) = same {
                     return Ok(PostResult {
                         posted: Posted::Rerun(id),
-                        kind: kind.into(),
+                        kind,
                         job: job.name,
                         recipient: "banto".into(),
                         state: JobState::AwaitingFinal,
@@ -792,7 +831,7 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
         now,
     )?;
     let mut state = job.state;
-    if kind == "final" && matches!(posted, Posted::New(_)) {
+    if kind == crate::message::MessageKind::Final && matches!(posted, Posted::New(_)) {
         let title = pts
             .as_deref()
             .and_then(|p| serde_json::from_str::<Vec<decisions::Decision>>(p).ok())
@@ -809,7 +848,7 @@ pub fn post_as_lead(conn: &Connection, job_name: &str, kind: &str, body: &str) -
     }
     Ok(PostResult {
         posted,
-        kind: kind.into(),
+        kind,
         job: job.name,
         recipient: "banto".into(),
         state,
@@ -1206,8 +1245,7 @@ pub fn post_answer(
         )
         .with_reason(Reason::NoMessage)
     })?;
-    let answerable = matches!(orig.kind.as_str(), "question" | "final")
-        || is_declare(conn, orig.id, &orig.kind, &orig.body)?;
+    let answerable = orig.kind.needs_answer() || is_declare(conn, orig.id, orig.kind, &orig.body)?;
     if orig.recipient != "banto" || !answerable {
         return Err(Fail::new(
             Code::Unanswerable,
@@ -1254,7 +1292,7 @@ pub fn post_answer(
             return Ok((
                 PostResult {
                     posted: Posted::Rerun(p.id),
-                    kind: "answer".into(),
+                    kind: MessageKind::Answer,
                     job: job.name,
                     recipient: orig.sender,
                     state: job.state,
@@ -1340,7 +1378,7 @@ pub fn post_answer(
         conn,
         &NewMessage {
             job: &job.name,
-            kind: "answer",
+            kind: crate::message::MessageKind::Answer,
             sender: &actor,
             recipient: &orig.sender,
             ref_: Some(orig_id),
@@ -1388,7 +1426,7 @@ pub fn post_answer(
     Ok((
         PostResult {
             posted,
-            kind: "answer".into(),
+            kind: MessageKind::Answer,
             job: job.name,
             recipient: orig.sender,
             state: job.state,
@@ -1502,7 +1540,7 @@ pub(crate) fn check_answer_approvals(
 pub fn post_to_lead(
     conn: &Connection,
     ctx: &Ctx,
-    kind: &str,
+    kind: MessageKind,
     target: &str,
     body: &str,
     wait_ok: bool,
@@ -1518,7 +1556,7 @@ pub fn post_to_lead(
     let job = resolve_job(conn, target)?;
     require_open(&job)?;
     let mut notes = Vec::new();
-    if job.state == JobState::AwaitingFinal && kind == "request" {
+    if job.state == JobState::AwaitingFinal && kind == crate::message::MessageKind::Request {
         let fin: Option<i64> = conn
             .query_row(
                 "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL
@@ -1553,7 +1591,7 @@ pub fn post_to_lead(
     )?;
     Ok(PostResult {
         posted,
-        kind: kind.into(),
+        kind,
         job: job.name,
         recipient: "lead".into(),
         state: job.state,
@@ -1643,7 +1681,7 @@ fn render_for_inbox(m: &MessageRow) -> String {
     let mut s = render_header(m);
     s.push('\n');
     if let Some(p) = &m.decisions
-        && m.kind == "answer"
+        && m.kind == crate::message::MessageKind::Answer
     {
         s.push_str(&format!("Chosen: {p}\n"));
     }
@@ -1779,7 +1817,7 @@ pub fn inbox_claim(conn: &Connection, ctx: &Ctx) -> Res<InboxResult> {
     let mut transitions = Vec::new();
     for s in &shown {
         let m = &s.message;
-        let done = DONE_ON_READ.contains(&m.kind.as_str());
+        let done = m.kind.done_on_read();
         conn.execute(
             "UPDATE messages SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END WHERE id=?3",
             params![now, done, m.id],
@@ -1843,10 +1881,11 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
         .take(NOTE_CHARS)
         .collect();
     let note = Some(note.as_str());
-    match (m.kind.as_str(), job.state) {
-        ("answer", JobState::AwaitingFinal) => {
+    match (m.kind, job.state) {
+        (MessageKind::Answer, JobState::AwaitingFinal) => {
             let to_final = match m.ref_ {
-                Some(r) => get_message(conn, r)?.is_some_and(|o| o.kind == "final"),
+                Some(r) => get_message(conn, r)?
+                    .is_some_and(|o| o.kind == crate::message::MessageKind::Final),
                 None => false,
             };
             if to_final {
@@ -1854,7 +1893,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                 out.push("Read the answer to the final: awaiting final → active".into());
             }
         }
-        ("request", JobState::AwaitingFinal) => {
+        (MessageKind::Request, JobState::AwaitingFinal) => {
             let mut stmt = conn.prepare(
                 "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL",
             )?;
@@ -1886,11 +1925,11 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                     .join(", ")
             ));
         }
-        ("request" | "answer", JobState::Waiting) => {
+        (MessageKind::Request | MessageKind::Answer, JobState::Waiting) => {
             transition_note(conn, &job.name, JobState::Active, actor, "T6", note)?;
             out.push(format!("Read a {}: waiting → active", m.kind));
         }
-        ("request", JobState::Closing) => {
+        (MessageKind::Request, JobState::Closing) => {
             // the banto's extra request is taken (the epoch moves on). The workers were stopped during finish, so new ones start
             transition_note(conn, &job.name, JobState::Active, actor, "T12", note)?;
             out.push(format!(
@@ -1901,7 +1940,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
     }
     // the wait permission is taken only from the typed column (--wait-ok of job and answer; "you may wait" in text is not a
     // permission). It is used up by the next move to waiting (lifecycle::finish_wait)
-    if matches!(m.kind.as_str(), "request" | "answer") && m.wait_ok {
+    if matches!(m.kind, MessageKind::Request | MessageKind::Answer) && m.wait_ok {
         conn.execute("UPDATE jobs SET wait_ok=1 WHERE name=?1", params![job.name])?;
         out.push("Got permission to wait (--wait-ok)".into());
     }
@@ -1941,7 +1980,7 @@ pub fn done(conn: &Connection, ctx: &Ctx, ids: &[i64]) -> Res<Vec<String>> {
                 format!("read it with {BIN} inbox first"),
             ));
         }
-        if m.done_at.is_none() && is_declare(conn, m.id, &m.kind, &m.body)? {
+        if m.done_at.is_none() && is_declare(conn, m.id, m.kind, &m.body)? {
             // an answer cannot be sent to a held job (require_open refuses it: no lead reads it), so it may be closed without an
             // answer
             let answered: bool = conn.query_row(
