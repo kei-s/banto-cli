@@ -73,22 +73,21 @@ pub struct Times {
 }
 
 impl Default for Times {
-    #[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
     fn default() -> Self {
         Times {
-            reserve_ms: RESERVE_MS as i64,
-            keep_ms: KEEP_MS as i64,
+            reserve_ms: RESERVE_MS.cast_signed(),
+            keep_ms: KEEP_MS.cast_signed(),
         }
     }
 }
 
 impl Times {
-    #[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
     pub fn of(env: &Env) -> Times {
         let ms = |k: &str, d: u64| -> i64 {
             env.banto(k)
                 .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(d) as i64
+                .unwrap_or(d)
+                .cast_signed()
         };
         Times {
             reserve_ms: ms(names::VERIFY_RESERVE_MS, RESERVE_MS),
@@ -183,11 +182,10 @@ struct Item {
 }
 
 /// Reads the queue in number order (an unreadable file is removed when no waiter holds it).
-#[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
-fn read_items(root: &Path) -> Res<Vec<Item>> {
+fn read_items(root: &Path) -> Vec<Item> {
     let mut v = Vec::new();
     let Ok(rd) = fs::read_dir(dir(root)) else {
-        return Ok(v);
+        return v;
     };
     for de in rd.flatten() {
         let name = de.file_name().to_string_lossy().to_string();
@@ -213,7 +211,7 @@ fn read_items(root: &Path) -> Res<Vec<Item>> {
         }
     }
     v.sort_by_key(|i| i.ticket);
-    Ok(v)
+    v
 }
 
 /// The state after reading and cleaning the queue and handing the free slots to its head.
@@ -227,11 +225,10 @@ struct Board {
 
 /// Moves the queue on (call it while holding the queue lock): removes dead waiters and expired reservations and kept
 /// seats, and hands as many free slots as there are to the head.
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn advance(root: &Path, slots: u32, t: &Times, now: i64) -> Res<Board> {
-    let busy = slot::busy(root, slots)?.len() as u32;
+    let busy = crate::num::count_u32(slot::busy(root, slots)?.len());
     let mut items = Vec::new();
-    for i in read_items(root)? {
+    for i in read_items(root) {
         let gone = match i.e.reserved_until {
             Some(r) => r <= now,
             None => !i.alive && i.e.keep_until.is_none_or(|k| k <= now),
@@ -245,7 +242,8 @@ fn advance(root: &Path, slots: u32, t: &Times, now: i64) -> Res<Board> {
     let reserved = items
         .iter()
         .filter(|i| i.e.reserved_until.is_some())
-        .count() as u32;
+        .count();
+    let reserved = crate::num::count_u32(reserved);
     let mut free = slots.max(1).saturating_sub(busy + reserved);
     let mut earmarked = Vec::new();
     for i in items.iter_mut().filter(|i| i.e.reserved_until.is_none()) {
@@ -313,7 +311,7 @@ pub fn peek(root: &Path) -> Res<Vec<View>> {
     let _m = lock_queue(root)?;
     let now = timefmt::now_ms();
     let mut v = Vec::new();
-    for i in read_items(root)? {
+    for i in read_items(root) {
         let state = match (i.e.reserved_until, i.alive, i.e.keep_until) {
             (Some(r), _, _) if r > now => State::Reserved(r - now),
             (Some(_), _, _) => continue,

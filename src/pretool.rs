@@ -868,7 +868,7 @@ fn mcp_cli_mark(env: &Env, cfg: &crate::config::Config, input: &Value) -> Res<()
             Some(&job),
             &role.addr(),
             names::MCP_CLI_EVENT,
-            json!({"server": server, "role": who, "input": head, "pat": pat}),
+            &json!({"server": server, "role": who, "input": head, "pat": pat}),
         )?;
         if first {
             let body = mcp_cli_info(tx, &job, server, &st, who, &head)?;
@@ -997,7 +997,6 @@ fn may_publish(cmd: &str) -> bool {
         let head = basename(&words[0]);
         (head == "gh" || (head == "git" && words[1..].iter().any(|a| a == "push")))
             .then(|| hit("", ""))
-            .flatten()
     })
     .is_some()
 }
@@ -1091,13 +1090,12 @@ pub fn check_publish(cmd: &str, guarded: &[String]) -> Option<Hit> {
     })
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
-fn lead_hit(what: impl Into<String>, fix: String) -> Option<Hit> {
-    Some(Hit {
+fn lead_hit(what: impl Into<String>, fix: String) -> Hit {
+    Hit {
         what: what.into(),
         why: WHY_LEADER.into(),
         fix: Some(fix),
-    })
+    }
 }
 
 fn fix_merge() -> String {
@@ -1151,19 +1149,19 @@ fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
             || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
     });
     if force {
-        return lead_hit("git push --force", fix_push());
+        return Some(lead_hit("git push --force", fix_push()));
     }
     if let Some(a) = rest.iter().find(|a| *a == "--all" || *a == "--mirror") {
-        return lead_hit(format!("git push {a}"), fix_push());
+        return Some(lead_hit(format!("git push {a}"), fix_push()));
     }
     const VFLAGS: &[&str] = &["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
     for spec in positionals(rest, VFLAGS).into_iter().skip(1) {
         if spec.starts_with('+') {
-            return lead_hit(format!("git push {spec}"), fix_push());
+            return Some(lead_hit(format!("git push {spec}"), fix_push()));
         }
         let dst = short_ref(spec.rsplit(':').next().unwrap_or(spec));
         if guarded.iter().any(|g| g == dst) {
-            return lead_hit(format!("git push {spec}"), fix_push());
+            return Some(lead_hit(format!("git push {spec}"), fix_push()));
         }
     }
     None
@@ -1197,11 +1195,11 @@ fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
     let group = *pos.first()?;
     let sub = pos.get(1).copied();
     match (group, sub) {
-        ("pr", Some("merge")) => return lead_hit("gh pr merge", fix_merge()),
-        ("repo", Some("edit")) => return lead_hit("gh repo edit", fix_publish()),
-        ("release", Some("create")) => return lead_hit("gh release create", fix_publish()),
+        ("pr", Some("merge")) => return Some(lead_hit("gh pr merge", fix_merge())),
+        ("repo", Some("edit")) => return Some(lead_hit("gh repo edit", fix_publish())),
+        ("release", Some("create")) => return Some(lead_hit("gh release create", fix_publish())),
         ("secret", Some(s)) if !matches!(s, "list" | "ls") => {
-            return lead_hit(format!("gh secret {s}"), fix_publish());
+            return Some(lead_hit(format!("gh secret {s}"), fix_publish()));
         }
         ("api", Some(_)) => {}
         _ => return None,
@@ -1241,16 +1239,16 @@ fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
         let merge = values
             .iter()
             .any(|v| v.contains("mergePullRequest") || v.contains("enablePullRequestAutoMerge"));
-        return merge.then(|| lead_hit(what, fix_merge())).flatten();
+        return merge.then(|| lead_hit(what, fix_merge()));
     }
     let segs: Vec<&str> = path.split(['/', '?']).collect();
     if segs.iter().any(|s| matches!(*s, "merge" | "merges")) {
-        return lead_hit(what, fix_merge());
+        return Some(lead_hit(what, fix_merge()));
     }
     if let Some(n) = path.find("git/refs/heads/") {
         let r = &path[n + "git/refs/heads/".len()..];
         if guarded.iter().any(|g| g == r) {
-            return lead_hit(what, fix_push());
+            return Some(lead_hit(what, fix_push()));
         }
     }
     let visibility = values.iter().any(|v| {
@@ -1258,7 +1256,7 @@ fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
         matches!(k, "visibility" | "private")
     });
     if visibility || segs.iter().any(|s| matches!(*s, "secrets" | "releases")) {
-        return lead_hit(what, fix_publish());
+        return Some(lead_hit(what, fix_publish()));
     }
     None
 }
@@ -1274,13 +1272,12 @@ pub struct Hit {
     pub fix: Option<String>,
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
-fn hit(what: impl Into<String>, why: &str) -> Option<Hit> {
-    Some(Hit {
+fn hit(what: impl Into<String>, why: &str) -> Hit {
+    Hit {
         what: what.into(),
         why: why.to_string(),
         fix: None,
-    })
+    }
 }
 
 const WHY_PUSH: &str = "the lead does push, PRs and merges into main";
@@ -1397,25 +1394,25 @@ impl Checker<'_> {
                 })?;
                 let body = args.get(pos + 1)?;
                 if depth >= DEPTH_MAX {
-                    return hit(format!("{head} -c"), WHY_SCRIPT);
+                    return Some(hit(format!("{head} -c"), WHY_SCRIPT));
                 }
                 self.script(body, cwd.clone(), depth + 1)
             }
             "eval" => {
                 if depth >= DEPTH_MAX {
-                    return hit("eval", WHY_SCRIPT);
+                    return Some(hit("eval", WHY_SCRIPT));
                 }
                 self.script(&args.join(" "), cwd.clone(), depth + 1)
             }
             "git" => self.git(args, cwd.as_deref()),
             "gh" => gh(args),
             "hc" => hc(args),
-            "claude" => hit("claude (launching a child claude)", WHY_AGENT),
+            "claude" => Some(hit("claude (launching a child claude)", WHY_AGENT)),
             _ if words[i..]
                 .iter()
                 .any(|w| w.starts_with("@anthropic-ai/claude-code")) =>
             {
-                hit("claude (launching a child claude)", WHY_AGENT)
+                Some(hit("claude (launching a child claude)", WHY_AGENT))
             }
             _ => None,
         }
@@ -1433,14 +1430,14 @@ impl Checker<'_> {
                 }
                 "-c" | "--config-env" => {
                     if args.get(i + 1).is_some_and(|v| is_alias_key(v)) {
-                        return hit(format!("git {a} {}", args[i + 1]), WHY_ALIAS);
+                        return Some(hit(format!("git {a} {}", args[i + 1]), WHY_ALIAS));
                     }
                     i += 2;
                 }
                 _ if a.starts_with("--config-env=")
                     && is_alias_key(&a["--config-env=".len()..]) =>
                 {
-                    return hit(format!("git {a}"), WHY_ALIAS);
+                    return Some(hit(format!("git {a}"), WHY_ALIAS));
                 }
                 "--namespace" | "--exec-path" | "--super-prefix" => i += 2,
                 "--git-dir" | "--work-tree" => {
@@ -1459,13 +1456,13 @@ impl Checker<'_> {
         let sub = args.get(i)?.as_str();
         let rest = &args[i + 1..];
         if sub == "push" {
-            return hit("git push", WHY_PUSH);
+            return Some(hit("git push", WHY_PUSH));
         }
         // `<src>:<dst>` of fetch and pull writes local refs by name (fetch is among the reading commands, so look at this first)
         if matches!(sub, "fetch" | "pull")
             && let Some(spec) = fetch_refspec(rest)
         {
-            return hit(format!("git {sub} {spec}"), WHY_REFS);
+            return Some(hit(format!("git {sub} {spec}"), WHY_REFS));
         }
         if git_reads(sub, rest) {
             return None;
@@ -1478,22 +1475,22 @@ impl Checker<'_> {
         }
         let what = format!("git {sub}");
         if self.kind == Kind::Reviewer {
-            return hit(what, WHY_REVIEWER);
+            return Some(hit(what, WHY_REVIEWER));
         }
         // adding and removing worktrees writes outside, even from inside its own worktree
         if sub == "worktree" {
-            return hit(what, WHY_OUTSIDE);
+            return Some(hit(what, WHY_OUTSIDE));
         }
         // shared refs are written even from inside its own worktree
         if let Some(r) = shared_ref(sub, rest, self.branch) {
-            return hit(format!("{what} ({r})"), WHY_REFS);
+            return Some(hit(format!("{what} ({r})"), WHY_REFS));
         }
         // when the destination is unknown (a variable, `cd -`, …), let it through (a guard against slips: better not to stop
         // by mistake)
         let t = target?;
         match self.wt {
             Some(wt) if inside(&t, wt) => None,
-            _ => hit(format!("{what} ({})", t.display()), WHY_OUTSIDE),
+            _ => Some(hit(format!("{what} ({})", t.display()), WHY_OUTSIDE)),
         }
     }
 }
@@ -1638,7 +1635,7 @@ fn heavy_in(src: &str, pats: &[Heavy], depth: usize) -> Option<Hit> {
     walk_heads(src, depth, &mut |words| {
         let p = pats.iter().find(|p| p.matches(words))?;
         let n = if p.prefix { words.len() } else { p.words.len() };
-        hit(words[..n].join(" "), WHY_HEAVY)
+        Some(hit(words[..n].join(" "), WHY_HEAVY))
     })
 }
 
@@ -1786,7 +1783,6 @@ pub fn check_procs(cmd: &str) -> Option<Hit> {
         PROC_HEADS
             .contains(&head.as_str())
             .then(|| hit(head, WHY_PROC))
-            .flatten()
     })
 }
 
@@ -2181,7 +2177,7 @@ fn gh(args: &[String]) -> Option<Hit> {
                 _ => None,
             };
             if method.is_some_and(|m| !m.eq_ignore_ascii_case("GET")) {
-                return hit("gh api (not GET)", WHY_PUSH);
+                return Some(hit("gh api (not GET)", WHY_PUSH));
             }
         }
         return None;
@@ -2216,7 +2212,7 @@ fn gh(args: &[String]) -> Option<Hit> {
         return None;
     }
     match words.get(1) {
-        Some(v) if !READS.contains(v) => hit(format!("gh {group} {v}"), WHY_PUSH),
+        Some(v) if !READS.contains(v) => Some(hit(format!("gh {group} {v}"), WHY_PUSH)),
         _ => None,
     }
 }
@@ -2234,7 +2230,7 @@ fn hc(args: &[String]) -> Option<Hit> {
         return None;
     }
     let why = if sub == "run" { WHY_AGENT } else { WHY_HC };
-    hit(format!("hc {sub}"), why)
+    Some(hit(format!("hc {sub}"), why))
 }
 
 fn is_assignment(w: &str) -> bool {
@@ -2317,22 +2313,48 @@ enum CaseAt {
     Body,
 }
 
+/// Where the reader is in a word ([`Acc`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum WordState {
+    /// between words
+    #[default]
+    Outside,
+    /// in a word without a quote so far
+    Plain,
+    /// in a word that got a quote or `\` (it is not read as a reserved word)
+    Quoted,
+}
+
+impl WordState {
+    /// A character of the word (a word that got a quote stays quoted).
+    fn enter(&mut self) {
+        if *self == WordState::Outside {
+            *self = WordState::Plain;
+        }
+    }
+}
+
+/// How [`Acc`] reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Reading {
+    /// drops what it cannot read
+    #[default]
+    Loose,
+    /// also keeps what it cannot read ([`split_strict`]; the allowlist check [`crate::roallow`] uses it)
+    Strict,
+}
+
 /// The words and the simple command being read by [`split_commands`].
 #[derive(Default)]
-#[expect(clippy::struct_excessive_bools, reason = "stage 6c")]
 struct Acc {
     items: Vec<Item>,
     words: Vec<String>,
     cur: String,
-    in_word: bool,
-    /// the current word got a quote or `\` (it is not read as a reserved word)
-    quoted: bool,
+    word: WordState,
     /// the next word is the destination of a redirection (dropped; strict keeps it in [`Redirect`])
     skip_word: bool,
     frames: Vec<Frame>,
-    /// the way of reading that also keeps what it cannot read ([`split_strict`]; the allowlist check [`crate::roallow`]
-    /// uses it)
-    strict: bool,
+    reading: Reading,
     /// strict: the marks of the current word (positions of substitutions, variables, globs)
     meta: WordMeta,
     /// strict: the marks of the words, side by side with `words`
@@ -2350,6 +2372,10 @@ struct Acc {
 }
 
 impl Acc {
+    fn strict(&self) -> bool {
+        self.reading == Reading::Strict
+    }
+
     fn case_at(&self) -> Option<CaseAt> {
         match self.frames.last() {
             Some(Frame::Case(at)) => Some(*at),
@@ -2365,7 +2391,7 @@ impl Acc {
 
     /// strict: keep what it cannot read
     fn bad(&mut self, what: &str) {
-        if self.strict {
+        if self.strict() {
             self.items.push(Item::Unreadable(what.to_string()));
         }
     }
@@ -2377,23 +2403,22 @@ impl Acc {
 
     fn push_word(&mut self, w: String, meta: WordMeta) {
         self.words.push(w);
-        if self.strict {
+        if self.strict() {
             self.metas.push(meta);
         }
     }
 
     fn end_word(&mut self) {
-        if !self.in_word {
+        if self.word == WordState::Outside {
             return;
         }
         let w = std::mem::take(&mut self.cur);
         let mut meta = std::mem::take(&mut self.meta);
-        meta.quoted = self.quoted;
-        let reserved = !std::mem::take(&mut self.quoted);
-        self.in_word = false;
+        meta.quoted = std::mem::take(&mut self.word) == WordState::Quoted;
+        let reserved = !meta.quoted;
         if self.skip_word {
             self.skip_word = false;
-            if self.strict {
+            if self.strict() {
                 let op = std::mem::take(&mut self.redir_op);
                 self.redirs.push(Redirect {
                     op,
@@ -2441,12 +2466,12 @@ impl Acc {
 
     fn end_cmd(&mut self) {
         self.end_word();
-        if self.strict && self.skip_word {
+        if self.strict() && self.skip_word {
             let op = std::mem::take(&mut self.redir_op);
             self.bad(&format!("{op} without a target"));
         }
         self.skip_word = false;
-        if self.strict {
+        if self.strict() {
             if !self.words.is_empty() || !self.redirs.is_empty() {
                 self.need_cmd = false;
                 let c = StrictCmd {
@@ -2597,7 +2622,11 @@ fn scan(
     subs: &mut Vec<Vec<Item>>,
 ) -> (Vec<Item>, usize) {
     let mut a = Acc {
-        strict,
+        reading: if strict {
+            Reading::Strict
+        } else {
+            Reading::Loose
+        },
         ..Acc::default()
     };
     // (delimiter, `<<-`, whether the delimiter was quoted)
@@ -2668,14 +2697,14 @@ fn scan(
             '&' if chars.get(i + 1) == Some(&'>') => {
                 // `&>`, `&>>`: a redirection of stdout and stderr (it does not end the command)
                 a.end_word();
-                if a.strict {
+                if a.strict() {
                     a.redir_op.push('&');
                 }
                 i += 1;
             }
             ';' | '&' | '|' => {
                 a.end_cmd();
-                if a.strict {
+                if a.strict() {
                     let prev = i.checked_sub(1).map(|p| chars[p]);
                     let next = chars.get(i + 1).copied();
                     match (c, prev, next) {
@@ -2743,14 +2772,13 @@ fn scan(
                 }
                 i += 1;
             }
-            '#' if !a.in_word => {
+            '#' if a.word == WordState::Outside => {
                 while i < chars.len() && chars[i] != '\n' {
                     i += 1;
                 }
             }
             '\'' => {
-                a.in_word = true;
-                a.quoted = true;
+                a.word = WordState::Quoted;
                 a.meta.quote_at.get_or_insert(a.pos());
                 i += 1;
                 while i < chars.len() && chars[i] != '\'' {
@@ -2763,8 +2791,7 @@ fn scan(
                 i += 1;
             }
             '"' => {
-                a.in_word = true;
-                a.quoted = true;
+                a.word = WordState::Quoted;
                 a.meta.quote_at.get_or_insert(a.pos());
                 i += 1;
                 while i < chars.len() && chars[i] != '"' {
@@ -2785,7 +2812,7 @@ fn scan(
                         i = take_sub(chars, i, &mut a.cur, subs);
                         continue;
                     }
-                    if a.strict && chars[i] == '$' && !var_dollar(chars, i, true) {
+                    if a.strict() && chars[i] == '$' && !var_dollar(chars, i, true) {
                         a.bad("a $ not read as a variable");
                     }
                     match chars[i] {
@@ -2806,8 +2833,7 @@ fn scan(
                     i += 2;
                     continue;
                 }
-                a.in_word = true;
-                a.quoted = true;
+                a.word = WordState::Quoted;
                 a.meta.quote_at.get_or_insert(a.pos());
                 if let Some(&n) = chars.get(i + 1) {
                     a.cur.push(n);
@@ -2815,20 +2841,20 @@ fn scan(
                 i += 2;
             }
             '$' if chars.get(i + 1) == Some(&'(') => {
-                a.in_word = true;
+                a.word.enter();
                 a.meta.subst = true;
                 i = take_sub(chars, i, &mut a.cur, subs);
             }
             '$' if chars.get(i + 1) == Some(&'{') => {
-                a.in_word = true;
-                if a.strict && !var_dollar(chars, i, false) {
+                a.word.enter();
+                if a.strict() && !var_dollar(chars, i, false) {
                     a.bad("a $ not read as a variable");
                 }
                 a.meta.dollars.push(a.pos());
                 i = take_brace(chars, i, &mut a.cur);
             }
             '`' => {
-                a.in_word = true;
+                a.word.enter();
                 a.meta.subst = true;
                 a.cur.push('`');
                 i += 1;
@@ -2841,9 +2867,9 @@ fn scan(
             }
             '<' | '>' => {
                 // a digit right before (the 2 of 2>&1) is a file descriptor
-                if a.in_word && a.cur.chars().all(|c| c.is_ascii_digit()) {
+                if a.word != WordState::Outside && a.cur.chars().all(|c| c.is_ascii_digit()) {
                     a.cur.clear();
-                    a.in_word = false;
+                    a.word = WordState::Outside;
                 } else {
                     a.end_word();
                 }
@@ -2887,7 +2913,7 @@ fn scan(
                 while matches!(chars.get(i), Some('<' | '>' | '&' | '|')) {
                     i += 1;
                 }
-                if a.strict {
+                if a.strict() {
                     a.redir_op.extend(&chars[op_start..i]);
                     if !a.redir_op.contains('>') {
                         a.stdin = true;
@@ -2919,7 +2945,7 @@ fn scan(
                 }
             }
             _ => {
-                if a.strict {
+                if a.strict() {
                     if c == '$' && !var_dollar(chars, i, false) {
                         a.bad("a $ not read as a variable");
                     }
@@ -2929,7 +2955,7 @@ fn scan(
                         _ => {}
                     }
                 }
-                a.in_word = true;
+                a.word.enter();
                 a.cur.push(c);
                 i += 1;
             }

@@ -44,7 +44,6 @@ pub fn fetch(conn: &Connection, since: i64, limit: i64) -> Res<Vec<(i64, Value)>
     Ok(rows)
 }
 
-#[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
 pub fn cmd_events(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!("{BIN} events [--since <seq>] --json");
     let a = Args::parse(rest, &["since"], &["json"], &usage)?;
@@ -69,7 +68,7 @@ pub fn cmd_events(rest: &[String], env: &Env) -> Res<()> {
     let stdout = std::io::stdout();
     loop {
         let rows = l.read(|tx| fetch(tx, cur, BATCH))?;
-        let n = rows.len() as i64;
+        let n = crate::num::count_i64(rows.len());
         {
             let mut out = stdout.lock();
             for (seq, v) in rows {

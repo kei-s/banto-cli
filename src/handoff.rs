@@ -136,7 +136,6 @@ pub fn context_tokens(path: &Path) -> Option<u64> {
 
 /// Passes the transcript line by line from the end to `f` and returns the first Some (up to [`TAIL_MAX`]; None when it
 /// cannot be read).
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 pub fn scan_tail<T>(path: &Path, mut f: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -145,7 +144,7 @@ pub fn scan_tail<T>(path: &Path, mut f: impl FnMut(&[u8]) -> Option<T>) -> Optio
     let mut carry: Vec<u8> = Vec::new();
     while end > 0 && len - end < TAIL_MAX {
         let start = end.saturating_sub(TAIL_CHUNK);
-        let mut buf = vec![0u8; (end - start) as usize];
+        let mut buf = vec![0u8; usize::try_from(end - start).ok()?];
         file.seek(SeekFrom::Start(start)).ok()?;
         file.read_exact(&mut buf).ok()?;
         buf.extend_from_slice(&carry);
@@ -248,7 +247,7 @@ pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
             None,
             ACTOR,
             names::BANTO_HANDOFF_EVENT,
-            json!({"op": OP_PROMPT, "ctx_k": ctx_k, "surface": surface_name(sdk), "ask": ask}),
+            &json!({"op": OP_PROMPT, "ctx_k": ctx_k, "surface": surface_name(sdk), "ask": ask}),
         )?;
         Ok(Some(if m.memo {
             clear_reason(ctx_k)
@@ -416,7 +415,7 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
             None,
             ACTOR,
             names::BANTO_HANDOFF_EVENT,
-            json!({"op": OP_MEMO, "ctx_k": ctx_k, "surface": surface_name(sdk)}),
+            &json!({"op": OP_MEMO, "ctx_k": ctx_k, "surface": surface_name(sdk)}),
         )?;
         Ok(())
     })?;
@@ -505,7 +504,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
             None,
             ACTOR,
             names::BANTO_HANDOFF_EVENT,
-            json!({"op": OP_WAKE, "source": source, "surface": surface_name(sdk)}),
+            &json!({"op": OP_WAKE, "source": source, "surface": surface_name(sdk)}),
         )?;
         let s = crate::report::summary_scoped(tx, None, 0, None)?;
         let unread = message::unread_count(tx, ACTOR, None)?;

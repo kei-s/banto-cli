@@ -166,9 +166,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         base,
         wait_ok,
         declare,
-        mcp,
-        web,
-        artifact,
+        allow,
         rollback,
         surface,
         external: _,
@@ -240,9 +238,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         base,
         wait_ok,
         declare,
-        mcp,
-        web,
-        artifact,
+        allow,
         rollback,
         surface: surface.clone(),
         body,
@@ -264,7 +260,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
                 Some(&name),
                 "banto",
                 "note",
-                g.forced_event(&gate_cmd, *why),
+                &g.forced_event(&gate_cmd, *why),
             )?;
         }
         Ok(out)
@@ -289,9 +285,9 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         prompt: launch::lead_prompt(env, "")?,
         add_dirs: vec![dir, home.join(names::DOCS_DIR_REL)],
         herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &short),
-        mcp,
-        web,
-        artifact,
+        mcp: allow.mcp,
+        web: allow.web,
+        artifact: allow.artifact,
     };
     // a lead on surface sdk starts in the Agent SDK host (it shows no trust prompt, so there is nothing to wait for)
     let sdk = surface == crate::limits::SURFACE_SDK;

@@ -75,8 +75,7 @@ impl HookOut {
         Self::default()
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "stage 6c")]
-    fn json(v: Value) -> Self {
+    fn json(v: &Value) -> Self {
         HookOut {
             code: 0,
             stdout: Some(v.to_string()),
@@ -127,13 +126,16 @@ pub fn main(args: &[String], env: &Env) -> u8 {
     out.code
 }
 
-#[expect(clippy::panic, reason = "stage 6c")]
+#[expect(
+    clippy::panic,
+    reason = "the development switch DEV_PANIC tests that a panic in a hook ends with exit 0"
+)]
 fn dispatch(name: &str, rest: &[String], env: &Env) -> Res<HookOut> {
     if env.dev_enabled() && env.banto("DEV_PANIC") == Some(name) {
         panic!("test panic by {}", names::env_var("DEV_PANIC"));
     }
     match name {
-        "session-start" => session_start(env, &read_input()),
+        "session-start" => Ok(session_start(env, &read_input())),
         "stop" => stop(env, &read_input()),
         "watch" => watch(env, &read_input()),
         names::HOOK_PRE_TOOL => pre_tool(env, &read_input()),
@@ -184,7 +186,7 @@ fn incident(env: &Env, hook: &str, msg: &str) {
             None,
             &format!("hook:{hook}"),
             "incident",
-            json!({"hook": hook, "msg": msg}),
+            &json!({"hook": hook, "msg": msg}),
         )?;
         Ok(())
     });
@@ -236,7 +238,7 @@ fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
         .collect();
     Ok(match (!texts.is_empty()).then(|| texts.join("\n\n")) {
         None => HookOut::silent(),
-        Some(text) => HookOut::json(json!({
+        Some(text) => HookOut::json(&json!({
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
                 "additionalContext": text,
@@ -285,8 +287,7 @@ fn claim_pending_banto(env: &Env, input: &Value) -> Option<(String, PathBuf)> {
     }
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
-fn session_start(env: &Env, input: &Value) -> Res<HookOut> {
+fn session_start(env: &Env, input: &Value) -> HookOut {
     if env.banto("ROLE").is_none() {
         // the mode is not checked here: the SessionStart input has no permission_mode (the warning is in user_prompt)
         let mut texts: Vec<String> = Vec::new();
@@ -318,15 +319,15 @@ fn session_start(env: &Env, input: &Value) -> Res<HookOut> {
             }
         }
         if texts.is_empty() {
-            return Ok(HookOut::silent());
+            return HookOut::silent();
         }
         let text = texts.join("\n\n");
-        return Ok(HookOut::json(json!({
+        return HookOut::json(&json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": text,
             }
-        })));
+        }));
     }
     let mut notes: Vec<String> = Vec::new();
     // a binding failure (no root decided, the ledger cannot be opened or written) becomes one note line, and the list below
@@ -404,14 +405,14 @@ fn session_start(env: &Env, input: &Value) -> Res<HookOut> {
         ));
     }
     if notes.is_empty() {
-        return Ok(HookOut::silent());
+        return HookOut::silent();
     }
-    Ok(HookOut::json(json!({
+    HookOut::json(&json!({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": notes.join("\n"),
         }
-    })))
+    }))
 }
 
 /// Where outside tools (ps) are looked for first, in this order, then PATH. Not a config key (no way to swap the tools'
@@ -660,7 +661,7 @@ fn pre_tool(env: &Env, input: &Value) -> Res<HookOut> {
         hcstatus::turn_on(env);
     }
     Ok(match crate::pretool::decide(env, input)? {
-        Some(v) => HookOut::json(v),
+        Some(v) => HookOut::json(&v),
         None => HookOut::silent(),
     })
 }
@@ -781,7 +782,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
         // a worker or reviewer without unread messages that owes a report is reminded once per span.
         // A block keeps the turn going; only a Stop that does not block ends it
         return Ok(match unreported(&mut l, role, job, bind) {
-            Some(reason) => HookOut::json(json!({
+            Some(reason) => HookOut::json(&json!({
                 "decision": "block",
                 "reason": reason,
             })),
@@ -800,7 +801,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     // the largest ID given is best-effort (the block is given even when the lock is held and it cannot be written; then the
     // continuation turn just gives the same unread messages again)
     let _ = l.write_quiet(|tx| ledger::meta_put(tx, &stop_key(bind), &max.to_string()));
-    Ok(HookOut::json(json!({
+    Ok(HookOut::json(&json!({
         "decision": "block",
         "reason": block_reason(&unread),
     })))
@@ -835,7 +836,7 @@ fn banto_stop(env: &Env, input: &Value) -> Res<HookOut> {
     // the old banto that was taken over gets only the notice, once (the other reminders do not come, since its registration
     // is gone)
     if let Some(text) = taken_notice(env, input) {
-        return Ok(HookOut::json(json!({"decision": "block", "reason": text})));
+        return Ok(HookOut::json(&json!({"decision": "block", "reason": text})));
     }
     let mut reasons = Vec::new();
     let mut err = None;
@@ -857,7 +858,7 @@ fn banto_stop(env: &Env, input: &Value) -> Res<HookOut> {
         };
     }
     Ok(HookOut::json(
-        json!({"decision": "block", "reason": reasons.join("\n\n")}),
+        &json!({"decision": "block", "reason": reasons.join("\n\n")}),
     ))
 }
 
@@ -1028,7 +1029,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
             None,
             "hook:watch",
             "note",
-            json!({"op": "watch-start", "pid": std::process::id()}),
+            &json!({"op": "watch-start", "pid": std::process::id()}),
         )?;
         Ok(())
     });
@@ -1066,7 +1067,7 @@ fn note_mismatch(l: &mut Ledger, why: &str, event: Option<&str>, source: Option<
             None,
             "hook:watch",
             "note",
-            json!({"op": "watch-mismatch", "why": why, "event": event, "source": source}),
+            &json!({"op": "watch-mismatch", "why": why, "event": event, "source": source}),
         )?;
         Ok(())
     });
@@ -1458,7 +1459,7 @@ impl Watch {
                 None,
                 "hook:watch",
                 "note",
-                json!({"op": OP_WATCH_WAKE, "reasons": reasons}),
+                &json!({"op": OP_WATCH_WAKE, "reasons": reasons}),
             )?;
             Ok(())
         });

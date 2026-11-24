@@ -163,7 +163,7 @@ pub fn record(
     if let Some(w) = &r.why {
         data["why"] = Value::String(w.clone());
     }
-    message::event(conn, Some(job), "lead", "note", data)?;
+    message::event(conn, Some(job), "lead", "note", &data)?;
     Ok(())
 }
 

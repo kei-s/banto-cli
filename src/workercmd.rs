@@ -223,7 +223,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         let _ = l.write_quiet(|tx| {
             let key = held_worker_key(tx, &r.name, task)?;
             let d = g.refused_event(crate::loadgate::CMD_WORKER, why, Some(task), key.as_deref());
-            message::event(tx, Some(&r.name), &ctx.actor(), "note", d).map(|_| ())
+            message::event(tx, Some(&r.name), &ctx.actor(), "note", &d).map(|_| ())
         });
     }
     let forced = gated?;
@@ -231,7 +231,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     if let Some((g, why)) = &forced {
         let mut d = g.forced_event(&gate_cmd, *why);
         d["task"] = json!(task);
-        l.write(|tx| message::event(tx, Some(&r.name), "lead", "note", d.clone()).map(|_| ()))?;
+        l.write(|tx| message::event(tx, Some(&r.name), "lead", "note", &d.clone()).map(|_| ()))?;
         println!("{}", g.forced_line(*why));
     }
     launch::make_job_dir(&root, &r.name)?;
@@ -276,7 +276,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
                     Some(&r.name),
                     "lead",
                     "note",
-                    json!({"op": briefcheck::OP_NOGIT_BACKUP, "task": task, "copied": got.copied,
+                    &json!({"op": briefcheck::OP_NOGIT_BACKUP, "task": task, "copied": got.copied,
                            "kept": got.kept, "over": got.over.len(), "bytes": got.bytes}),
                 )
                 .map(|_| ())
@@ -309,7 +309,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
                 Some(&r.name),
                 "lead",
                 "note",
-                json!({"op": "setup-ok", "task": task}),
+                &json!({"op": "setup-ok", "task": task}),
             )
             .map(|_| ())
         })?;
@@ -656,7 +656,7 @@ fn warn_strays(l: &mut crate::ledger::Ledger, env: &Env, job: &str, role: &Role)
                 Some(job),
                 &actor,
                 "note",
-                json!({
+                &json!({
                     "op": names::OP_STRAY_PROC,
                     "task": task,
                     "pid": p.pid,

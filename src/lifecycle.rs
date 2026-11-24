@@ -75,7 +75,6 @@ pub struct LeadProbe {
 
 /// Ask hc (before the transaction) for the live lead terminals and the awaiting_final terminals. `Err` when hc
 /// does not answer or the ledger cannot be read
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 pub fn probe_leads(l: &mut crate::ledger::Ledger, hc_path: &std::path::Path) -> Res<LeadProbe> {
     let live = crate::hc::live_with_label(hc_path, &format!("{}=lead", names::label("role")))?;
     let finals = l.read(|tx| records::jobs_in(tx, &[STATE_AWAITING_FINAL]))?;
@@ -85,7 +84,7 @@ pub fn probe_leads(l: &mut crate::ledger::Ledger, hc_path: &std::path::Path) -> 
         final_live.insert(r.short, up);
     }
     Ok(LeadProbe {
-        live_terms: live.len() as u32,
+        live_terms: crate::num::count_u32(live.len()),
         final_live,
     })
 }
@@ -106,7 +105,6 @@ pub fn running_count(l: &mut crate::ledger::Ledger, p: &LeadProbe) -> Res<u32> {
 
 /// The arguments of start (after the caller checked the types).
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "stage 6c")]
 pub struct StartSpec {
     pub kind: String,
     pub repo: Option<String>,
@@ -117,13 +115,10 @@ pub struct StartSpec {
     pub base: Option<String>,
     pub wait_ok: bool,
     pub declare: Option<Declare>,
-    /// allows MCP (`--mcp`: the lead, workers and reviewers start without `--strict-mcp-config`, and pretool lets mcp__*
-    /// through)
-    pub mcp: bool,
-    /// allows the web (`--web`: the lead starts with WebSearch and WebFetch, workers and reviewers with WebFetch)
-    pub web: bool,
-    /// allows making things (`--artifact`: only the lead starts with the Artifact and Claude Docs tools)
-    pub artifact: bool,
+    /// what the job may use: MCP (`--mcp`: the lead, workers and reviewers start without `--strict-mcp-config`, and
+    /// pretool lets mcp__* through), the web (`--web`: the lead starts with WebSearch and WebFetch, workers and reviewers
+    /// with WebFetch) and making things (`--artifact`: only the lead starts with the Artifact and Claude Docs tools)
+    pub allow: crate::records::Allow,
     /// how to undo (`--rollback`; required for machine and external, checked by the caller); kept in events
     /// [`names::ROLLBACK_EVENT`]
     pub rollback: Option<String>,
@@ -162,16 +157,16 @@ impl Gate {
 
 /// Counts the jobs running under the new root (`final_live` maps the lead names of jobs waiting for final to whether
 /// their terminal is live).
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 pub fn count_new_root(conn: &Connection, final_live: &HashMap<String, bool>) -> Res<u32> {
     let jobs = records::jobs_in(
         conn,
         &["starting", "active", STATE_CLOSING, STATE_AWAITING_FINAL],
     )?;
-    Ok(jobs
-        .iter()
-        .filter(|r| r.state != STATE_AWAITING_FINAL || final_live.get(&r.short) != Some(&true))
-        .count() as u32)
+    Ok(crate::num::count_u32(
+        jobs.iter()
+            .filter(|r| r.state != STATE_AWAITING_FINAL || final_live.get(&r.short) != Some(&true))
+            .count(),
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -332,18 +327,18 @@ pub fn start_tx(
         Some(name),
         &actor,
         "transition",
-        json!({"from": null, "to": "starting", "rule": "T1", "gate": gate.line()}),
+        &json!({"from": null, "to": "starting", "rule": "T1", "gate": gate.line()}),
     )?;
     if let Some(d) = &probe {
         records::put_declare(conn, name, d, &actor)?;
     }
-    if spec.mcp {
+    if spec.allow.mcp {
         records::put_mcp(conn, name, &actor)?;
     }
-    if spec.web {
+    if spec.allow.web {
         records::put_web(conn, name, &actor)?;
     }
-    if spec.artifact {
+    if spec.allow.artifact {
         records::put_artifact(conn, name, &actor)?;
     }
     records::put_surface(conn, name, &spec.surface)?;
@@ -654,7 +649,7 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, route: Route, result: &str) ->
                 Some(job),
                 "lead",
                 "note",
-                json!({"op": "finish-again", "route": route.label(), "result": result}),
+                &json!({"op": "finish-again", "route": route.label(), "result": result}),
             )?;
             return Ok(Begin::Closing { again: true });
         }
@@ -681,7 +676,7 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, route: Route, result: &str) ->
         Some(job),
         "lead",
         "note",
-        json!({"op": "finish", "route": route.label(), "result": result}),
+        &json!({"op": "finish", "route": route.label(), "result": result}),
     )?;
     Ok(Begin::Closing { again: false })
 }
@@ -793,7 +788,7 @@ pub fn close_held_tx(conn: &Connection, ctx: &Ctx, target: &str, reason: &str) -
         Some(&job.name),
         &actor,
         "note",
-        json!({"op": "close", "route": Route::Done.label(), "result": CLOSE_RESULT.label(), "reason": reason}),
+        &json!({"op": "close", "route": Route::Done.label(), "result": CLOSE_RESULT.label(), "reason": reason}),
     )?;
     let line = records::first_line(reason, message::NOTE_CHARS);
     close_state(
@@ -898,7 +893,7 @@ pub fn reopen_tx(
                 Some(&job.name),
                 &actor,
                 "transition",
-                json!({"from": "closing", "to": "closing", "rule": "T11"}),
+                &json!({"from": "closing", "to": "closing", "rule": "T11"}),
             )?;
         }
     }

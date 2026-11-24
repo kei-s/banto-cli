@@ -99,7 +99,13 @@ fn pause(conn: &Connection, reason: Option<&str>, by: &str) -> Res<Option<Paused
         "INSERT INTO pause(id, since, reason, actor) VALUES (1, ?1, ?2, ?3)",
         params![timefmt::now_ms(), reason, by],
     )?;
-    message::event(conn, None, by, EV, json!({"op": "pause", "reason": reason}))?;
+    message::event(
+        conn,
+        None,
+        by,
+        EV,
+        &json!({"op": "pause", "reason": reason}),
+    )?;
     Ok(None)
 }
 
@@ -108,7 +114,7 @@ fn resume(conn: &Connection, by: &str) -> Res<bool> {
     if conn.execute("DELETE FROM pause WHERE id=1", [])? == 0 {
         return Ok(false);
     }
-    message::event(conn, None, by, EV, json!({"op": "resume"}))?;
+    message::event(conn, None, by, EV, &json!({"op": "resume"}))?;
     Ok(true)
 }
 

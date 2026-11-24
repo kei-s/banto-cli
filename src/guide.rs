@@ -628,25 +628,25 @@ pub fn lead_inputs(
     };
     // for a version not installed and not contained in the current version, look whether the merge commit's diff touches
     // the install targets
-    let untouched = match (&merged, r.repo.as_deref()) {
-        (Some(m), Some(repo))
+    let skip = match (contained, &merged, r.repo.as_deref()) {
+        (Some(c), _, _) => Some(InstallSkip::Contained(c)),
+        (None, Some(m), Some(repo))
             if banto_repo
                 && history.as_ref().is_none_or(|h| h.ok.is_none())
-                && contained.is_none() =>
+                && !touches_install_targets(Path::new(repo), &m.sha) =>
         {
-            !touches_install_targets(Path::new(repo), &m.sha)
+            Some(InstallSkip::Untouched)
         }
-        _ => false,
+        _ => None,
     };
     let install = Install {
         merged,
         banto: banto_repo,
-        untouched,
         // merged is install (the bnt repo) or base-merged; open, closed or unreadable is merge-wait
         waiting: pr.filter(|p| p.view.as_ref().is_none_or(|v| v.state != "MERGED")),
         ask: cfg.asks_id(ASK_DEPLOY),
         history,
-        contained,
+        skip,
         local: local_repo(&r),
         ask_merge: cfg.asks_id(flow::ASK_MERGE),
     };
@@ -689,7 +689,6 @@ pub struct PrRead {
 
 /// What the lead's next needs about the PR (the merge wait, the install after the merge, and whether to ask for the
 /// install approval).
-#[expect(clippy::struct_excessive_bools, reason = "stage 6c")]
 pub struct Install {
     /// the PR was merged (the install phase for the bnt repo, base-merged for others)
     pub merged: Option<MergedPr>,
@@ -700,17 +699,23 @@ pub struct Install {
     pub ask: bool,
     /// the production install record of the merge commit's version (releases/history; None when it cannot be read)
     pub history: Option<InstallHistory>,
-    /// the current version that contains the merge commit (an ancestor or the same): the version of the last install ok or
-    /// rollback in history, and its SHA. None when not contained or unknown
-    pub contained: Option<CurrentVersion>,
-    /// neither installed nor contained in the current version, and the merge commit's diff does not touch the install
-    /// targets ([`touches_install_targets`]; no install needed)
-    pub untouched: bool,
+    /// why no install is needed though history has no ok for the version (None: needed, or unknown)
+    pub skip: Option<InstallSkip>,
     /// the repo of a job with an integration branch has no remote (for example ~/.claude); instead of a PR it goes into the
     /// base with `bnt merge --to-base`
     pub local: Option<LocalRepo>,
     /// main-merge is on the always-ask list
     pub ask_merge: bool,
+}
+
+/// Why a merged version of the bnt repo needs no install though history has no ok line for it.
+#[derive(Debug, Clone)]
+pub enum InstallSkip {
+    /// the current version contains the merge commit (an ancestor or the same): the version of the last install ok or
+    /// rollback in history, and its SHA
+    Contained(CurrentVersion),
+    /// not contained, and the merge commit's diff does not touch the install targets ([`touches_install_targets`])
+    Untouched,
 }
 
 /// A repo without a remote ([`Install::local`]; git is read outside the transaction).
@@ -864,12 +869,11 @@ fn read_install_history(env: &Env, sha: &str) -> Option<InstallHistory> {
 pub fn install_draft(
     job: &str,
     history: Option<&InstallHistory>,
-    contained: Option<&CurrentVersion>,
-    untouched: bool,
+    skip: Option<&InstallSkip>,
 ) -> String {
     let label = names::INSTALL_DRAFT_LABEL;
-    match (history.and_then(|h| h.ok.as_ref()), contained) {
-        (None, None) if untouched => {
+    match (history.and_then(|h| h.ok.as_ref()), skip) {
+        (None, Some(InstallSkip::Untouched)) => {
             format!(
                 "{label} install was not needed: {job} (the diff does not touch the install targets)"
             )
@@ -881,7 +885,7 @@ pub fn install_draft(
                 .unwrap_or_default();
             format!("{label} installed: {job} version {ver}{prev}")
         }
-        (None, Some(c)) => format!(
+        (None, Some(InstallSkip::Contained(c))) => format!(
             "{label} install was not needed: the current version {} has {job}",
             c.ver
         ),
@@ -1079,17 +1083,16 @@ fn install_next(
     m: &MergedPr,
     ask: bool,
     history: Option<&InstallHistory>,
-    contained: Option<&CurrentVersion>,
-    untouched: bool,
+    skip: Option<&InstallSkip>,
 ) -> Res<Next> {
     // when the production install is done (history has ok for this version, or it is contained in the current version), or
     // the diff does not touch the install targets (no install needed), do not print install; tell and close
-    let done = match (history.and_then(|h| h.ok.as_ref()), contained) {
-        (None, None) if untouched => {
+    let done = match (history.and_then(|h| h.ok.as_ref()), skip) {
+        (Some((at, ver)), _) => Some(format!("installed to production (version {ver}, {at})")),
+        (None, Some(InstallSkip::Untouched)) => {
             Some("no install needed (the diff does not touch the install targets)".to_string())
         }
-        (Some((at, ver)), _) => Some(format!("installed to production (version {ver}, {at})")),
-        (None, Some(c)) => Some(format!(
+        (None, Some(InstallSkip::Contained(c))) => Some(format!(
             "the current version {} has it (a later merge commit went in first; no install needed)",
             c.ver
         )),
@@ -1110,8 +1113,7 @@ fn install_next(
         )
         .help("installed");
         n.lines.push(format!("PR: {}", m.url));
-        n.lines
-            .push(install_draft(&r.name, history, contained, untouched));
+        n.lines.push(install_draft(&r.name, history, skip));
         return Ok(n);
     }
     let repo = r.repo.as_deref().unwrap_or("<repo>");
@@ -1478,14 +1480,24 @@ pub const WHY_VERIFY_FAILED: &str = "verify failed";
 /// The reason of [`Step::Rework`] and [`Step::Ask`]: the reviewer wants changes.
 pub const WHY_REVIEWER_REWORK: &str = "the reviewer asks for fixes";
 
+/// How the latest verify run of a task ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerifyEnd {
+    /// not ended yet
+    Running,
+    /// the child died, or it did not run because of uncommitted changes (run it again)
+    Unusable,
+    /// ended with this exit code
+    Exit(i64),
+}
+
 #[derive(Debug, Clone)]
-#[expect(clippy::option_option, reason = "stage 6c")]
 struct TaskView {
     row: TaskRow,
     /// when the reviewer was last started (events op=reviewer)
     reviewer_started_at: Option<i64>,
-    /// the latest verify (when it started, and rc once it ended; rc is None when the child died)
-    verify: Option<(i64, Option<Option<i64>>)>,
+    /// the latest verify (when it started, and how it ended)
+    verify: Option<(i64, VerifyEnd)>,
     worker_report_at: Option<i64>,
     /// the STATUS of the worker's latest report (upper case; None without the line or when unreadable)
     worker_status: Option<String>,
@@ -1567,7 +1579,12 @@ fn task_view(
                 params![last.run],
                 |r| r.get(0),
             )?;
-            Some((at, last.done.map(|d| if d.dirty { None } else { d.rc })))
+            let end = match last.done {
+                None => VerifyEnd::Running,
+                Some(d) if d.dirty => VerifyEnd::Unusable,
+                Some(d) => d.rc.map_or(VerifyEnd::Unusable, VerifyEnd::Exit),
+            };
+            Some((at, end))
         }
     };
     let worker = format!("worker:{}", row.task);
@@ -1774,7 +1791,7 @@ pub fn unchecked(
         Step::Checked(_) => None,
         _ if t.worker_report_at.is_none() => Some("no worker report yet".into()),
         Step::Rework(_) | Step::Ask(_) => match t.verify {
-            Some((_, Some(Some(rc)))) if rc != 0 => {
+            Some((_, VerifyEnd::Exit(rc))) if rc != 0 => {
                 Some(format!("the last verify failed (exit {rc})"))
             }
             _ => Some(step_line(&row.task, &step, row.rework).0),
@@ -1946,10 +1963,9 @@ fn step_of(t: &TaskView, wave: i64, kind: Option<&str>) -> Step {
     // compared with the head)
     let rc = match t.verify {
         Some((at, done)) if t.worker_report_at.is_some_and(|d| at >= d) => match done {
-            None => return Step::Verifying,
-            // the child died, or it did not run because of uncommitted changes → run it again
-            Some(None) => return Step::Verify,
-            Some(Some(rc)) => rc,
+            VerifyEnd::Running => return Step::Verifying,
+            VerifyEnd::Unusable => return Step::Verify,
+            VerifyEnd::Exit(rc) => rc,
         },
         _ => return Step::Verify,
     };
@@ -2114,10 +2130,9 @@ fn help_of(s: &Step) -> &'static str {
 }
 
 /// Workers and reviewers waiting for a permission (looked at after unread messages; the lead does not answer, but may
-/// cancel).
-#[expect(clippy::expect_used, reason = "stage 6c")]
-fn blocked_next(blocked: &BlockedWorkers) -> Next {
-    let (key, term) = blocked.iter().next().expect("not empty");
+/// cancel). None when there are none.
+fn blocked_next(blocked: &BlockedWorkers) -> Option<Next> {
+    let (key, term) = blocked.iter().next()?;
     // a reviewer (key `<task>-reviewer`) is not a rework target (reworks go to the worker); after a cancel, show it again
     // with reviewer --again
     let redo = match key.strip_suffix("-reviewer") {
@@ -2145,7 +2160,7 @@ fn blocked_next(blocked: &BlockedWorkers) -> Next {
             "- {task}: the {who} is waiting for permission (terminal {t}). Do not answer the permission prompt"
         ));
     }
-    n
+    Some(n)
 }
 
 fn closed_next(r: &JobFull) -> Next {
@@ -2330,23 +2345,23 @@ fn discarded_tasks(conn: &Connection, job: &str, tasks: &[TaskView]) -> Res<usiz
         if t.row.merged_at.is_some() || t.row.removed_at.is_none() {
             continue;
         }
-        let discard: Option<Option<bool>> = conn
+        let discard: Option<bool> = conn
             .query_row(
                 "SELECT json_extract(data, '$.discard') FROM events
                  WHERE job=?1 AND ev=?2 AND json_extract(data, '$.task')=?3
                  ORDER BY seq DESC LIMIT 1",
                 params![job, flow::EV_CLEANUP, t.row.task],
-                |x| x.get(0),
+                |x| x.get::<_, Option<bool>>(0),
             )
-            .optional()?;
-        if discard.flatten() != Some(false) {
+            .optional()?
+            .flatten();
+        if discard != Some(false) {
             n += 1;
         }
     }
     Ok(n)
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn lead_step(
     conn: &Connection,
     root: &Path,
@@ -2437,8 +2452,8 @@ fn lead_step(
         }
         _ => {}
     }
-    if !blocked.is_empty() {
-        return Ok(blocked_next(blocked));
+    if let Some(n) = blocked_next(blocked) {
+        return Ok(n);
     }
     // an --mcp job does not go to worker before the MCP check (bnt mcp check) is done (the gate is in worker and reviewer)
     let g = crate::mcpcheck::gate(conn, job)?;
@@ -2598,8 +2613,7 @@ fn lead_step(
                 m,
                 install.ask,
                 install.history.as_ref(),
-                install.contained.as_ref(),
-                install.untouched,
+                install.skip.as_ref(),
             );
         }
         if let Some(p) = &install.waiting {
@@ -2652,7 +2666,8 @@ fn lead_step(
     let busy = tasks
         .iter()
         .filter(|t| !finished(t) && t.row.wave.unwrap_or(0) == wave && t.row.worker.is_some())
-        .count() as u32;
+        .count();
+    let busy = crate::num::count_u32(busy);
     let mut slots = wave_parallel.saturating_sub(busy);
     let mut lines = Vec::new();
     let mut best: Option<(u8, String, &'static str)> = None;
@@ -2959,7 +2974,7 @@ mod tests {
             url: "https://example.invalid/pr/7".into(),
             sha: SHA.into(),
         };
-        install_next(&l.conn, &r, &m, ask, None, None, false).unwrap()
+        install_next(&l.conn, &r, &m, ask, None, None).unwrap()
     }
     /// installed (history has ok for this version) gives the installed phase, with more in help installed
     #[test]
@@ -2977,7 +2992,7 @@ mod tests {
             ok_prev: Some("old9999".into()),
             last_ng: None,
         };
-        let n = install_next(&l.conn, &r, &m, true, Some(&h), None, false).unwrap();
+        let n = install_next(&l.conn, &r, &m, true, Some(&h), None).unwrap();
         assert_eq!(n.phase, "installed");
         assert_eq!(n.help, Some("installed"));
         // the draft of the first line of the lead's info (job name, installed version, earlier version)
@@ -2990,7 +3005,7 @@ mod tests {
         // without a known earlier version it is left out; when it was contained in the current version (not installed), it says
         // so
         let h = InstallHistory { ok_prev: None, ..h };
-        let n = install_next(&l.conn, &r, &m, true, Some(&h), None, false).unwrap();
+        let n = install_next(&l.conn, &r, &m, true, Some(&h), None).unwrap();
         let draft = format!(
             "{} installed: {} version abc1234",
             names::INSTALL_DRAFT_LABEL,
@@ -3001,7 +3016,8 @@ mod tests {
             ver: "zzz0000".into(),
             sha: None,
         };
-        let n = install_next(&l.conn, &r, &m, true, None, Some(&c), false).unwrap();
+        let c = InstallSkip::Contained(c);
+        let n = install_next(&l.conn, &r, &m, true, None, Some(&c)).unwrap();
         assert_eq!(n.phase, "installed");
         assert!(
             n.lines
@@ -3055,8 +3071,9 @@ mod tests {
             url: "https://example.invalid/pr/7".into(),
             sha: sha.into(),
         };
-        let untouched = !touches_install_targets(&t.0.join("repo"), sha);
-        install_next(&t.1.conn, &r, &m, true, None, None, untouched).unwrap()
+        let skip =
+            (!touches_install_targets(&t.0.join("repo"), sha)).then_some(InstallSkip::Untouched);
+        install_next(&t.1.conn, &r, &m, true, None, skip.as_ref()).unwrap()
     }
     /// A diff only in docs/ asks no install and gives the installed phase (no bnt-install command).
     #[test]

@@ -29,7 +29,6 @@ pub const KINDS: &[&str] = &["repo", "machine", "scratch", "external"];
 
 /// The arguments of start after their types are checked. `bnt queue add` checks them the same way before it queues.
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "stage 6c")]
 pub(crate) struct StartArgs {
     pub(crate) kind: String,
     pub(crate) project: String,
@@ -41,12 +40,8 @@ pub(crate) struct StartArgs {
     pub(crate) base: Option<String>,
     pub(crate) wait_ok: bool,
     pub(crate) declare: Option<Declare>,
-    /// `--mcp`: the job may use MCP.
-    pub(crate) mcp: bool,
-    /// `--web`: the job may use the web tools.
-    pub(crate) web: bool,
-    /// `--artifact`: a job that makes things (only the lead gets the Artifact and Claude Docs tools).
-    pub(crate) artifact: bool,
+    /// `--mcp`, `--web` and `--artifact`.
+    pub(crate) allow: crate::records::Allow,
     /// `--rollback`: how to undo. Required for machine and external; repo and scratch keep it when given.
     pub(crate) rollback: Option<String>,
     /// `--surface sdk|term`: where the lead starts (`[launch] surface` when absent).
@@ -205,9 +200,11 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         base: a.val("base").map(str::to_string),
         wait_ok: a.has("wait-ok"),
         declare,
-        mcp: a.has(names::MCP_FLAG),
-        web: a.has(names::WEB_FLAG),
-        artifact: a.has(names::ARTIFACT_FLAG),
+        allow: crate::records::Allow {
+            mcp: a.has(names::MCP_FLAG),
+            web: a.has(names::WEB_FLAG),
+            artifact: a.has(names::ARTIFACT_FLAG),
+        },
         rollback,
         surface,
         external: None,

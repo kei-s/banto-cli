@@ -142,7 +142,7 @@ pub fn mark_declare(conn: &Connection, job: &str, actor: &str, id: i64) -> Res<(
             Some(job),
             actor,
             DECLARE_INFO_EVENT,
-            json!({"message": id}),
+            &json!({"message": id}),
         )?;
     }
     Ok(())
@@ -157,7 +157,7 @@ pub fn mark_decided(conn: &Connection, job: &str, actor: &str, id: i64, defer: b
             Some(job),
             actor,
             DECIDED_INFO_EVENT,
-            json!({"message": id, "defer": defer}),
+            &json!({"message": id, "defer": defer}),
         )?;
     }
     Ok(())
@@ -206,7 +206,7 @@ pub fn mark_wake(conn: &Connection, job: &str, actor: &str, id: i64) -> Res<()> 
             Some(job),
             actor,
             WAKE_INFO_EVENT,
-            json!({"message": id}),
+            &json!({"message": id}),
         )?;
     }
     Ok(())
@@ -227,13 +227,12 @@ pub fn code_of(conn: &Connection, id: i64) -> Res<Option<String>> {
 
 /// Puts a routine kind code on a message (in the transaction that built it; never twice). `extra` holds what the kind
 /// needs (for example task).
-#[expect(clippy::needless_pass_by_value, reason = "stage 6c")]
 fn mark_routine(
     conn: &Connection,
     job: &str,
     id: i64,
     kind: &str,
-    extra: serde_json::Value,
+    extra: &serde_json::Value,
 ) -> Res<()> {
     if routine_kind(conn, id)?.is_none() {
         let mut d = json!({"message": id, "kind": kind});
@@ -242,14 +241,14 @@ fn mark_routine(
                 d.insert(k.clone(), v.clone());
             }
         }
-        event(conn, Some(job), "lead", names::ROUTINE_KIND_EVENT, d)?;
+        event(conn, Some(job), "lead", names::ROUTINE_KIND_EVENT, &d)?;
     }
     Ok(())
 }
 
 /// Puts the kind code on the question of an --mcp job whose MCP tools do not work (the message `bnt mcp check` built).
 pub fn mark_mcp_load(conn: &Connection, job: &str, id: i64) -> Res<()> {
-    mark_routine(conn, job, id, names::ROUTINE_MCP_LOAD, json!({}))
+    mark_routine(conn, job, id, names::ROUTINE_MCP_LOAD, &json!({}))
 }
 
 /// The routine kind code of a message (None without the mark).
@@ -443,13 +442,12 @@ pub fn resolve_job(conn: &Connection, arg: &str) -> Res<JobRow> {
 /// The events ev when a message is posted (data `message` holds the message ID).
 pub const POST_EVENT: &str = "post";
 
-#[expect(clippy::needless_pass_by_value, reason = "stage 6c")]
 pub fn event(
     conn: &Connection,
     job: Option<&str>,
     actor: &str,
     ev: &str,
-    data: serde_json::Value,
+    data: &serde_json::Value,
 ) -> Res<i64> {
     conn.execute(
         "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -485,7 +483,7 @@ pub fn transition_note(
         Some(job),
         actor,
         "transition",
-        json!({"from": r.state, "to": to, "rule": rule}),
+        &json!({"from": r.state, "to": to, "rule": rule}),
     )?;
     Ok(())
 }
@@ -506,7 +504,7 @@ pub fn record_delivery(
         None,
         BIN,
         "deliver",
-        json!({"message": message, "peer_status": peer_status, "result": result}),
+        &json!({"message": message, "peer_status": peer_status, "result": result}),
     )?;
     Ok(())
 }
@@ -673,7 +671,7 @@ pub fn insert_message(conn: &Connection, m: &NewMessage, now: i64) -> Res<Posted
         Some(m.job),
         m.sender,
         POST_EVENT,
-        json!({"message": id, "kind": m.kind, "to": m.recipient, "ref": m.ref_}),
+        &json!({"message": id, "kind": m.kind, "to": m.recipient, "ref": m.ref_}),
     )?;
     Ok(Posted::New(id))
 }
@@ -1375,7 +1373,7 @@ pub fn post_answer(
         Some(&job.name),
         &actor,
         "done",
-        json!({"message": orig_id, "by": "answer"}),
+        &json!({"message": orig_id, "by": "answer"}),
     )?;
     // for an answer "falling back to the CLI is fine" to the fixed question about MCP not working, keep the mark
     crate::mcpcheck::note_answer(conn, &job.name, &actor, orig_id, posted.id(), choice, body)?;
@@ -1386,7 +1384,7 @@ pub fn post_answer(
             Some(&job.name),
             &actor,
             names::APPROVE_EVENT,
-            json!({
+            &json!({
                 "op": "approve",
                 "message": posted.id(),
                 "job": job.name,
@@ -1772,7 +1770,7 @@ pub fn done_bundled(conn: &Connection, ctx: &Ctx) -> Res<Vec<i64>> {
             Some(&m.job),
             &addr,
             "done",
-            json!({"message": m.id, "by": "info"}),
+            &json!({"message": m.id, "by": "info"}),
         )?;
         out.push(m.id);
     }
@@ -1803,7 +1801,7 @@ pub fn inbox_claim(conn: &Connection, ctx: &Ctx) -> Res<InboxResult> {
             Some(&m.job),
             &addr,
             "read",
-            json!({"message": m.id, "done": done}),
+            &json!({"message": m.id, "done": done}),
         )?;
         if role == Role::Lead {
             transitions.extend(lead_read_effects(conn, m, &addr)?);
@@ -1887,7 +1885,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                     Some(&job.name),
                     actor,
                     "done",
-                    json!({"message": f, "by": "superseded", "request": m.id}),
+                    &json!({"message": f, "by": "superseded", "request": m.id}),
                 )?;
             }
             transition_note(conn, &job.name, "active", actor, "T4'", note)?;
@@ -1987,7 +1985,7 @@ pub fn done(conn: &Connection, ctx: &Ctx, ids: &[i64]) -> Res<Vec<String>> {
             "UPDATE messages SET done_at=?1 WHERE id=?2",
             params![now, m.id],
         )?;
-        event(conn, Some(&m.job), &addr, "done", json!({"message": m.id}))?;
+        event(conn, Some(&m.job), &addr, "done", &json!({"message": m.id}))?;
         out.push(format!("{}: done ({})", m.id, m.kind));
     }
     Ok(out)
@@ -2017,7 +2015,7 @@ fn withdraw_row(
         Some(&m.job),
         actor,
         EV_WITHDRAW,
-        json!({
+        &json!({
             "op": op,
             "message": m.id,
             "kind": m.kind,

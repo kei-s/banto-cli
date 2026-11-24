@@ -130,7 +130,7 @@ fn cmd_task_drop(rest: &[String], env: &Env) -> Res<()> {
             Some(&job),
             "lead",
             "note",
-            serde_json::json!({"op": names::OP_BRIEF_DROP, "task": task, "brief_sha": brief_sha, "why": why}),
+            &serde_json::json!({"op": names::OP_BRIEF_DROP, "task": task, "brief_sha": brief_sha, "why": why}),
         )?;
         Ok(true)
     })?;

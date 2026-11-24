@@ -70,12 +70,12 @@ pub fn input_text(tool: &str, tool_input: Option<&Value>) -> Option<String> {
 
 /// The first rule from the top that matches. The text is built only once a rule's tool name matches.
 pub fn first_hit<'a>(rules: &'a [Rule], tool: &str, tool_input: Option<&Value>) -> Option<Hit<'a>> {
-    let mut text: Option<Option<String>> = None;
+    let text: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new();
     for r in rules {
         if !tool_matches(tool, &r.tools) {
             continue;
         }
-        let Some(t) = text.get_or_insert_with(|| input_text(tool, tool_input)) else {
+        let Some(t) = text.get_or_init(|| input_text(tool, tool_input)) else {
             return None;
         };
         if let Some(p) = r.matches.iter().find(|p| glob(p, t)) {

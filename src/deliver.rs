@@ -763,13 +763,8 @@ pub fn undelivered(
 
 /// When the watcher delivers again next: 1 minute after the post without attempts, else 1, 2, 5, 10, 20 minutes after
 /// the last attempt (after the nth attempt the nth interval; from the 5th on, every 20 minutes).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "stage 6c"
-)]
 pub fn next_due(p: &Pending, minute_ms: i64) -> i64 {
-    let n = p.attempts.max(1) as usize;
+    let n = usize::try_from(p.attempts.max(1)).unwrap_or(usize::MAX);
     let gap = REDELIVER_MINUTES[(n - 1).min(REDELIVER_MINUTES.len() - 1)];
     p.last_at.unwrap_or(p.created_at) + gap * minute_ms
 }

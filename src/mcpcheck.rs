@@ -432,7 +432,7 @@ pub fn note_answer(
         Some(job),
         actor,
         names::MCP_FALLBACK_EVENT,
-        json!({"message": orig, "answer": answer, "check": seq, "servers": servers}),
+        &json!({"message": orig, "answer": answer, "check": seq, "servers": servers}),
     )?;
     Ok(())
 }
@@ -753,7 +753,7 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
             Some(job),
             src.actor,
             names::MCP_CHECK_EVENT,
-            json!({
+            &json!({
                 "ok": ok,
                 "session": sid,
                 "transcript": transcript.as_ref().map(|p| p.display().to_string()),

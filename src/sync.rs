@@ -253,7 +253,7 @@ fn auto_off(l: &mut Ledger, job: &str, n: u64, why: &str) -> Res<()> {
             Some(job),
             "lead",
             flow::EV_AUTOMERGE,
-            json!({"op": "disable", "via": "sync", "why": why, "pr": n}),
+            &json!({"op": "disable", "via": "sync", "why": why, "pr": n}),
         )?;
         Ok(())
     })
@@ -283,7 +283,7 @@ fn reenable(
         _ => None,
     };
     let approved = match (approval, &delegated) {
-        (_, Some(h)) => h.clone(),
+        (_, Some(d)) => d.head().map(str::to_string),
         (Some(ap), None) => l.read(|tx| flow::approved_head(tx, job, ap))?,
         (None, None) => None,
     };
@@ -317,7 +317,7 @@ fn reenable(
                     Some(job),
                     "lead",
                     flow::EV_AUTOMERGE,
-                    json!({"op": "refuse", "why": "head-changed", "via": "sync", "approve": approval,
+                    &json!({"op": "refuse", "why": "head-changed", "via": "sync", "approve": approval,
                            "approved": approved, "head": head, "disabled": true, "carry": why, "pr": n}),
                 )?;
                 Ok(())
@@ -354,7 +354,7 @@ fn reenable(
             Some(job),
             "lead",
             flow::EV_AUTOMERGE,
-            json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
+            &json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
                    "method": method, "pr": n, "carried": c.as_ref().map(Carry::json)}),
         )?;
         Ok(())

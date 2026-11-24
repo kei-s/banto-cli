@@ -151,7 +151,7 @@ fn event(conn: &Connection, c: &Conv, actor: &str, op: &str, why: Option<&str>) 
         c.job.as_deref(),
         actor,
         EV,
-        json!({"op": op, "term": c.term, "session_id": c.session_id, "epoch": c.epoch,
+        &json!({"op": op, "term": c.term, "session_id": c.session_id, "epoch": c.epoch,
                "surface": c.surface, "why": why}),
     )?;
     Ok(())
@@ -462,7 +462,7 @@ fn relaunch_if_requested(l: &mut Ledger, env: &Env, term: &str) -> Res<bool> {
             None,
             context::Role::Banto.kind(),
             names::BANTO_HANDOFF_EVENT,
-            json!({"op": crate::handoff::OP_RELAUNCH, "surface": SURFACE_SDK, "term": term,
+            &json!({"op": crate::handoff::OP_RELAUNCH, "surface": SURFACE_SDK, "term": term,
                    "from": old.session_id, "to": new.session_id, "epoch": new.epoch}),
         )?;
         Ok(Some(new))
@@ -666,7 +666,7 @@ fn live_hold(conn: &Connection, term: &str) -> Res<Option<Value>> {
 fn hold_event(conn: &Connection, op: &str, data: Value) -> Res<()> {
     let mut d = data;
     d["op"] = json!(op);
-    message::event(conn, None, ACTOR_BANTO, names::BANTO_HANDOFF_EVENT, d)?;
+    message::event(conn, None, ACTOR_BANTO, names::BANTO_HANDOFF_EVENT, &d)?;
     Ok(())
 }
 

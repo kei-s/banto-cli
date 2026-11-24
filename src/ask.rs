@@ -230,7 +230,7 @@ fn withdraw_row(conn: &Connection, a: &Ask, actor: &str, why: &str) -> Res<()> {
         a.job.as_deref(),
         actor,
         names::ASK_EVENT,
-        json!({"op": names::OP_ASK_WITHDRAW, "ask": a.id, "ref": a.ref_, "job": a.job, "why": why}),
+        &json!({"op": names::OP_ASK_WITHDRAW, "ask": a.id, "ref": a.ref_, "job": a.job, "why": why}),
     )?;
     Ok(())
 }
@@ -490,7 +490,7 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
         job.as_deref(),
         ASKER,
         names::ASK_EVENT,
-        json!({"op": names::OP_ASK_ASK, "ask": id, "ref": ref_, "job": job}),
+        &json!({"op": names::OP_ASK_ASK, "ask": id, "ref": ref_, "job": job}),
     )?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
     Ok((a, false))
@@ -510,7 +510,6 @@ fn mismatch(msg: String, id: i64) -> Fail {
 
 /// Builds the answers from the chosen numbers (question → option, from 1) and the text. Questions without a choice get
 /// the text. Numbers that do not fit, or a question left without an answer, are exit 5.
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn build_answers(
     a: &Ask,
     choice: Option<&BTreeMap<u32, u32>>,
@@ -530,7 +529,7 @@ fn build_answers(
     }
     let mut out = Vec::new();
     for (i, q) in a.questions.iter().enumerate() {
-        let n = i as u32 + 1;
+        let n = crate::num::count_u32(i) + 1;
         let answer = match choice.and_then(|c| c.get(&n)) {
             Some(k) => q
                 .options
@@ -622,7 +621,7 @@ pub fn answer(
         a.job.as_deref(),
         &actor,
         names::ASK_EVENT,
-        json!({"op": names::OP_ASK_ANSWER, "ask": id, "ref": a.ref_, "job": a.job, "answers": answers}),
+        &json!({"op": names::OP_ASK_ANSWER, "ask": id, "ref": a.ref_, "job": a.job, "answers": answers}),
     )?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
     Ok((a, false))
@@ -731,7 +730,6 @@ pub fn wake_text(asks: &[Ask]) -> String {
 
 /// Builds `--choice` when the answers can be tied to the decisions of the ref message (questions in the order of the
 /// decisions; an answer that equals an option's text).
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn choice_of(a: &Ask, pts: &[decisions::Decision]) -> BTreeMap<u32, u32> {
     let mut out = BTreeMap::new();
     if pts.len() != a.questions.len() {
@@ -739,7 +737,7 @@ fn choice_of(a: &Ask, pts: &[decisions::Decision]) -> BTreeMap<u32, u32> {
     }
     for (p, ans) in pts.iter().zip(a.answers.iter().flatten()) {
         if let Some(k) = p.options.iter().position(|o| *o == ans.answer) {
-            out.insert(p.n, k as u32 + 1);
+            out.insert(p.n, crate::num::count_u32(k) + 1);
         }
     }
     out
@@ -854,14 +852,13 @@ fn row_line(a: &Ask) -> String {
     s
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn render(a: &Ask) -> String {
     let mut s = row_line(a);
     s.push('\n');
     for (i, q) in a.questions.iter().enumerate() {
         s.push_str(&format!("{}. {}\n", i + 1, q.question));
         for (k, o) in q.options.iter().enumerate() {
-            let rec = if q.recommend_index == Some(k as u32 + 1) {
+            let rec = if q.recommend_index == Some(crate::num::count_u32(k) + 1) {
                 " (recommended)"
             } else {
                 ""

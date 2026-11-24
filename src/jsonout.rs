@@ -26,7 +26,7 @@ use crate::guide;
 use crate::lifecycle::Outcome;
 use crate::message::{self, MessageRow, state_label};
 use crate::queue::QueueRow;
-use crate::records::{self, JobFull};
+use crate::records::{self, Allow, JobFull};
 use crate::report::Summary;
 use crate::timefmt;
 use crate::workers;
@@ -102,24 +102,6 @@ fn pr_head(conn: &Connection, job: &str) -> Res<Option<String>> {
         params![job],
         |x| x.get(0),
     )?)
-}
-
-/// What the job allows (`--mcp`, `--web`, `--artifact` of start). The caller passes the values to [`job_json`] (status
-/// uses those of [`crate::report::summary_scoped`], so they are not read twice per job).
-struct Allow {
-    mcp: bool,
-    web: bool,
-    artifact: bool,
-}
-
-impl Allow {
-    fn read(conn: &Connection, job: &str) -> Res<Allow> {
-        Ok(Allow {
-            mcp: records::mcp_allowed(conn, job)?,
-            web: records::web_allowed(conn, job)?,
-            artifact: records::artifact_allowed(conn, job)?,
-        })
-    }
 }
 
 /// The `result` of the JSON: the English word (the same as `outcome`); a value it cannot read is passed as it is.
@@ -353,7 +335,6 @@ pub struct StatusOpts {
 /// columns, tasks and terms to each job, and at the top open_messages (each with ask, the ID of its open ask),
 /// open_asks (open asks, oldest first), the done counts (done_limit, done_since, done_omitted) and the shape's version.
 /// The caller adds stray_workers, exclusive and hc_skipped.
-#[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
 pub fn status(conn: &Connection, root: &Path, s: &Summary, o: StatusOpts) -> Res<Value> {
     let mut v = serde_json::to_value(s)?;
     let mut jobs = Vec::new();
@@ -362,11 +343,8 @@ pub fn status(conn: &Connection, root: &Path, s: &Summary, o: StatusOpts) -> Res
         // The ops table is no longer read; the key stays 0. Drop it at the next JSON version bump.
         x["ops_pending"] = json!(0);
         let full = records::must_job_full(conn, &r.name)?;
-        let allow = Allow {
-            mcp: r.mcp,
-            web: r.web,
-            artifact: r.artifact,
-        };
+        // the values of the summary, so that they are not read twice per job
+        let allow = r.allow;
         let extra = job_json(conn, &full, &allow)?;
         for k in [
             "theme",
@@ -398,7 +376,8 @@ pub fn status(conn: &Connection, root: &Path, s: &Summary, o: StatusOpts) -> Res
         conn.query_row("SELECT count(*) FROM jobs WHERE state='done'", [], |x| {
             x.get(0)
         })?;
-    let done_shown = s.jobs.iter().filter(|r| r.state == "done").count() as i64;
+    let done_shown = s.jobs.iter().filter(|r| r.state == "done").count();
+    let done_shown = crate::num::count_i64(done_shown);
     for (k, val) in head(conn)? {
         v[k] = val;
     }

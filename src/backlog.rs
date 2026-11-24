@@ -145,7 +145,7 @@ pub fn add_item(conn: &Connection, actor: &str, it: &NewItem) -> Res<i64> {
         it.source_job.or(it.when_job),
         actor,
         names::BACKLOG_EVENT,
-        json!({"op": names::OP_BACKLOG_ADD, "id": id, "kind": it.kind, "state": it.state,
+        &json!({"op": names::OP_BACKLOG_ADD, "id": id, "kind": it.kind, "state": it.state,
                "title": it.title, "source_job": it.source_job, "when_job": it.when_job}),
     )?;
     Ok(id)
@@ -192,7 +192,7 @@ pub fn keep(conn: &Connection, actor: &str, id: i64) -> Res<bool> {
         None,
         actor,
         names::BACKLOG_EVENT,
-        json!({"op": names::OP_BACKLOG_KEEP, "id": id}),
+        &json!({"op": names::OP_BACKLOG_KEEP, "id": id}),
     )?;
     Ok(true)
 }
@@ -214,7 +214,7 @@ pub fn end(conn: &Connection, actor: &str, id: i64, state: &str, why: &str) -> R
         None,
         actor,
         names::BACKLOG_EVENT,
-        json!({"op": op, "id": id, "why": why}),
+        &json!({"op": op, "id": id, "why": why}),
     )?;
     Ok(it)
 }
@@ -243,7 +243,7 @@ pub fn link_queue(conn: &Connection, ids: &[i64], qid: i64) -> Res<()> {
             None,
             "banto",
             names::BACKLOG_EVENT,
-            json!({"op": names::OP_BACKLOG_LINK, "id": id, "queue": qid, "prev": it.closes_q}),
+            &json!({"op": names::OP_BACKLOG_LINK, "id": id, "queue": qid, "prev": it.closes_q}),
         )?;
     }
     Ok(())
@@ -296,7 +296,7 @@ pub fn close_for_finished(conn: &Connection, job: &str) -> Res<Vec<i64>> {
             Some(job),
             "lead",
             names::BACKLOG_EVENT,
-            json!({"op": names::OP_BACKLOG_CLOSE, "id": id, "queue": qid, "auto": true, "why": note}),
+            &json!({"op": names::OP_BACKLOG_CLOSE, "id": id, "queue": qid, "auto": true, "why": note}),
         )?;
         out.push(id);
     }

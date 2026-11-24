@@ -370,10 +370,9 @@ fn head_label(s: &str) -> Option<String> {
 /// Ties the recommendation to an option number (from 1): only when the recommendation's text is the same as one option,
 /// or its head label is the head label of exactly one option. None when it cannot be tied (better none than a wrong
 /// one).
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn recommend_index(rec: &str, options: &[String]) -> Option<u32> {
     let rec = rec.trim().trim_matches(['`', '*']).trim();
-    let one = |hits: Vec<usize>| (hits.len() == 1).then(|| hits[0] as u32 + 1);
+    let one = |hits: Vec<usize>| (hits.len() == 1).then(|| crate::num::count_u32(hits[0]) + 1);
     let same: Vec<usize> = (0..options.len())
         .filter(|&i| options[i].trim() == rec)
         .collect();
@@ -387,7 +386,6 @@ fn recommend_index(rec: &str, options: &[String]) -> Option<u32> {
 }
 
 /// Parses the body. `require_history` is true for final.
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 pub fn parse(body: &str, require_history: bool) -> Result<Vec<Decision>, ParseError> {
     let mut decisions = Vec::new();
     let mut cur: Option<Draft> = None;
@@ -411,7 +409,7 @@ pub fn parse(body: &str, require_history: bool) -> Result<Vec<Decision>, ParseEr
                 .trim()
                 .parse()
                 .map_err(|_| format!("line {at}: the decision number is not a number"))?;
-            let want = decisions.len() as u32 + 1;
+            let want = crate::num::count_u32(decisions.len()) + 1;
             if n != want {
                 return Err(format!(
                     "line {at}: number the decisions in order from 1 (got {n} where {want} was expected)"

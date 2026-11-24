@@ -36,7 +36,7 @@ pub const TIMEOUT_S: u64 = 1200;
 /// The default of how long the caller waits (inside the 2-minute limit of the Bash tool; `BANTO_VERIFY_RETURN_MS`).
 pub const RETURN_MS: u64 = 100_000;
 /// The exit code written on a timeout (the same as GNU timeout).
-pub const RC_TIMEOUT: i64 = 124;
+pub const RC_TIMEOUT: u8 = 124;
 
 pub fn log_path(root: &Path, job: &str, task: &str) -> PathBuf {
     workers::reports_dir(root, job).join(format!("{task}.verify.log"))
@@ -251,7 +251,7 @@ pub fn start_tx_in(conn: &Connection, actor: &str, p: &Plan, ph: &Phase) -> Res<
             params![p.job, p.task],
         )?;
     }
-    message::event(conn, Some(&p.job), actor, "note", start_note(p, ph, true))
+    message::event(conn, Some(&p.job), actor, "note", &start_note(p, ph, true))
 }
 
 /// Records a run that carries over a pass at the same HEAD without running (verify-start, a verify-done copied from the
@@ -271,7 +271,7 @@ pub fn reuse_tx(conn: &Connection, actor: &str, p: &Plan, ph: &Phase, prev: &Don
         Some(&p.job),
         actor,
         "note",
-        json!({"op": "verify-done", "task": p.task, "run": run, "rc": prev.rc, "head": prev.head,
+        &json!({"op": "verify-done", "task": p.task, "run": run, "rc": prev.rc, "head": prev.head,
                "timed_out": false, "ms": 0, "marks": marks}),
     )?;
     Ok(run)
@@ -293,7 +293,7 @@ fn step_done(conn: &Connection, step: Option<&str>, rc: Option<i64>, later: bool
             Some(&row.job),
             BIN,
             names::STEP_EVENT,
-            json!({"op": op, "key": k, "kind": spec.kind, "task": row.task, "exit": exit}),
+            &json!({"op": op, "key": k, "kind": spec.kind, "task": row.task, "exit": exit}),
         )
         .map(|_| ())
     };
@@ -319,13 +319,13 @@ fn kind_of(task: &str) -> &'static str {
 /// written too, so that a lead's bnt wait can tell the refusals of a bnt verify step (not the rest of a sync) and run
 /// them again ([`by_verify_step`]).
 pub fn refuse_busy_tx(conn: &Connection, actor: &str, p: &Plan, ph: &Phase) -> Res<i64> {
-    let run = message::event(conn, Some(&p.job), actor, "note", start_note(p, ph, true))?;
+    let run = message::event(conn, Some(&p.job), actor, "note", &start_note(p, ph, true))?;
     message::event(
         conn,
         Some(&p.job),
         actor,
         "note",
-        json!({"op": "verify-done", "task": p.task, "run": run, "rc": null, "head": null,
+        &json!({"op": "verify-done", "task": p.task, "run": run, "rc": null, "head": null,
                "busy": true, "ms": 0}),
     )?;
     Ok(run)
@@ -461,11 +461,10 @@ pub fn wait_done(
     }
 }
 
-#[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
 fn kill_group(pid: u32, sig: i32) {
     // SAFETY: it only sends a signal to the process group of its own child (the same number as the pid)
     unsafe {
-        libc::kill(-(pid as i32), sig);
+        libc::kill(-pid.cast_signed(), sig);
     }
 }
 
@@ -537,7 +536,6 @@ pub fn run_child(env: &Env, run: i64) -> Res<()> {
 
 /// Runs one run and writes the result. With `take_slot` false no VERIFY slot is taken (the caller's `bnt slot` queued and
 /// holds it). When `stop` returns Some(signal), the whole group is stopped and 128+number is written.
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i32>) -> Res<()> {
     // for tests: delay the start (opening the ledger and taking the lock) to reproduce a child whose exec is slow under load
     // (only with `BANTO_DEV=1`)
@@ -591,7 +589,7 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
                 Some(&job),
                 BIN,
                 "note",
-                json!({"op": "verify-done", "task": task, "run": run, "rc": null, "head": null,
+                &json!({"op": "verify-done", "task": task, "run": run, "rc": null, "head": null,
                        "busy": true, "ms": 0}),
             )?;
             step_done(tx, step, None, true)
@@ -631,7 +629,7 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
                         Some(&job),
                         BIN,
                         "note",
-                        json!({"op": "verify-done", "task": task, "run": run, "rc": null, "head": null,
+                        &json!({"op": "verify-done", "task": task, "run": run, "rc": null, "head": null,
                                "busy": true, "ms": 0}),
                     )?;
                     step_done(tx, step, None, true)
@@ -659,7 +657,7 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
                 Some(&job),
                 BIN,
                 "note",
-                json!({"op": "verify-done", "task": task, "run": run, "rc": null, "head": null,
+                &json!({"op": "verify-done", "task": task, "run": run, "rc": null, "head": null,
                        "dirty": true, "ms": 0}),
             )?;
             step_done(tx, step, None, false)
@@ -730,12 +728,12 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
                     "\n# timed out ({} seconds): stopped",
                     timeout.as_secs()
                 );
-                break (Some(RC_TIMEOUT), true);
+                break (Some(i64::from(RC_TIMEOUT)), true);
             }
             std::thread::sleep(Duration::from_millis(50));
         },
     };
-    let ms = started.elapsed().as_millis() as i64;
+    let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     // when HEAD moved or the work tree got dirty while it ran, the tree that was tested is not HEAD, so verify_head is not
     // written
     let head = match (&head, workers::tree_state(&cwd)) {
@@ -789,7 +787,7 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
             Some(&job),
             BIN,
             "note",
-            json!({"op": "verify-done", "task": task, "run": run, "rc": rc, "head": head,
+            &json!({"op": "verify-done", "task": task, "run": run, "rc": rc, "head": head,
                    "timed_out": timed_out, "ms": ms, "marks": marks}),
         )?;
         step_done(tx, step, rc, false)
@@ -1016,7 +1014,7 @@ pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
     if x.task == INTEGRATION {
         out.push(format!("{MARK_OUT_OF_SCOPE}: not checked (integration)"));
         out.extend(x.readers.iter().cloned());
-        return (finish(out), marks);
+        return (finish(&out), marks);
     }
     let brief = crate::workers::load_brief(x.root, x.job_name, x.task);
     // with NONZERO: artifact in the brief, it shows in the line after the exit code (the exit code and the verdict do not
@@ -1100,7 +1098,7 @@ pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
         ));
         out.extend(unmatched.drain(..).map(|w| format!("- {w}")));
     }
-    (finish(out), marks)
+    (finish(&out), marks)
 }
 
 pub const MARK_EXIT_CODE: &str = "Exit code";
@@ -1131,8 +1129,7 @@ pub fn last_marks(conn: &Connection, job: &str, task: &str) -> Res<Option<Vec<St
     Ok(m.and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()))
 }
 
-#[expect(clippy::needless_pass_by_value, reason = "stage 6c")]
-fn finish(out: Vec<String>) -> String {
+fn finish(out: &[String]) -> String {
     let mut s = out.join("\n");
     s.push('\n');
     s

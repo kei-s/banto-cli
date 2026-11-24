@@ -539,7 +539,6 @@ impl Config {
     }
 
     /// Reads from a string (shared by tests and load).
-    #[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
     pub fn parse(text: &str, path: Option<PathBuf>) -> Config {
         let doc = match DeTable::parse(text) {
             Ok(d) => d,
@@ -604,14 +603,18 @@ impl Config {
                         for (k, v) in t.iter() {
                             match k.get_ref().as_ref() {
                                 "wave_parallel" => {
-                                    c.wave_parallel = r.int(k, v, 1).map(|n| n as u32)
+                                    c.wave_parallel = r.int(k, v, 1).map(crate::num::saturating_u32)
                                 }
-                                "max_leads" => c.max_leads = r.int(k, v, 1).map(|n| n as u32),
+                                "max_leads" => {
+                                    c.max_leads = r.int(k, v, 1).map(crate::num::saturating_u32)
+                                }
                                 names::LIMITS_KEY_LOAD_MAX => c.load_max = r.positive(k, v),
                                 names::LIMITS_KEY_WAKE_LOAD_MARGIN => {
                                     c.wake_load_margin = r.positive(k, v)
                                 }
-                                "verify_slots" => c.verify_slots = r.int(k, v, 0).map(|n| n as u32),
+                                "verify_slots" => {
+                                    c.verify_slots = r.int(k, v, 0).map(crate::num::saturating_u32)
+                                }
                                 "heavy_cmds" => c.heavy_cmds = r.cmds(k, v),
                                 "sweep_dirs" => c.sweep_dirs = r.cmds(k, v),
                                 SWEEP_ON_MERGE_KEY => c.sweep_on_merge = r.boolean(k, v),
@@ -764,7 +767,6 @@ impl Config {
         c
     }
 
-    #[expect(clippy::expect_used, reason = "stage 6c")]
     fn read_ask(&mut self, r: &mut Reader, t: &DeTable) {
         for (k, v) in t.iter() {
             let key: &str = k.get_ref();
@@ -800,7 +802,7 @@ impl Config {
         }
         self.ask_remove.retain(|id| !both.contains(id));
         for id in &self.ask_remove {
-            let item = ask_item(id).expect("ids() returns only known IDs");
+            let Some(item) = ask_item(id) else { continue };
             if item.warn_on_remove {
                 r.issues.push(Issue {
                     level: Level::Warn,
@@ -1343,7 +1345,6 @@ impl Config {
     /// The warning line of doctor about drift from the copy of the config (only with `[dev] e2e_config`; None otherwise). It
     /// compares the copy and the current config.toml as TOML values: comments and order are ignored, and `~/` equals the
     /// absolute home path. The comparing key itself is not compared. Not NG.
-    #[expect(clippy::expect_used, reason = "stage 6c")]
     pub fn e2e_drift_line(&self, env: &Env) -> Option<String> {
         let raw = self.dev_e2e_config.as_ref()?;
         let home = env.home().ok();
@@ -1351,12 +1352,12 @@ impl Config {
             (Some(rest), Some(h)) => h.join(rest),
             _ => PathBuf::from(raw),
         };
-        let read = |p: &Path| -> Result<String, String> {
+        let read = |p: &Path| -> Result<Plain, String> {
             let t = fs::read_to_string(p).map_err(|e| e.to_string())?;
-            if let Err(e) = DeTable::parse(&t) {
-                return Err(e.message().trim().to_string());
-            }
-            Ok(t)
+            let d = DeTable::parse(&t).map_err(|e| e.message().trim().to_string())?;
+            let mut p = Plain::table(d.get_ref(), home.as_deref());
+            p.drop_key(names::DEV_TABLE, names::DEV_KEY_E2E_CONFIG);
+            Ok(p)
         };
         let warn = |why: String| {
             Some(format!(
@@ -1366,23 +1367,17 @@ impl Config {
                 names::DEV_KEY_E2E_CONFIG
             ))
         };
-        let copy_text = match read(&copy) {
+        let copy_plain = match read(&copy) {
             Ok(t) => t,
             Err(e) => return warn(e),
         };
-        let cur_text = match self.path.as_deref().map(read) {
+        let cur_plain = match self.path.as_deref().map(read) {
             Some(Ok(t)) => t,
             Some(Err(e)) => return warn(format!("cannot read the current config: {e}")),
             None => return None,
         };
-        let norm = |t: &str| {
-            let d = DeTable::parse(t).expect("read() checked that it parses");
-            let mut p = Plain::table(d.get_ref(), home.as_deref());
-            p.drop_key(names::DEV_TABLE, names::DEV_KEY_E2E_CONFIG);
-            p
-        };
         let mut keys = Vec::new();
-        Plain::diff("", &norm(&copy_text), &norm(&cur_text), &mut keys);
+        Plain::diff("", &copy_plain, &cur_plain, &mut keys);
         if keys.is_empty() {
             return None;
         }

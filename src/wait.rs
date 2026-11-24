@@ -93,16 +93,15 @@ pub fn worker_stopped_since(
     term: &str,
     peer: Peer,
 ) -> Res<Option<i64>> {
-    let at: Option<Option<i64>> = if peer.is_idle_like() {
-        Some(
-            conn.query_row(
-                "SELECT status_at FROM terms WHERE name=?1",
-                params![term],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-            .optional()?
-            .flatten(),
+    // when it stopped (None when the terminal row has no time)
+    let at: Option<i64> = if peer.is_idle_like() {
+        conn.query_row(
+            "SELECT status_at FROM terms WHERE name=?1",
+            params![term],
+            |r| r.get::<_, Option<i64>>(0),
         )
+        .optional()?
+        .flatten()
     } else if peer == Peer::Other {
         let end: Option<String> = conn
             .query_row(
@@ -112,7 +111,7 @@ pub fn worker_stopped_since(
             )
             .optional()?;
         match end.and_then(|v| v.parse::<i64>().ok()) {
-            Some(ms) => Some(Some(ms)),
+            Some(ms) => Some(ms),
             None => return Ok(None),
         }
     } else {
@@ -124,9 +123,7 @@ pub fn worker_stopped_since(
         |r| r.get(0),
     )?;
     Ok(Some(
-        at.flatten()
-            .max(instructed)
-            .unwrap_or_else(crate::timefmt::now_ms),
+        at.max(instructed).unwrap_or_else(crate::timefmt::now_ms),
     ))
 }
 
@@ -363,8 +360,7 @@ pub fn waiting_for_message(root: &Path, job: &str, addr: &str) -> bool {
     matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
 }
 
-#[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
-fn stored_peer(conn: &Connection, term: &str) -> Res<Option<Peer>> {
+fn stored_peer(conn: &Connection, term: &str) -> Option<Peer> {
     let s: Option<String> = conn
         .query_row(
             "SELECT status FROM terms WHERE name=?1",
@@ -373,7 +369,7 @@ fn stored_peer(conn: &Connection, term: &str) -> Res<Option<Peer>> {
         )
         .ok()
         .flatten();
-    Ok(s.as_deref().and_then(Peer::from_word))
+    s.as_deref().and_then(Peer::from_word)
 }
 
 fn peer_now(l: &mut Ledger, hc_path: Option<&Path>, term: &str) -> Res<Option<Peer>> {
@@ -387,7 +383,7 @@ fn peer_now(l: &mut Ledger, hc_path: Option<&Path>, term: &str) -> Res<Option<Pe
         let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer));
         return Ok(Some(peer));
     }
-    l.read(|tx| stored_peer(tx, term))
+    l.read(|tx| Ok(stored_peer(tx, term)))
 }
 
 fn join_seat(root: &Path, want: &Want, job: &str, task: &str) -> Res<crate::slotq::Seat> {
@@ -492,7 +488,7 @@ pub fn wait(
         l.write(|tx| flow::ack_pr_seen(tx, r, w.number))?;
     }
     // the gh login (read once when needed; None if it cannot be read)
-    let mut login: Option<Option<String>> = None;
+    let login: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new();
     // telling bots apart (REST; IDs read once are not read again)
     let mut bots = crate::ext::gh::BotLookup::default();
     // terminals (task → terminal name) and their states at the start
@@ -649,10 +645,12 @@ pub fn wait(
                 pr_read = Some(Instant::now());
                 // a gh failure or unreadable JSON: try again next round
                 if let Ok(v) = crate::ext::gh::pr_view_with(&w.gh, &w.cwd, w.number, &mut bots) {
-                    if v.needs_login() && login.is_none() {
-                        login = Some(crate::ext::gh::gh_login(&w.gh, &w.cwd));
-                    }
-                    if let Some(c) = pr_came(l, r, &v, login.as_ref().and_then(Option::as_deref))? {
+                    let login = if v.needs_login() {
+                        login.get_or_init(|| crate::ext::gh::gh_login(&w.gh, &w.cwd))
+                    } else {
+                        login.get().unwrap_or(&None)
+                    };
+                    if let Some(c) = pr_came(l, r, &v, login.as_deref())? {
                         return Ok(Some(Came::Pr(c)));
                     }
                 }

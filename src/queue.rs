@@ -183,7 +183,7 @@ pub fn add(conn: &Connection, args: &[String], body: &str, reason: Option<&str>)
         None,
         "banto",
         "queue",
-        json!({"op": "add", "id": id, "args": args, "reason": reason}),
+        &json!({"op": "add", "id": id, "args": args, "reason": reason}),
     )?;
     Ok(id)
 }
@@ -197,7 +197,7 @@ pub fn cancel(conn: &Connection, id: i64, reason: &str) -> Res<QueueRow> {
         None,
         "banto",
         "queue",
-        json!({"op": "cancel", "id": id, "reason": reason}),
+        &json!({"op": "cancel", "id": id, "reason": reason}),
     )?;
     Ok(q)
 }
@@ -225,7 +225,7 @@ pub fn set_hold(conn: &Connection, id: i64, on: bool, reason: Option<&str>) -> R
         None,
         "banto",
         "queue",
-        json!({"op": op, "id": id, "reason": reason}),
+        &json!({"op": op, "id": id, "reason": reason}),
     )?;
     Ok(q)
 }
@@ -525,7 +525,7 @@ pub fn record_released(conn: &Connection) -> Res<usize> {
             None,
             "banto",
             names::QUEUE_AFTER_RELEASED_EVENT,
-            json!({"id": id, "after": a.spec.names, "jobs": a.done}),
+            &json!({"id": id, "after": a.spec.names, "jobs": a.done}),
         )?;
     }
     Ok(rel.len())
@@ -564,7 +564,7 @@ pub fn mark_started(conn: &Connection, id: i64, name: &str) -> Res<()> {
         Some(name),
         "banto",
         "queue",
-        json!({"op": "started", "id": id, "job": name}),
+        &json!({"op": "started", "id": id, "job": name}),
     )?;
     Ok(())
 }
@@ -791,7 +791,7 @@ pub fn enter_gate(
     if let Some(mut d) = refused {
         d["queue"] = serde_json::json!(id);
         d["line"] = serde_json::json!(cmd);
-        let _ = l.write_quiet(|tx| message::event(tx, None, "banto", "note", d).map(|_| ()));
+        let _ = l.write_quiet(|tx| message::event(tx, None, "banto", "note", &d).map(|_| ()));
     }
     got.inspect_err(|f| {
         if let Some(id) = id
@@ -1044,7 +1044,7 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                     None,
                     "banto",
                     "queue",
-                    json!({"op": "hold", "id": id, "reason": why}),
+                    &json!({"op": "hold", "id": id, "reason": why}),
                 )?;
                 Ok((id, after, resolved))
             })?;
@@ -1183,7 +1183,7 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 )?;
                 if let Some((g, why)) = forced {
                     l.write(|tx| {
-                        message::event(tx, None, "banto", "note", g.forced_event(cmd, why))
+                        message::event(tx, None, "banto", "note", &g.forced_event(cmd, why))
                             .map(|_| ())
                     })?;
                     println!(
@@ -1267,41 +1267,43 @@ fn print_next(p: &NextPick, paused: Option<&str>) -> Res<()> {
 mod tests {
     use super::*;
 
-    #[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
-    fn spec(names: &[&str], other: Option<&str>) -> Option<AfterSpec> {
-        Some(AfterSpec {
+    fn spec(names: &[&str], other: Option<&str>) -> AfterSpec {
+        AfterSpec {
             names: names.iter().map(|s| s.to_string()).collect(),
             other: other.map(String::from),
             malformed: false,
-        })
+        }
     }
 
     #[test]
     fn parse_after_reads_names_and_other_condition() {
-        assert_eq!(parse_after("after:a"), spec(&["a"], None));
-        assert_eq!(parse_after("after:a,q3 文"), spec(&["a", "q3"], None));
+        assert_eq!(parse_after("after:a"), Some(spec(&["a"], None)));
+        assert_eq!(parse_after("after:a,q3 文"), Some(spec(&["a", "q3"], None)));
         // spaces around `,` continue the list
-        assert_eq!(parse_after(" after: a, 文"), spec(&["a", "文"], None));
-        assert_eq!(parse_after("after:a, b 両方の後"), spec(&["a", "b"], None));
-        assert_eq!(parse_after("after:a ,b"), spec(&["a", "b"], None));
+        assert_eq!(parse_after(" after: a, 文"), Some(spec(&["a", "文"], None)));
+        assert_eq!(
+            parse_after("after:a, b 両方の後"),
+            Some(spec(&["a", "b"], None))
+        );
+        assert_eq!(parse_after("after:a ,b"), Some(spec(&["a", "b"], None)));
         assert_eq!(
             parse_after("after:a , b／答え"),
-            spec(&["a", "b"], Some("答え"))
+            Some(spec(&["a", "b"], Some("答え")))
         );
         // a list ending with `,` cannot be read (it stays held)
         for r in ["after:a,", "after:a, ", "after:a,／答え", "after:,"] {
             assert!(parse_after(r).is_some_and(|x| x.malformed), "{r}");
         }
-        assert_eq!(parse_after("after:a,,b"), spec(&["a", "b"], None));
+        assert_eq!(parse_after("after:a,,b"), Some(spec(&["a", "b"], None)));
         assert_eq!(
             parse_after("after:a 文／答え待ち"),
-            spec(&["a"], Some("答え待ち"))
+            Some(spec(&["a"], Some("答え待ち")))
         );
-        assert_eq!(parse_after("after:a／b"), spec(&["a"], Some("b")));
+        assert_eq!(parse_after("after:a／b"), Some(spec(&["a"], Some("b"))));
         assert_eq!(parse_after("after:"), None);
         // spaces right after it are allowed, so a text without names is read as a name (not in the ledger, it shows in list and
         // stays held)
-        assert_eq!(parse_after("after: 文"), spec(&["文"], None));
+        assert_eq!(parse_after("after: 文"), Some(spec(&["文"], None)));
         assert_eq!(parse_after("a の後 after:b"), None);
         assert_eq!(parse_after("After:a"), None);
     }

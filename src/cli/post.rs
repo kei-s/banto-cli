@@ -161,7 +161,7 @@ fn post_from_lead(
                 Some(&out.0.job),
                 &Role::Lead.addr(),
                 "note",
-                serde_json::json!({"op": names::OP_LANG_SLIP, "message": out.0.posted.id(), "kind": k, "lang": lang}),
+                &serde_json::json!({"op": names::OP_LANG_SLIP, "message": out.0.posted.id(), "kind": k, "lang": lang}),
             )?;
         }
         // the declare and decided marks go to events, not to the first line of the body

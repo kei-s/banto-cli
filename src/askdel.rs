@@ -83,7 +83,7 @@ pub fn cmd_ask_delete(rest: &[String], env: &Env) -> Res<()> {
         if let Posted::New(id) = r.posted {
             let mut d = data.clone();
             d["message"] = json!(id);
-            message::event(tx, Some(&job), &role.addr(), ASK_DELETE_EVENT, d)?;
+            message::event(tx, Some(&job), &role.addr(), ASK_DELETE_EVENT, &d)?;
         }
         Ok(r)
     })?;

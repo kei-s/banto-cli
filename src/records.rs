@@ -111,7 +111,7 @@ pub fn first_line(s: &str, max_chars: usize) -> String {
 pub fn set_note(conn: &Connection, job: &str, note: &str, actor: &str) -> Res<()> {
     let note = message::cut_at(note.trim(), NOTE_MAX);
     conn.execute("UPDATE jobs SET note=?1 WHERE name=?2", params![note, job])?;
-    message::event(conn, Some(job), actor, "note", json!({ "note": note }))?;
+    message::event(conn, Some(job), actor, "note", &json!({ "note": note }))?;
     Ok(())
 }
 
@@ -271,7 +271,7 @@ pub fn upsert_task(
         Some(job),
         actor,
         "note",
-        json!({"op": "task", "task": task, "created": created}),
+        &json!({"op": "task", "task": task, "created": created}),
     )?;
     Ok(created)
 }
@@ -327,6 +327,28 @@ pub struct Declare {
     pub base_branch: Option<String>,
 }
 
+/// What a job may use (`--mcp`, `--web`, `--artifact` of start). The three are independent: any mix is a valid job.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Allow {
+    /// the job may use MCP (`start --mcp`)
+    pub mcp: bool,
+    /// the job may use the web (`start --web`)
+    pub web: bool,
+    /// a job that makes things (`start --artifact`: only the lead gets the Artifact and Claude Docs tools)
+    pub artifact: bool,
+}
+
+impl Allow {
+    /// Reads the marks of the job from events.
+    pub fn read(conn: &Connection, job: &str) -> Res<Allow> {
+        Ok(Allow {
+            mcp: mcp_allowed(conn, job)?,
+            web: web_allowed(conn, job)?,
+            artifact: artifact_allowed(conn, job)?,
+        })
+    }
+}
+
 /// Whether the job may use MCP (`--mcp` of start: a row of events [`names::MCP_EVENT`]).
 pub fn mcp_allowed(conn: &Connection, job: &str) -> Res<bool> {
     Ok(conn.query_row(
@@ -343,7 +365,7 @@ pub fn put_mcp(conn: &Connection, job: &str, actor: &str) -> Res<()> {
         Some(job),
         actor,
         names::MCP_EVENT,
-        json!({"allow": true}),
+        &json!({"allow": true}),
     )?;
     Ok(())
 }
@@ -402,7 +424,7 @@ pub fn put_web(conn: &Connection, job: &str, actor: &str) -> Res<()> {
         Some(job),
         actor,
         names::WEB_EVENT,
-        json!({"allow": true}),
+        &json!({"allow": true}),
     )?;
     Ok(())
 }
@@ -423,7 +445,7 @@ pub fn put_artifact(conn: &Connection, job: &str, actor: &str) -> Res<()> {
         Some(job),
         actor,
         names::ARTIFACT_EVENT,
-        json!({"allow": true}),
+        &json!({"allow": true}),
     )?;
     Ok(())
 }
@@ -457,7 +479,7 @@ pub fn put_rollback(conn: &Connection, job: &str, text: &str, actor: &str) -> Re
         Some(job),
         actor,
         names::ROLLBACK_EVENT,
-        json!({"text": text}),
+        &json!({"text": text}),
     )?;
     Ok(())
 }
@@ -758,7 +780,7 @@ pub fn put_declare(conn: &Connection, job: &str, d: &Declare, actor: &str) -> Re
         Some(job),
         actor,
         "note",
-        json!({"op": "declare", "paths": d.paths, "shared": d.shared}),
+        &json!({"op": "declare", "paths": d.paths, "shared": d.shared}),
     )?;
     Ok(())
 }

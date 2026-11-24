@@ -237,7 +237,7 @@ fn approval_reason(
                     None,
                     "banto",
                     names::APPROVE_NOTIFIED_EVENT,
-                    json!({"message": m, "delivered": delivered}),
+                    &json!({"message": m, "delivered": delivered}),
                 )?;
             }
             Ok(())

@@ -409,9 +409,26 @@ pub fn refused_after_approval(conn: &Connection, job: &str, message: i64) -> Res
     Ok(n > 0)
 }
 
-/// When the approval message `ap` was passed by delegation, the head kept in that approval's events (Some(None): there
-/// was no head). None when it was not delegated.
-pub fn delegated_head(conn: &Connection, job: &str, ap: i64) -> Res<Option<Option<String>>> {
+/// The head kept in the events of an approval passed by delegation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegatedHead {
+    Head(String),
+    /// the approval was delegated, but no head was kept
+    Missing,
+}
+
+impl DelegatedHead {
+    pub fn head(&self) -> Option<&str> {
+        match self {
+            DelegatedHead::Head(h) => Some(h),
+            DelegatedHead::Missing => None,
+        }
+    }
+}
+
+/// When the approval message `ap` was passed by delegation, the head kept in that approval's events. None when it was
+/// not delegated.
+pub fn delegated_head(conn: &Connection, job: &str, ap: i64) -> Res<Option<DelegatedHead>> {
     Ok(conn
         .query_row(
             "SELECT json_extract(data, '$.head') FROM events WHERE job=?1 AND ev=?2
@@ -420,7 +437,8 @@ pub fn delegated_head(conn: &Connection, job: &str, ap: i64) -> Res<Option<Optio
             params![job, names::APPROVE_EVENT, ap, crate::message::VIA_DELEGATED],
             |r| r.get::<_, Option<String>>(0),
         )
-        .optional()?)
+        .optional()?
+        .map(|h| h.map_or(DelegatedHead::Missing, DelegatedHead::Head)))
 }
 
 /// Ties a delegated approval to its head (only `merge --to-base`; no carry): when the approval message `ap` is
@@ -433,13 +451,13 @@ pub fn bound_head(
     head: &str,
 ) -> Res<Option<Result<(), String>>> {
     Ok(delegated_head(conn, job, ap)?.map(|h| match h {
-        Some(h) if crate::ext::git::same_sha(&h, head) => Ok(()),
-        Some(h) => Err(format!(
+        DelegatedHead::Head(h) if crate::ext::git::same_sha(&h, head) => Ok(()),
+        DelegatedHead::Head(h) => Err(format!(
             "the delegated approval (message {ap}) is bound to head {}, not the current head {} ({BIN} merge --to-base does not carry delegated approvals)",
             crate::flow::short(&h),
             crate::flow::short(head)
         )),
-        None => Err(format!(
+        DelegatedHead::Missing => Err(format!(
             "the delegated approval (message {ap}) has no head ({BIN} merge --to-base does not carry delegated approvals)"
         )),
     }))

@@ -245,7 +245,7 @@ pub fn event(
     if let (Some(m), serde_json::Value::Object(x)) = (d.as_object_mut(), extra) {
         m.extend(x);
     }
-    crate::message::event(conn, Some(&s.job), actor, names::STEP_EVENT, d)?;
+    crate::message::event(conn, Some(&s.job), actor, names::STEP_EVENT, &d)?;
     Ok(())
 }
 

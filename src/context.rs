@@ -444,7 +444,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
 }
 
 /// A `term` event (the one SQL that writes events is [`crate::message::event`])
-fn event(conn: &Connection, job: Option<&str>, actor: &str, data: serde_json::Value) -> Res<()> {
+fn event(conn: &Connection, job: Option<&str>, actor: &str, data: &serde_json::Value) -> Res<()> {
     crate::message::event(conn, job, actor, "term", data).map(|_| ())
 }
 
@@ -463,7 +463,7 @@ pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind
         conn,
         Some(job),
         &role.addr(),
-        serde_json::json!({"op": "register", "term": name}),
+        &serde_json::json!({"op": "register", "term": name}),
     )
 }
 
@@ -640,7 +640,7 @@ pub fn bind_session(
                 conn,
                 t.job.as_deref(),
                 &t.role,
-                serde_json::json!({"op": names::OP_BOOT_CONFIRMED, "term": t.name, "bind": bind}),
+                &serde_json::json!({"op": names::OP_BOOT_CONFIRMED, "term": t.name, "bind": bind}),
             )?;
         }
         if let Some(h) = hc_terminal {
@@ -654,7 +654,7 @@ pub fn bind_session(
         conn,
         t.job.as_deref(),
         &t.role,
-        serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": claude_pid}),
+        &serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": claude_pid}),
     )?;
     Ok(outcome)
 }
@@ -699,7 +699,7 @@ pub fn record_boot_pending(
         conn,
         Some(job),
         role,
-        serde_json::json!({"op": names::OP_BOOT_PENDING, "term": term, "bind": bind, "waited_ms": waited_ms}),
+        &serde_json::json!({"op": names::OP_BOOT_PENDING, "term": term, "bind": bind, "waited_ms": waited_ms}),
     )?;
     Ok(true)
 }
@@ -811,7 +811,7 @@ pub fn note_banto_unreachable(conn: &Connection) -> Res<()> {
         None,
         BANTO_UNREACHABLE_ACTOR,
         "incident",
-        serde_json::json!({"op": BANTO_UNREACHABLE_OP, "term": banto_term(conn)?, "why": why}),
+        &serde_json::json!({"op": BANTO_UNREACHABLE_OP, "term": banto_term(conn)?, "why": why}),
     )?;
     Ok(())
 }
@@ -861,7 +861,7 @@ pub fn rebind_banto_session(conn: &Connection, term: &str, session_id: &str) -> 
         conn,
         None,
         "banto",
-        serde_json::json!({"op": "banto-rebind", "term": term}),
+        &serde_json::json!({"op": "banto-rebind", "term": term}),
     )
 }
 
@@ -973,7 +973,7 @@ pub fn register_banto(
         conn,
         None,
         "banto",
-        if take_over {
+        &if take_over {
             serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": claude_pid,
                 "take_over": true, "prev_pid": prev_pid})
         } else {

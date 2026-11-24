@@ -579,7 +579,7 @@ fn merge_nogit(l: &mut Ledger, r: &JobFull, t: &TaskRow) -> Res<(Merged, String,
                 Some(job),
                 "lead",
                 EV_MERGE,
-                json!({"task": task, "nogit": true, "repo": repo.display().to_string(), "already": false}),
+                &json!({"task": task, "nogit": true, "repo": repo.display().to_string(), "already": false}),
             )?;
         }
         Ok(())
@@ -610,7 +610,7 @@ fn record_merged(
             params![job, task, timefmt::now_ms()],
         )?;
         if n > 0 {
-            message::event(tx, Some(job), "lead", EV_MERGE, data)?;
+            message::event(tx, Some(job), "lead", EV_MERGE, &data)?;
         }
         Ok(())
     })
@@ -737,7 +737,7 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
                 Some(&job),
                 "lead",
                 EV_MERGE,
-                json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": null,
+                &json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": null,
                        "already": true}),
             )
             .map(|_| ())
@@ -858,7 +858,7 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             Some(&job),
             "lead",
             EV_MERGE,
-            json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": new_head,
+            &json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": new_head,
                    "approve": approval, "wt": wt.display().to_string(), "already": false}),
         )
         .map(|_| ())
@@ -1274,7 +1274,7 @@ fn cleanup_rows(
                 Some(&job),
                 "lead",
                 EV_CLEANUP,
-                json!({"task": task, "branch": x.branch, "merged": x.merged, "discard": discard}),
+                &json!({"task": task, "branch": x.branch, "merged": x.merged, "discard": discard}),
             )?;
             // unread messages to the workers and reviewers of the cleaned up task have nobody to go to, so they are withdrawn
             message::withdraw_for_removed_task(tx, &job, &task, "lead")
@@ -1452,7 +1452,7 @@ pub fn finish_sweep(l: &mut Ledger, env: &Env, job: &str) -> Res<Sweep> {
             Some(job),
             "lead",
             "note",
-            json!({"op": "finish-sweep", "stopped": stopped, "worktrees": removed, "kept": kept,
+            &json!({"op": "finish-sweep", "stopped": stopped, "worktrees": removed, "kept": kept,
                    "targets": out.targets, "bytes": out.bytes}),
         )
     })?;
@@ -1738,7 +1738,7 @@ pub fn sweep_done(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<SweptJob>> {
             None,
             "banto",
             "note",
-            json!({"op": names::OP_SWEEP_DONE, "jobs": jobs, "dirs": dirs, "bytes": bytes}),
+            &json!({"op": names::OP_SWEEP_DONE, "jobs": jobs, "dirs": dirs, "bytes": bytes}),
         )
     });
     l.space_guard = guard;
@@ -1910,7 +1910,7 @@ pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &str, via: &str) -
             Some(job),
             "lead",
             EV_AUTOMERGE,
-            json!({"op": "stale", "pr": n, "state": state, "head": was, "via": via}),
+            &json!({"op": "stale", "pr": n, "state": state, "head": was, "via": via}),
         )?;
         Ok(())
     })?;
@@ -2097,7 +2097,7 @@ pub fn pr_event(
             data[k] = v;
         }
     }
-    message::event(tx, Some(job), "lead", EV_PR, data)
+    message::event(tx, Some(job), "lead", EV_PR, &data)
 }
 
 // ---------------------------------------------------------------- automerge
@@ -2691,14 +2691,13 @@ impl PrChange {
 }
 
 /// The events notes (op) of the job whose PR number is `n` (seq and content, oldest first).
-#[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
 fn pr_notes(conn: &Connection, job: &str, op: &str, n: u64) -> Res<Vec<(i64, Value)>> {
     let mut st = conn.prepare(
         "SELECT seq, data FROM events WHERE job=?1 AND ev='note'
            AND json_extract(data, '$.op')=?2 AND json_extract(data, '$.pr')=?3 ORDER BY seq",
     )?;
     let rows = st
-        .query_map(params![job, op, n as i64], |r| {
+        .query_map(params![job, op, n.cast_signed()], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2779,7 +2778,7 @@ pub fn record_pr_seen(
         Some(job),
         "lead",
         "note",
-        json!({"op": OP_PR_SEEN, "pr": n, "ids": ids, "counts": counts}),
+        &json!({"op": OP_PR_SEEN, "pr": n, "ids": ids, "counts": counts}),
     )?;
     Ok(())
 }
@@ -2800,7 +2799,7 @@ pub fn ack_pr_seen(conn: &Connection, job: &str, n: u64) -> Res<()> {
         Some(job),
         "lead",
         "note",
-        json!({"op": OP_PR_ACK, "pr": n}),
+        &json!({"op": OP_PR_ACK, "pr": n}),
     )?;
     Ok(())
 }
@@ -2912,7 +2911,7 @@ pub fn automerge_enable(
         // buttons (chain, diff). After a carry, the range, the expiry and the approval core of the delegation are checked again
         let delegated = l.read(|tx| crate::delegate::delegated_head(tx, &job, ap))?;
         let approved = match &delegated {
-            Some(h) => h.clone(),
+            Some(d) => d.head().map(str::to_string),
             None => l.read(|tx| approved_head(tx, &job, ap))?,
         };
         let mut ok = approved.as_deref().is_some_and(|h| same_sha(h, &head));
@@ -2943,7 +2942,7 @@ pub fn automerge_enable(
                     Some(&job),
                     "lead",
                     EV_AUTOMERGE,
-                    json!({"op": "refuse", "why": "head-changed", "approve": ap,
+                    &json!({"op": "refuse", "why": "head-changed", "approve": ap,
                            "approved": approved, "head": head, "disabled": was.is_some(),
                            "carry": why_not}),
                 )?;
@@ -3011,7 +3010,7 @@ pub fn automerge_enable(
             Some(&job),
             "lead",
             EV_AUTOMERGE,
-            json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
+            &json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
                    "carried": carried.as_ref().map(crate::sync::Carry::json)}),
         )?;
         Ok(())
@@ -3092,7 +3091,7 @@ fn serial_merge(
             Some(job),
             "lead",
             EV_AUTOMERGE,
-            json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
+            &json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
                    "how": pb.pc.how, "pr": n, "required": pb.required, "ci": ci, "ready": ready,
                    "carried": carried.map(crate::sync::Carry::json)}),
         )?;
@@ -3111,7 +3110,7 @@ fn serial_merge(
                 Some(job),
                 "lead",
                 EV_AUTOMERGE,
-                json!({"op": "merge", "mode": SERIAL, "approve": approval, "head": head,
+                &json!({"op": "merge", "mode": SERIAL, "approve": approval, "head": head,
                        "method": method, "pr": n}),
             )
             .map(|_| ())
@@ -3174,7 +3173,7 @@ pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
             Some(&job),
             "lead",
             EV_AUTOMERGE,
-            json!({"op": "disable", "pr": n}),
+            &json!({"op": "disable", "pr": n}),
         )?;
         Ok(())
     })?;

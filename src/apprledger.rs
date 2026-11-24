@@ -304,7 +304,7 @@ pub fn ask_answer(env: &Env, input: &Value) -> Res<()> {
             None,
             &format!("hook:{}", names::HOOK_ASK_ANSWER),
             names::ASK_ANSWER_EVENT,
-            json!({"session": sid, "tool_use_id": tool_use_id, "answers": answers}),
+            &json!({"session": sid, "tool_use_id": tool_use_id, "answers": answers}),
         )?;
         Ok(())
     })
@@ -329,7 +329,7 @@ pub fn user_prompt(env: &Env, input: &Value) -> Res<()> {
             None,
             &format!("hook:{}", names::HOOK_USER_PROMPT),
             names::USER_PROMPT_EVENT,
-            json!({"session": sid, "prompt": prompt}),
+            &json!({"session": sid, "prompt": prompt}),
         )?;
         Ok(())
     })

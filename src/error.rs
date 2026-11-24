@@ -97,6 +97,11 @@ impl Code {
             .find(|c| c.exit() == n)
             .unwrap_or(Code::Passed(n))
     }
+
+    /// [`Code::from_exit`] for a status wider than a byte (a child's exit code, 128 + a signal number): clamped to 0..=255.
+    pub fn from_status(n: i32) -> Code {
+        Code::from_exit(u8::try_from(n.clamp(0, 255)).unwrap_or(u8::MAX))
+    }
 }
 
 impl From<Code> for u8 {

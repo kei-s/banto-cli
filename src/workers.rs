@@ -370,7 +370,7 @@ pub fn prepare_integration(
             Some(&r.name),
             "lead",
             "note",
-            json!({"op": "setup-ok", "task": INTEGRATION, "included": included, "setups": setups.len()}),
+            &json!({"op": "setup-ok", "task": INTEGRATION, "included": included, "setups": setups.len()}),
         )
         .map(|_| ())
     })?;
@@ -785,7 +785,7 @@ pub fn worker_tx(
         Some(&r.name),
         "lead",
         "note",
-        json!({"op": "worker", "task": task, "term": term, "model": model, "brief_sha": brief_sha,
+        &json!({"op": "worker", "task": task, "term": term, "model": model, "brief_sha": brief_sha,
                "wt": wt.path.display().to_string(), "branch": wt.branch}),
     )?;
     Ok(())
@@ -833,7 +833,7 @@ pub fn reviewer_tx(
         Some(&r.name),
         "lead",
         "note",
-        json!({"op": "reviewer", "task": task, "term": term, "model": model}),
+        &json!({"op": "reviewer", "task": task, "term": term, "model": model}),
     )?;
     Ok(())
 }
@@ -989,7 +989,7 @@ fn reopen_merged(conn: &Connection, job: &str, t: &records::TaskRow) -> Res<Opti
         Some(job),
         "lead",
         "note",
-        json!({"op": OP_REWORK_REOPEN, "task": t.task, "merged_at": at}),
+        &json!({"op": OP_REWORK_REOPEN, "task": t.task, "merged_at": at}),
     )?;
     Ok(Some(format!(
         "Cleared merged (after the new report, merge again with {BIN} verify {task} → {BIN} merge {task})",
@@ -1535,7 +1535,7 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
                     Some(&job.name),
                     "lead",
                     "note",
-                    json!({"op": OP_REWORK_ANSWER, "task": task, "what": what}),
+                    &json!({"op": OP_REWORK_ANSWER, "task": task, "what": what}),
                 )?;
                 answers + 1
             }
@@ -1762,14 +1762,13 @@ pub fn find_strays(l: &mut Ledger, env: &Env) -> Option<Vec<Stray>> {
 
 /// hc kill → rm of one terminal, terms.status set to gone and one line in events (shared by cleanup --stray, finish and
 /// cleanup).
-#[expect(clippy::needless_pass_by_value, reason = "stage 6c")]
 fn stop_term(
     l: &mut Ledger,
     hc_path: &Path,
     s: &Stray,
     actor: &str,
     ev: &str,
-    data: serde_json::Value,
+    data: &serde_json::Value,
 ) -> Res<()> {
     hc::kill_and_rm(hc_path, &s.term)?;
     l.write(|tx| {
@@ -1781,7 +1780,7 @@ fn stop_term(
         if n > 0 {
             crate::context::forget_term_meta(tx, &s.term)?;
         }
-        message::event(tx, Some(&s.job), actor, ev, data.clone())?;
+        message::event(tx, Some(&s.job), actor, ev, data)?;
         Ok(())
     })
 }
@@ -1804,7 +1803,7 @@ pub fn cleanup_stray(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<Stray>> {
     })?;
     for s in &strays {
         let data = json!({"term": s.term, "task": s.task, "role": s.role, "state": s.state});
-        stop_term(l, &p, s, "banto", EV_STRAY_CLEANUP, data)?;
+        stop_term(l, &p, s, "banto", EV_STRAY_CLEANUP, &data)?;
     }
     Ok(strays)
 }
@@ -1842,7 +1841,7 @@ pub fn stop_workers(l: &mut Ledger, env: &Env, scope: Scope, by: &str) -> Res<Ve
     }
     for s in &picked {
         let data = json!({"op": names::OP_WORKER_STOP, "term": s.term, "task": s.task, "role": s.role, "by": by});
-        stop_term(l, &p, s, "lead", "note", data)?;
+        stop_term(l, &p, s, "lead", "note", &data)?;
     }
     Ok(picked)
 }

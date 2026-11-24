@@ -15,7 +15,6 @@ use crate::names::{self, BIN};
 use crate::timefmt;
 
 #[derive(Debug, Clone, Serialize)]
-#[expect(clippy::struct_excessive_bools, reason = "stage 6c")]
 pub struct JobSummary {
     pub name: String,
     pub short: String,
@@ -25,12 +24,9 @@ pub struct JobSummary {
     pub note: String,
     pub epoch: i64,
     pub wait_ok: bool,
-    /// the job may use MCP (`start --mcp`)
-    pub mcp: bool,
-    /// the job may use the web (`start --web`)
-    pub web: bool,
-    /// a job that makes things (`start --artifact`)
-    pub artifact: bool,
+    /// the keys mcp, web and artifact of the JSON
+    #[serde(flatten)]
+    pub allow: crate::records::Allow,
     /// unread messages to the lead
     pub unread_to_lead: i64,
     /// the oldest unread message to the lead (ms)
@@ -125,13 +121,8 @@ pub fn summary_scoped(
         } else {
             None
         };
-        let mcp = crate::records::mcp_allowed(conn, &r.name)?;
-        let web = crate::records::web_allowed(conn, &r.name)?;
-        let artifact = crate::records::artifact_allowed(conn, &r.name)?;
         out.push(JobSummary {
-            mcp,
-            web,
-            artifact,
+            allow: crate::records::Allow::read(conn, &r.name)?,
             closing_since,
             state_label: state_label(&r.state).to_string(),
             name: r.name,
@@ -226,9 +217,9 @@ pub fn render_status(s: &Summary, brief: bool) -> String {
                 r.kind,
                 r.epoch,
                 if r.wait_ok { " wait-ok" } else { "" },
-                if r.mcp { " MCP-ok" } else { "" },
-                if r.web { " Web-ok" } else { "" },
-                if r.artifact { " Artifact-ok" } else { "" }
+                if r.allow.mcp { " MCP-ok" } else { "" },
+                if r.allow.web { " Web-ok" } else { "" },
+                if r.allow.artifact { " Artifact-ok" } else { "" }
             ));
         }
     }
@@ -289,9 +280,9 @@ fn job_head(conn: &Connection, r: &JobSummary, now: i64) -> Res<String> {
         r.kind,
         r.epoch,
         if r.wait_ok { "yes" } else { "no" },
-        if r.mcp { " MCP-ok" } else { "" },
-        if r.web { " Web-ok" } else { "" },
-        if r.artifact { " Artifact-ok" } else { "" }
+        if r.allow.mcp { " MCP-ok" } else { "" },
+        if r.allow.web { " Web-ok" } else { "" },
+        if r.allow.artifact { " Artifact-ok" } else { "" }
     ));
     out.push_str(&format!("{}\n", brief_line(r, now)));
     if let Some(full) = crate::records::get_job_full(conn, name)? {

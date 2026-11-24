@@ -178,10 +178,9 @@ fn got_signal() -> Option<i32> {
     }
 }
 
-#[expect(clippy::cast_sign_loss, reason = "stage 6c")]
 fn signal_fail(sig: i32, ran: bool) -> Fail {
     Fail::new(
-        Code::from_exit((128 + sig).clamp(0, 255) as u8),
+        Code::from_status(128 + sig),
         format!(
             "got signal {sig} ({})",
             if ran {
@@ -380,21 +379,19 @@ fn run_recorded(
     Ok(Some(rc_result(rc)))
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "stage 6c")]
 fn timeout_fail(secs: u64) -> Fail {
     Fail::new(
-        Code::from_exit(verify::RC_TIMEOUT as u8),
+        Code::from_exit(verify::RC_TIMEOUT),
         format!("timed out ({secs} seconds): stopped the command's group"),
         format!("to raise the limit, {BIN} slot --timeout <seconds> -- …"),
     )
 }
 
-#[expect(clippy::cast_sign_loss, reason = "stage 6c")]
 fn rc_result(n: i32) -> Res<()> {
     match n {
         0 => Ok(()),
         n => Err(Fail::new(
-            Code::from_exit(n.clamp(0, 255) as u8),
+            Code::from_status(n),
             format!("the command ended with exit {n} ({BIN} slot)"),
             "read the output and fix it",
         )),
@@ -454,11 +451,6 @@ fn wait_turn(root: &Path, slots: u32, env: &Env, holder: &str, wait_max: Duratio
 }
 
 /// Runs the command and returns its exit code (on a timeout or a signal the whole group is stopped).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "stage 6c"
-)]
 fn run_cmd(env: &Env, cmd: &str, timeout: Duration, vars: &[(String, String)]) -> Res<()> {
     let sh = crate::shell::of(env);
     let mut c = Command::new(&sh);
@@ -507,7 +499,7 @@ fn run_cmd(env: &Env, cmd: &str, timeout: Duration, vars: &[(String, String)]) -
         }
         if started.elapsed() > timeout {
             verify::stop_tree(&mut child);
-            eprintln!("{}", exit_line(verify::RC_TIMEOUT as i32, cmd));
+            eprintln!("{}", exit_line(i32::from(verify::RC_TIMEOUT), cmd));
             return Err(timeout_fail(timeout.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -520,7 +512,7 @@ fn run_cmd(env: &Env, cmd: &str, timeout: Duration, vars: &[(String, String)]) -
     match (st.code(), st.signal()) {
         (Some(n), _) => rc_result(n),
         (None, Some(s)) => Err(Fail::new(
-            Code::from_exit((128 + s).clamp(0, 255) as u8),
+            Code::from_status(128 + s),
             format!("the command ended with signal {s} ({BIN} slot)"),
             "read the output and fix it",
         )),

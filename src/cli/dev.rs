@@ -50,7 +50,7 @@ pub(super) fn cmd_dev(rest: &[String], env: &Env) -> Res<()> {
                     Some(name),
                     "dev",
                     "transition",
-                    serde_json::json!({"from": null, "to": state, "rule": "dev seed-job"}),
+                    &serde_json::json!({"from": null, "to": state, "rule": "dev seed-job"}),
                 )?;
                 Ok(())
             })?;
