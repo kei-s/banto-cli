@@ -253,16 +253,6 @@ pub fn event(
     Ok(())
 }
 
-/// How many times a step with this key started (events op=start; counts the reruns).
-pub fn runs(conn: &Connection, key: &str) -> Res<u32> {
-    Ok(conn.query_row(
-        "SELECT count(*) FROM events WHERE ev=?1 AND json_extract(data, '$.op')='start'
-           AND json_extract(data, '$.key')=?2",
-        params![names::STEP_EVENT, key],
-        |r| r.get(0),
-    )?)
-}
-
 /// Ends a taken step (done for exit 0, else failed) and writes events op=end.
 pub fn end(conn: &Connection, s: &Spec, actor: &str, exit: i64, out: Option<&str>) -> Res<()> {
     if finish(conn, &s.key(), exit, out)? {

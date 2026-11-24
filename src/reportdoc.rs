@@ -16,22 +16,6 @@ pub fn has_placeholder(s: &str) -> bool {
     s.to_ascii_lowercase().contains(PLACEHOLDER)
 }
 
-/// Words that mean empty, in Japanese: a line of only one of them does not count as content.
-const EMPTY_WORDS_JA: &[&str] = &["なし", "無し", "（なし）", "特になし"];
-/// Words that mean empty: compared in any case, without a trailing `.`.
-const EMPTY_WORDS: &[&str] = &["none", "(none)", "（none）", "n/a", "-"];
-
-/// Whether a line of a section (without surrounding spaces and a leading `-` or `*`) means empty ([`EMPTY_WORDS_JA`],
-/// [`EMPTY_WORDS`] or the template mark).
-pub fn is_empty_word(t: &str) -> bool {
-    if EMPTY_WORDS_JA.contains(&t) {
-        return true;
-    }
-    let low = t.to_ascii_lowercase();
-    let low = low.trim_end_matches('.').trim();
-    EMPTY_WORDS.contains(&low) || low == PLACEHOLDER
-}
-
 /// The log where the worker keeps the output of VERIFY (`reports/<task>.worker-verify.log`; not the lead's verify log).
 pub fn verify_log_path(reports_dir: &Path, task: &str) -> std::path::PathBuf {
     reports_dir.join(format!("{task}{}", names::WORKER_VERIFY_LOG_SUFFIX))
@@ -100,26 +84,6 @@ fn section(lines: &[&str], word: &str) -> Option<(usize, usize)> {
         .find(|&j| level[j].is_some_and(|l| l <= 2))
         .unwrap_or(lines.len());
     Some((i, end))
-}
-
-/// The sections that need the lead to decide ([`open_sections`] reads them).
-pub const ASK_SECTIONS: &[&str] = &["QUESTION", "CONCERNS"];
-
-/// The `## QUESTION` and `## CONCERNS` sections that have content (empty, "none" or the template count as empty).
-pub fn open_sections(text: &str) -> Vec<&'static str> {
-    let lines: Vec<&str> = text.lines().collect();
-    ASK_SECTIONS
-        .iter()
-        .copied()
-        .filter(|w| {
-            section(&lines, w).is_some_and(|(i, end)| {
-                lines[i + 1..end].iter().any(|l| {
-                    let t = l.trim().trim_start_matches(['-', '*']).trim();
-                    !t.is_empty() && !crate::workers::is_trailer(t) && !is_empty_word(t)
-                })
-            })
-        })
-        .collect()
 }
 
 pub struct VerifyLog {
@@ -247,12 +211,6 @@ pub fn template_gaps(text: &str, path: &Path) -> Option<Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn question_with_only_none_is_not_asking() {
-        let text = "STATUS: DONE\n\n## QUESTION\n\nnone\n\n## CONCERNS\n\nなし\n";
-        assert_eq!(open_sections(text), Vec::<&str>::new());
-    }
 
     #[test]
     fn english_template_left_unfilled_is_refused() {

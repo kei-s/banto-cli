@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn install_of_job_reads_the_job_column_only() {
         // a row without the job column is not read, even when its note names the job
-        let h = "t1\tinstall\taaa1111\t-\tok\taaa1111ff\t台帳あり・承認 3（依頼 r-old）\n\
+        let h = "t1\tinstall\taaa1111\t-\tok\taaa1111ff\tledger ok, approved 3 (job r-old)\n\
             t2\tinstall\tbbb2222\taaa1111\tok\tbbb2222ff\tapproved 4 (job r-other)\tr-new\n";
         assert_eq!(install_of_job(h, "r-old"), None);
         assert_eq!(install_of_job(h, "r-other"), None);

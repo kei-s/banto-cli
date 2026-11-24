@@ -710,7 +710,6 @@ impl Carry {
             crate::external::wrap(
                 crate::names::EXTERNAL_FROM_GIT_COMMIT_SUBJECT,
                 &self.list.join("\n"),
-                crate::external::Keep::Head,
             )
             .lines()
             .map(str::to_string),

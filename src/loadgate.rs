@@ -455,13 +455,8 @@ fn fail(r: &Reading, why: Why, at: &Path, cmd: &str) -> Fail {
 
 /// The gate of an entry. None when it passes; Some when `force` passed it (the caller writes
 /// [`Reading::forced_event`] in events); otherwise exit 12 (load) or 11 (space). `cmd` is the command shown in the fix
-/// (for example `bnt worker t1`). When a value cannot be read, it passes.
-pub fn enter(env: &Env, at: &Path, cmd: &str, force: bool) -> Res<Option<(Reading, Why)>> {
-    enter_noted(env, at, cmd, force, |_, _| {})
-}
-
-/// Like [`enter`]; only when it refuses (exit 12 or 11), it calls `on_refuse` with the values read and the reason before
-/// it returns the refusal (the caller writes [`Reading::refused_event`] in events).
+/// (for example `bnt worker t1`). When a value cannot be read, it passes. When it refuses, it calls `on_refuse` with the
+/// values read and the reason before it returns the refusal (the caller writes [`Reading::refused_event`] in events).
 pub fn enter_noted(
     env: &Env,
     at: &Path,

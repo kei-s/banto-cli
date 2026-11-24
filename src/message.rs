@@ -464,11 +464,6 @@ pub fn event(
     Ok(conn.last_insert_rowid())
 }
 
-/// Changes the state (moves the epoch on and writes a transition in events).
-pub fn transition(conn: &Connection, job: &str, to: JobState, actor: &str, rule: &str) -> Res<()> {
-    transition_note(conn, job, to, actor, rule, None)
-}
-
 /// The length of a note in characters (cut at 30).
 pub const NOTE_CHARS: usize = 30;
 

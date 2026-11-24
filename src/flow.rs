@@ -2250,15 +2250,6 @@ pub enum Way {
     Serial,
 }
 
-impl Way {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Way::Auto => "auto",
-            Way::Serial => SERIAL,
-        }
-    }
-}
-
 /// The mode value in events for the serial path.
 pub const SERIAL: &str = "serial";
 
@@ -2530,17 +2521,12 @@ pub fn feedback_phrase(counts: &[(String, usize)]) -> String {
 }
 
 impl PrView {
-    /// A change the lead acts on (None: keep waiting). `auto_on` is whether the ledger has pr_head (auto-merge was turned
-    /// on). Order: merged or closed → conflict → behind → failed checks → a review requesting changes
-    /// (reviewDecision=CHANGES_REQUESTED) → auto-merge off. BLOCKED (without failures), CLEAN, UNSTABLE, HAS_HOOKS and UNKNOWN
-    /// (still computing) alone are no change. New reviews and comments need the ledger (pr-seen), so the caller looks at
-    /// them with [`PrView::new_feedback`].
-    pub fn change(&self, auto_on: bool) -> Option<PrChange> {
-        self.change_in(&if auto_on { Watch::Auto } else { Watch::Off })
-    }
-
-    /// [`PrView::change`] with the way of waiting. Serial ([`Watch::Serial`]) does not look at auto-merge off and gives
-    /// [`PrChange::Ready`] once the checks passed (bnt automerge enable runs again and merges).
+    /// A change the lead acts on (None: keep waiting) for the way of waiting `w`. Order: merged or closed → conflict →
+    /// behind → failed checks → a review requesting changes (reviewDecision=CHANGES_REQUESTED) → auto-merge off.
+    /// BLOCKED (without failures), CLEAN, UNSTABLE, HAS_HOOKS and UNKNOWN (still computing) alone are no change. Serial
+    /// ([`Watch::Serial`]) does not look at auto-merge off and gives [`PrChange::Ready`] once the checks passed (bnt
+    /// automerge enable runs again and merges). New reviews and comments need the ledger (pr-seen), so the caller looks
+    /// at them with [`PrView::new_feedback`].
     pub fn change_in(&self, w: &Watch) -> Option<PrChange> {
         match self.state {
             PrState::Merged => return Some(PrChange::Merged),

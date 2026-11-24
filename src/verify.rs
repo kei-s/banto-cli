@@ -970,13 +970,9 @@ fn readers_of(
 /// The summary at the end of a verify result (written in the log; `bnt verify` and `bnt wait --verify` print it): the
 /// exit code, the diff stat (against the integration branch for a task, the base for the integration), out of scope
 /// (paths that match none of the Paths: of SCOPE), forbidden (paths that match the Paths: of FORBIDDEN), and the words it
-/// could not check. Out of scope does not change the exit code.
-pub fn summary(x: &Summary) -> String {
-    summary_marks(x).0
-}
-
-/// The summary and its marks (those of [`MARK_OUT_OF_SCOPE`], [`MARK_FORBIDDEN`] and [`MARK_UNMATCHED`] that are not
-/// "none"). The marks go into `marks` of the verify-done events.
+/// could not check. Out of scope does not change the exit code. With the summary come its marks (those of
+/// [`MARK_OUT_OF_SCOPE`], [`MARK_FORBIDDEN`] and [`MARK_UNMATCHED`] that are not "none"). The marks go into `marks` of
+/// the verify-done events.
 pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
     let mut marks: Vec<&'static str> = Vec::new();
     let mut out: Vec<String> = vec![format!("{SUMMARY_MARK} ({BIN} verify, run {})", x.run)];
@@ -1180,13 +1176,6 @@ pub fn log_summary(log: &Path) -> Option<String> {
     let text = fs::read_to_string(log).ok()?;
     let i = text.rfind(&format!("\n{SUMMARY_MARK}"))?;
     Some(text[i + 1..].trim_end().to_string())
-}
-
-/// The end of the log (for display).
-pub fn log_tail(log: &Path, n: usize) -> String {
-    fs::read_to_string(log)
-        .map(|s| workers::tail(&s, n))
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

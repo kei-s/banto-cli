@@ -1119,15 +1119,6 @@ pub const SUMMARY_MARK: &str = "<!-- bnt:summary -->";
 /// A mark on the last line of a cut report that does not depend on the language.
 pub const CUT_MARK: &str = "<!-- bnt:cut -->";
 
-/// Whether it is the last line of a report body ([`report_body`] adds it; not counted as section content), told by the
-/// start of the current text or by the mark.
-pub fn is_trailer(line: &str) -> bool {
-    line.starts_with(SUMMARY_TRAILER)
-        || line.starts_with(CUT_TRAILER)
-        || line.contains(SUMMARY_MARK)
-        || line.contains(CUT_MARK)
-}
-
 /// The heading words of the sections a summary keeps (case-sensitive).
 pub const SUMMARY_HEADINGS: &[&str] = &[
     "STATUS",

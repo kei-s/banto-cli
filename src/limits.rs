@@ -82,11 +82,6 @@ pub fn machine_ram_bytes() -> Option<u64> {
     pages.checked_mul(size)
 }
 
-/// The defaults of this machine.
-pub fn machine() -> Derived {
-    derive(machine_ncpu(), machine_ram_bytes())
-}
-
 /// The default total size (bytes) that `bnt worker` copies to backup/<task>/ for a machine job outside git
 /// (`BANTO_NOGIT_BACKUP_MAX` replaces it). What goes past it is not copied and shows as a warning.
 pub const NOGIT_BACKUP_MAX_BYTES: u64 = 64 * 1024 * 1024;

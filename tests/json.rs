@@ -187,7 +187,7 @@ impl Writes {
         let (v, rows) = (data_version(&self.db), ledger_rows(&self.db));
         (v != self.version || rows != self.rows).then(|| {
             format!(
-                "data_version {} → {v}、events {} → {}、message {:?} → {:?}",
+                "data_version {} → {v}, events {} → {}, message {:?} → {:?}",
                 self.version, self.rows.0, rows.0, self.rows.1, rows.1
             )
         })

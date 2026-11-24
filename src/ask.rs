@@ -306,7 +306,7 @@ pub fn questions_from_decisions(
         .map(|p| {
             let mut q = format!("{name}: {}", p.title.trim());
             if !p.decide.trim().is_empty() {
-                q.push_str(&format!("。{}", p.decide.trim()));
+                q.push_str(&format!(". {}", p.decide.trim()));
             }
             let mut options: Vec<Opt> = p
                 .options

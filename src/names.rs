@@ -711,7 +711,7 @@ pub const OP_WATCH_WAKE: &str = "wake";
 /// Keep it the same as the `[[bin]] name` in Cargo.toml. bnt-install places it next to [`BIN`].
 pub const STATS_BIN: &str = "bnt-stats";
 
-/// The head of the one line of `bnt-stats --brief` (a later stage puts it at the end of the banto's inbox).
+/// The head of the one line of `bnt-stats --brief`.
 pub const STATS_BRIEF_LABEL: &str = "Judgment quality";
 
 /// The env and value that turn off cargo's incremental builds. `bnt` sets it for children that can start cargo
@@ -954,7 +954,7 @@ pub const ASK_WHY_WITHDRAW: &str = "withdraw";
 pub const ASK_OPTIONS_MIN: usize = 2;
 pub const ASK_OPTIONS_MAX: usize = 4;
 /// The option added last when `[ask] later_option` is true.
-pub const ASK_LATER_LABEL: &str = "後で";
+pub const ASK_LATER_LABEL: &str = "Later";
 
 /// The kinds of alarms (`alarms[].kind` of `status --json`; `alarm::collect` decides).
 /// An SDK conversation that should be alive is lost.

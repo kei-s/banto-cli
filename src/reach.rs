@@ -144,13 +144,6 @@ pub fn find(id: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.id == id)
 }
 
-pub fn reachable(cfg: &Config, env: &Env) -> Vec<&'static Feature> {
-    FEATURES
-        .iter()
-        .filter(|f| f.is_reachable(cfg, env))
-        .collect()
-}
-
 pub fn unreachable(cfg: &Config, env: &Env) -> Vec<&'static Feature> {
     FEATURES
         .iter()
