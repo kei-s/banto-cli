@@ -74,7 +74,7 @@ Details: `docs/testing.md` (TODO: write it when the test helpers land).
 ## Docs
 
 - Everything in this repository is in English: code, comments, docs, commit messages, PRs and issues. Write simple English; many readers are not native speakers.
-- Words: use the glossary in `docs/i18n-glossary.md` (TODO: add it). Write `bnt`, banto, lead, worker, reviewer, autopilot, judge, job, message(s), digest. Do not write these words: foreman, herder, dog, vet, conductor, mail, or the Japanese role names. Where such a word must stay (a Japanese form that a lead may type), keep it in a constant and say why next to it.
+- Words: use the glossary in `docs/i18n-glossary.md`: it gives each word's form in code, stored values, ledger tables and columns, JSON keys, screen text and file names. Write `bnt`, banto, lead, worker, reviewer, autopilot, judge, job, message(s), decision, ledger, digest. Do not write the words of the "Do not use" rows of the glossary: foreman, herder, dog, vet, conductor, mail, or the Japanese role names. Where such a word must stay (a Japanese form that a lead may type), keep it in a constant and say why next to it.
 
 ## Decision records
 

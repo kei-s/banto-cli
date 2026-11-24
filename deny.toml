@@ -12,7 +12,9 @@ yanked = "deny"
 # Only licenses that the dependency tree uses today, all compatible with MIT.
 # When a new dependency needs another permissive license (Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
 # Unicode-3.0, ...), add it here in the same commit, so each new license is a reviewed change.
-allow = ["MIT"]
+# Zlib: foldhash (through rusqlite). Unicode-3.0: unicode-ident (a build-time macro dependency of the wasm side of
+# rusqlite, which `all-features` brings into the graph).
+allow = ["MIT", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.93
 
 [licenses.private]

@@ -12,7 +12,15 @@ repository = "https://github.com/kei-s/banto-cli"
 name = "bnt"
 path = "src/main.rs"
 
-# No dependencies yet: stage 0 only prints the version. Later stages add each one with its reason.
+[dependencies]
+# Calls into the C library that std does not wrap: getpwuid_r (the real home), localtime_r (the local offset), sysconf
+# (memory size), kill (whether a process is alive).
+libc = "0.2"
+# The ledger is SQLite. `bundled` builds SQLite from source, so the binary does not depend on the system's version.
+# Stage 1 uses only its error type (a full disk and a busy ledger map to their own exit codes).
+rusqlite = { version = "0.43", features = ["bundled"] }
+# JSON in and out (`--json`, hook input, events data); stage 1 matches tool input in the approval guard.
+serde_json = "1"
 
 [profile.dev]
 # Line tables keep backtraces useful while the debug info stays small and builds stay fast.
