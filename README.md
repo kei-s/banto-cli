@@ -1,21 +1,89 @@
 # banto-cli
 
 `bnt` is a single Rust binary: the ledger and command line for running many coding agents on top of Claude Code.
-This repository is being built in stages; commands and install steps come in later commits.
+The user talks only to one Claude Code session, the banto. The banto hands each job to a lead; the lead splits it into
+tasks for workers (and reviewers) and asks the user, through the banto, only for judgments that are hard to undo, such
+as a merge or an install. The roles and words are in [docs/overview.md](docs/overview.md); the list of docs is
+[docs/README.md](docs/README.md).
 
-## Status
+It has been checked on macOS only. The screen for answering questions is a separate app (the UI app);
+`bnt` works without it.
 
-The command line, the guides it installs (`share/docs`) and the install scripts (`scripts/install.sh`,
-`scripts/bnt-install`, `scripts/bnt-rollback`) are in place. To see the commands:
+## What an install changes
 
-```sh
-cargo run -q --bin bnt -- --help
-```
+| what | how it changes | how to undo |
+|---|---|---|
+| `~/.claude/banto/` | `bin/bnt` (a symlink to a version), `bin/bnt-stats`, `bin/bnt-install`, `bin/bnt-rollback`, the guides (`*.md`), the Claude Code plugin with the `bnt` hooks (`plugin/`) and `sdk-host/` | `sh ~/.claude/banto/bin/bnt-rollback` goes back one version. To stop using banto, remove this folder and the plugin |
+| Claude Code plugins (user scope) | installs and enables the `banto` plugin, which carries the hooks (the watcher, session start, stop, pre-tool) | `claude plugin` can disable or remove it |
+| `~/.claude/settings.json` | removes `bnt` hooks written there by hand, because the plugin already runs them. Other hooks and keys stay | — |
+| `~/.local/share/banto/releases/` | the binary, guides and plugin of each version, and `history` (the record of installs and rollbacks) | old versions are pruned by the next install |
+| `~/.local/state/banto/` | the state root: the ledger `banto.db`, its backups and the jobs' worktrees (made by the first `bnt` command) | `bnt-rollback --restore <backup>` puts the ledger back from a backup |
+
+The places are fixed. Only the personal config looks at the environment: `BANTO_CONFIG`, else
+`$XDG_CONFIG_HOME/banto/config.toml`, else `~/.config/banto/config.toml`. Install does not touch the personal config.
+
+## What you need first
+
+| tool | used for | if missing |
+|---|---|---|
+| Herdr and `hc` | the terminals of the banto, leads, workers and reviewers (`hc run`). Looked for at `BANTO_HC_BIN`, then `hc_bin` in the config, then `~/.local/bin/hc`, then `hc` on `PATH` | jobs cannot start; `bnt doctor` reports NG |
+| Claude Code (`claude`), logged in | every role | starting a role fails |
+| `gh`, logged in (`gh auth status`) | PRs, merges, waiting for checks | `bnt pr`, `bnt merge` and `bnt sync` fail with exit 13 |
+| `git`, and a repository on GitHub with `origin` | worktrees and branches | jobs of that repository cannot start |
+| [mise](https://mise.jdx.dev/) | the pinned Rust and node (`mise.toml`) for the build and `sdk-host` | the build fails |
+| `sqlite3` | the approval check of an install and `bnt-rollback --restore` (or `BANTO_SQLITE3_BIN`) | they stop with a fix line (a first install needs none) |
+
+If your login shell is fish, set `shell = "/bin/zsh"` (or bash) in the personal config: `bnt` starts terminals with
+`$SHELL -lic`.
+
+## Getting started
+
+1. Check the tools: `command -v hc`, `claude --version`, `gh auth status`, `mise --version`. Each prints a path, a
+   version or "Logged in".
+2. Get the source and the pinned tools:
+
+   ```sh
+   git clone https://github.com/<owner>/banto-cli.git && cd banto-cli
+   mise trust && mise install
+   ```
+
+3. Install for the first time (only when there is no ledger yet): `mise run install -- --first-install`. After the
+   build and the smoke test it prints `Installed: <hash> (previous version: none, smoke test OK, ...)` and then the
+   output of `bnt version`, `bnt doctor` and `bnt status --brief`.
+4. Check: `~/.claude/banto/bin/bnt doctor`. Follow the fix on any `NG:` line.
+5. Optional: write the personal config. Without one every default applies and every always-ask kind is asked.
+
+   ```sh
+   mkdir -p ~/.config/banto && cp share/config.example.toml ~/.config/banto/config.toml
+   ```
+
+   `bnt doctor` shows the values it read; `bnt help config` and `bnt help ask-rules` explain the keys and the
+   always-ask kinds.
+6. Start the banto: in a Herdr terminal, start `claude --permission-mode auto` in the folder you use for the banto and
+   ask it to run `~/.claude/banto/bin/bnt banto register` (from claude's Bash tool, so that the registration has
+   claude's pid). It prints `Registered as the banto: terminal <name>. Unanswered: 0`. To talk to the banto on the
+   screen app instead, run `~/.claude/banto/bin/bnt banto start --sdk` from a shell.
+
+Then talk to the banto about a job. If something does not work, `bnt help stuck`. All commands: `bnt help`; the steps
+of a phase: `bnt help <phase>`.
+
+Not checked yet: these steps on a machine other than the author's, and the label `banto.role=banto` on the banto's
+terminal (`share/docs/banto.md`).
+
+## Install and rollback later
+
+- After the first install, a lead installs a merged change after the user approves it (`--approve install`); the steps
+  are `bnt help install`. To install your local HEAD: `mise run install` (`--dirty` for uncommitted changes).
+- `scripts/bnt-install` builds in a throwaway worktree and switches only when the smoke test and the ledger copy check
+  pass; otherwise nothing changes.
+- `sh ~/.claude/banto/bin/bnt-rollback --list` shows the versions; `bnt-rollback` goes back one version, or to
+  `<hash>`. A ledger backup goes back with `--restore <backup>`, never with `cp`.
+- The details are at the top of `scripts/bnt-install` and `scripts/bnt-rollback`.
 
 ## Development
 
-The tools are pinned in `mise.toml`. Run `mise trust && mise install` once, then `mise run ci`
-before every commit. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks.
+The rules and commands are in [AGENTS.md](AGENTS.md). Run `mise trust && mise install` once and `mise run ci` before
+every commit. See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change.
 
 ## License
 

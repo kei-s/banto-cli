@@ -170,6 +170,8 @@ Commands:
   sdk state <terminal> idle|working|blocked|lost [--pending n] [--why <word>]
                                       the host writes the conversation's state (convs and the terminal's state)
   sdk closed <terminal>               record that the host closed the conversation (the host runs it. People do not)
+  sdk close <terminal>                close an Agent SDK host, check that claude ended and remove the terminal (finish runs it;
+                                      lead: run it again when finish left the terminal)
   doctor                              check yourself, the ledger, hc and the personal config
   hook session-start|stop|watch|pre-tool
                                       called from Claude Code hooks (people do not run it. pre-tool denies the forbidden operations of workers and reviewers,

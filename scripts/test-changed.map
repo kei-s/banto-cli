@@ -1,0 +1,147 @@
+# The map of mise run test-changed (scripts/test-changed reads it).
+#
+# One line: "<path glob> <test>...". The first line that matches wins. A glob works like a sh case pattern (* also
+# crosses /).
+# Tests: all = every test, none = no test (documents), a name = the test binary tests/<name>.rs (several, by spaces).
+# A change under src/ also runs the unit tests (--lib) and docs. A changed tests/<name>.rs runs its own binary.
+# A file that no line matches runs every test.
+# Almost every test runs the real bnt binary, so a line names the tests that mostly exercise the file; mise run ci
+# runs everything.
+# A src/ line never says all, and every src/**.rs needs a line before the catch-all src/* (test-changed --check-map).
+
+# Entry points, roles, the ledger, config and names. Every test goes through them; the lines name the main ones.
+# main.rs restores SIGPIPE except for the commands that keep it ignored; breaking that fails hooks and worker
+src/main.rs cli hooks worker
+# lib.rs: the module list and version_json (ledger and release read the version)
+src/lib.rs cli ledger release
+src/cli.rs cli lifecycle message json hooks
+src/cli/* cli lifecycle message json hooks
+src/ctx.rs cli lifecycle message json hooks
+src/messageview.rs cli lifecycle message json hooks worker
+src/startargs.rs cli lifecycle message json hooks guide sdk
+src/context.rs cli lifecycle hooks
+src/env.rs cli config robust
+src/error.rs cli message
+src/names.rs cli release config
+src/ledger.rs ledger robust json
+# word.rs: the stored words of ledger rows (job state and kind, message kind, roles)
+src/word.rs ledger json lifecycle message
+src/num.rs ledger json robust stats
+src/config.rs config lifecycle worker hooks
+src/configview.rs config cli lifecycle worker hooks
+src/timefmt.rs robust json message guide stats
+src/launch.rs lifecycle worker sdk
+# the feature table: doctor, the final check and the test marks
+src/reach.rs config cli delegate reach_marks reach_final
+src/reachfinal.rs reach_final
+src/message.rs message json hooks config cli lifecycle
+src/decisions.rs message json hooks config cli lifecycle
+src/deliver.rs deliver robust hooks worker lifecycle json sdk
+src/hc.rs deliver robust hooks worker lifecycle json
+src/hook.rs hooks config robust sdk
+src/hook/* hooks config robust sdk
+src/sdk.rs sdk json ledger deliver
+src/mcpcheck.rs worker guide message
+src/pretool.rs pretool
+src/roallow.rs pretool
+src/guard.rs pretool
+src/stats.rs stats
+src/bin/* stats
+src/steps.rs worker flow
+src/workers.rs worker guide lifecycle
+src/workercmd.rs worker guide lifecycle
+src/brief.rs worker guide lifecycle
+src/report.rs worker guide lifecycle
+src/basesha.rs worker guide lifecycle
+src/verify.rs worker sync guide
+src/slot.rs worker sync guide
+src/shell.rs lifecycle worker sdk hooks pretool sync guide
+src/wait.rs worker sync guide
+src/flow.rs flow worker sync
+src/flowcmd.rs flow worker sync
+src/sync.rs sync
+src/lifecycle.rs lifecycle guide cli
+src/records.rs lifecycle guide cli message
+src/queue.rs lifecycle cli guide hooks sdk
+src/pause.rs lifecycle cli guide hooks
+src/guide.rs guide worker flow release
+src/jsonout.rs json lifecycle cli
+src/alarm.rs json sdk cli
+src/readers.rs worker
+src/loadgate.rs lifecycle worker robust hooks
+src/space.rs lifecycle worker robust hooks
+src/limits.rs lifecycle worker robust hooks
+src/events.rs guide message
+src/sha.rs worker
+# settings_hooks: bnt-install calls it, doctor shows the difference
+src/settings_hooks.rs ledger release config
+src/askdel.rs message cli
+src/hint.rs message lifecycle
+src/briefcheck.rs worker guide lifecycle
+src/recordcheck.rs flow guide lifecycle
+src/slotq.rs worker sync guide cli
+src/stray.rs worker
+src/apprnotice.rs message hooks
+src/apprledger.rs hooks delegate
+src/ask.rs message sdk ledger cli delegate
+src/askrelay.rs hooks sdk
+src/backlog.rs flow ledger json
+src/delegate.rs delegate message
+src/handoff.rs hooks sdk
+src/prfeedback.rs flow worker
+src/reportdoc.rs worker guide
+src/external.rs sync flow lifecycle cli message
+src/sys.rs hooks sdk worker sync lifecycle cli flow guide
+src/langcheck.rs message
+# ext: the external processes (git, gh); their callers' tests
+src/ext/* flow sync worker guide delegate reach_final message cli config lifecycle
+# The catch-all for a src file no line above matches: --lib and the three entry tests (most new code goes through
+# them). --check-map reports a file that lands here, so add a line above for it.
+src/* cli lifecycle message
+
+# Build and test settings change how every test builds and runs
+Cargo.toml all
+Cargo.lock all
+build.rs all
+.config/* all
+mise.toml all
+
+# The shared fakes and sandbox of every test binary
+tests/common/* all
+
+# Shipped scripts, guides and hooks
+scripts/install.sh release
+scripts/bnt-install release
+scripts/bnt-rollback release
+scripts/check-guide-*.sh release
+docs/guide-reasons-baseline.txt release
+# the layers check has no test; mise run lint runs it
+scripts/check-layers.sh none
+docs/layers-baseline.txt none
+# tests/json.rs checks the codes of machine-codes.md; tests/docs.rs the names, paths and commands of every doc
+docs/machine-codes.md json docs
+share/* release guide docs
+
+# sdk-host and its node_modules: only mise run ci runs sdk-test
+sdk-host/* all
+scripts/sdk-deps all
+
+# This tool, the scan and the perf script have no test (shellcheck only)
+scripts/test-changed none
+scripts/test-changed.map none
+scripts/scan none
+scripts/perf-status none
+
+# Documents
+docs/* docs
+*.md docs
+
+# Settings of the checks and the repository: mise run lint, scan and deny read them, no test does
+clippy.toml none
+_typos.toml none
+deny.toml none
+.gitleaks.toml none
+.gitignore none
+.github/* none
+.claude/* none
+LICENSE none

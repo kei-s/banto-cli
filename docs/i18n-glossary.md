@@ -62,7 +62,7 @@ Allowed: `watchdog` (not the role word).
 | JSON keys | `job` (also the job object of `show <job> --json`), `jobs` |
 | Screen words | job |
 | Files and modules | `~/.local/state/banto/jobs/<job>/` with `briefs/`, `reports/`, `wt/`, `backup/`, `external/`, `ops.md` |
-| Arguments and environment | `--job`; `BANTO_JOB`; label `banto.job`; `bnt dev seed-job` |
+| Arguments and environment | `--job`; `BANTO_JOB`; label `banto.job`; the development command `dev seed-job` |
 | Screen words of commands | `bnt whoami` prints `job=<job>` |
 | Config | `[[delegate]] jobs` |
 | Message bodies | the field `- Job:` of an item under `## Next candidates` |

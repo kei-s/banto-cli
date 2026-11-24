@@ -33,29 +33,14 @@ mise trust && mise install   # Rust toolchain and the other pinned tools
 cargo build
 ```
 
-Pinned in `mise.toml`: Rust 1.99.1 (with rustfmt and clippy), cargo-nextest, gitleaks,
-trufflehog, cargo-deny, typos, shellcheck and node (for `sdk-host/`). The minimum supported Rust version is 1.99
-(`rust-version` in `Cargo.toml`).
+`mise.toml` pins Rust (with rustfmt and clippy), node (for `sdk-host/`) and the check tools. The minimum supported
+Rust version is `rust-version` in `Cargo.toml`.
 
 ## Checks
 
-Run these before you open a pull request. CI runs the same checks.
-
-| Command | What it does |
-|---|---|
-| `mise run fmt` | Format the code (`cargo fmt`) |
-| `mise run lint-rust` | Check formatting (`cargo fmt --check`) and run `cargo clippy --all-targets -- -D warnings` |
-| `mise run lint-sh` | `shellcheck` on the shell scripts, and a check for `$name` right before a non-ASCII character |
-| `mise run lint-guide` | The guide changes check (PR CI only), the "Don't" reasons check and the layers check (`scripts/check-*.sh`, baselines in `docs/`) |
-| `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide` and the spelling check (`typos`) |
-| `mise run test` | Run the tests (`cargo nextest run`) |
-| `mise run sdk-test` | Run the tests and the type check of the TypeScript host in `sdk-host/` (`node --test`, `tsc --noEmit`) |
-| `mise run scan` | Look for secrets and personal data in the files and the history (`scripts/scan`) |
-| `mise run deny` | Check the licenses and advisories of the dependencies (`cargo deny check`) |
-| `mise run ci` | Everything above except `fmt` (`lint`, `test`, `sdk-test`, `scan` and `deny`) |
-
-<!-- Keep this table the same as the Commands table in AGENTS.md. -->
-One test file: `cargo test --test <name>`.
+The checks and what each runs are in the Commands table of [AGENTS.md](AGENTS.md#commands). Run `mise run ci` before
+you open a pull request; it runs them all (`lint`, `test`, `sdk-test`, `scan` and `deny`). One test file:
+`cargo test --test <name>`. To run only the tests of your change while you work: `mise run test-changed`.
 
 ## Pull requests
 
@@ -67,10 +52,8 @@ One test file: `cargo test --test <name>`.
 5. Run `mise run ci` and make sure it passes.
 6. Fill in the pull request template. Link the issue it closes (`Closes #123`).
 
-Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
-`<type>: <summary>` in the imperative, at most 72 characters (`feat`, `fix`, `refactor`,
-`docs`, `test`, `ci`, `chore`; `!` or a `BREAKING CHANGE:` footer for breaking changes).
-The body says why. Commit with your GitHub noreply address, not a personal email.
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/); the form and the
+other rules for branches, commits and pull requests are in [AGENTS.md](AGENTS.md#branches-commits-and-pull-requests).
 
 ## License of contributions
 

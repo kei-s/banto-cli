@@ -1,0 +1,50 @@
+# Where the commands live
+
+A map from each `bnt` command to the code that runs it, for reading and fixing the code. How to use a command is in
+`bnt help` (all commands), `bnt help <phase>` (the steps of a phase) and the guides in `share/docs/`; this page does
+not repeat them.
+
+`src/main.rs` calls `cli::main`, which parses the first word once into `cli::Cmd` and hands the rest to the handler
+below. A handler parses its own arguments into typed values (for example `startargs` for `bnt start`) and calls plain
+functions for the decisions.
+
+| group | commands | role | code |
+|---|---|---|---|
+| self | `bnt version`, `bnt whoami`, `bnt doctor`, `bnt help` | anyone | `src/cli.rs`, `src/cli/misc.rs`, `src/cli/doctor.rs`, `src/configview.rs` |
+| next step | `bnt next` | anyone | `src/guide.rs` (`guide::cmd_next`) |
+| messages | `bnt post`, `bnt inbox`, `bnt done`, `bnt withdraw`, `bnt show` | by kind | `src/cli/post.rs`, `src/cli/inbox.rs`, `src/cli/show.rs`, `src/message.rs`, `src/messageview.rs`, `src/decisions.rs` |
+| ledger questions | `bnt ask` | banto, ui | `src/ask.rs` (`ask::cmd_ask`) |
+| state | `bnt status`, `bnt events` | anyone | `src/cli/show.rs`, `src/jsonout.rs`, `src/alarm.rs`, `src/events.rs` |
+| life of a job | `bnt start`, `bnt reopen`, `bnt close`, `bnt finish`, `bnt task`, `bnt note`, `bnt declare` | banto (start, reopen, close), lead | `src/cli/start.rs`, `src/cli/finish.rs`, `src/cli/task.rs`, `src/lifecycle.rs`, `src/launch.rs` |
+| queue and backlog | `bnt queue`, `bnt backlog`, `bnt pause`, `bnt resume` | banto, lead (backlog add) | `src/queue.rs`, `src/backlog.rs`, `src/pause.rs` |
+| workers | `bnt worker`, `bnt reviewer`, `bnt report`, `bnt verify`, `bnt wait` | lead, worker, reviewer | `src/workercmd.rs`, `src/workers.rs`, `src/verify.rs`, `src/wait.rs` |
+| VERIFY slots | `bnt slot` | anyone | `src/slot.rs`, `src/slotq.rs` |
+| integration and PR | `bnt merge`, `bnt cleanup`, `bnt pr`, `bnt automerge`, `bnt sync` | lead (cleanup --stray and --sweep-done: banto) | `src/flowcmd.rs`, `src/flow.rs`, `src/sync.rs` |
+| MCP check | `bnt mcp check` | lead | `src/mcpcheck.rs` |
+| delete request | `bnt ask-delete` | lead, worker | `src/askdel.rs` |
+| banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | banto | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs` |
+| Agent SDK host | `bnt sdk` | the host | `src/sdk.rs` (`sdk::cmd_sdk`) |
+| hooks | `bnt hook` | Claude Code | `src/hook.rs`, `src/pretool.rs`, `src/settings_hooks.rs` |
+| numbers | `bnt-stats` (a second, read-only binary) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
+
+The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
+
+## Install and rollback
+
+`scripts/install.sh` (`mise run install`) picks the version and runs `scripts/bnt-install`, which builds in a throwaway
+worktree, runs a smoke test and opens a copy of the ledger with the new version, and switches only when every step
+passes. `scripts/bnt-rollback` puts a previous version or a ledger backup back. Both work without `bnt`. The steps,
+the approval gate, the lock and what is kept are written at the top of each script; `bnt help install` gives the steps
+for a lead.
+
+## Checks of the repository
+
+The checks that `mise run lint` runs besides clippy and shellcheck:
+
+- `scripts/check-guide-decision.sh` (in the CI of a pull request only): lines added to `share/docs/` need a decision
+  record added in the same diff with a `### Guide changes` heading.
+- `scripts/check-guide-reasons.sh`: the bullets without a reason in the "Don't" sections of `share/docs/*.md`, per
+  guide, must not exceed `docs/guide-reasons-baseline.txt`.
+- `scripts/check-layers.sh`: the uses of the entry layer (`cli`, `hook`, `guide`) from the rest of `src/` must not
+  exceed `docs/layers-baseline.txt`.
+- `scripts/test-changed --check-map` (in `lint-sh`): the map of `mise run test-changed` covers every file in `src/`.

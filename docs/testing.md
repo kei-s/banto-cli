@@ -59,7 +59,7 @@ tests):
   `rig().queried` rejects when the host ends before it calls query, so such a test fails instead of waiting;
   `node --test --test-timeout` in `mise run sdk-test` fails any other test that would wait forever.
 - `request()`, `eventsUntil()` and `eventsNow()` talk HTTP over the host's unix socket; the types of the bodies and the
-  event lines come from `src/host.ts` (`StateJson`, `EventLine`).
+  event lines come from `sdk-host/src/host.ts` (`StateJson`, `EventLine`).
 
 `scripts/sdk-deps` prepares `node_modules`. On macOS it runs `npm ci` once per key (the lockfile, `node --version` and
 `uname -sm`) in `~/Library/Caches/banto-cli/sdk-node_modules/` (or under `XDG_CACHE_HOME`) and copies it to the
@@ -82,3 +82,30 @@ Do not sleep for a fixed time. Wait for something the code writes:
 
 A test is added or changed only when it fails with the change put back. After changing a test, break the behavior it
 looks at in `src/` once (for example remove a state transition) and check that the test fails, then put `src/` back.
+
+## Feature marks
+
+`src/reach.rs` lists the features that are off by default (VERIFY slots, approval delegation, ...). Each needs at
+least one test of its behavior with the default config, marked by the line `// reach-default: <id>` above the test
+function. `tests/reach_marks.rs` fails when a feature has no mark, when a mark names an id that is not in the table,
+or when the marked test sets the feature's override variable.
+
+## Docs that name the code
+
+`tests/docs.rs` reads `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/*.md` and the shipped guides
+`share/docs/*.md` (not the decision records, which keep the names of their time). In backticks and code blocks, it
+fails on a code name (a module, `::` and an item, or `src/<file>.rs` followed by an item) that has no definition in
+that file, on a repository path that does not exist, on a `bnt <command>` that `bnt help` does not list, on a
+subcommand word that the usage lines of that command in `bnt help` do not give (`post` followed by a word that is not one of its kinds), and on a
+`bnt help <topic>` that fails. A span is cut at `;`, `&&`, `||`, `|`, `$(` and ` -- ` first, also where the operator
+sticks to a word (`2>&1;`), and a `$ ` prompt is dropped. A span whose words after `bnt` end in a colon is output, not
+a command.
+
+## Running only the tests of a change
+
+`mise run test-changed [<base>]` (`scripts/test-changed`) runs the tests that `scripts/test-changed.map` gives for the
+changed files (against `<base>`, `BANTO_VERIFY_BASE` or `origin/main`), plus `--lib` and `docs` for a change under
+`src/`, and `lint-rust` or `lint-sh` for changed Rust or shell. A file the map does not know runs everything
+(`mise run ci`). The map is a guess of the tests that mostly exercise a file; `mise run ci` before a commit still runs
+everything. When you add a file under `src/`, add its line to the map (`mise run lint-sh` runs
+`test-changed --check-map`).

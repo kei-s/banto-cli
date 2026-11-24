@@ -25,14 +25,16 @@ run = [
 ]
 
 [tasks.lint-sh]
-description = "shellcheck and the check for a $name followed by a non-ASCII character in shell scripts"
+description = "shellcheck, the check for a $name followed by a non-ASCII character in shell scripts, and the gaps of the test-changed map"
 run = [
-  # every file under scripts/ (also those without an extension) and the shell fakes of the tests; the dialect comes
-  # from the shebang
-  "find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' -exec shellcheck {} +",
+  # every file under scripts/ (also those without an extension, but not the map of test-changed) and the shell fakes
+  # of the tests; the dialect comes from the shebang
+  "find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' ! -name '*.map' -exec shellcheck {} +",
   # bash 3.2 with a UTF-8 locale reads a non-ASCII character right after $name as part of the name, so write ${name}.
   # Comment lines are skipped. perl reads bytes, so it works the same on macOS and ubuntu.
-  '''find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
+  '''find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' ! -name '*.map' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
+  # every src/**.rs has a line in scripts/test-changed.map, and every test the map names exists
+  "bash scripts/test-changed --check-map",
 ]
 
 [tasks.lint-guide]
@@ -53,8 +55,12 @@ depends = ["lint-rust", "lint-sh", "lint-guide"]
 run = "typos"
 
 [tasks.test]
-description = "Run the tests with cargo-nextest (passes when there are no tests yet)"
-run = "cargo nextest run --no-tests=pass"
+description = "Run the tests with cargo-nextest"
+run = "cargo nextest run"
+
+[tasks.test-changed]
+description = "Run only the tests and checks that touch the change ([<base>]; default BANTO_VERIFY_BASE, then origin/main). The map is scripts/test-changed.map"
+run = "bash scripts/test-changed"
 
 [tasks.scan]
 description = "Scan the tree and the git history for secrets and personal data (scripts/scan)"

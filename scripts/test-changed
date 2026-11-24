@@ -1,0 +1,214 @@
+#!/bin/bash
+# mise run test-changed [<base>]: run only the tests and checks that touch the change.
+#
+# - base: the argument, else BANTO_VERIFY_BASE (bnt verify passes it), else the target of origin/HEAD, else origin/main
+# - change: git diff --name-only <base>...HEAD, plus uncommitted (git diff HEAD) and untracked files
+# - tests: looked up in scripts/test-changed.map; a change under src/ also runs --lib and tests/docs.rs
+# - checks: lint-rust when Rust changed, lint-sh when a shell script under scripts/ or tests/common/ changed
+# - BANTO_VERIFY_SCOPE=integration runs everything (mise run ci), unless BANTO_VERIFY_FULL_DONE=1 says the same
+#   integration verify already ran everything through the project's verify_full
+# - --check-map: print each gap of the map and exit non-zero if there is one (mise run lint-sh runs it)
+# Runs on bash 3.2 (macOS /bin/bash) with a UTF-8 locale (docs/shell.md).
+set -eu
+# split words only; do not expand globs (file names and map values go through for loops)
+set -f
+
+cd "$(git rev-parse --show-toplevel)"
+map="scripts/test-changed.map"
+
+# The gaps of the map: (a) a src/**.rs that no line before the catch-all src/* matches, (b) a src/ line with all,
+# (c) a test name without tests/<name>.rs.
+check_map() {
+  bad=0
+  for f in $(git ls-files 'src/*.rs'); do
+    hit=""
+    while read -r glob rest; do
+      case "${glob}" in
+        '' | '#'*) continue ;;
+      esac
+      # shellcheck disable=SC2254 # match the map's glob as a pattern
+      case "${f}" in
+        ${glob})
+          hit="${glob}"
+          break
+          ;;
+      esac
+    done <"${map}"
+    if [ -z "${hit}" ] || [ "${hit}" = "src/*" ]; then
+      echo "${map}: no line for ${f} (add \"${f} <test>...\" before the catch-all src/*)"
+      bad=1
+    fi
+  done
+  n=0
+  while read -r glob rest; do
+    n=$((n + 1))
+    case "${glob}" in
+      '' | '#'*) continue ;;
+    esac
+    for b in ${rest}; do
+      case "${b}" in
+        all)
+          case "${glob}" in
+            src/*)
+              echo "${map}:${n}: a src/ line does not say all (list the tests that mostly exercise it): ${glob}"
+              bad=1
+              ;;
+          esac
+          ;;
+        none) ;;
+        *)
+          if [ ! -f "tests/${b}.rs" ]; then
+            echo "${map}:${n}: test ${b} has no tests/${b}.rs: ${glob}"
+            bad=1
+          fi
+          ;;
+      esac
+    done
+  done <"${map}"
+  if [ "${bad}" = 1 ]; then
+    echo "Fix: edit ${map} (the format is in its header)"
+    return 1
+  fi
+  echo "test-changed --check-map: the map has no gaps"
+}
+
+if [ "${1:-}" = "--check-map" ]; then
+  check_map
+  exit "$?"
+fi
+
+default_base() {
+  # origin/<name> from refs/remotes/origin/HEAD (a repo whose default branch is not main), else origin/main
+  head_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
+  case "${head_ref}" in
+    refs/remotes/origin/?*) echo "origin/${head_ref#refs/remotes/origin/}" ;;
+    *) echo "origin/main" ;;
+  esac
+}
+base="${1:-${BANTO_VERIFY_BASE:-$(default_base)}}"
+
+if [ "${BANTO_VERIFY_SCOPE:-}" = "integration" ] && [ "${BANTO_VERIFY_FULL_DONE:-}" = "1" ]; then
+  echo "test-changed: the same integration verify already ran everything (BANTO_VERIFY_FULL_DONE=1); nothing to run"
+  exit 0
+fi
+if [ "${BANTO_VERIFY_SCOPE:-}" = "integration" ]; then
+  echo "test-changed: integration verify (BANTO_VERIFY_SCOPE=integration); running everything: mise run ci"
+  exec mise run ci
+fi
+
+full_reason=""
+if ! committed="$(git diff --name-only "${base}...HEAD" 2>/dev/null)"; then
+  full_reason="cannot compare with ${base}"
+  committed=""
+fi
+changed="$(
+  {
+    printf '%s\n' "${committed}"
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard
+  } | sed '/^$/d' | sort -u
+)"
+
+# The tests of one file: all, none, or test names. A file the map does not match gets all.
+tests_of() {
+  f="$1"
+  case "${f}" in
+    tests/common/* | tests/fixtures/*) ;;
+    tests/*/*) ;;
+    tests/*.rs)
+      # a deleted test has no binary
+      if [ -f "${f}" ]; then
+        t="${f#tests/}"
+        echo "${t%.rs}"
+      else
+        echo "none"
+      fi
+      return
+      ;;
+  esac
+  while read -r glob rest; do
+    case "${glob}" in
+      '' | '#'*) continue ;;
+    esac
+    # shellcheck disable=SC2254 # match the map's glob as a pattern (quoting would compare literally)
+    case "${f}" in
+      ${glob})
+        echo "${rest}"
+        return
+        ;;
+    esac
+  done <"${map}"
+  echo "all"
+}
+
+lib=0
+rust=0
+sh=0
+bins=""
+echo "test-changed: base ${base}"
+echo "Changed files:"
+if [ -z "${changed}" ]; then
+  echo "  (none)"
+fi
+for f in ${changed}; do
+  t="$(tests_of "${f}")"
+  echo "  ${f} -> ${t}"
+  case "${f}" in
+    src/*) lib=1 ;;
+  esac
+  case "${f}" in
+    *.rs | Cargo.toml | Cargo.lock) rust=1 ;;
+  esac
+  case "${f}" in
+    scripts/* | tests/common/*)
+      case "${f}" in
+        *.rs | *.map) ;;
+        *) [ -f "${f}" ] && sh=1 ;;
+      esac
+      ;;
+  esac
+  for b in ${t}; do
+    case "${b}" in
+      none) ;;
+      all) [ -n "${full_reason}" ] || full_reason="${f} affects every test (all in the map, or not in the map)" ;;
+      *)
+        case " ${bins} " in
+          *" ${b} "*) ;;
+          *) bins="${bins} ${b}" ;;
+        esac
+        ;;
+    esac
+  done
+done
+
+if [ -n "${full_reason}" ]; then
+  echo "Tests: all (${full_reason}). Checks: all: mise run ci"
+  exec mise run ci
+fi
+
+args=""
+# a change under src/ can remove a name or a command that a doc writes, so the docs check runs with --lib
+if [ "${lib}" = 1 ]; then
+  args="--lib"
+  case " ${bins} " in
+    *" docs "*) ;;
+    *) bins="${bins} docs" ;;
+  esac
+fi
+for b in ${bins}; do
+  args="${args} --test ${b}"
+done
+checks=""
+[ "${rust}" = 1 ] && checks="lint-rust"
+[ "${sh}" = 1 ] && checks="${checks} lint-sh"
+echo "Tests: ${args:-none}"
+echo "Checks: ${checks:-none}"
+
+for c in ${checks}; do
+  mise run "${c}"
+done
+if [ -n "${args}" ]; then
+  # split into words for cargo (--lib and --test <name>; names come from the map and tests/ and hold no spaces)
+  # shellcheck disable=SC2086 # split into words, as above
+  cargo nextest run ${args}
+fi
