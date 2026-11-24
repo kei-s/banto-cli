@@ -13,17 +13,19 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run fmt` | `cargo fmt` | |
 | `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` | |
 | `mise run lint-sh` | `shellcheck` on `scripts/` and `tests/common/`, and a check for `$name` right before a non-ASCII character | |
-| `mise run lint` | `lint-rust`, `lint-sh` and `typos` (spelling; coined words in `_typos.toml`) | |
+| `mise run lint-guide` | `scripts/check-guide-decision.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/` | |
+| `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide` and `typos` (spelling; coined words in `_typos.toml`) | |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) | |
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails | |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) | |
 | `mise run ci` | `lint`, `test`, `scan` and `deny`; run it before every commit | |
 | `mise run test-changed [<base>]` | only the tests that touch the change | TODO: not in this repository yet |
 | `mise run sdk-test` | tests and type check of the TypeScript host | TODO: add when the host lands |
+| `mise run install` | `scripts/install.sh`: installs `bnt` into `$HOME` (`bnt help install`) | not part of development |
 
 - Build: `cargo build`. One test file: `cargo test --test <name>`.
 - Before you open a PR, `mise run ci` passes locally.
-- There is no install task here. Installing `bnt` for daily use is not part of development and never runs from tests.
+- Installing `bnt` for daily use (`mise run install`) is not part of development and never runs from tests; tests run the install scripts only with a throwaway HOME.
 
 ## Branches, commits and pull requests
 
@@ -95,6 +97,7 @@ Details: `docs/testing.md`.
 
 - To change a decision, add a new file and add one line `Superseded by <file>` at the top of the old one. Do not rewrite old records.
 - Small choices go in the PR body instead.
+- A PR that adds lines to `share/docs/` adds a decision record with a `### Guide changes` heading under Decision: which guide gets what, and why it cannot be a command, a hook or a check (`scripts/check-guide-decision.sh` checks it in PR CI).
 
 ## Secrets and personal data
 

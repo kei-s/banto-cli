@@ -5,8 +5,8 @@ This repository is being built in stages; commands and install steps come in lat
 
 ## Status
 
-The command line is in place, but the guides it installs (`share/docs`) and the install scripts come later. To see
-the commands:
+The command line, the guides it installs (`share/docs`) and the install scripts (`scripts/install.sh`,
+`scripts/bnt-install`, `scripts/bnt-rollback`) are in place. To see the commands:
 
 ```sh
 cargo run -q --bin bnt -- --help

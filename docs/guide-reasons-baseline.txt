@@ -1,0 +1,4 @@
+# The baseline of scripts/check-guide-reasons.sh: one "guide count" per line, the bullets without a reason in its
+# Don't sections
+share/docs/worker.md 0
+share/docs/lead.md 0

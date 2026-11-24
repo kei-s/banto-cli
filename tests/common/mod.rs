@@ -120,7 +120,8 @@ const GIT_EMAIL: &str = "test@example.invalid";
 /// Do not let git guess a name and email (`user.useConfigOnly=true` through the environment; the throwaway HOME has
 /// no global config). macOS git guesses from the host name and passes, while CI's ubuntu refuses with `empty ident
 /// name`; with this, a test repository without an ident fails locally too. The git that `bnt` starts inherits it.
-fn no_ident_guess(c: &mut Command) -> &mut Command {
+#[allow(dead_code)]
+pub fn no_ident_guess(c: &mut Command) -> &mut Command {
     c.env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "user.useConfigOnly")
         .env("GIT_CONFIG_VALUE_0", "true")

@@ -34,9 +34,21 @@ run = [
   '''find scripts tests/common -type f ! -name '*.rs' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
 ]
 
+[tasks.lint-guide]
+description = "Guide and layer checks: the guide changes check (CI of a pull request only), the Don't reasons check and the layers check"
+run = [
+  # only in the CI of a pull request: lines added to share/docs/ need a "### Guide changes" heading in a decision record
+  # added in the same diff (skipped elsewhere)
+  "sh scripts/check-guide-decision.sh",
+  # the bullets without a reason in the Don't sections of share/docs/*.md, per guide, against docs/guide-reasons-baseline.txt
+  "sh scripts/check-guide-reasons.sh",
+  # the uses of the entry layer (cli, hook, guide) from the rest of src/, against docs/layers-baseline.txt
+  "sh scripts/check-layers.sh",
+]
+
 [tasks.lint]
-description = "All lints: lint-rust, lint-sh and the spelling check (typos)"
-depends = ["lint-rust", "lint-sh"]
+description = "All lints: lint-rust, lint-sh, lint-guide and the spelling check (typos)"
+depends = ["lint-rust", "lint-sh", "lint-guide"]
 run = "typos"
 
 [tasks.test]
@@ -54,3 +66,7 @@ run = "cargo deny check"
 [tasks.ci]
 description = "The checks to pass before every commit: lint, test, scan and deny"
 depends = ["lint", "test", "scan", "deny"]
+
+[tasks.install]
+description = "Install bnt into $HOME (scripts/install.sh, then scripts/bnt-install: builds HEAD in a throwaway worktree and switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"
+run = "sh scripts/install.sh"

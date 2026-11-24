@@ -1,0 +1,196 @@
+#!/bin/sh
+# Roll back an install of bnt without relying on bnt. The banto runs it after the user approves.
+#   bnt-rollback                       back to the version before the current one in history that passed the smoke
+#                                      test (run it again to go further back; refuses when there is none)
+#   bnt-rollback <hash>                back to that version
+#   bnt-rollback --list                show releases/history (what was installed and rolled back)
+#   bnt-rollback --restore <backup>    restore the ledger from backup/<backup> with the .restore of sqlite3 (a cp of a
+#                                      live database can copy half a write). sqlite3 is BANTO_SQLITE3_BIN, then
+#                                      sqlite3 on PATH
+# A rollback switches the symlinks (bin/bnt, and bin/bnt-stats when the version has it), ~/.claude/banto/*.md and the
+# plugin saved under releases/<hash>/, then installs the plugin and removes the bnt hooks from settings.json with the
+# restored bnt. When the hook step fails the rollback is still done (a warning and exit 5).
+# The guides become the set of the restored version: names that some version shipped (releases/*/docs/) and the
+# restored one does not are removed; a *.md the user put there is kept.
+# The history format is at the top of bnt-install. A rollback line has pos=<line of the version it went back to> in its
+# note, so that the next rollback with no argument goes on from there.
+set -eu
+rel="$HOME/.local/share/banto/releases"
+link="$HOME/.claude/banto/bin/bnt"
+stats_link="$HOME/.claude/banto/bin/bnt-stats"
+state="$HOME/.local/state/banto"
+die() { echo "bnt-rollback: $*" >&2; exit 1; }
+# The same lookup as bnt-install: prints the path and returns 0, or prints the reason with a fix and returns 1
+find_sqlite() {
+  if [ -n "${BANTO_SQLITE3_BIN:-}" ]; then
+    if [ -f "${BANTO_SQLITE3_BIN}" ] && [ -x "${BANTO_SQLITE3_BIN}" ]; then echo "${BANTO_SQLITE3_BIN}"; return 0; fi
+    echo "BANTO_SQLITE3_BIN is not an executable file: ${BANTO_SQLITE3_BIN} (set it to the path of sqlite3 or unset it)"
+    return 1
+  fi
+  if command -v sqlite3 2>/dev/null; then return 0; fi
+  echo "no sqlite3 (put sqlite3 on PATH or set BANTO_SQLITE3_BIN to its path)"
+  return 1
+}
+
+if [ "${1:-}" = --restore ]; then
+  b=${2:?"Usage: bnt-rollback --restore <backup file name>"}
+  # How long to wait for the watcher to end after TERM (tests make it short)
+  term_wait=${BANTO_ROLLBACK_TERM_WAIT_MS:-5000}
+  case $term_wait in '' | *[!0-9]*) die "BANTO_ROLLBACK_TERM_WAIT_MS is not an integer of 0 or more: ${term_wait}" ;; esac
+  case $b in */* | *'"'* | *\\*) die "pass only the backup file name: $b" ;; esac
+  [ -f "$state/backup/$b" ] || die "no backup: $state/backup/$b"
+  # Before stopping the watcher, so that a missing sqlite3 does not leave it stopped for nothing
+  sqlite=$(find_sqlite) || die "${sqlite}. .restore was not run"
+  pid=
+  if [ -f "$state/locks/watch" ]; then read -r pid _ <"$state/locks/watch" || :; fi
+  case $pid in *[!0-9]*) pid= ;; esac
+  # Stop only the watcher (the program is bnt and watch is an argument): the pid in the lock file may be reused
+  comm=; args=
+  [ -z "$pid" ] || { comm=$(ps -p "$pid" -o comm= 2>/dev/null) || :; args=$(ps -p "$pid" -o args= 2>/dev/null) || :; }
+  case ${comm##*/}/" $args " in bnt/*" watch "*)
+    kill -TERM "$pid" 2>/dev/null || :
+    waited=0; while kill -0 "$pid" 2>/dev/null; do
+      [ "${waited}" -lt "${term_wait}" ] || die "the watcher (pid ${pid}) did not end within ${term_wait} ms. .restore was not run. Stop it, then try again"
+      sleep 0.1; waited=$((waited + 100))
+    done ;;
+  esac
+  "${sqlite}" "$state/banto.db" ".restore \"$state/backup/$b\"" || die ".restore failed"
+  r=$("${sqlite}" "$state/banto.db" "PRAGMA integrity_check;")
+  echo "integrity_check: $r"
+  [ "$r" = ok ] || die "the ledger is still broken; choose another backup"
+  echo "Restored the ledger to $b. Next: relaunch the watchers, and recover the messages and transitions after the backup from status.txt and reports/"
+  exit 0
+fi
+
+history="$rel/history"
+docs="$HOME/.claude/banto"
+plugin_dir="$HOME/.claude/banto/plugin"
+cur=$(basename "$(dirname "$(readlink "$link" 2>/dev/null || echo ./x)")")
+
+if [ "${1:-}" = --list ]; then
+  [ -f "$history" ] || die "no history: ${history}"
+  echo "Current version: ${cur}"
+  cat "$history"
+  exit 0
+fi
+
+now() { date '+%Y-%m-%dT%H:%M:%S%z'; }
+
+# The versions to go back to (line<TAB>version), newest first: the ok versions before the line where the current
+# version came in (its install line, or the pos of its rollback line)
+candidates() {
+  [ -f "$history" ] || return 0
+  awk -F'\t' -v cur="$cur" '
+    /^#/ { next }
+    { k[NR] = $2; v[NR] = $3; r[NR] = $5; o[NR] = $7 }
+    END {
+      start = 0
+      for (i = NR; i >= 1; i--) {
+        if (!(i in k) || v[i] != cur) continue
+        if (k[i] == "rollback") { p = o[i]; sub(/^pos=/, "", p); start = p + 0; break }
+        if ((k[i] == "install" || k[i] == "seed") && r[i] == "ok") { start = i; break }
+      }
+      for (i = start - 1; i >= 1; i--)
+        if ((i in k) && (k[i] == "install" || k[i] == "seed") && r[i] == "ok" && v[i] != cur) print i "\t" v[i]
+    }' "$history"
+}
+
+pos=
+if [ $# -ge 1 ]; then
+  to=$1
+  [ -x "$rel/$to/bnt" ] || die "no such version: $rel/$to/bnt"
+  # Its last ok line, so that a following rollback with no argument goes on from there
+  if [ -f "$history" ]; then
+    pos=$(awk -F'\t' -v to="$to" '!/^#/ && ($2 == "install" || $2 == "seed") && $5 == "ok" && $3 == to { p = NR } END { print p }' "$history")
+  fi
+else
+  to=
+  for c in $(candidates | tr '\t' ':'); do
+    v=${c#*:}
+    [ -x "$rel/$v/bnt" ] || continue
+    to=$v; pos=${c%%:*}
+    break
+  done
+  [ -n "$to" ] || die "nothing to go back to (history has no version before the current ${cur} that passed the smoke test and is still in releases). See bnt-rollback --list and pass a hash (ls ${rel})"
+fi
+
+ln -sfn "$rel/$to/bnt" "$link"
+# A version without bnt-stats removes the link, so that a newer bnt-stats does not stay next to an older bnt
+if [ -f "$rel/$to/bnt-stats" ]; then
+  ln -sfn "$rel/$to/bnt-stats" "${stats_link}"
+else
+  rm -f "${stats_link:?}"
+fi
+# A version that saved no guides and plugin gets only its symlink back
+saved=no
+if [ -f "$rel/$to/plugin/hooks/hooks.json" ] && [ -d "$rel/$to/docs" ]; then
+  saved=yes
+  rm -rf "${plugin_dir:?}.new.$$"
+  cp -R "$rel/$to/plugin" "${plugin_dir}.new.$$"
+  rm -rf "${plugin_dir:?}"
+  mv "${plugin_dir}.new.$$" "${plugin_dir}"
+  for f in "$rel/$to"/docs/*.md; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f")
+    cp "$f" "$docs/$n.tmp.$$"
+    mv -f "$docs/$n.tmp.$$" "$docs/$n"
+  done
+  # Removed only after the new set is in place, so that a failure never leaves no guides
+  for f in "$rel"/*/docs/*.md; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f")
+    [ ! -f "$rel/$to/docs/$n" ] || continue
+    [ ! -f "$docs/$n" ] || rm -f "${docs:?}/${n:?}"
+  done
+else
+  echo "bnt-rollback: ${to} did not save its guides and plugin; only the symlink was switched back" >&2
+fi
+if [ -f "$history" ]; then
+  printf '%s\trollback\t%s\t%s\t-\t-\tpos=%s\n' "$(now)" "$to" "$cur" "$pos" >>"$history"
+fi
+echo "Current version: ${to} (before: ${cur}, guides restored: ${saved})"
+
+# The plugin and settings.json, with the restored bnt (claude is BANTO_CLAUDE_BIN, then PATH, then ~/.local/bin/claude)
+hook_ng=
+rb_env() { # command...
+  env -i HOME="${HOME}" PATH="${PATH:-/usr/bin:/bin}" ${LANG:+LANG="${LANG}"} \
+    ${BANTO_CLAUDE_BIN:+BANTO_CLAUDE_BIN="${BANTO_CLAUDE_BIN}"} ${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR}"} "$@"
+}
+if [ "${saved}" = yes ]; then
+  rb_env "${link}" hook install-plugin </dev/null || hook_ng="${link} hook install-plugin"
+  if [ -z "${hook_ng}" ]; then
+    rb_env "${link}" hook sync-settings </dev/null || hook_ng="${link} hook sync-settings"
+  fi
+fi
+if [ -n "${hook_ng}" ]; then
+  echo "bnt-rollback: Warning: the hook step failed: ${hook_ng}. The rollback is done; fix it by hand (see bnt help stuck)" >&2
+fi
+# When the version before had a newer ledger shape (a higher schema minor), say how to go back to the backup taken
+# before the migration: the restored version opens the ledger (same major) but may misread values the newer one
+# migrated. version --json does not open the ledger. The backup name is meta pre_migrate_backup (read with sqlite3)
+schema_of() {
+  j=$("$1" version --json </dev/null 2>/dev/null) || return 0
+  printf '%s\n' "${j}" | sed -n 's/.*"schema":"\([0-9]*\.[0-9]*\)".*/\1/p'
+}
+s_to=$(schema_of "${rel}/${to}/bnt")
+s_cur=
+[ ! -x "${rel}/${cur}/bnt" ] || s_cur=$(schema_of "${rel}/${cur}/bnt")
+if [ -n "${s_to}" ] && [ -n "${s_cur}" ] && [ "${s_to%%.*}" = "${s_cur%%.*}" ] && [ "${s_to#*.}" -lt "${s_cur#*.}" ]; then
+  pre=
+  if [ -f "${state}/banto.db" ] && sq=$(find_sqlite); then
+    pre=$("${sq}" "${state}/banto.db" "SELECT value FROM meta WHERE key='pre_migrate_backup';" 2>/dev/null) || pre=
+  fi
+  echo "Note: the ledger shape of the version before (schema ${s_cur}) is newer than the restored version (${s_to}). The ledger keeps its migrated values"
+  if [ -n "${pre}" ]; then
+    echo "Next: to go back to the ledger before the migration, bnt-rollback --restore ${pre} (messages and transitions after that backup are lost; afterwards recover them from status.txt and reports/)"
+  else
+    echo "Next: to go back to the ledger before the migration, pick one from before the migration time in ls ${state}/backup and run bnt-rollback --restore <file name> (messages and transitions after that backup are lost)"
+  fi
+fi
+# Check right away that the restored version runs (version does not open the ledger)
+echo "== check: ${link} version"
+if ! "${link}" version </dev/null; then
+  echo "bnt-rollback: Warning: version of the restored ${to} exited non-zero. The rollback is done. Choose another version with bnt-rollback --list" >&2
+  exit 5
+fi
+[ -z "${hook_ng}" ] || exit 5

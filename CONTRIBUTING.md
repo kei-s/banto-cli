@@ -46,7 +46,8 @@ Run these before you open a pull request. CI runs the same checks.
 | `mise run fmt` | Format the code (`cargo fmt`) |
 | `mise run lint-rust` | Check formatting (`cargo fmt --check`) and run `cargo clippy --all-targets -- -D warnings` |
 | `mise run lint-sh` | `shellcheck` on the shell scripts, and a check for `$name` right before a non-ASCII character |
-| `mise run lint` | `lint-rust`, `lint-sh` and the spelling check (`typos`) |
+| `mise run lint-guide` | The guide changes check (PR CI only), the "Don't" reasons check and the layers check (`scripts/check-*.sh`, baselines in `docs/`) |
+| `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide` and the spelling check (`typos`) |
 | `mise run test` | Run the tests (`cargo nextest run`) |
 | `mise run scan` | Look for secrets and personal data in the files and the history (`scripts/scan`) |
 | `mise run deny` | Check the licenses and advisories of the dependencies (`cargo deny check`) |
