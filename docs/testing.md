@@ -65,10 +65,14 @@ tests):
 - `request()`, `eventsUntil()` and `eventsNow()` talk HTTP over the host's unix socket; the types of the bodies and the
   event lines come from `sdk-host/src/host.ts` (`StateJson`, `EventLine`).
 
-`scripts/sdk-deps` prepares `node_modules`. On macOS it runs `npm ci` once per key (the lockfile, `node --version` and
-`uname -sm`) in `~/Library/Caches/banto-cli/sdk-node_modules/` (or under `XDG_CACHE_HOME`) and copies it to the
-worktree as an APFS clone (`cp -cR`), so worktrees do not each hold a copy. Elsewhere it runs `npm ci` in the worktree.
-The cache keeps the two newest keys and may be deleted.
+`scripts/sdk-deps` prepares `node_modules`. There is no lockfile: `sdk-host/package.json` pins the Agent SDK (a peer
+dependency) and the dev dependencies, and `npm install --no-package-lock --ignore-scripts` installs them
+(`sdk-host/.npmrc` also sets `package-lock=false`; `mise run lint-sh` fails when a `package-lock.json` is
+tracked there). On macOS it runs `npm install` once per key (`package.json`, `node --version` and `uname -sm`) in
+`~/Library/Caches/banto-cli/sdk-node_modules/` (or under `XDG_CACHE_HOME`) and copies it to the worktree as an APFS
+clone (`cp -cR`), so worktrees do not each hold a copy. Elsewhere it runs `npm install` in the worktree. The cache
+keeps the two newest keys and may be deleted. A new release of a transitive dependency is picked up only when the key
+changes or the cache is deleted.
 
 The host reads `BANTO_BIN` (default `~/.claude/banto/bin/bnt`), `BANTO_ROOT`, `BANTO_SDK_LINGER_MS` (how long the
 socket stays open after the end; default 1000) and, in `bin/bnt-sdk-host`, `BANTO_NODE_BIN` (else the `node-path` that

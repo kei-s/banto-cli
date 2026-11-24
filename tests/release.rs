@@ -3096,7 +3096,7 @@ fn major_up_passes_when_only_the_job_is_open() {
 }
 
 /// The node of sdk-host is the node on PATH even without mise on PATH (npm is next to it). node-path gets its absolute
-/// path
+/// path, and npm installs with no lockfile and without leaving out the peer dependency
 #[test]
 fn sdk_host_node_falls_back_to_path_without_mise() {
     let sb = Sandbox::new();
@@ -3105,7 +3105,6 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
         fs::create_dir_all(host.join(d)).unwrap();
     }
     fs::write(host.join("package.json"), "{}\n").unwrap();
-    fs::write(host.join("package-lock.json"), "{}\n").unwrap();
     fs::write(host.join("src/x.ts"), "").unwrap();
     fs::write(host.join("launcher/x"), "").unwrap();
     // With no arguments it prints its usage and exits 2 (the same ending as the real entry)
@@ -3119,11 +3118,21 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
     sb.ok(sb.git(&["add", "-A"]));
     sb.ok(sb.git(&["commit", "-q", "-m", "sdk"]));
     let sha = sb.head_short();
-    // A fake node and npm (do nothing, exit 0). PATH is the fakes and /usr/bin, /bin only (no mise)
+    // A fake node (does nothing) and npm (writes its arguments, one per line). Both exit 0. PATH is the fakes and
+    // /usr/bin, /bin only (no mise)
     let nodes = sb.root.join("nodes");
     fs::create_dir_all(&nodes).unwrap();
+    let npm_args = sb.root.join("npm.args");
+    fs::write(nodes.join("node"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(
+        nodes.join("npm"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >'{}'\nexit 0\n",
+            npm_args.display()
+        ),
+    )
+    .unwrap();
     for f in ["node", "npm"] {
-        fs::write(nodes.join(f), "#!/bin/sh\nexit 0\n").unwrap();
         common::make_executable(&nodes.join(f));
     }
     let out = sb
@@ -3138,4 +3147,18 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
     sb.ok(out);
     let got = fs::read_to_string(sb.rel().join(&sha).join("sdk-host/node-path")).unwrap();
     assert_eq!(got.trim(), nodes.join("node").display().to_string());
+    // npm installs without a lockfile, and does not leave out the peer dependency (the Agent SDK)
+    let args = fs::read_to_string(&npm_args).unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        [
+            "install",
+            "--omit=dev",
+            "--omit=optional",
+            "--ignore-scripts",
+            "--no-package-lock",
+            "--no-audit",
+            "--no-fund"
+        ]
+    );
 }

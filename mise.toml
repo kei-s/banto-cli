@@ -26,7 +26,7 @@ run = [
 ]
 
 [tasks.lint-sh]
-description = "shellcheck, the check for a $name followed by a non-ASCII character in shell scripts, and the gaps of the test-changed map"
+description = "shellcheck, the check for a $name followed by a non-ASCII character in shell scripts, the gaps of the test-changed map, and that sdk-host/package-lock.json is not tracked"
 run = [
   # every file under scripts/ (also those without an extension, but not the map of test-changed) and the shell fakes
   # of the tests; the dialect comes from the shebang
@@ -36,6 +36,8 @@ run = [
   '''find scripts tests/common sdk-host/bin sdk-host/launcher -type f ! -name '*.rs' ! -name '*.map' -exec perl -ne 'if (!/^\s*#/ && /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/) { print "$ARGV:$.: write it as \${var}: $_"; $bad = 1 } close ARGV if eof; END { exit 1 if $bad }' {} +''',
   # every src/**.rs has a line in scripts/test-changed.map, and every test the map names exists
   "bash scripts/test-changed --check-map",
+  # sdk-host has no lockfile (the SDK is a peer dependency; docs/decisions/20261125-sdk-peer-dependency.md)
+  "if git ls-files --error-unmatch sdk-host/package-lock.json >/dev/null 2>&1; then echo 'lint-sh: sdk-host/package-lock.json is tracked; git rm it' >&2; exit 1; fi",
 ]
 
 [tasks.lint-guide]

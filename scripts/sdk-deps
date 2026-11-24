@@ -2,13 +2,15 @@
 # sdk-deps: prepares sdk-host/node_modules (mise run sdk-test calls it).
 #
 # Each worktree would otherwise hold its own node_modules, so on Darwin:
-# - npm ci runs once per key in a cache, and the worktree gets an APFS clone (cp -cR) of it
-#   key = sha256(the sha256 of package-lock.json, node --version, uname -sm)
+# - npm install runs once per key in a cache, and the worktree gets an APFS clone (cp -cR) of it
+#   key = sha256(the sha256 of package.json, node --version, uname -sm)
 #   cache = ${XDG_CACHE_HOME:-$HOME/Library/Caches}/banto-cli/sdk-node_modules/<key>/node_modules
 #   It is built in <key>.tmp.<pid> and moved to <key> with rename(2); when another run got there first, the
 #   temporary one is thrown away and the other one is used.
 #   The two newest keys are kept.
-# Elsewhere (the ubuntu of CI), or when the clone fails: npm ci in the worktree.
+# Elsewhere (the ubuntu of CI), or when the clone fails: npm install in the worktree.
+# There is no lockfile (docs/decisions/20261125-sdk-peer-dependency.md): npm installs the versions package.json pins,
+# with the peer dependency (the Agent SDK) and the dev dependencies, and writes no package-lock.json.
 # Runs with the /bin/sh of macOS (bash 3.2) and a UTF-8 locale.
 set -eu
 
@@ -20,16 +22,21 @@ keep=2
 
 cd "$(dirname "$0")/.."
 host_dir="$(pwd)/sdk-host"
-lock="${host_dir}/package-lock.json"
+manifest="${host_dir}/package.json"
+# the one npm command of both ways
+npm_install() {
+  npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+}
 
-workspace_ci() {
-  echo "sdk-deps: ${1}; running npm ci in the worktree"
+workspace_install() {
+  echo "sdk-deps: ${1}; running npm install in the worktree"
   cd "${host_dir}"
-  exec npm ci
+  npm_install
+  exit 0
 }
 
 if [ "$(uname -s)" != "Darwin" ]; then
-  workspace_ci "not Darwin"
+  workspace_install "not Darwin"
 fi
 
 if [ -n "${XDG_CACHE_HOME:-}" ]; then
@@ -39,10 +46,10 @@ else
 fi
 root="${cache_base}/${cache_app}/${cache_kind}"
 
-lock_sum="$(shasum -a 256 "${lock}" | awk '{print $1}')"
+manifest_sum="$(shasum -a 256 "${manifest}" | awk '{print $1}')"
 node_ver="$(node --version)"
 plat="$(uname -sm)"
-key="$(printf '%s\n%s\n%s\n' "${lock_sum}" "${node_ver}" "${plat}" | shasum -a 256 | awk '{print $1}')"
+key="$(printf '%s\n%s\n%s\n' "${manifest_sum}" "${node_ver}" "${plat}" | shasum -a 256 | awk '{print $1}')"
 store="${root}/${key}"
 
 # checked before every rm -rf
@@ -75,9 +82,9 @@ if [ ! -d "${store}/node_modules" ]; then
   tmp="${store}.tmp.$$"
   remove_under_root "${tmp}"
   mkdir "${tmp}"
-  cp "${host_dir}/package.json" "${lock}" "${tmp}/"
-  echo "sdk-deps: npm ci into the cache: ${store}"
-  (cd "${tmp}" && npm ci)
+  cp "${manifest}" "${tmp}/"
+  echo "sdk-deps: npm install into the cache: ${store}"
+  (cd "${tmp}" && npm_install)
   # rename(2) fails when the target is a non-empty directory (mv would move into it instead)
   if perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "${tmp}" "${store}"; then
     tmp=""
@@ -99,7 +106,7 @@ if [ -e "${host_dir}/node_modules" ] || [ -L "${host_dir}/node_modules" ]; then
 fi
 if ! cp -cR "${store}/node_modules" "${host_dir}/" 2>/dev/null; then
   rm -rf "${host_dir:?}/node_modules"
-  workspace_ci "cannot clone (cp -c)"
+  workspace_install "cannot clone (cp -c)"
 fi
 echo "sdk-deps: cloned from the cache: ${store}"
 

@@ -69,7 +69,7 @@ const SDK_VERSION: string = (() => {
   for (const rel of ['../node_modules/@anthropic-ai/claude-agent-sdk/package.json', '../package.json']) {
     try {
       const pj = JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8'));
-      const v = pj.dependencies?.['@anthropic-ai/claude-agent-sdk'] ?? (pj.name === '@anthropic-ai/claude-agent-sdk' ? pj.version : undefined);
+      const v = pj.peerDependencies?.['@anthropic-ai/claude-agent-sdk'] ?? (pj.name === '@anthropic-ai/claude-agent-sdk' ? pj.version : undefined);
       if (typeof v === 'string') return v;
     } catch {
       // try the next file

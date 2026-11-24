@@ -21,9 +21,10 @@
 #   2. Build (or use the binary given with --bin).
 #   3. Stage the version under releases: bnt, share/docs/*.md and share/plugin/ with @HOME@ replaced in
 #      hooks/hooks.json. A tree without share/plugin/hooks/hooks.json is refused.
-#   3'. If the tree has sdk-host/, copy package.json, package-lock.json, bin/, src/ and launcher/ and run
-#      npm ci --omit=dev --omit=optional --ignore-scripts with the npm next to the chosen node (the bundled claude binary
-#      is not installed, and nothing global changes). node is BANTO_NODE_BIN (an absolute path to an executable, else
+#   3'. If the tree has sdk-host/, copy package.json, bin/, src/ and launcher/ and run npm install --omit=dev
+#      --omit=optional --ignore-scripts --no-package-lock (no lockfile; the Agent SDK is a peer dependency, which npm
+#      installs) with the npm next to the chosen node (the bundled claude binary is not installed, and nothing
+#      global changes). node is BANTO_NODE_BIN (an absolute path to an executable, else
 #      ng-build), then the node of mise for that SHA (mise which node), then node on PATH; one line says which. Its
 #      absolute path goes to sdk-host/node-path, and the host must start and end with its usage (exit 2). Otherwise
 #      ng-build. A tree without sdk-host/ skips this.
@@ -394,18 +395,16 @@ if [ -f "$src/sdk-host/package.json" ]; then
   node_dir=$(dirname "${node_bin}")
   [ -x "${node_dir}/npm" ] || fail ng-build "no npm: ${node_dir}/npm"
   mkdir -p "$stage/sdk-host"
-  for f in package.json package-lock.json; do
-    [ -f "$src/sdk-host/$f" ] || fail ng-build "sdk-host has no ${f}"
-    cp "$src/sdk-host/$f" "$stage/sdk-host/$f"
-  done
+  [ -f "$src/sdk-host/package.json" ] || fail ng-build "sdk-host has no package.json"
+  cp "$src/sdk-host/package.json" "$stage/sdk-host/package.json"
   cp -R "$src/sdk-host/bin" "$src/sdk-host/src" "$src/sdk-host/launcher" "$stage/sdk-host/" ||
     fail ng-build "cannot copy sdk-host"
   printf '%s\n' "${node_bin}" >"$stage/sdk-host/node-path"
-  echo "sdk-host: npm ci (${node_bin})"
-  if ! (cd "$stage/sdk-host" && PATH="${node_dir}:${PATH}" "${node_dir}/npm" ci --omit=dev --omit=optional \
-    --ignore-scripts --no-audit --no-fund >"$tmp/npm.log" 2>&1 </dev/null); then
+  echo "sdk-host: npm install (${node_bin})"
+  if ! (cd "$stage/sdk-host" && PATH="${node_dir}:${PATH}" "${node_dir}/npm" install --omit=dev --omit=optional \
+    --ignore-scripts --no-package-lock --no-audit --no-fund >"$tmp/npm.log" 2>&1 </dev/null); then
     tail -n 30 "$tmp/npm.log" >&2
-    fail ng-build "npm ci for sdk-host failed"
+    fail ng-build "npm install for sdk-host failed"
   fi
   # With no arguments the host loads the SDK, then exits 2 with its usage (it does not start claude)
   sdk_rc=0

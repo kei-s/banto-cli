@@ -223,7 +223,7 @@ test('input_passed is emitted when input reaches the query', async (t) => {
   assert.deepEqual(r.bntCalls().filter((l) => l.startsWith('sdk claim')), [`sdk claim t1 --epoch 3 --pid ${process.pid} --cc-version 2.1.327`]);
   const st = (await request(r.host.socketPath, 'GET', '/state')).json<StateJson>();
   assert.equal(st.claude_code_version, '2.1.327');
-  const pinned = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).dependencies['@anthropic-ai/claude-agent-sdk'];
+  const pinned = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).peerDependencies['@anthropic-ai/claude-agent-sdk'];
   assert.equal(st.sdk_version, pinned);
   assert.equal((await request(r.host.socketPath, 'POST', '/input', { text: 'hi', input_id: 'in-1' })).status, 202);
   // not taken yet, so no input_passed

@@ -89,6 +89,15 @@ every commit. See [CONTRIBUTING.md](CONTRIBUTING.md) to send a change.
 
 Licensed under the MIT license ([LICENSE](LICENSE) or <https://opensource.org/licenses/MIT>).
 
+## Third-party terms
+
+banto-cli is MIT-licensed, but `sdk-host` depends on `@anthropic-ai/claude-agent-sdk`, which is not open source: it is
+© Anthropic PBC and its use is governed by Anthropic's
+[Commercial Terms of Service](https://www.anthropic.com/legal/commercial-terms) and the
+[Claude Code legal agreements](https://code.claude.com/docs/en/legal-and-compliance). This repository does not include
+the SDK; it is downloaded from npm when you install `sdk-host`, and you must use your own Anthropic API key or
+supported credentials.
+
 ## Contribution
 
 Unless you explicitly state otherwise, any contribution intentionally submitted

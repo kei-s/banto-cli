@@ -12,7 +12,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 |---|---|
 | `mise run fmt` | `cargo fmt` |
 | `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets --features e2e -- -D warnings` |
-| `mise run lint-sh` | `shellcheck` on `scripts/`, `tests/common/` and the sdk-host entry scripts, a check for `$name` right before a non-ASCII character, and `scripts/test-changed --check-map` |
+| `mise run lint-sh` | `shellcheck` on `scripts/`, `tests/common/` and the sdk-host entry scripts, a check for `$name` right before a non-ASCII character, `scripts/test-changed --check-map`, and that no `package-lock.json` is tracked in `sdk-host/` |
 | `mise run lint-guide` | `scripts/check-guide-decision.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/` |
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide` and `typos` (spelling; coined words in `_typos.toml`) |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
