@@ -109,6 +109,10 @@ mise.toml all
 # The shared fakes and sandbox of every test binary
 tests/common/* all
 
+# The scenario tests are built only with the feature e2e, which the runs here do not turn on: mise run test-e2e (in
+# mise run ci) runs them, and lint-rust checks them with clippy
+tests/e2e/* none
+
 # Shipped scripts, guides and hooks
 scripts/install.sh release
 scripts/bnt-install release

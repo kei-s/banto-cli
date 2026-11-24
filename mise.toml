@@ -21,7 +21,8 @@ run = "cargo fmt"
 description = "Check Rust formatting and run clippy with warnings as errors"
 run = [
   "cargo fmt --check",
-  "cargo clippy --all-targets -- -D warnings",
+  # --features e2e so that clippy also checks the scenario tests (tests/e2e), which are built only with it
+  "cargo clippy --all-targets --features e2e -- -D warnings",
 ]
 
 [tasks.lint-sh]
@@ -58,6 +59,10 @@ run = "typos"
 description = "Run the tests with cargo-nextest"
 run = "cargo nextest run"
 
+[tasks.test-e2e]
+description = "Run the scenario tests (tests/e2e, feature e2e): whole jobs from start to finish with fake hc, gh and claude"
+run = "cargo nextest run --features e2e --test e2e"
+
 [tasks.test-changed]
 description = "Run only the tests and checks that touch the change ([<base>]; default BANTO_VERIFY_BASE, then origin/main). The map is scripts/test-changed.map"
 run = "bash scripts/test-changed"
@@ -76,8 +81,11 @@ description = "Tests and type check of sdk-host (TypeScript): scripts/sdk-deps p
 run = "sh scripts/sdk-deps && cd sdk-host && node --test --test-timeout=10000 && node_modules/.bin/tsc --noEmit"
 
 [tasks.ci]
-description = "The checks to pass before every commit: lint, test, sdk-test, scan and deny"
+description = "The checks to pass before every commit: lint, test, sdk-test, scan and deny, then test-e2e"
 depends = ["lint", "test", "sdk-test", "scan", "deny"]
+# after test, not beside it: the feature e2e builds bnt again into the same target/debug/bnt, which would replace the
+# binary that the other test run is starting
+run = "mise run test-e2e"
 
 [tasks.install]
 description = "Install bnt into $HOME (scripts/install.sh, then scripts/bnt-install: builds HEAD in a throwaway worktree and switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"

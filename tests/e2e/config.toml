@@ -1,0 +1,7 @@
+# The config the scenarios run with, written to ~/.config/banto/config.toml of the throwaway HOME. Only the keys the
+# scenarios need; every other setting is the default.
+schema = 1
+
+[ask]
+# the lead creates the PR without asking the banto first (the scenarios have no step for that question)
+remove = ["pr-create"]

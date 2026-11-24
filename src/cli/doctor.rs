@@ -264,10 +264,6 @@ fn doctor_config(env: &Env, ng: &mut Vec<String>) {
             "off"
         }
     );
-    // drift from the copy ([dev] e2e_config), only when there is some; not NG
-    if let Some(l) = cfg.e2e_drift_line(env) {
-        println!("{l}");
-    }
     // features the current config does not reach, and the ties between settings; not NG
     for l in crate::reach::doctor_lines(&cfg, env) {
         println!("{l}");

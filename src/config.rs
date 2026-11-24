@@ -258,8 +258,6 @@ pub struct Config {
     banto_context_k: Option<u64>,
     /// `[banto] cwd` (the cwd of an SDK banto, as written; [`Config::banto_cwd`] expands it)
     banto_cwd: Option<String>,
-    /// `[dev] e2e_config` (the path of the copy to compare with, as written; for bnt's own development)
-    dev_e2e_config: Option<String>,
     /// the top-level `shell` (the absolute path of the start shell; the order is [`crate::shell::resolve`])
     shell: Option<String>,
     /// the top-level `hc_bin` (where hc is, as written; [`crate::hc::resolve`] expands and checks it)
@@ -461,7 +459,6 @@ impl Config {
             cargo_incremental: None,
             banto_context_k: None,
             banto_cwd: None,
-            dev_e2e_config: None,
             shell: None,
             hc_bin: None,
             setup_timeout_s: None,
@@ -747,18 +744,6 @@ impl Config {
                     c.guards_dropped = dropped;
                 }
                 names::MCP_FALLBACK_TABLE => c.mcp_fallbacks = r.mcp_fallbacks(k, v),
-                names::DEV_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::DEV_KEY_E2E_CONFIG => {
-                                    c.dev_e2e_config = r.path(names::DEV_TABLE, k, v)
-                                }
-                                _ => r.unknown_key(names::DEV_TABLE, k),
-                            }
-                        }
-                    }
-                }
                 _ => r.unknown_key("", k),
             }
         }
@@ -1342,52 +1327,6 @@ impl Config {
         &self.mcp_fallbacks
     }
 
-    /// The warning line of doctor about drift from the copy of the config (only with `[dev] e2e_config`; None otherwise). It
-    /// compares the copy and the current config.toml as TOML values: comments and order are ignored, and `~/` equals the
-    /// absolute home path. The comparing key itself is not compared. Not NG.
-    pub fn e2e_drift_line(&self, env: &Env) -> Option<String> {
-        let raw = self.dev_e2e_config.as_ref()?;
-        let home = env.home().ok();
-        let copy = match (raw.strip_prefix("~/"), &home) {
-            (Some(rest), Some(h)) => h.join(rest),
-            _ => PathBuf::from(raw),
-        };
-        let read = |p: &Path| -> Result<Plain, String> {
-            let t = fs::read_to_string(p).map_err(|e| e.to_string())?;
-            let d = DeTable::parse(&t).map_err(|e| e.message().trim().to_string())?;
-            let mut p = Plain::table(d.get_ref(), home.as_deref());
-            p.drop_key(names::DEV_TABLE, names::DEV_KEY_E2E_CONFIG);
-            Ok(p)
-        };
-        let warn = |why: String| {
-            Some(format!(
-                "Warning: cannot compare with the config copy {} ({why}. Fix or remove [{}] {})",
-                copy.display(),
-                names::DEV_TABLE,
-                names::DEV_KEY_E2E_CONFIG
-            ))
-        };
-        let copy_plain = match read(&copy) {
-            Ok(t) => t,
-            Err(e) => return warn(e),
-        };
-        let cur_plain = match self.path.as_deref().map(read) {
-            Some(Ok(t)) => t,
-            Some(Err(e)) => return warn(format!("cannot read the current config: {e}")),
-            None => return None,
-        };
-        let mut keys = Vec::new();
-        Plain::diff("", &copy_plain, &cur_plain, &mut keys);
-        if keys.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "Warning: differs from the config copy: {} (copy it again: {})",
-            keys.join(","),
-            copy.display()
-        ))
-    }
-
     /// The one word on the config's place (`~/.config/banto/config.toml (missing; defaults)` and the like).
     pub fn where_line(&self) -> String {
         let p = self
@@ -1701,14 +1640,8 @@ schema = {SCHEMA}
 # [[{mf}]]
 # server = \"example-mcp\"                # MCP server name. Example: \"aws-mcp\" on this machine
 # match = [\"example-cli *\"]             # matches if any one matches. Example: [\"aws *\"] on this machine
-
-[{dev}]
-# For developing {BIN} itself. Without it nothing is compared. Not settable by environment variables
-# {dev_key} = \"~/work/{BIN}/tests/e2e/prod-config.toml\" # a copy of the config. {BIN} doctor compares its values with this file and warns about keys that differ
 ",
         cfg_var = names::env_var(names::CONFIG),
-        dev = names::DEV_TABLE,
-        dev_key = names::DEV_KEY_E2E_CONFIG,
         gd = names::GUARD_TABLE,
         mf = names::MCP_FALLBACK_TABLE,
         mfl = names::MCP_FINAL_LINE,
@@ -2945,97 +2878,5 @@ mod tests {
         assert_eq!(c.issues.len(), 1);
         assert_eq!(c.issues[0].level, Level::Warn);
         assert!(!c.asks_id("main-merge"));
-    }
-}
-
-/// The TOML value for comparing (spans dropped; `~/` in strings and the absolute home path made the same).
-#[derive(Debug, PartialEq)]
-enum Plain {
-    Str(String),
-    Int(Option<i64>),
-    Float(String),
-    Bool(bool),
-    Datetime(String),
-    Array(Vec<Plain>),
-    Table(Vec<(String, Plain)>),
-}
-
-impl Plain {
-    fn table(t: &DeTable, home: Option<&Path>) -> Plain {
-        let mut v: Vec<(String, Plain)> = t
-            .iter()
-            .map(|(k, v)| (k.get_ref().to_string(), Plain::of(v.get_ref(), home)))
-            .collect();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        Plain::Table(v)
-    }
-
-    fn of(v: &DeValue, home: Option<&Path>) -> Plain {
-        match v {
-            DeValue::String(s) => {
-                let h = home.map(|h| h.to_string_lossy().trim_end_matches('/').to_string());
-                match h.as_deref().and_then(|h| s.strip_prefix(h)) {
-                    Some(rest) if rest.starts_with('/') => Plain::Str(format!("~{rest}")),
-                    Some("") => Plain::Str("~".into()),
-                    _ => Plain::Str(s.to_string()),
-                }
-            }
-            DeValue::Integer(i) => Plain::Int(i64::from_str_radix(i.as_str(), i.radix()).ok()),
-            DeValue::Float(f) => Plain::Float(f.as_str().replace('_', "")),
-            DeValue::Boolean(b) => Plain::Bool(*b),
-            DeValue::Datetime(d) => Plain::Datetime(d.to_string()),
-            DeValue::Array(a) => {
-                Plain::Array(a.iter().map(|x| Plain::of(x.get_ref(), home)).collect())
-            }
-            DeValue::Table(t) => Plain::table(t, home),
-        }
-    }
-
-    /// Removes `[sec] key` (and the section when it becomes empty), so that the section of a comparing key the copy lacks
-    /// does not count as drift.
-    fn drop_key(&mut self, sec: &str, key: &str) {
-        let Plain::Table(top) = self else { return };
-        let Some(i) = top.iter().position(|(n, _)| n == sec) else {
-            return;
-        };
-        if let Plain::Table(t) = &mut top[i].1 {
-            t.retain(|(n, _)| n != key);
-            if t.is_empty() {
-                top.remove(i);
-            }
-        }
-    }
-
-    fn get<'a>(t: &'a [(String, Plain)], k: &str) -> Option<&'a Plain> {
-        t.iter().find(|(n, _)| n == k).map(|(_, v)| v)
-    }
-
-    /// Adds to `out` the paths of the keys that differ (`limits.max_leads`, `delegate[0].until`).
-    fn diff(at: &str, a: &Plain, b: &Plain, out: &mut Vec<String>) {
-        match (a, b) {
-            (Plain::Table(x), Plain::Table(y)) => {
-                let mut keys: Vec<&String> = x.iter().chain(y.iter()).map(|(k, _)| k).collect();
-                keys.sort();
-                keys.dedup();
-                for k in keys {
-                    let p = if at.is_empty() {
-                        k.clone()
-                    } else {
-                        format!("{at}.{k}")
-                    };
-                    match (Plain::get(x, k), Plain::get(y, k)) {
-                        (Some(va), Some(vb)) => Plain::diff(&p, va, vb, out),
-                        _ => out.push(p),
-                    }
-                }
-            }
-            (Plain::Array(x), Plain::Array(y)) if x.len() == y.len() => {
-                for (i, (va, vb)) in x.iter().zip(y).enumerate() {
-                    Plain::diff(&format!("{at}[{i}]"), va, vb, out);
-                }
-            }
-            _ if a == b => {}
-            _ => out.push(at.to_string()),
-        }
     }
 }

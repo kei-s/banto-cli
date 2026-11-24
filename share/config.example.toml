@@ -109,5 +109,3 @@ schema = 1
 # [[mcp_fallback]]
 # server = "example-mcp"                # MCP server name
 # match = ["example-cli *"]             # matches if any one matches
-
-# The section for developing bnt itself (dev) is in bnt help config

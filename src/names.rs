@@ -747,12 +747,6 @@ pub const APPROVE_EVENT: &str = "approve";
 /// The personal config table of approval delegation (`[[delegate]]`).
 pub const DELEGATE_TABLE: &str = "delegate";
 
-/// The personal config table for developing `bnt` itself, and the key of the path of the copy to compare
-/// (`[dev] e2e_config`). Only when it is set, doctor warns when the copy and the current config.toml differ. The copy
-/// is not embedded.
-pub const DEV_TABLE: &str = "dev";
-pub const DEV_KEY_E2E_CONFIG: &str = "e2e_config";
-
 /// The sha256 of each delegation item (under the state root). The banto's Stop compares it with the last one and
 /// tells when it changed.
 pub const DELEGATE_SHA_FILE: &str = "delegate.sha256";

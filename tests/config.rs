@@ -524,37 +524,6 @@ fn retired_autopilot_table_is_a_warning_not_ng() {
     assert!(!o.stdout.contains("NG"), "{}", o.stdout);
 }
 
-/// doctor compares the copy in `[dev] e2e_config` with the current config.toml by value and prints only the paths of the
-/// keys that differ (`~` and the absolute home path are the same; the key that names the copy is not compared)
-#[test]
-fn doctor_reports_drift_from_e2e_config_copy() {
-    let s = Sandbox::new();
-    let home = s.dir.display().to_string();
-    std::fs::write(
-        s.dir.join("copy.toml"),
-        "# copy\nschema = 1\n[limits]\nmax_leads = 5\nwave_parallel = 2\n[banto]\ncwd = \"~/src\"\n",
-    )
-    .unwrap();
-    let has = |o: &Out, key: &str| o.stdout.lines().any(|l| l.contains(key));
-
-    // a different order and comments, and only max_leads differs (cwd written with the absolute home path)
-    s.write_config(&format!(
-        "schema = 1\n[banto]\ncwd = \"{home}/src\"\n[limits]\nwave_parallel = 2\nmax_leads = 3\n[dev]\ne2e_config = \"~/copy.toml\"\n"
-    ));
-    let o = doctor(&s, &[]);
-    assert!(has(&o, "limits.max_leads"), "{}", o.stdout);
-    assert!(!has(&o, "banto.cwd"), "{}", o.stdout);
-    assert!(!has(&o, "e2e_config,"), "{}", o.stdout);
-
-    // same values (the compared key in the absolute form too): nothing printed
-    s.write_config(&format!(
-        "schema = 1\n[limits]\nmax_leads = 5\nwave_parallel = 2\n[banto]\ncwd = \"{home}/src\"\n[dev]\ne2e_config = \"{home}/copy.toml\"\n"
-    ));
-    let o = doctor(&s, &[]);
-    assert!(!has(&o, "limits.max_leads"), "{}", o.stdout);
-    assert!(!has(&o, "copy.toml"), "{}", o.stdout);
-}
-
 /// The shipped template `share/config.example.toml`: copied as it is, and with every `# key = value` and `# [table]`
 /// line uncommented, doctor gives no config NG or warning (every key in it is one bnt reads). An unknown key is an NG
 #[test]

@@ -17,7 +17,8 @@ use banto_cli::names;
 pub const JOB: &str = "20261116-demo-x";
 /// The TZ of the `bnt` children. `env_clear` drops TZ, and then macOS falls back to /etc/localtime while CI's ubuntu
 /// uses UTC. Expected times are written in this zone; build time strings in a test with [`TEST_TZ_OFFSET_MS`].
-const TEST_TZ: &str = "Asia/Tokyo";
+#[allow(dead_code)]
+pub const TEST_TZ: &str = "Asia/Tokyo";
 #[allow(dead_code)]
 pub const TEST_TZ_OFFSET_MS: i64 = 9 * 3600 * 1000;
 #[allow(dead_code)]
@@ -623,7 +624,8 @@ impl Sandbox {
 /// Replaces the state file `<dir>/<name>` that a fake reads: written under another name (`.<name>.tmp`, which the
 /// fakes' `*` does not match) and renamed, so the reader sees the old or the new content and never a cut file (an
 /// empty status word would read as "status unknown").
-fn swap_in(dir: &Path, name: &str, body: &str) {
+#[allow(dead_code)]
+pub fn swap_in(dir: &Path, name: &str, body: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, body).unwrap();

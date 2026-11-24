@@ -8,6 +8,10 @@ The rules are in the Tests section of `AGENTS.md`. This file says how the integr
 - Integration tests are the files in `tests/`. Each file is one test binary that runs the real `bnt` binary
   (`env!("CARGO_BIN_EXE_bnt")`) and looks at what a user sees: stdout, stderr, the exit code, values read back from the
   ledger, and what a fake tool received.
+- Scenario tests are in `tests/e2e/` (one binary, built only with the feature `e2e`; `mise run test-e2e`, also in
+  `mise run ci`). Each plays every role of one job from start to finish, reading the phase of `bnt next` before each
+  step. They run with `tests/e2e/config.toml` as the config at its default place under the throwaway HOME, the default
+  state root under that HOME, and the fake hc, gh and claude.
 - `tests/common/` is shared by every test binary (`mod common;`). A helper that no test binary uses is deleted; a
   helper that only some binaries use carries `#[allow(dead_code)]`.
 

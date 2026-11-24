@@ -16,6 +16,16 @@ path = "src/main.rs"
 name = "bnt-stats"
 path = "src/bin/bnt-stats.rs"
 
+[features]
+# The scenario tests (tests/e2e) are built only with this feature: each scenario takes seconds, and the other tests
+# already cover each command. `mise run test-e2e` runs them. No dependency is added.
+e2e = []
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+required-features = ["e2e"]
+
 [dependencies]
 # Calls into the C library that std does not wrap: getpwuid_r (the real home), localtime_r (the local offset), sysconf
 # (memory size), kill (whether a process is alive, signals to process groups), statvfs (free space), flock (locks),
