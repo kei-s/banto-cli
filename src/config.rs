@@ -1622,9 +1622,9 @@ schema = {SCHEMA}
 # {k_channel} = \"{ASK_CHANNEL_DEFAULT}\"      # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with {BIN} ask ({env}{channel_var})
 
 [models]
-# worker = \"{WORKER_MODEL_DEFAULT}\"        # worker ({env}WORKER_MODEL)
-# reviewer = \"{REVIEWER_MODEL_DEFAULT}\"          # reviewer ({env}REVIEWER_MODEL)
-# {k_lead} = \"{LEAD_MODEL_DEFAULT}\"       # lead (default of --model of {BIN} start. {env}{lead_var})
+# worker = \"{WORKER_MODEL_DEFAULT}\"     # worker ({env}WORKER_MODEL)
+# reviewer = \"{REVIEWER_MODEL_DEFAULT}\"     # reviewer ({env}REVIEWER_MODEL)
+# {k_lead} = \"{LEAD_MODEL_DEFAULT}\"         # lead (default of --model of {BIN} start. {env}{lead_var})
 
 [{t_launch}]
 # {k_surface} = \"{LAUNCH_SURFACE_DEFAULT}\"        # where the lead is launched (default of --surface of {BIN} start. term is claude in a terminal, sdk is the Agent SDK host. Workers and reviewers stay in terminals. {env}{surface_var})
@@ -1641,7 +1641,7 @@ schema = {SCHEMA}
 
 [limits]
 # wave_parallel = {WAVE_PARALLEL_DEFAULT}          # workers run in parallel in one wave ({env}WAVE_PARALLEL)
-# max_leads = 4            # leads running at once. Default max(1, min(CPU count, memory GiB / {lead_gib})) ({env}MAX_LEADS)
+# max_leads = 4              # leads running at once. Default max(1, min(CPU count, memory GiB / {lead_gib})) ({env}MAX_LEADS)
 # {k_load} = 20               # load gate: start and worker refuse while the 1-minute load average is at or above this. Default CPU count × {per_cpu} ({env}{load_var})
 # {k_margin} = 2.0     # the watcher wakes \"free slot\" below gate − this. Default gate × {ratio} ({env}{margin_var})
 # The defaults come from the CPU count and memory (values and origins are on the Limits line of {BIN} doctor). To keep the old fixed values, set the 3 lines above
@@ -1659,7 +1659,7 @@ schema = {SCHEMA}
 # {k_git} = {git_default}         # limit of one git run (seconds, push included) ({env}{git_var})
 # {k_gh} = {gh_default}           # limit of one gh run (seconds) ({env}{gh_var})
 # {k_grace} = {grace_default}  # grace until the SDK banto claims (milliseconds). After it, lost ({env}{grace_var})
-# banto_context_k = {BANTO_CONTEXT_K_DEFAULT}     # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note ({env}CONTEXT_K)
+# banto_context_k = {BANTO_CONTEXT_K_DEFAULT}       # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note ({env}CONTEXT_K)
 {ties}
 [banto]
 # SDK banto ({BIN} banto start --sdk). Default cwd is the previous SDK banto's folder, else the folder where start was run
@@ -1685,9 +1685,9 @@ schema = {SCHEMA}
 # name = \"docs\"                      # name kept as by of approve in events
 # approve = [\"merge\"]                # merge, install, pr (not discard)
 # repos = [\"/absolute/path/example\"]  # job repos (absolute paths)
-# jobs = [\"20260101-example\"]    # optional. Job names as they are (no glob)
+# jobs = [\"20260101-example\"]        # optional. Job names as they are (no glob)
 # until = 2026-12-31                  # until this day (inclusive)
-# why = \"docs-only jobs\"          # reason for the delegation
+# why = \"docs-only jobs\"              # reason for the delegation
 
 # Approval gate ({BIN} hook pre-tool. One [[{gd}]] per item). Default none, which stops nothing. Not settable by environment variables (an array of tables).
 # If the job has no approval for the category of the first rule that matches from the top ({BIN} post answer <ID> --approve <category>),
