@@ -8,48 +8,94 @@ use crate::names::{self, BIN};
 ///
 /// 9 is skipped on purpose: hc exits 9 when it is blocked, and the two must not be confused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Code {
     /// A bug in `bnt`.
-    Internal = 1,
+    Internal,
     /// Wrong usage.
-    Usage = 2,
+    Usage,
     /// The context is not decided (role, job, binding, ledger version).
-    Context = 3,
+    Context,
     /// The state change is not allowed.
-    Transition = 4,
+    Transition,
     /// A guard is not met (unread messages, a format violation, …).
-    Guard = 5,
+    Guard,
     /// The other side is closed.
-    Closed = 6,
+    Closed,
     /// Already done.
-    Already = 7,
+    Already,
     /// The body is too large.
-    TooLarge = 8,
+    TooLarge,
     /// Recorded but waiting for delivery: the recipient waits for a permission, so a person must act. Only message
     /// delivery (`deliver::Delivery::Blocked`).
-    Blocked = 10,
+    Blocked,
     /// Out of resources (disk full).
-    Full = 11,
+    Full,
     /// A stop condition (concurrency, overlapping declares).
-    Gate = 12,
+    Gate,
     /// An outside command failed.
-    External = 13,
+    External,
     /// A lock cannot be taken.
-    Lock = 14,
+    Lock,
     /// Not answerable: no message with that ID, not a question, final or declare info to the banto, or the answer
     /// cannot be read as an approval (no approval route, outside the delegation, a grant from the ui role).
-    Unanswerable = 15,
+    Unanswerable,
     /// Not done now; run the same command again later (no free VERIFY slot or someone ahead in the slot queue, a verify
     /// still running when the caller returns, `bnt wait` ran out with nothing). Nothing needs a person (unlike
     /// [`Code::Blocked`]).
-    Later = 16,
+    Later,
+    /// The exit status of a command that `bnt` ran, passed on as it is (`bnt slot`). Never one of the numbers above:
+    /// [`Code::from_exit`] gives those their own variant.
+    Passed(u8),
 }
 
 impl Code {
+    const NAMED: [Code; 15] = [
+        Code::Internal,
+        Code::Usage,
+        Code::Context,
+        Code::Transition,
+        Code::Guard,
+        Code::Closed,
+        Code::Already,
+        Code::TooLarge,
+        Code::Blocked,
+        Code::Full,
+        Code::Gate,
+        Code::External,
+        Code::Lock,
+        Code::Unanswerable,
+        Code::Later,
+    ];
+
     /// The process exit status.
     pub fn exit(self) -> u8 {
-        self as u8
+        match self {
+            Code::Internal => 1,
+            Code::Usage => 2,
+            Code::Context => 3,
+            Code::Transition => 4,
+            Code::Guard => 5,
+            Code::Closed => 6,
+            Code::Already => 7,
+            Code::TooLarge => 8,
+            Code::Blocked => 10,
+            Code::Full => 11,
+            Code::Gate => 12,
+            Code::External => 13,
+            Code::Lock => 14,
+            Code::Unanswerable => 15,
+            Code::Later => 16,
+            Code::Passed(n) => n,
+        }
+    }
+
+    /// The code of an exit status that comes from outside: a number that `bnt` uses itself reads as that code, so its
+    /// reason word is the same as when `bnt` fails with it.
+    pub fn from_exit(n: u8) -> Code {
+        Code::NAMED
+            .into_iter()
+            .find(|c| c.exit() == n)
+            .unwrap_or(Code::Passed(n))
     }
 }
 
@@ -130,6 +176,8 @@ pub enum Reason {
     OutsideDelegation,
     /// `post answer` from the ui role with `--approve` or `--wait-ok` (only the banto gives them). exit 15
     UiGrant,
+    /// `post rework`: the limit of answers to questions and instructions before the report is reached. exit 5
+    AnswerLimit,
     // The words of failures that carry no reason, from the exit code (`Fail::reason`).
     Usage,
     Context,
@@ -174,6 +222,7 @@ impl Reason {
             Reason::NoApprovalPath => "no-approval-path",
             Reason::OutsideDelegation => "outside-delegation",
             Reason::UiGrant => "ui-grant",
+            Reason::AnswerLimit => "answer-limit",
             Reason::Usage => "usage",
             Reason::Context => "context",
             Reason::Guard => "guard",
@@ -203,7 +252,8 @@ impl Reason {
             | Code::Blocked
             | Code::Gate
             | Code::External
-            | Code::Unanswerable => Reason::Error,
+            | Code::Unanswerable
+            | Code::Passed(_) => Reason::Error,
         }
     }
 }

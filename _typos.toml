@@ -2,3 +2,17 @@
 [default.extend-words]
 banto = "banto"
 bnt = "bnt"
+
+# Short names in the code (an ancestor check, a sweep-on-merge variable, a name in a comparison).
+[default.extend-identifiers]
+anc = "anc"
+som_var = "som_var"
+pn = "pn"
+
+[default]
+extend-ignore-re = [
+  # `nl -ba` (number all lines) in a test command
+  "nl -ba",
+  # a deliberately wrong ID in a config test
+  "pr-craete",
+]

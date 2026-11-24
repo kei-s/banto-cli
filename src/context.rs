@@ -1,0 +1,986 @@
+//! The context (whose call it is) and the binding of sessions.
+//!
+//! - Lead, worker, reviewer: `BANTO_ROLE`, `BANTO_JOB`, `BANTO_TASK`, `BANTO_BIND` and the bind and session_id of the
+//!   terms table. Writes are allowed only when the bound session_id equals `CLAUDE_CODE_SESSION_ID` of the environment
+//! - Banto: has no env. Both `HC_TERMINAL_ID` and the claude pid that `bnt banto register` wrote in the ledger must
+//!   match (an SDK banto registers with its terminal name, and the host's claim remembers the hc address of
+//!   `HC_TERMINAL_ID`)
+//! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the three things listed
+//!   in [`Role::Ui`]
+//! - None of these (a person): read only
+//!
+//! The binding is done by `bnt hook session-start` (`src/hook.rs`) with [`bind_session`].
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::env::{Env, HC_TERMINAL_VAR, SESSION_ID_VAR};
+use crate::error::{Code, Fail, Res};
+use crate::ledger;
+use crate::names::{self, BIN};
+use crate::timefmt;
+
+/// The name of the ui role (the value of `BANTO_ROLE`, the sender of messages, the actor of events).
+pub const UI: &str = "ui";
+
+/// What the ui role may run (for the refusal text).
+fn ui_only() -> String {
+    format!(
+        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, pause and resume"
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Role {
+    Banto,
+    Lead,
+    Worker(String),
+    Reviewer(String),
+    /// The UI. Decided by `BANTO_ROLE=ui` alone and tied to no job. It may write only these three (the source for what ui
+    /// may write; the ui line of `bnt help` and the top of CLAUDE.md say the same in short):
+    /// - `post answer` (without `--approve` or `--wait-ok`)
+    /// - `ask answer` (the answer to a ledger ask; only ui may run it; `src/ask.rs`)
+    /// - `pause`, `resume` (pausing new starts)
+    Ui,
+}
+
+impl Role {
+    /// The name used as a message recipient and an events actor (banto | lead | worker:<task> | reviewer:<task> | ui).
+    pub fn addr(&self) -> String {
+        match self {
+            Role::Banto => "banto".into(),
+            Role::Lead => "lead".into(),
+            Role::Worker(t) => format!("worker:{t}"),
+            Role::Reviewer(t) => format!("reviewer:{t}"),
+            Role::Ui => UI.into(),
+        }
+    }
+
+    /// The name written in terms.role.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Role::Banto => "banto",
+            Role::Lead => "lead",
+            Role::Worker(_) => "worker",
+            Role::Reviewer(_) => "reviewer",
+            Role::Ui => UI,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Role::Banto => "banto",
+            Role::Lead => "lead",
+            Role::Worker(_) => "worker",
+            Role::Reviewer(_) => "reviewer",
+            Role::Ui => UI,
+        }
+    }
+
+    pub fn task(&self) -> Option<&str> {
+        match self {
+            Role::Worker(t) | Role::Reviewer(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn parse(kind: &str, task: Option<&str>) -> Option<Role> {
+        match (kind, task) {
+            ("lead", _) => Some(Role::Lead),
+            ("worker", Some(t)) => Some(Role::Worker(t.to_string())),
+            ("reviewer", Some(t)) => Some(Role::Reviewer(t.to_string())),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Binding {
+    /// writes are allowed
+    Bound,
+    /// read only (the reason)
+    Unbound(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    /// the role (None when it cannot be decided, a person reading status or show)
+    pub role: Option<Role>,
+    /// the job name of a lead, worker or reviewer
+    pub job: Option<String>,
+    /// the terminal (HC_TERMINAL_ID for the banto, else terms.name)
+    pub term: Option<String>,
+    pub binding: Binding,
+}
+
+fn fix_unbound() -> String {
+    format!("no binding; ask the banto to run {BIN} reopen <job>")
+}
+
+impl Ctx {
+    pub fn none(reason: impl Into<String>) -> Ctx {
+        Ctx {
+            role: None,
+            job: None,
+            term: None,
+            binding: Binding::Unbound(reason.into()),
+        }
+    }
+
+    pub fn actor(&self) -> String {
+        self.role
+            .as_ref()
+            .map(Role::addr)
+            .unwrap_or_else(|| "human".into())
+    }
+
+    /// Call it before a write: exit 3 when the role cannot be decided, there is no binding, or the role is ui.
+    pub fn require_writer(&self) -> Res<&Role> {
+        let role = self.writer()?;
+        if *role == Role::Ui {
+            return Err(Fail::context(
+                format!(
+                    "this write cannot be run from the {} terminal",
+                    role.label()
+                ),
+                ui_only(),
+            ));
+        }
+        Ok(role)
+    }
+
+    /// Whether there is a role and it is bound (ui passes too).
+    fn writer(&self) -> Res<&Role> {
+        let Some(role) = &self.role else {
+            let why = match &self.binding {
+                Binding::Unbound(r) => r.clone(),
+                Binding::Bound => String::new(),
+            };
+            return Err(Fail::context(
+                format!("this terminal has no role ({why})"),
+                format!(
+                    "as the banto, run {BIN} banto register first; leads and workers run it from a terminal {BIN} launched"
+                ),
+            ));
+        };
+        if let Binding::Unbound(why) = &self.binding {
+            return Err(Fail::context(
+                format!("called as {} but cannot write: {why}", role.label()),
+                fix_unbound(),
+            ));
+        }
+        Ok(role)
+    }
+
+    /// Limits the writing roles (ui passes only when allowed has "ui").
+    pub fn require_role(&self, allowed: &[&str], what: &str) -> Res<&Role> {
+        let role = self.writer()?;
+        if !allowed.contains(&role.kind()) {
+            if *role == Role::Ui {
+                return Err(Fail::context(
+                    format!("{what} cannot be run from the {} terminal", role.label()),
+                    ui_only(),
+                ));
+            }
+            return Err(Fail::context(
+                format!("{what} cannot be run from the {} terminal", role.label()),
+                format!("run it from the terminal of: {}", allowed.join(", ")),
+            ));
+        }
+        Ok(role)
+    }
+
+    /// In a post answer by the ui role, refuses an approval (`--approve`) and a wait permission (`--wait-ok`): only the
+    /// banto gives them (exit 15, reason ui-grant).
+    pub fn refuse_ui_grants(&self, approve: bool, wait_ok: bool) -> Res<()> {
+        if self.role != Some(Role::Ui) {
+            return Ok(());
+        }
+        let what = match (approve, wait_ok) {
+            (true, true) => "--approve and --wait-ok",
+            (true, false) => "--approve",
+            (false, true) => "--wait-ok",
+            (false, false) => return Ok(()),
+        };
+        Err(Fail::new(
+            Code::Unanswerable,
+            format!(
+                "the {} cannot give {what} (only the banto gives approvals and wait permission)",
+                Role::Ui.label()
+            ),
+            format!(
+                "answer without {what} (the banto gives approvals and wait permission with {BIN} post answer from the banto's terminal)"
+            ),
+        )
+        .with_reason(crate::error::Reason::UiGrant))
+    }
+
+    /// In a post answer by the ui role, refuses when a decision of the message being answered needs an approval (exit 15,
+    /// reason `needs-approval`). The banto gives approvals with `--approve`; if ui answered first in text, it could not be
+    /// answered again. A message without decisions, an old message without approve, and a message whose decisions all have
+    /// an empty approve ("none") pass.
+    pub fn refuse_ui_needs_approval(
+        &self,
+        message_id: i64,
+        pts: &[crate::decisions::Decision],
+    ) -> Res<()> {
+        if self.role != Some(Role::Ui) {
+            return Ok(());
+        }
+        let need: Vec<String> = pts
+            .iter()
+            .filter(|p| !p.approve.is_empty())
+            .map(|p| format!("decision {} ({})", p.n, p.approve.join(", ")))
+            .collect();
+        if need.is_empty() {
+            return Ok(());
+        }
+        Err(Fail::new(
+            Code::Unanswerable,
+            format!(
+                "message {message_id} has decisions that need approval ({}), so the {} cannot answer it",
+                need.join("; "),
+                Role::Ui.label()
+            ),
+            format!("answer from the banto's terminal with {BIN} post answer {message_id} --approve <kind> (ask with the buttons and put the job name or #PR in the question)"),
+        )
+        .with_reason(crate::error::Reason::NeedsApproval))
+    }
+
+    pub fn job_name(&self) -> Res<&str> {
+        self.job
+            .as_deref()
+            .ok_or_else(|| Fail::context("no job in context", "run it from the lead's terminal"))
+    }
+}
+
+/// A row of terms.
+#[derive(Debug, Clone)]
+pub struct TermRow {
+    pub name: String,
+    pub job: Option<String>,
+    pub role: String,
+    pub bind: Option<String>,
+    pub session_id: Option<String>,
+}
+
+fn term_by_bind(conn: &Connection, bind: &str) -> Res<Option<TermRow>> {
+    Ok(conn
+        .query_row(
+            "SELECT name, job, role, bind, session_id FROM terms WHERE bind=?1",
+            params![bind],
+            |r| {
+                Ok(TermRow {
+                    name: r.get(0)?,
+                    job: r.get(1)?,
+                    role: r.get(2)?,
+                    bind: r.get(3)?,
+                    session_id: r.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+pub fn banto_term(conn: &Connection) -> Res<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT name FROM terms WHERE role='banto' ORDER BY status_at DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// When `HC_TERMINAL_ID` is the banto's terminal in the ledger, returns the registered terminal name. It must equal
+/// the terminal name itself or the hc address remembered for that terminal (an SDK banto registers with the terminal
+/// name `banto-sdk-<number>`, while claude's `HC_TERMINAL_ID` is the hc address; the host's claim remembers the
+/// address).
+pub fn banto_term_of(conn: &Connection, hc: &str) -> Res<Option<String>> {
+    let Some(t) = banto_term(conn)? else {
+        return Ok(None);
+    };
+    let same = t == hc || term_addr(conn, &t)?.as_deref() == Some(hc);
+    Ok(same.then_some(t))
+}
+
+/// Remembers the hc address of a terminal (removed when it equals the terminal name or is absent; from the claim of an
+/// SDK host).
+pub fn set_term_addr(conn: &Connection, name: &str, addr: Option<&str>) -> Res<()> {
+    match addr.filter(|a| *a != name) {
+        Some(a) => ledger::meta_put(conn, &term_addr_key(name), a),
+        None => ledger::meta_del(conn, &term_addr_key(name)).map(|_| ()),
+    }
+}
+
+/// Decides the context. When it cannot be decided it returns no role (read only); a mismatch in env is exit 3.
+pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
+    let role_var = names::env_var("ROLE");
+    if let Some(kind) = env.banto("ROLE") {
+        let task = env.banto("TASK");
+        // the UI is tied to no job (BANTO_JOB, BANTO_TASK and BANTO_BIND are not read); it is ui even on the banto's terminal
+        if kind == UI {
+            return Ok(Ctx {
+                role: Some(Role::Ui),
+                job: None,
+                term: env.get(HC_TERMINAL_VAR).map(str::to_string),
+                binding: Binding::Bound,
+            });
+        }
+        if kind == "banto" {
+            return Err(Fail::context(
+                format!("{role_var}=banto is not used"),
+                format!(
+                    "the banto has no env; unset {role_var} and register with {BIN} banto register"
+                ),
+            ));
+        }
+        let role = Role::parse(kind, task).ok_or_else(|| {
+            Fail::context(
+                format!(
+                    "unknown {role_var}={kind} ({} is needed, or the role name is wrong)",
+                    names::env_var("TASK")
+                ),
+                format!(
+                    "{role_var} is one of lead, worker, reviewer, {UI} (worker and reviewer also need {})",
+                    names::env_var("TASK")
+                ),
+            )
+        })?;
+        let job = env.banto("JOB").ok_or_else(|| {
+            Fail::context(
+                format!("no {}", names::env_var("JOB")),
+                format!("run it from a terminal {BIN} launched"),
+            )
+        })?;
+        let exists: i64 = conn.query_row(
+            "SELECT count(*) FROM jobs WHERE name=?1",
+            params![job],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(Fail::context(
+                format!("job {job} is not in the ledger"),
+                format!(
+                    "check the value of {} and the {} root ({})",
+                    names::env_var("JOB"),
+                    BIN,
+                    names::env_var(names::ROOT)
+                ),
+            ));
+        }
+        let Some(bind) = env.banto("BIND") else {
+            return Ok(Ctx {
+                role: Some(role),
+                job: Some(job.into()),
+                term: None,
+                binding: Binding::Unbound(format!("no {}", names::env_var("BIND"))),
+            });
+        };
+        let Some(t) = term_by_bind(conn, bind)? else {
+            return Ok(Ctx {
+                role: Some(role),
+                job: Some(job.into()),
+                term: None,
+                binding: Binding::Unbound("bind is not in the ledger".into()),
+            });
+        };
+        // terms.role is the role and the task (worker:<task>, reviewer:<task>); changing BANTO_TASK cannot make it another task
+        if t.job.as_deref() != Some(job) || t.role != role.addr() {
+            return Err(Fail::context(
+                format!(
+                    "the ledger for bind (job {}, role {}) differs from the env (job {job}, role {})",
+                    t.job.as_deref().unwrap_or("-"),
+                    t.role,
+                    role.addr()
+                ),
+                "check that you are not calling from another job's terminal",
+            ));
+        }
+        let binding = match (&t.session_id, env.get(SESSION_ID_VAR)) {
+            (None, _) => Binding::Unbound("not bound by SessionStart".into()),
+            (Some(_), None) => Binding::Unbound(format!("no {SESSION_ID_VAR}")),
+            (Some(bound), Some(now)) if bound != now => {
+                Binding::Unbound("called from another session (a child claude)".into())
+            }
+            _ => Binding::Bound,
+        };
+        return Ok(Ctx {
+            role: Some(role),
+            job: Some(job.into()),
+            term: Some(t.name),
+            binding,
+        });
+    }
+
+    if let Some(hc) = env.get(HC_TERMINAL_VAR) {
+        if let Some(term) = banto_term_of(conn, hc)? {
+            let term = term.as_str();
+            // child claudes inherit the terminal ID, so the pid of the claude that registered must match too
+            let fix = format!("as the banto, run {BIN} banto register again in this claude");
+            let Some(registered) = term_pid(conn, term)? else {
+                return Ok(Ctx::none(format!(
+                    "the banto registration has no claude pid (old registration). {fix}"
+                )));
+            };
+            if !is_banto(conn, None, crate::hook::claude_pid(env))? {
+                return Ok(Ctx::none(format!(
+                    "terminal {term} is the banto, but this is not the claude that registered (pid {registered}). {fix}"
+                )));
+            }
+            return Ok(Ctx {
+                role: Some(Role::Banto),
+                job: None,
+                term: Some(term.into()),
+                binding: Binding::Bound,
+            });
+        }
+        return Ok(Ctx::none(format!(
+            "terminal {hc} is not registered as the banto"
+        )));
+    }
+    Ok(Ctx::none(format!(
+        "neither {role_var} nor {HC_TERMINAL_VAR}"
+    )))
+}
+
+/// A `term` event (the one SQL that writes events is [`crate::message::event`])
+fn event(conn: &Connection, job: Option<&str>, actor: &str, data: serde_json::Value) -> Res<()> {
+    crate::message::event(conn, job, actor, "term", data).map(|_| ())
+}
+
+/// Writes the terminal and the bind in the ledger (start, reopen, worker and reviewer call it before they start claude;
+/// there is no session_id yet). A restart clears the old terminal state (gone and so on).
+pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind: &str) -> Res<()> {
+    ledger::meta_del(conn, &term_addr_key(name))?;
+    ledger::meta_del(conn, &term_pid_key(name))?;
+    conn.execute(
+        "INSERT INTO terms(name, job, role, bind, session_id, status_at) VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+         ON CONFLICT(name) DO UPDATE SET job=excluded.job, role=excluded.role, bind=excluded.bind,
+           session_id=NULL, status=NULL, status_at=excluded.status_at",
+        params![name, job, role.addr(), bind, timefmt::now_ms()],
+    )?;
+    event(
+        conn,
+        Some(job),
+        &role.addr(),
+        serde_json::json!({"op": "register", "term": name}),
+    )
+}
+
+fn term_addr_key(name: &str) -> String {
+    format!("term_addr:{name}")
+}
+
+/// The `HC_TERMINAL_ID` (an hc address such as `t7`) when it was bound at startup. Kept in the ledger meta, so that a
+/// rebind can match it even when terms.name is an hc name.
+pub fn term_addr(conn: &Connection, name: &str) -> Res<Option<String>> {
+    ledger::meta_get(conn, &term_addr_key(name))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindOutcome {
+    /// bound for the first time (startup)
+    Bound,
+    /// bound again (clear, compact or resume from the same terminal)
+    Rebound,
+    /// nothing done (the reason)
+    Ignored(String),
+}
+
+fn term_pid_key(name: &str) -> String {
+    format!("term_pid:{name}")
+}
+
+/// Deletes the per-terminal meta rows of terminal `name`: `term_pid:`, `term_addr:` and the Stop hook marks of its
+/// bind (`hook_stop_last:`, `hook_stop_report:`, `hook_turn_end:`, `hook_hc_osc:`). Called when the terminal is stopped
+/// and marked gone ([`crate::workers`]'s stop of a worker or reviewer) and when its job is cleaned up at finish
+/// ([`crate::workers::forget_job`]). Nothing reads them after that: a restarted terminal registers again
+/// ([`register_term`] sets them anew, with a new bind), and the pid readers skip terminals that are not alive.
+pub fn forget_term_meta(conn: &Connection, name: &str) -> Res<()> {
+    let bind: Option<String> = conn
+        .query_row("SELECT bind FROM terms WHERE name=?1", params![name], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .flatten();
+    ledger::meta_del(conn, &term_pid_key(name))?;
+    ledger::meta_del(conn, &term_addr_key(name))?;
+    if let Some(b) = bind {
+        ledger::meta_del(conn, &crate::hook::stop_key(&b))?;
+        ledger::meta_del(conn, &crate::hook::report_key(&b))?;
+        ledger::meta_del(conn, &crate::hook::turn_end_key(&b))?;
+        ledger::meta_del(conn, &format!("{}:{b}", names::HC_OSC_META))?;
+    }
+    Ok(())
+}
+
+/// The claude pid when it was bound at startup (the hook's parent; a rebind checks with it that it is the terminal's
+/// first claude).
+pub fn term_pid(conn: &Connection, name: &str) -> Res<Option<u32>> {
+    Ok(ledger::meta_get(conn, &term_pid_key(name))?.and_then(|v| v.parse().ok()))
+}
+
+/// The claude pids of the workers and reviewers in the ledger (remembered at startup) → (job, role). Closed jobs are left
+/// out. The PreToolUse hook uses it to tell roles apart (src/pretool.rs).
+pub fn worker_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, (String, Role)>> {
+    let mut st = conn.prepare(
+        "SELECT t.job, t.role, m.value FROM terms t
+         JOIN meta m ON m.key = 'term_pid:' || t.name
+         JOIN jobs r ON r.name = t.job
+         WHERE (t.role LIKE 'worker:%' OR t.role LIKE 'reviewer:%') AND r.state <> 'done'",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = std::collections::HashMap::new();
+    for row in rows {
+        let (job, role, pid) = row?;
+        let Some((kind, task)) = role.split_once(':') else {
+            continue;
+        };
+        if let (Some(role), Ok(pid)) = (Role::parse(kind, Some(task)), pid.parse::<u32>()) {
+            out.insert(pid, (job, role));
+        }
+    }
+    Ok(out)
+}
+
+/// The claude pids of the leads in the ledger (remembered at startup) → job. Closed jobs are left out. The PreToolUse
+/// hook uses it to tell a lead's `bnt wait … &`, merges into main and publishing (src/pretool.rs).
+pub fn lead_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, String>> {
+    let mut st = conn.prepare(
+        "SELECT t.job, m.value FROM terms t
+         JOIN meta m ON m.key = 'term_pid:' || t.name
+         JOIN jobs r ON r.name = t.job
+         WHERE t.role = 'lead' AND r.state <> 'done'",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = std::collections::HashMap::new();
+    for row in rows {
+        let (job, pid) = row?;
+        if let Ok(pid) = pid.parse::<u32>() {
+            out.insert(pid, job);
+        }
+    }
+    Ok(out)
+}
+
+/// Called from the SessionStart hook.
+///
+/// - `startup`: binds only a bind that is not bound yet (a child claude cannot bind again). It remembers `hc_terminal`
+///   (the hc address) and `claude_pid` (the pid of the claude that called the hook)
+/// - `clear`, `resume`: binds again only when `hc_terminal` equals terms.name or the remembered address **and**
+///   `claude_pid` equals the pid remembered at startup (a child claude inherits the same HC_TERMINAL_ID, so the terminal
+///   alone cannot tell them apart)
+/// - `compact`: does not bind again (it assumes that compact keeps the session_id; unverified)
+pub fn bind_session(
+    conn: &Connection,
+    bind: &str,
+    session_id: &str,
+    source: &str,
+    hc_terminal: Option<&str>,
+    claude_pid: Option<u32>,
+) -> Res<BindOutcome> {
+    let Some(t) = term_by_bind(conn, bind)? else {
+        return Ok(BindOutcome::Ignored("bind is not in the ledger".into()));
+    };
+    let outcome = match (source, &t.session_id) {
+        ("startup", None) => BindOutcome::Bound,
+        ("startup", Some(s)) if s == session_id => {
+            return Ok(BindOutcome::Ignored(
+                "already bound to the same session".into(),
+            ));
+        }
+        ("startup", Some(_)) => {
+            return Ok(BindOutcome::Ignored(
+                "already bound to another session (startup does not rebind)".into(),
+            ));
+        }
+        ("compact", _) => {
+            return Ok(BindOutcome::Ignored(
+                "compact does not rebind (session_id is assumed unchanged)".into(),
+            ));
+        }
+        ("clear" | "resume", _) => {
+            if t.session_id.is_none() {
+                // only startup binds (so that a child `claude --resume` does not bind first)
+                return Ok(BindOutcome::Ignored(
+                    "not bound by startup yet (sources other than startup only rebind)".into(),
+                ));
+            }
+            let addr = term_addr(conn, &t.name)?;
+            let same = hc_terminal.is_some_and(|h| h == t.name || addr.as_deref() == Some(h));
+            if !same {
+                return Ok(BindOutcome::Ignored(
+                    "the terminal differs from the one in terms, so no rebind".into(),
+                ));
+            }
+            let pid = term_pid(conn, &t.name)?;
+            if pid.is_none() || pid != claude_pid {
+                return Ok(BindOutcome::Ignored(
+                    "not the terminal's first claude (the pid at startup), so no rebind".into(),
+                ));
+            }
+            BindOutcome::Rebound
+        }
+        (other, _) => return Ok(BindOutcome::Ignored(format!("unknown source: {other}"))),
+    };
+    conn.execute(
+        "UPDATE terms SET session_id=?1, status_at=?2 WHERE bind=?3",
+        params![session_id, timefmt::now_ms(), bind],
+    )?;
+    if outcome == BindOutcome::Bound {
+        // the launch that returned "still confirming" for this bind now has its mark
+        if boot_pending(conn, bind)? {
+            event(
+                conn,
+                t.job.as_deref(),
+                &t.role,
+                serde_json::json!({"op": names::OP_BOOT_CONFIRMED, "term": t.name, "bind": bind}),
+            )?;
+        }
+        if let Some(h) = hc_terminal {
+            ledger::meta_put(conn, &term_addr_key(&t.name), h)?;
+        }
+        if let Some(p) = claude_pid {
+            ledger::meta_put(conn, &term_pid_key(&t.name), &p.to_string())?;
+        }
+    }
+    event(
+        conn,
+        t.job.as_deref(),
+        &t.role,
+        serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": claude_pid}),
+    )?;
+    Ok(outcome)
+}
+
+/// Has the SessionStart hook bound this bind (`terms.session_id` is set)? The mark that the launched claude started:
+/// the trust and added-folder prompts come before SessionStart.
+pub fn is_bound(conn: &Connection, bind: &str) -> Res<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT session_id IS NOT NULL FROM terms WHERE bind=?1",
+            params![bind],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn boot_pending(conn: &Connection, bind: &str) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE ev='term' AND json_extract(data, '$.op')=?1
+           AND json_extract(data, '$.bind')=?2)",
+        params![names::OP_BOOT_PENDING, bind],
+        |r| r.get(0),
+    )?)
+}
+
+/// Record that a launch could not confirm the start in time (events op [`names::OP_BOOT_PENDING`]). In the same
+/// write it looks at the binding again: if SessionStart bound it meanwhile, it records nothing and returns false
+/// (the start is confirmed)
+pub fn record_boot_pending(
+    conn: &Connection,
+    job: &str,
+    role: &str,
+    term: &str,
+    bind: &str,
+    waited_ms: u64,
+) -> Res<bool> {
+    if is_bound(conn, bind)? {
+        return Ok(false);
+    }
+    event(
+        conn,
+        Some(job),
+        role,
+        serde_json::json!({"op": names::OP_BOOT_PENDING, "term": term, "bind": bind, "waited_ms": waited_ms}),
+    )?;
+    Ok(true)
+}
+
+/// The banto's session (`CLAUDE_CODE_SESSION_ID` at `bnt banto register`; the watcher matches with it).
+pub fn banto_session(conn: &Connection) -> Res<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT session_id FROM terms WHERE role='banto' ORDER BY status_at DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Is this claude the registered banto? The ledger's registration decides (the banto has no role env): its
+/// session ID (`terms.session_id` of role banto) equals `session_id`, or its claude pid ([`banto_pid`]) equals
+/// `claude_pid`. [`resolve`] asks with the pid, the Stop hook ([`is_banto_stop`]) and the banto's Stop checks
+/// with the session ID, and the pre-tool `find_leader` matches the same [`banto_pid`] against the caller's
+/// ancestors.
+pub fn is_banto(conn: &Connection, session_id: Option<&str>, claude_pid: Option<u32>) -> Res<bool> {
+    if let Some(sid) = session_id
+        && banto_session(conn)?.as_deref() == Some(sid)
+    {
+        return Ok(true);
+    }
+    Ok(claude_pid.is_some() && banto_pid(conn)? == claude_pid)
+}
+
+/// Is this Stop hook the banto's? The registered banto ([`is_banto`] by session ID), or a banto that was
+/// taken over and still has its notice waiting ([`names::BANTO_TAKEN_META_PREFIX`]; `take_taken_notice` gives it
+/// once). Not decided by the absence of `BANTO_ROLE`
+pub fn is_banto_stop(conn: &Connection, session_id: &str) -> Res<bool> {
+    if is_banto(conn, Some(session_id), None)? {
+        return Ok(true);
+    }
+    let key = format!("{}{session_id}", names::BANTO_TAKEN_META_PREFIX);
+    ledger::meta_has(conn, &key)
+}
+
+/// The banto's claude pid (remembered at `bnt banto register`).
+pub fn banto_pid(conn: &Connection) -> Res<Option<u32>> {
+    match banto_term(conn)? {
+        Some(t) => term_pid(conn, &t),
+        None => Ok(None),
+    }
+}
+
+/// The incident op when a delivery to the banto reaches nobody ([`note_banto_unreachable`]).
+pub const BANTO_UNREACHABLE_OP: &str = "banto-unreachable";
+const BANTO_UNREACHABLE_ACTOR: &str = "deliver";
+
+/// Why messages to the banto have nowhere to go. The registered terminal has no SDK conversation (with one, they go to
+/// the host), and one of these holds:
+/// - the registered terminal is the hc address remembered for an open SDK banto conversation ([`term_addr`]; that claude
+///   has `BANTO_SURFACE=sdk`, so the watcher does not run, and delivery looks the conversation up by terminal name, so
+///   nothing arrives)
+/// - the registration has no claude pid, or the claude of that pid has ended (the watcher cannot match the banto's
+///   claude)
+///
+/// None without a registration or when delivery can arrive.
+pub fn banto_unreachable(conn: &Connection) -> Res<Option<String>> {
+    let Some(t) = banto_term(conn)? else {
+        return Ok(None);
+    };
+    if crate::sdk::sdk_conv(conn, &t)?.is_some() {
+        return Ok(None);
+    }
+    if let Some(c) = crate::sdk::banto_conv_for(conn, None, Some(&t), false)? {
+        return Ok(Some(format!(
+            "registered terminal {t} is the hc address of the SDK banto (terminal {}); neither the watcher nor the host delivers to it",
+            c.term
+        )));
+    }
+    Ok(match banto_pid(conn)? {
+        None => Some(format!(
+            "registered terminal {t} has no claude pid, so the watcher cannot wake it"
+        )),
+        Some(p) if !crate::sys::pid_alive(i64::from(p)) => Some(format!(
+            "the claude of registered terminal {t} (pid {p}) has ended, so the watcher cannot wake it"
+        )),
+        Some(_) => None,
+    })
+}
+
+/// For [`banto_unreachable`], keeps one incident line in events (not again when the same incident exists after the last
+/// register). It shows on the banto watcher line of status ([`banto_watch_problem`]).
+pub fn note_banto_unreachable(conn: &Connection) -> Res<()> {
+    let Some(why) = banto_unreachable(conn)? else {
+        return Ok(());
+    };
+    let last_op: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.op') FROM events
+             WHERE (actor='banto' AND ev='term' AND json_extract(data, '$.op')='banto-register')
+                OR (ev='incident' AND json_extract(data, '$.op')=?1)
+             ORDER BY seq DESC LIMIT 1",
+            params![BANTO_UNREACHABLE_OP],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if last_op.as_deref() == Some(BANTO_UNREACHABLE_OP) {
+        return Ok(());
+    }
+    crate::message::event(
+        conn,
+        None,
+        BANTO_UNREACHABLE_ACTOR,
+        "incident",
+        serde_json::json!({"op": BANTO_UNREACHABLE_OP, "term": banto_term(conn)?, "why": why}),
+    )?;
+    Ok(())
+}
+
+/// Why the banto's watcher cannot run (shown in status): after register, the watcher of the banto's claude (same pid)
+/// ended quietly on a session_id mismatch, or register had no session_id or pid.
+pub fn banto_watch_problem(conn: &Connection) -> Res<Option<String>> {
+    if banto_term(conn)?.is_none() {
+        return Ok(None);
+    }
+    if banto_session(conn)?.is_none() || banto_pid(conn)?.is_none() {
+        return Ok(Some(
+            "could not get the session_id or the claude pid at register".into(),
+        ));
+    }
+    let last: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.op'), json_extract(data, '$.why') FROM events
+             WHERE (actor='hook:watch' AND ev='note')
+                OR (actor='banto' AND ev='term' AND json_extract(data, '$.op')='banto-register')
+                OR (ev='incident' AND json_extract(data, '$.op')=?1)
+             ORDER BY seq DESC LIMIT 1",
+            params![BANTO_UNREACHABLE_OP],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match last {
+        Some((Some(op), Some(why))) if op == BANTO_UNREACHABLE_OP => Some(why),
+        Some((Some(op), why)) if op == "watch-mismatch" => {
+            Some(if why.as_deref() == Some("registered-claude-gone") {
+                "the claude that registered has ended (it was relaunched)".to_string()
+            } else {
+                "the watcher ended on a session_id mismatch with the ledger".to_string()
+            })
+        }
+        _ => None,
+    })
+}
+
+/// Updates the banto's session (the watcher calls it on a SessionStart of clear or resume).
+pub fn rebind_banto_session(conn: &Connection, term: &str, session_id: &str) -> Res<()> {
+    conn.execute(
+        "UPDATE terms SET session_id=?1 WHERE role='banto' AND name=?2",
+        params![session_id, term],
+    )?;
+    event(
+        conn,
+        None,
+        "banto",
+        serde_json::json!({"op": "banto-rebind", "term": term}),
+    )
+}
+
+/// When the registered banto's claude (the registered pid) is alive and differs from `claude_pid`, returns that
+/// terminal and pid (alive is judged by `sys::pid_alive`, as in `banto start --sdk`; an unknown `claude_pid` counts as
+/// different). When the registration has no pid and the terminal is an SDK conversation waiting for its claim (convs
+/// surface sdk, no state), returns the terminal and None, so that between `banto start --sdk --take-over` and the claim
+/// the old banto cannot register again and take it back (a conversation that never starts is made lost by `bnt status`
+/// after the grace time). A waiting conversation whose session_id is `session_id` (the caller's own conversation) is
+/// not read as another banto.
+pub fn live_other_banto(
+    conn: &Connection,
+    claude_pid: Option<u32>,
+    session_id: Option<&str>,
+) -> Res<Option<(String, Option<u32>)>> {
+    let Some(t) = banto_term(conn)? else {
+        return Ok(None);
+    };
+    Ok(match banto_pid(conn)? {
+        Some(p) => {
+            (Some(p) != claude_pid && crate::sys::pid_alive(i64::from(p))).then_some((t, Some(p)))
+        }
+        None => crate::sdk::claim_pending(conn, &t, session_id)?.then_some((t, None)),
+    })
+}
+
+/// Refuses with exit 7 when [`live_other_banto`] finds one (a later register must not win).
+pub fn refuse_live_other_banto(
+    conn: &Connection,
+    claude_pid: Option<u32>,
+    session_id: Option<&str>,
+) -> Res<()> {
+    let fix = format!(
+        "end that claude, then run it again; only to take over, {BIN} banto register --{}",
+        names::TAKE_OVER_FLAG
+    );
+    match live_other_banto(conn, claude_pid, session_id)? {
+        Some((t, Some(p))) => Err(Fail::new(
+            Code::Already,
+            format!("another live banto exists (terminal {t}, claude pid {p})"),
+            fix,
+        )),
+        Some((t, None)) => Err(Fail::new(
+            Code::Already,
+            format!("an SDK banto is waiting to claim (terminal {t})"),
+            format!(
+                "wait for it to start ({BIN} status marks it lost after a grace period if it does not); only to take over, {BIN} banto register --{}",
+                names::TAKE_OVER_FLAG
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Takes the notice for the old banto that was taken over, once ([`names::BANTO_TAKEN_META_PREFIX`]; removed when
+/// taken). The value is the terminal that took over.
+pub fn take_taken_notice(conn: &Connection, session_id: &str) -> Res<Option<String>> {
+    let key = format!("{}{session_id}", names::BANTO_TAKEN_META_PREFIX);
+    let v = ledger::meta_get(conn, &key)?;
+    if v.is_some() {
+        ledger::meta_del(conn, &key)?;
+    }
+    Ok(v)
+}
+
+/// Registers the banto's terminal (other banto rows are removed; the same terminal is overwritten) and returns the
+/// previous terminal. Refusing another banto that is alive is the caller's job ([`refuse_live_other_banto`]).
+///
+/// `session_id` (`CLAUDE_CODE_SESSION_ID` of Bash) and `claude_pid` (the pid of the claude that ran register) are for
+/// the watcher's match. `take_over` is set by `--take-over` (events keep the mark and the old pid, and the notice mark
+/// [`names::BANTO_TAKEN_META_PREFIX`] goes on the old banto's session_id).
+pub fn register_banto(
+    conn: &Connection,
+    term: &str,
+    session_id: Option<&str>,
+    claude_pid: Option<u32>,
+    take_over: bool,
+) -> Res<Option<String>> {
+    let prev = banto_term(conn)?;
+    let prev_pid = banto_pid(conn)?;
+    let prev_sid = banto_session(conn)?;
+    let taken = |sid: &str| format!("{}{sid}", names::BANTO_TAKEN_META_PREFIX);
+    // a conversation that registers again keeps no earlier take-over notice
+    if let Some(sid) = session_id {
+        ledger::meta_del(conn, &taken(sid))?;
+    }
+    if take_over && let Some(ps) = prev_sid.as_deref().filter(|ps| Some(*ps) != session_id) {
+        ledger::meta_put(conn, &taken(ps), term)?;
+    }
+    conn.execute(
+        "DELETE FROM terms WHERE role='banto' AND name<>?1",
+        params![term],
+    )?;
+    conn.execute(
+        "INSERT INTO terms(name, job, role, session_id, status_at) VALUES (?1, NULL, 'banto', ?3, ?2)
+         ON CONFLICT(name) DO UPDATE SET job=NULL, role='banto', bind=NULL, session_id=excluded.session_id,
+           status_at=excluded.status_at",
+        params![term, timefmt::now_ms(), session_id],
+    )?;
+    // the wake mark of the earlier conversation is not carried over (the wake is placed again after the registration)
+    ledger::meta_del(conn, crate::names::BANTO_KICK_META)?;
+    match claude_pid {
+        Some(p) => ledger::meta_put(conn, &term_pid_key(term), &p.to_string())?,
+        None => {
+            ledger::meta_del(conn, &term_pid_key(term))?;
+        }
+    }
+    event(
+        conn,
+        None,
+        "banto",
+        if take_over {
+            serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": claude_pid,
+                "take_over": true, "prev_pid": prev_pid})
+        } else {
+            serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": claude_pid})
+        },
+    )?;
+    // a banto that is not SDK has no screen to answer ledger asks, so its open asks are withdrawn (answered asks stay)
+    crate::ask::withdraw_if_not_sdk(conn)?;
+    Ok(prev.filter(|p| p != term))
+}

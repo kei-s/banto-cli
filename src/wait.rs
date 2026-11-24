@@ -1,0 +1,671 @@
+//! `bnt wait`: waits for one of a message to me, a change on a worker's (or reviewer's) terminal, or the end of a verify.
+//!
+//! - It reads the ledger again and again (level-triggered). Each read closes its transaction ([`Ledger::read`])
+//! - Terminal states come from `hc get` (1-second limit), or from terms.status when hc does not answer; what hc says is
+//!   copied into terms.status
+//! - The interval is `BANTO_WAIT_POLL_MS` (1000 by default). The limit is `--timeout` (100 seconds by default, inside the
+//!   limit of the Bash tool; a lead's background wait uses [`LEAD_MAX_S`])
+//! - Messages: returns at once when there is an unread one. verify: returns when it is not running (ended or failed). A
+//!   verify that did not run for lack of a slot (busy) joins the VERIFY slot queue ([`crate::slotq`]) and returns once it
+//!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
+//!   it waits for a permission, or it went down; without a name, when one waits for a permission (now) or went down after
+//!   the wait began. An awaiting worker ([`unreported_workers`]) returns without a name even when it was already down at
+//!   the start (to restart it). When an awaiting worker's terminal stays stopped ([`worker_stopped_since`]) for
+//!   `BANTO_WORKER_IDLE_MS` ([`WORKER_IDLE_MS`] by default), it returns without a name and with `--worker`
+//!   ([`Came::Stopped`]; the time is counted within the call)
+//! - A wait for messages (`--message` or no name, within a job) holds `locks/wait-<job>-<recipient>` while it waits.
+//!   Delivery ([`deliver::deliver_to`]) does not hc send while the lock is held ([`waiting_for_message`]): when the lead
+//!   runs wait with run_in_background and is idle, the hc send and the wait's completion would wake it twice. When the
+//!   wait finds an unread message, it records it as delivered (deliveries result='sent') while still holding the lock,
+//!   then returns; a later redelivery (the sender's Stop hook, the watcher) sees the record and does not send
+//! - PR (`--pr`, after the lead turned on auto-merge): every `BANTO_WAIT_PR_POLL_MS` (60000 by default) it reads
+//!   `gh pr view` and returns when [`crate::ext::gh::PrView::change`] reports a change (merged, closed, behind,
+//!   conflict, a failed check, a review requesting changes, auto-merge off) or there is a new review or comment
+//!   ([`crate::ext::gh::PrView::new_feedback`]). The IDs of reviews requesting changes, reviews and comments it told are
+//!   written in the events pr-seen, so the same ones never return twice (bodies are not shown). Running wait --pr again
+//!   after it told writes pr-ack (which closes the "read" step of next). When gh fails or the JSON cannot be read, it
+//!   tries again next round (until the limit)
+//! - Gate (a lead's wait without a name, [`GateWatch`]): returns when the gate opens for a worker step that the gate
+//!   refused (load exit 12, space exit 11) and that was not run again yet ([`loadgate::pending_refusals`]),
+//!   [`Came::Gate`]. A wait that will run it again returns only when it gets the turn token (the caller then runs the
+//!   same step again)
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::deliver;
+use crate::env::Env;
+use crate::error::Res;
+use crate::flow::{self, PrChange};
+use crate::hc::{self, Peer};
+use crate::ledger::Ledger;
+use crate::loadgate;
+use crate::names::{self, BIN};
+use crate::verify;
+use crate::workers::{self, INTEGRATION};
+
+/// The default limit in seconds: inside the limit of the foreground Bash tool (120 seconds by default). A background wait
+/// makes it longer with `--timeout`.
+pub const TIMEOUT_S: f64 = 100.0;
+/// The limit (seconds) that the guides and help suggest for a background wait (run_in_background of Bash).
+pub const BG_TIMEOUT_S: u32 = 1800;
+/// The limit (seconds) of a lead's background wait (not a `--worker`-only wait, and an explicit `--timeout` of at least
+/// [`BG_TIMEOUT_S`]). The lead is not woken by a limit that ran out with nothing: while nothing comes it keeps waiting,
+/// with only the long limit left.
+pub const LEAD_MAX_S: f64 = 86_400.0;
+/// deliveries.peer_status when it records a delivery (the recipient read it in its own wait).
+pub const WAIT_PEER: &str = "wait";
+pub const POLL_MS: u64 = 1000;
+
+/// The default time (ms, 5 minutes) after which an awaiting worker's idle terminal counts as "stopped without reporting".
+pub const WORKER_IDLE_MS: u64 = 300_000;
+
+/// The idle time that counts as "stopped without reporting" (`BANTO_WORKER_IDLE_MS` > [`WORKER_IDLE_MS`]). Used by bnt
+/// wait and bnt next.
+pub fn worker_idle_after(env: &Env) -> Duration {
+    Duration::from_millis(
+        env.banto(names::WORKER_IDLE_MS)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(WORKER_IDLE_MS),
+    )
+}
+
+/// Since when (ms) the awaiting worker `task` (terminal `term`, now `peer`) has been stopped without reporting, or None
+/// if it is not stopped now. The one judgment for bnt wait and bnt next:
+///
+/// - hc idle, done or error ([`Peer::is_idle_like`]): stopped since terms.status_at (when the state last changed)
+/// - no hc status ([`Peer::Other`]; worker terminals do not report to hc): stopped only if the last of bnt's own hooks
+///   was a Stop that ended the turn (meta [`names::TURN_END_META`] of the terminal's bind), since that Stop.
+///   A PreToolUse or SessionStart after it removes the mark (a long foreground Bash is not stopped)
+/// - anything else (working, blocked, gone): not stopped
+///
+/// The start is never before the last rework or answer to the worker (a worker that was done before the rework is not
+/// read as idle for long right after it). The caller compares the time with [`worker_idle_after`] and decides whether
+/// the worker is awaiting ([`unreported_workers`])
+pub fn worker_stopped_since(
+    conn: &Connection,
+    job: &str,
+    task: &str,
+    term: &str,
+    peer: Peer,
+) -> Res<Option<i64>> {
+    let at: Option<Option<i64>> = if peer.is_idle_like() {
+        Some(
+            conn.query_row(
+                "SELECT status_at FROM terms WHERE name=?1",
+                params![term],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten(),
+        )
+    } else if peer == Peer::Other {
+        let end: Option<String> = conn
+            .query_row(
+                "SELECT m.value FROM terms t JOIN meta m ON m.key=?2 || ':' || t.bind WHERE t.name=?1",
+                params![term, names::TURN_END_META],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match end.and_then(|v| v.parse::<i64>().ok()) {
+            Some(ms) => Some(Some(ms)),
+            None => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    let instructed: Option<i64> = conn.query_row(
+        "SELECT max(created_at) FROM messages WHERE job=?1 AND recipient=?2 AND kind IN ('rework', 'answer')",
+        params![job, format!("worker:{task}")],
+        |r| r.get(0),
+    )?;
+    Ok(Some(
+        at.flatten()
+            .max(instructed)
+            .unwrap_or_else(crate::timefmt::now_ms),
+    ))
+}
+
+/// The default PR read interval: gh once a minute, which keeps within the API limits even with 4 leads.
+pub const PR_POLL_MS: u64 = 60_000;
+
+/// What `--pr` needs to watch a PR.
+#[derive(Debug, Clone)]
+pub struct PrWatch {
+    pub gh: PathBuf,
+    /// where gh runs
+    pub cwd: PathBuf,
+    pub number: u64,
+    pub poll: Duration,
+}
+
+/// What to wait for.
+#[derive(Debug, Clone, Default)]
+pub struct Want {
+    pub message: bool,
+    /// a change of the PR (`--pr`)
+    pub pr: Option<PrWatch>,
+    /// the task whose terminal state to watch (named)
+    pub worker: Option<String>,
+    /// the task whose verify end to wait for ([`INTEGRATION`] too)
+    pub verify: Option<String>,
+    /// nothing named (all)
+    pub any: bool,
+    /// the VERIFY slot count (a verify that did not run for lack of a slot waits in the queue until it has a reservation)
+    pub verify_slots: u32,
+    /// the lengths of VERIFY slot reservations and kept seats
+    pub queue_times: crate::slotq::Times,
+    /// watch for the gate to open for a worker step it refused (load exit 12, space exit 11); a lead's wait without a name
+    pub gate: Option<GateWatch>,
+}
+
+/// What is needed to watch for the gate to open for a refused worker step ([`Came::Gate`]).
+#[derive(Debug, Clone)]
+pub struct GateWatch {
+    /// the environment that gives the gate threshold and the load average
+    pub env: Env,
+    /// where the free space is read (the job's folder, the same as the worker's gate)
+    pub at: PathBuf,
+    /// a wait that will run it again (a lead's background wait): returns only when it gets the turn token
+    /// ([`loadgate::take_turn`]). When false (foreground) it takes no token and returns when the gate opens
+    pub rerun: bool,
+    /// the token's time limit (ms; [`loadgate::GATE_TURN_MS`] by default)
+    pub turn_ms: i64,
+}
+
+/// One unread message (ID, kind, sender, report mark).
+pub type Unread = (i64, String, String, Option<String>);
+
+/// What came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Came {
+    /// unread messages (ID, kind, sender, mark)
+    Message(Vec<Unread>),
+    /// a terminal state (task or terminal name, state)
+    Term(String, Peer),
+    /// the end of a verify (task, result)
+    Verify(String, verify::Done),
+    /// a change of the PR
+    Pr(PrChange),
+    /// an awaiting worker stopped without reporting (task, terminal name, state). The state is Gone (ended), or idle or
+    /// Other (done, error) that stayed idle past the threshold
+    Stopped(String, String, Peer),
+    /// the gate opened for a worker step it refused (a wait that will run it again has taken the token)
+    Gate(loadgate::GateWait),
+}
+
+/// The lead's hand for a worker that stopped idle without reporting (bnt next and bnt wait show it).
+pub fn idle_worker_hands(task: &str, term: &str) -> String {
+    format!(
+        "hc read {term} to see the screen → to continue: cat instructions.md | {BIN} post rework {task} / to relaunch: hc kill {term}, then {BIN} worker {task} / to drop it: {BIN} cleanup --discard {task}"
+    )
+}
+
+/// The lead's hand for a worker whose terminal ended without reporting (the line of bnt next; bnt wait shows it).
+pub fn gone_worker_hands(task: &str) -> String {
+    format!(
+        "relaunch with {BIN} worker {task} (the worktree is reused). To drop it: {BIN} cleanup --discard {task}"
+    )
+}
+
+/// What bnt wait prints for [`Came::Stopped`] (the caller adds a head such as "Next: ").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedNotice {
+    /// the "Came: …" line
+    pub came: String,
+    /// the lead's hand (without the head word)
+    pub hand: String,
+}
+
+/// What bnt wait prints for [`Came::Stopped`] (the "Came: …" line and the hand). `idle` is the threshold.
+pub fn stopped_notice(task: &str, term: &str, peer: Peer, idle: Duration) -> StoppedNotice {
+    match peer {
+        Peer::Gone => StoppedNotice {
+            came: format!(
+                "Got: terminal {task} ended or is gone (the worker stopped without reporting; terminal {term})"
+            ),
+            hand: gone_worker_hands(task),
+        },
+        p => StoppedNotice {
+            came: format!(
+                "Got: terminal {task} stayed idle for {} seconds without reporting (the worker stopped without reporting; terminal {term}, state {})",
+                idle.as_secs_f64(),
+                p.word()
+            ),
+            hand: idle_worker_hands(task, term),
+        },
+    }
+}
+
+/// The change returned from a PR read. Reviews requesting changes and new reviews and comments are returned only when
+/// not in pr-seen; when returned, the IDs told (for reviews requesting changes also a key per head) are written in
+/// pr-seen, so the same ones never return twice.
+fn pr_came(
+    l: &mut Ledger,
+    job: &str,
+    v: &crate::ext::gh::PrView,
+    login: Option<&str>,
+) -> Res<Option<PrChange>> {
+    let watch = l.read(|tx| flow::watch_of(tx, job))?;
+    let seen = l.read(|tx| flow::pr_seen_ids(tx, job, v.number))?;
+    let fresh = v.new_feedback(&seen, login);
+    let mut ids: Vec<String> = fresh.iter().map(|(id, _)| id.clone()).collect();
+    let counts = flow::feedback_counts(fresh.iter().map(|(_, k)| *k));
+    let came = match v.change_in(&watch) {
+        Some(PrChange::ChangesRequested(n)) => {
+            let key = v.changes_requested_key();
+            if seen.contains(&key) {
+                (!fresh.is_empty()).then(|| PrChange::Feedback(n, counts.clone()))
+            } else {
+                ids.push(key);
+                Some(PrChange::ChangesRequested(n))
+            }
+        }
+        Some(c) => return Ok(Some(c)),
+        None => (!fresh.is_empty()).then(|| PrChange::Feedback(v.number, counts.clone())),
+    };
+    if came.is_some() {
+        l.write(|tx| flow::record_pr_seen(tx, job, v.number, &ids, &counts))?;
+    }
+    Ok(came)
+}
+
+/// Unread messages (recipient, job; with job None, the banto: all of them).
+pub fn unread(conn: &Connection, addr: &str, job: Option<&str>) -> Res<Vec<Unread>> {
+    let mut st = conn.prepare(
+        "SELECT id, kind, sender, body FROM messages WHERE recipient=?1 AND (?2 IS NULL OR job=?2) AND read_at IS NULL ORDER BY id",
+    )?;
+    let rows = st
+        .query_map(params![addr, job], |r| {
+            let body: String = r.get(3)?;
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, workers::report_mark(&body)))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The terminals of the job's workers and reviewers (task → terminal name; a reviewer's key is `<task>-reviewer`).
+pub fn worker_terms(conn: &Connection, job: &str) -> Res<BTreeMap<String, String>> {
+    let mut st = conn.prepare(
+        "SELECT task, worker FROM tasks WHERE job=?1 AND worker IS NOT NULL AND removed_at IS NULL
+         UNION SELECT substr(role, 5) || '-reviewer', name FROM terms WHERE job=?1 AND role LIKE 'reviewer:%'",
+    )?;
+    let rows = st
+        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
+    Ok(rows)
+}
+
+/// The awaiting workers (task → terminal name): tasks.worker is set, the task is not merged or cleaned up, and there is
+/// no report from `worker:<task>` after the last rework or answer to `worker:<task>` (the first time, no report at all;
+/// after a rework or an answer it awaits a report again). A worker that went down is restarted and one that stays idle
+/// is told about (next's "worker went down" and "stopped without reporting"; a wait without a name returns even when it
+/// was already down at the start).
+pub fn unreported_workers(conn: &Connection, job: &str) -> Res<BTreeMap<String, String>> {
+    let mut st = conn.prepare(
+        "SELECT t.task, t.worker FROM tasks t WHERE t.job=?1 AND t.worker IS NOT NULL
+           AND t.removed_at IS NULL AND t.merged_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.job=?1 AND m.kind='report' AND m.sender='worker:' || t.task
+             AND m.id > coalesce((SELECT max(i.id) FROM messages i WHERE i.job=?1 AND i.kind IN ('rework', 'answer')
+                                  AND i.recipient='worker:' || t.task), 0))",
+    )?;
+    let rows = st
+        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
+    Ok(rows)
+}
+
+/// The path of the lock of a wait for messages (characters in job and recipient other than letters, digits, `-` and `_`
+/// become `_`).
+pub fn wait_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
+    let safe: String = format!("{job}-{addr}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    root.join(names::LOCKS_DIR).join(format!("wait-{safe}"))
+}
+
+/// Takes the lock of a wait for messages without waiting. None when another wait holds it (that wait returns).
+pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<File>> {
+    let path = wait_lock_path(root, job, addr);
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Whether the recipient (job, recipient) is waiting for messages in `bnt wait` now (the lock is held). False when the
+/// lock file is missing or cannot be opened.
+pub fn waiting_for_message(root: &Path, job: &str, addr: &str) -> bool {
+    let path = wait_lock_path(root, job, addr);
+    let Ok(f) = fs::OpenOptions::new().write(true).open(&path) else {
+        return false;
+    };
+    matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
+fn stored_peer(conn: &Connection, term: &str) -> Res<Option<Peer>> {
+    let s: Option<String> = conn
+        .query_row(
+            "SELECT status FROM terms WHERE name=?1",
+            params![term],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    Ok(s.as_deref().and_then(Peer::from_word))
+}
+
+fn peer_now(l: &mut Ledger, hc_path: Option<&Path>, term: &str) -> Res<Option<Peer>> {
+    // for a conversation of an Agent SDK host, the state from convs (hc get only gives the state of the host's terminal)
+    if let Some(p) = l.read(|tx| crate::sdk::conv_peer(tx, term))? {
+        return Ok(Some(p));
+    }
+    if let Some(p) = hc_path
+        && let Some(peer) = hc::get_peer(p, term)
+    {
+        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer));
+        return Ok(Some(peer));
+    }
+    l.read(|tx| stored_peer(tx, term))
+}
+
+fn join_seat(root: &Path, want: &Want, job: &str, task: &str) -> Res<crate::slotq::Seat> {
+    crate::slotq::Seat::join(
+        root,
+        want.verify_slots,
+        want.queue_times,
+        &crate::slotq::verify_key(job, task),
+        crate::slotq::Kind::Verify,
+    )
+}
+
+/// Adds to verifies the verifies that a wait without a name watches (the job's tasks and the integration; added ones stay):
+/// the running ones, and the bnt verify steps whose last run was refused for lack of a slot (busy;
+/// `verify::by_verify_step` is Some). Refused steps only when slots are limited (without a limit it does not queue and
+/// keeps returning at once).
+fn add_any_verifies(
+    l: &mut Ledger,
+    job: &str,
+    queued: bool,
+    verifies: &mut Vec<String>,
+) -> Res<()> {
+    let root = l.root.clone();
+    let mut v: Vec<String> = l.read(|tx| {
+        Ok(crate::records::list_tasks(tx, job)?
+            .into_iter()
+            .map(|t| t.task)
+            .collect::<Vec<_>>())
+    })?;
+    v.push(INTEGRATION.into());
+    for t in v {
+        if verifies.contains(&t) {
+            continue;
+        }
+        let add = verify::is_running(&root, job, &t)?
+            || (queued
+                && l.read(|tx| {
+                    Ok(match verify::last_run(tx, job, &t)? {
+                        Some(last) if last.done.as_ref().is_some_and(|d| d.busy) => {
+                            verify::by_verify_step(tx, job, last.run)?.is_some()
+                        }
+                        _ => false,
+                    })
+                })?);
+        if add {
+            verifies.push(t);
+        }
+    }
+    Ok(())
+}
+
+/// Returns the oldest worker step of the job that the gate refused, when the gate is open for it. A wait that will run
+/// it again returns only when it gets the token.
+fn gate_opened(l: &mut Ledger, g: &GateWatch, job: &str) -> Res<Option<loadgate::GateWait>> {
+    let Some(me) = l
+        .read(|tx| loadgate::pending_refusals(tx, Some(job)))?
+        .into_iter()
+        .find(|w| w.cmd == loadgate::CMD_WORKER)
+    else {
+        return Ok(None);
+    };
+    if !loadgate::wake_open(&g.env, &g.at) {
+        return Ok(None);
+    }
+    let now = crate::timefmt::now_ms();
+    if g.rerun {
+        if !loadgate::take_turn(l, &me, now, g.turn_ms)? {
+            return Ok(None);
+        }
+    } else if l
+        .read(|tx| loadgate::turn_live(tx, now))?
+        .is_some_and(|t| t.who != me.who() || t.seq != me.seq)
+    {
+        // a wait that will not run it again also does not return while another holds the token (it takes and writes no token)
+        return Ok(None);
+    }
+    Ok(Some(me))
+}
+
+/// Waits. None when nothing came (up to the limit).
+#[allow(clippy::too_many_arguments)]
+pub fn wait(
+    l: &mut Ledger,
+    hc_path: Option<&Path>,
+    addr: &str,
+    job: Option<&str>,
+    want: &Want,
+    timeout: Duration,
+    poll: Duration,
+    ready: Option<&Path>,
+    idle: Duration,
+) -> Res<Option<Came>> {
+    let start = Instant::now();
+    let watch_message = want.message || want.any;
+    // hold the lock while waiting for messages (delivery does not hc send; held until return)
+    let _lock = match job {
+        Some(r) if watch_message => try_wait_lock(&l.root, r, addr)?,
+        _ => None,
+    };
+    // back to wait --pr after reviews or comments were told (closes the "read" step of next)
+    if let (Some(w), Some(r)) = (&want.pr, job) {
+        l.write(|tx| flow::ack_pr_seen(tx, r, w.number))?;
+    }
+    // the gh login (read once when needed; None if it cannot be read)
+    let mut login: Option<Option<String>> = None;
+    // telling bots apart (REST; IDs read once are not read again)
+    let mut bots = crate::ext::gh::BotLookup::default();
+    // terminals (task → terminal name) and their states at the start
+    let terms: BTreeMap<String, String> = match (job, &want.worker, want.any) {
+        (Some(r), Some(t), _) => l
+            .read(|tx| worker_terms(tx, r))?
+            .into_iter()
+            .filter(|(k, _)| k == t)
+            .collect(),
+        (Some(r), None, true) => l.read(|tx| worker_terms(tx, r))?,
+        _ => BTreeMap::new(),
+    };
+    let mut base: BTreeMap<String, Option<Peer>> = BTreeMap::new();
+    for (k, t) in &terms {
+        base.insert(k.clone(), peer_now(l, hc_path, t)?);
+    }
+    // when an awaiting worker's terminal became idle (done and error too), counted within this call
+    let mut idle_since: BTreeMap<String, Instant> = BTreeMap::new();
+    // verify: the named task, or without a name the running ones and the bnt verify steps refused for lack of a slot (added
+    // each round)
+    let root = l.root.clone();
+    // no limit (0 slots): do not queue
+    let queued = !crate::slot::unlimited(want.verify_slots);
+    let mut verifies: Vec<String> = match (job, &want.verify) {
+        (Some(_), Some(t)) => vec![t.clone()],
+        _ => Vec::new(),
+    };
+    let scan = want.any && want.verify.is_none();
+    if let (Some(r), true) = (job, scan) {
+        add_any_verifies(l, r, queued, &mut verifies)?;
+    }
+    // a verify that did not run for lack of a slot joins the VERIFY slot queue (before the mark that the wait began). On
+    // return the seat is kept unless it became a reservation
+    let mut seats: BTreeMap<String, crate::slotq::Seat> = BTreeMap::new();
+    if let Some(r) = job
+        && queued
+    {
+        for t in &verifies {
+            if !verify::is_running(&root, r, t)?
+                && let Some(last) = l.read(|tx| verify::last_run(tx, r, t))?
+                && last.done.as_ref().is_some_and(|d| d.busy)
+            {
+                seats.insert(t.clone(), join_seat(&root, want, r, t)?);
+            }
+        }
+    }
+    let mut pr_read: Option<Instant> = None;
+    // the test mark: the start states are read and the rereads begin (`BANTO_DEV_WAIT_READY`; a write failure is ignored)
+    if let Some(p) = ready {
+        let _ = fs::write(p, std::process::id().to_string());
+    }
+    loop {
+        if watch_message {
+            let u = l.read(|tx| unread(tx, addr, job))?;
+            if !u.is_empty() {
+                // record the delivery while holding the lock (a redelivery after the lock is free does not hc send the same message)
+                if job.is_some() {
+                    l.write_quiet(|tx| {
+                        for (id, ..) in &u {
+                            if !deliver::was_sent(tx, *id)? {
+                                crate::message::record_delivery(tx, *id, Some(WAIT_PEER), "sent")?;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                }
+                return Ok(Some(Came::Message(u)));
+            }
+        }
+        if let Some(r) = job {
+            if scan {
+                add_any_verifies(l, r, queued, &mut verifies)?;
+            }
+            for t in &verifies {
+                if verify::is_running(&root, r, t)? {
+                    continue;
+                }
+                if let Some(last) = l.read(|tx| verify::last_run(tx, r, t))? {
+                    let d = last.done.unwrap_or_else(verify::Done::lost);
+                    // it did not run for lack of a slot: queue and wait for a reservation (without a limit, do not queue and return at once;
+                    // running it again runs it)
+                    if d.busy && queued {
+                        let seat = match seats.entry(t.clone()) {
+                            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                e.insert(join_seat(&root, want, r, t)?)
+                            }
+                        };
+                        if seat.reserved()?.is_none() {
+                            continue;
+                        }
+                        return Ok(Some(Came::Verify(t.clone(), d)));
+                    }
+                    // it ran and ended: no reason to wait, leave the queue
+                    if let Some(seat) = seats.remove(t) {
+                        seat.leave();
+                    }
+                    return Ok(Some(Came::Verify(t.clone(), d)));
+                }
+            }
+        }
+        // the worker steps refused by the gate (read at the start and each round)
+        if let (Some(g), Some(r)) = (&want.gate, job)
+            && let Some(w) = gate_opened(l, g, r)?
+        {
+            return Ok(Some(Came::Gate(w)));
+        }
+        // the awaiting workers (read again each round; a report that comes meanwhile takes it off)
+        let unreported: BTreeMap<String, String> = match job {
+            Some(r) if !terms.is_empty() => l.read(|tx| unreported_workers(tx, r))?,
+            _ => BTreeMap::new(),
+        };
+        for (k, t) in &terms {
+            let now = peer_now(l, hc_path, t)?;
+            let was = base.get(k).copied().flatten();
+            let explicit = want.worker.is_some();
+            let awaiting = unreported.get(k).is_some_and(|u| u == t);
+            // The one judgment of a stopped worker (the time is counted within this call)
+            let stopped = match (now, job) {
+                (Some(p), Some(r)) if awaiting => {
+                    l.read(|tx| worker_stopped_since(tx, r, k, t, p))?.is_some()
+                }
+                _ => false,
+            };
+            // an awaiting worker: ended (even if already at the start), or stopped past the threshold
+            match now {
+                Some(Peer::Gone) if awaiting => {
+                    return Ok(Some(Came::Stopped(k.clone(), t.clone(), Peer::Gone)));
+                }
+                Some(p) if stopped => {
+                    let since = *idle_since.entry(k.clone()).or_insert_with(Instant::now);
+                    if since.elapsed() >= idle {
+                        return Ok(Some(Came::Stopped(k.clone(), t.clone(), p)));
+                    }
+                }
+                // working, waiting for a permission, state unknown or reported: count again
+                _ => {
+                    idle_since.remove(k);
+                }
+            }
+            let came = match now {
+                Some(Peer::Blocked) => true,
+                Some(Peer::Gone) => explicit || was != Some(Peer::Gone),
+                Some(p) => explicit && was.is_some() && was != Some(p),
+                None => false,
+            };
+            if came && let Some(p) = now {
+                return Ok(Some(Came::Term(k.clone(), p)));
+            }
+        }
+        let mut sleep = poll;
+        if let (Some(w), Some(r)) = (&want.pr, job) {
+            if pr_read.is_none_or(|t| t.elapsed() >= w.poll) {
+                pr_read = Some(Instant::now());
+                // a gh failure or unreadable JSON: try again next round
+                if let Ok(v) = crate::ext::gh::pr_view_with(&w.gh, &w.cwd, w.number, &mut bots) {
+                    if v.needs_login() && login.is_none() {
+                        login = Some(crate::ext::gh::gh_login(&w.gh, &w.cwd));
+                    }
+                    if let Some(c) = pr_came(l, r, &v, login.as_ref().and_then(Option::as_deref))? {
+                        return Ok(Some(Came::Pr(c)));
+                    }
+                }
+            }
+            if !watch_message && terms.is_empty() && verifies.is_empty() {
+                let next = pr_read.map_or(Duration::ZERO, |t| w.poll.saturating_sub(t.elapsed()));
+                sleep = next;
+            }
+        }
+        if start.elapsed() >= timeout {
+            return Ok(None);
+        }
+        let left = timeout.saturating_sub(start.elapsed());
+        std::thread::sleep(sleep.min(left));
+    }
+}

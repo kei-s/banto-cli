@@ -1,0 +1,824 @@
+//! `bnt backlog add|list|keep|drop|close`: the banto's backlog (next candidates and things to check later), table
+//! backlog.
+//!
+//! - Kinds: a candidate (cand) and a check (check; needs the job that triggers it, `when_job`)
+//! - States: unseen (new; came from a final) → kept → closed | dropped. Items added by hand start as kept
+//! - `bnt queue add --closes B1,B2` ties items to the queue item (`closes_q`). When the job started from that queue item
+//!   closes with `finish done --result success`, they become closed in the same transaction ([`close_for_finished`])
+//! - Every write puts one line in events (ev=[`names::BACKLOG_EVENT`])
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::ctx::{Args, no_args, open_ctx, read_body_opt};
+use crate::env::Env;
+use crate::error::{Code, Fail, Res};
+use crate::message;
+use crate::names::{self, BIN, NEXT_MARK as NEXT};
+use crate::records::first_line;
+use crate::timefmt;
+
+pub const KIND_CAND: &str = "cand";
+pub const KIND_CHECK: &str = "check";
+pub const STATE_NEW: &str = "new";
+pub const STATE_KEPT: &str = "kept";
+pub const STATE_CLOSED: &str = "closed";
+pub const STATE_DROPPED: &str = "dropped";
+
+/// The open states (the default of list, what queue add --closes takes and what finish closes).
+const OPEN_SQL: &str = "state IN ('new','kept')";
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: i64,
+    pub at: i64,
+    pub kind: String,
+    pub state: String,
+    pub title: String,
+    pub reason: Option<String>,
+    pub body: Option<String>,
+    pub source_job: Option<String>,
+    pub when_job: Option<String>,
+    pub closes_q: Option<i64>,
+    pub closed_at: Option<i64>,
+    pub closed_by: Option<String>,
+    pub note: Option<String>,
+}
+
+impl Item {
+    pub fn is_open(&self) -> bool {
+        self.state == STATE_NEW || self.state == STATE_KEPT
+    }
+}
+
+/// An item to add (the final's import uses it too; with its source, and a choice of state).
+#[derive(Debug, Clone, Default)]
+pub struct NewItem<'a> {
+    pub kind: &'a str,
+    pub state: &'a str,
+    pub title: &'a str,
+    pub reason: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub source_job: Option<&'a str>,
+    pub when_job: Option<&'a str>,
+}
+
+pub fn fmt_id(id: i64) -> String {
+    format!("{}{id}", names::BACKLOG_ID_PREFIX)
+}
+
+/// Takes `B12`, `b12` and `12`.
+pub fn parse_id(s: &str) -> Res<i64> {
+    let p = names::BACKLOG_ID_PREFIX;
+    let d = s
+        .strip_prefix(p)
+        .or_else(|| s.strip_prefix(&p.to_lowercase()))
+        .unwrap_or(s);
+    d.parse::<i64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+        Fail::usage(
+            format!("cannot read the backlog ID: {s}"),
+            format!("write {p}<number> (e.g. {p}3; see {BIN} backlog list)"),
+        )
+    })
+}
+
+const COLS: &str = "id, at, kind, state, title, reason, body, source_job, when_job, closes_q, closed_at, closed_by, note";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Item> {
+    Ok(Item {
+        id: r.get(0)?,
+        at: r.get(1)?,
+        kind: r.get(2)?,
+        state: r.get(3)?,
+        title: r.get(4)?,
+        reason: r.get(5)?,
+        body: r.get(6)?,
+        source_job: r.get(7)?,
+        when_job: r.get(8)?,
+        closes_q: r.get(9)?,
+        closed_at: r.get(10)?,
+        closed_by: r.get(11)?,
+        note: r.get(12)?,
+    })
+}
+
+pub fn get(conn: &Connection, id: i64) -> Res<Option<Item>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLS} FROM backlog WHERE id=?1"),
+            params![id],
+            row,
+        )
+        .optional()?)
+}
+
+/// By default the open items (new, kept); `all` adds the closed and dropped ones.
+pub fn list(conn: &Connection, all: bool) -> Res<Vec<Item>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM backlog WHERE (?1 OR {OPEN_SQL}) ORDER BY id"
+    ))?;
+    let rows = st
+        .query_map(params![all], row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Adds an item (inside the caller's write transaction; one events line) and returns its ID.
+pub fn add_item(conn: &Connection, actor: &str, it: &NewItem) -> Res<i64> {
+    conn.execute(
+        "INSERT INTO backlog(at, kind, state, title, reason, body, source_job, when_job)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            timefmt::now_ms(),
+            it.kind,
+            it.state,
+            it.title,
+            it.reason,
+            it.body,
+            it.source_job,
+            it.when_job
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    message::event(
+        conn,
+        it.source_job.or(it.when_job),
+        actor,
+        names::BACKLOG_EVENT,
+        json!({"op": names::OP_BACKLOG_ADD, "id": id, "kind": it.kind, "state": it.state,
+               "title": it.title, "source_job": it.source_job, "when_job": it.when_job}),
+    )?;
+    Ok(id)
+}
+
+fn missing(id: i64) -> Fail {
+    Fail::usage(
+        format!("no backlog {}", fmt_id(id)),
+        format!("see the IDs with {BIN} backlog list --all"),
+    )
+}
+
+fn must_open(conn: &Connection, id: i64) -> Res<Item> {
+    let it = get(conn, id)?.ok_or_else(|| missing(id))?;
+    if !it.is_open() {
+        return Err(Fail::new(
+            Code::Already,
+            format!(
+                "backlog {} is {} ({})",
+                fmt_id(id),
+                state_label(&it.state),
+                it.note.as_deref().unwrap_or("no reason")
+            ),
+            format!(
+                "nothing to do (see {BIN} backlog list --all; to redo it, add it again with {BIN} backlog add)"
+            ),
+        ));
+    }
+    Ok(it)
+}
+
+/// Keeps it (new → kept; kept stays). Closed or dropped items are exit 7.
+pub fn keep(conn: &Connection, actor: &str, id: i64) -> Res<bool> {
+    let it = must_open(conn, id)?;
+    if it.state == STATE_KEPT {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE backlog SET state=?2 WHERE id=?1",
+        params![id, STATE_KEPT],
+    )?;
+    message::event(
+        conn,
+        None,
+        actor,
+        names::BACKLOG_EVENT,
+        json!({"op": names::OP_BACKLOG_KEEP, "id": id}),
+    )?;
+    Ok(true)
+}
+
+/// Closes (closed) or drops (dropped) it. Closed or dropped items are exit 7.
+pub fn end(conn: &Connection, actor: &str, id: i64, state: &str, why: &str) -> Res<Item> {
+    let it = must_open(conn, id)?;
+    conn.execute(
+        "UPDATE backlog SET state=?2, closed_at=?3, closed_by=?4, note=?5 WHERE id=?1",
+        params![id, state, timefmt::now_ms(), actor, why],
+    )?;
+    let op = if state == STATE_CLOSED {
+        names::OP_BACKLOG_CLOSE
+    } else {
+        names::OP_BACKLOG_DROP
+    };
+    message::event(
+        conn,
+        None,
+        actor,
+        names::BACKLOG_EVENT,
+        json!({"op": op, "id": id, "why": why}),
+    )?;
+    Ok(it)
+}
+
+/// queue add --closes: takes only open items and puts the queue ID in closes_q (exit 2 if any is not; the caller's
+/// transaction rolls back as a whole).
+pub fn link_queue(conn: &Connection, ids: &[i64], qid: i64) -> Res<()> {
+    for &id in ids {
+        let it = get(conn, id)?.ok_or_else(|| missing(id))?;
+        if !it.is_open() {
+            return Err(Fail::usage(
+                format!(
+                    "backlog {} is {} (only open items can be linked)",
+                    fmt_id(id),
+                    state_label(&it.state)
+                ),
+                format!("find the open item IDs with {BIN} backlog list and fix --closes"),
+            ));
+        }
+        conn.execute(
+            "UPDATE backlog SET closes_q=?2 WHERE id=?1",
+            params![id, qid],
+        )?;
+        message::event(
+            conn,
+            None,
+            "banto",
+            names::BACKLOG_EVENT,
+            json!({"op": names::OP_BACKLOG_LINK, "id": id, "queue": qid, "prev": it.closes_q}),
+        )?;
+    }
+    Ok(())
+}
+
+/// Reads `--closes B1,B2` (empty entries and duplicates are dropped).
+pub fn parse_ids(s: &str) -> Res<Vec<i64>> {
+    let mut out = Vec::new();
+    for p in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let id = parse_id(p)?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.is_empty() {
+        return Err(Fail::usage(
+            format!("--{} has no ID", names::QUEUE_CLOSES_FLAG),
+            format!(
+                "write --{} {p}1,{p}2",
+                names::QUEUE_CLOSES_FLAG,
+                p = names::BACKLOG_ID_PREFIX
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+/// On finish done with success (in the same transaction as finish_close): when `job` started the queue item in
+/// closes_q, its open items become closed (closed_by is the job name). Returns the closed IDs.
+pub fn close_for_finished(conn: &Connection, job: &str) -> Res<Vec<i64>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT b.id, b.closes_q FROM backlog b JOIN queue q ON q.id = b.closes_q
+         WHERE q.started = ?1 AND b.{OPEN_SQL} ORDER BY b.id"
+    ))?;
+    let hits = st
+        .query_map(params![job], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let now = timefmt::now_ms();
+    let mut out = Vec::new();
+    for (id, qid) in hits {
+        let note = format!("job {job} of queue {qid} finished with done, success");
+        conn.execute(
+            "UPDATE backlog SET state=?2, closed_at=?3, closed_by=?4, note=?5 WHERE id=?1",
+            params![id, STATE_CLOSED, now, job, note],
+        )?;
+        message::event(
+            conn,
+            Some(job),
+            "lead",
+            names::BACKLOG_EVENT,
+            json!({"op": names::OP_BACKLOG_CLOSE, "id": id, "queue": qid, "auto": true, "why": note}),
+        )?;
+        out.push(id);
+    }
+    Ok(out)
+}
+
+/// The counts of open items (the text and the JSON of status).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub new: i64,
+    pub kept: i64,
+    /// the checks among the open items
+    pub check: i64,
+}
+
+impl Counts {
+    pub fn open(&self) -> i64 {
+        self.new + self.kept
+    }
+
+    pub fn json(&self) -> Value {
+        json!({"new": self.new, "kept": self.kept, "check": self.check})
+    }
+
+    /// The line of the status text (None without open items).
+    pub fn line(&self) -> Option<String> {
+        (self.open() > 0).then(|| {
+            format!(
+                "backlog: open: {} (new: {}, kept: {}; checks among them: {}). See {BIN} backlog list",
+                self.open(),
+                self.new,
+                self.kept,
+                self.check
+            )
+        })
+    }
+}
+
+pub fn counts(conn: &Connection) -> Res<Counts> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT
+               coalesce(sum(state='new'), 0), coalesce(sum(state='kept'), 0), coalesce(sum(kind='check'), 0)
+             FROM backlog WHERE {OPEN_SQL}"
+        ),
+        [],
+        |r| {
+            Ok(Counts {
+                new: r.get(0)?,
+                kept: r.get(1)?,
+                check: r.get(2)?,
+            })
+        },
+    )?)
+}
+
+pub fn kind_label(k: &str) -> &str {
+    match k {
+        KIND_CAND => "candidate",
+        KIND_CHECK => "check",
+        o => o,
+    }
+}
+
+pub fn state_label(s: &str) -> &str {
+    match s {
+        STATE_NEW => "new",
+        STATE_KEPT => "kept",
+        STATE_CLOSED => "closed",
+        STATE_DROPPED => "dropped",
+        o => o,
+    }
+}
+
+fn row_line(it: &Item) -> String {
+    let mut s = format!(
+        "{} {} {} {}",
+        fmt_id(it.id),
+        kind_label(&it.kind),
+        state_label(&it.state),
+        first_line(&it.title, 60)
+    );
+    if let Some(w) = &it.when_job {
+        s.push_str(&format!(" when={w}"));
+    }
+    if let Some(r) = &it.source_job {
+        s.push_str(&format!(" source={r}"));
+    }
+    if let Some(q) = it.closes_q {
+        s.push_str(&format!(" closes=queue {q}"));
+    }
+    if let Some(r) = &it.reason {
+        s.push_str(&format!(" reason={}", first_line(r, 40)));
+    }
+    if !it.is_open() {
+        s.push_str(&format!(
+            " {}={}",
+            state_label(&it.state),
+            it.note.as_deref().unwrap_or("no reason")
+        ));
+    }
+    s
+}
+
+fn item_json(it: &Item) -> Value {
+    json!({
+        "id": it.id,
+        "label": fmt_id(it.id),
+        "at": it.at,
+        "kind": it.kind,
+        "state": it.state,
+        "title": it.title,
+        "reason": it.reason,
+        "body": it.body,
+        "source_job": it.source_job,
+        "when_job": it.when_job,
+        "closes_q": it.closes_q,
+        "closed_at": it.closed_at,
+        "closed_by": it.closed_by,
+        "note": it.note,
+    })
+}
+
+fn usage() -> String {
+    format!(
+        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W"
+    )
+}
+
+/// A reason with a value (empty counts as none).
+fn nonempty(v: Option<&str>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
+    let usage = usage();
+    let Some(sub) = rest.first().map(String::as_str) else {
+        return Err(Fail::usage(
+            "after backlog: add, list, keep, drop or close",
+            usage,
+        ));
+    };
+    let rest = &rest[1..];
+    match sub {
+        "add" => {
+            let a = Args::parse(rest, &["when", "reason"], &["check"], &usage)?;
+            let title = a.pos.join(" ");
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(Fail::usage("no title", usage));
+            }
+            let when = nonempty(a.val("when"));
+            let check = a.has("check");
+            if check && when.is_none() {
+                return Err(Fail::usage(
+                    "--check needs --when <job> (the job that triggers the check)",
+                    format!("{BIN} backlog add --check --when <job> '<title>'"),
+                ));
+            }
+            if !check && when.is_some() {
+                return Err(Fail::usage(
+                    "--when goes with --check",
+                    format!("{BIN} backlog add --check --when <job> '<title>'"),
+                ));
+            }
+            let reason = nonempty(a.val("reason"));
+            let (mut l, ctx) = open_ctx(env)?;
+            let role = ctx.require_role(&["banto", "lead"], &format!("{BIN} backlog add"))?;
+            let actor = role.kind();
+            let body = read_body_opt()?;
+            let kind = if check { KIND_CHECK } else { KIND_CAND };
+            let id = l.write(|tx| {
+                add_item(
+                    tx,
+                    actor,
+                    &NewItem {
+                        kind,
+                        state: STATE_KEPT,
+                        title,
+                        reason: reason.as_deref(),
+                        body: body.as_deref(),
+                        source_job: None,
+                        when_job: when.as_deref(),
+                    },
+                )
+            })?;
+            println!(
+                "Added: backlog {} ({}) {title}",
+                fmt_id(id),
+                kind_label(kind)
+            );
+            println!(
+                "{NEXT}when you start it, link it with {BIN} queue add --{} {} … (closed when that job finishes with done, success)",
+                names::QUEUE_CLOSES_FLAG,
+                fmt_id(id)
+            );
+            Ok(())
+        }
+        "list" => {
+            let a = Args::parse(rest, &[], &["all", "json"], &usage)?;
+            no_args(&a.pos, &usage)?;
+            let all = a.has("all");
+            let (mut l, _ctx) = open_ctx(env)?;
+            if a.has("json") {
+                let v = l.read(|tx| {
+                    let mut v = crate::jsonout::head(tx)?;
+                    v.insert("all".into(), json!(all));
+                    v.insert(
+                        "backlog".into(),
+                        json!(list(tx, all)?.iter().map(item_json).collect::<Vec<_>>()),
+                    );
+                    Ok(Value::Object(v))
+                })?;
+                println!("{}", serde_json::to_string(&v)?);
+                return Ok(());
+            }
+            let rows = l.read(|tx| list(tx, all))?;
+            for it in &rows {
+                println!("{}", row_line(it));
+            }
+            println!("Backlog: {}", rows.len());
+            if rows.iter().any(|it| it.state == STATE_NEW) {
+                println!(
+                    "{NEXT}keep the new ones with {BIN} backlog keep <B> or drop them with {BIN} backlog drop <B> --why '<reason>'"
+                );
+            } else {
+                println!("{NEXT}nothing to do");
+            }
+            Ok(())
+        }
+        "keep" => {
+            let a = Args::parse(rest, &[], &[], &usage)?;
+            let [id] = a.pos.as_slice() else {
+                return Err(Fail::usage("give one backlog ID to keep", usage));
+            };
+            let id = parse_id(id)?;
+            let (mut l, ctx) = open_ctx(env)?;
+            ctx.require_role(&["banto"], &format!("{BIN} backlog keep"))?;
+            let changed = l.write(|tx| keep(tx, "banto", id))?;
+            if changed {
+                println!("Kept: backlog {}", fmt_id(id));
+            } else {
+                println!("Already kept: backlog {} (nothing done)", fmt_id(id));
+            }
+            println!("{NEXT}nothing to do");
+            Ok(())
+        }
+        "drop" | "close" => {
+            let a = Args::parse(rest, &["why"], &[], &usage)?;
+            let [id] = a.pos.as_slice() else {
+                return Err(Fail::usage(format!("give one backlog ID to {sub}"), usage));
+            };
+            let id = parse_id(id)?;
+            let why = nonempty(a.val("why")).ok_or_else(|| {
+                Fail::usage(
+                    "no reason",
+                    format!(
+                        "{BIN} backlog {sub} {} --why '<reason>' (e.g. --why 'done in PR #3')",
+                        fmt_id(id)
+                    ),
+                )
+            })?;
+            let (mut l, ctx) = open_ctx(env)?;
+            ctx.require_role(&["banto"], &format!("{BIN} backlog {sub}"))?;
+            let state = if sub == "close" {
+                STATE_CLOSED
+            } else {
+                STATE_DROPPED
+            };
+            let it = l.write(|tx| end(tx, "banto", id, state, &why))?;
+            println!(
+                "Marked {}: backlog {} ({}) reason={why}",
+                state_label(state),
+                fmt_id(id),
+                first_line(&it.title, 60)
+            );
+            println!("{NEXT}nothing to do (it stays in {BIN} backlog list --all)");
+            Ok(())
+        }
+        other => Err(Fail::usage(
+            format!("unknown backlog command: {other}"),
+            usage,
+        )),
+    }
+}
+
+/// One item of the "## Next candidates" section of the final body ([`parse_cands`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cand {
+    pub title: String,
+    pub reason: String,
+    pub body: String,
+}
+
+/// The indented fields under the title of an item of the next candidates section (reason, job text), in Japanese.
+const CAND_REASON_JA: &str = "理由";
+const CAND_BODY_JA: &str = "依頼文";
+/// How to say that there are no candidates (`- なし`), in Japanese.
+const CAND_NONE_JA: &str = "なし";
+/// The fields and "none" (`  - Why:`, `  - Job:`, `- none`).
+const CAND_REASON: &str = "Why";
+const CAND_BODY: &str = "Job";
+const CAND_NONE: &str = "none";
+
+/// Whether a line (without surrounding spaces) is the heading of the next candidates section
+/// ([`names::NEXT_CANDS_HEAD`] or the Japanese [`names::NEXT_CANDS_HEAD_JA`]).
+pub fn is_cands_head(t: &str) -> bool {
+    t == names::NEXT_CANDS_HEAD_JA || t == names::NEXT_CANDS_HEAD
+}
+
+/// Whether the item says there are no candidates (`- none`, `- なし`).
+fn is_cand_none(title: &str) -> bool {
+    title == CAND_NONE_JA || title.eq_ignore_ascii_case(CAND_NONE)
+}
+
+/// The fix for the format of the next candidates (the source of the format; `bnt post final` prints it when it refuses).
+pub fn cands_fix() -> String {
+    format!(
+        "Format: after the decisions and before \"{}\", put a \"{}\" section; under each \"- <title>\" write indented \"  - {CAND_REASON}: …\" and \"  - {CAND_BODY}: …\" (up to {}; \"- {CAND_NONE}\" if there are none; the section is optional)",
+        crate::decisions::HISTORY_HEAD,
+        names::NEXT_CANDS_HEAD,
+        names::NEXT_CANDS_MAX
+    )
+}
+
+fn split_colon(s: &str) -> Option<(&str, &str)> {
+    let i = s.find([':', '：'])?;
+    let c = s[i..].chars().next()?;
+    Some((&s[..i], &s[i + c.len_utf8()..]))
+}
+
+/// Reads the "## Next candidates" of the final body (empty without the section or with `- none`). Only the part before
+/// "## History" is read. A missing reason or job text, items past the limit and unknown lines in the section are Err
+/// (with the line number).
+pub fn parse_cands(body: &str) -> Result<Vec<Cand>, String> {
+    struct Draft {
+        at: usize,
+        title: String,
+        reason: Option<String>,
+        body: Option<String>,
+    }
+    let head = names::NEXT_CANDS_HEAD;
+    let mut items: Vec<Draft> = Vec::new();
+    let mut inside = false;
+    let mut seen = false;
+    for (i, line) in body.lines().enumerate() {
+        let at = i + 1;
+        let t = line.trim();
+        if crate::decisions::is_history_head(t) {
+            break;
+        }
+        if is_cands_head(t) {
+            if seen {
+                return Err(format!("line {at}: two \"{head}\" sections"));
+            }
+            seen = true;
+            inside = true;
+            continue;
+        }
+        if line.starts_with("## ") {
+            inside = false;
+            continue;
+        }
+        if !inside || t.is_empty() {
+            continue;
+        }
+        let indented = line.starts_with([' ', '\t']);
+        let item = t.strip_prefix("- ").or((t == "-").then_some(""));
+        match (indented, item) {
+            (false, Some(title)) => {
+                let title = title.trim();
+                if title.is_empty() {
+                    return Err(format!("line {at}: empty candidate title"));
+                }
+                items.push(Draft {
+                    at,
+                    title: title.to_string(),
+                    reason: None,
+                    body: None,
+                });
+            }
+            (true, Some(field)) => {
+                let Some(d) = items.last_mut() else {
+                    return Err(format!(
+                        "line {at}: a field before the candidate title \"- <title>\""
+                    ));
+                };
+                let Some((key, val)) = split_colon(field) else {
+                    return Err(format!(
+                        "line {at}: unknown line in the candidates: \"{t}\""
+                    ));
+                };
+                let k = key.trim();
+                let slot = if k == CAND_REASON_JA || k.eq_ignore_ascii_case(CAND_REASON) {
+                    &mut d.reason
+                } else if k == CAND_BODY_JA || k.eq_ignore_ascii_case(CAND_BODY) {
+                    &mut d.body
+                } else {
+                    return Err(format!(
+                        "line {at}: unknown line in the candidates: \"{t}\""
+                    ));
+                };
+                if slot.is_some() {
+                    return Err(format!(
+                        "line {at}: candidate \"{}\" has two \"- {}:\" lines",
+                        d.title,
+                        key.trim()
+                    ));
+                }
+                *slot = Some(val.trim().to_string());
+            }
+            _ => {
+                return Err(format!(
+                    "line {at}: unknown line in the candidates: \"{t}\""
+                ));
+            }
+        }
+    }
+    if let [only] = items.as_slice()
+        && is_cand_none(&only.title)
+        && only.reason.is_none()
+        && only.body.is_none()
+    {
+        return Ok(Vec::new());
+    }
+    if let Some(d) = items.iter().find(|d| is_cand_none(&d.title)) {
+        return Err(format!(
+            "line {}: \"- {CAND_NONE}\" is only for no candidates at all (do not mix it with other items)",
+            d.at
+        ));
+    }
+    if items.len() > names::NEXT_CANDS_MAX {
+        return Err(format!(
+            "{} candidates (up to {})",
+            items.len(),
+            names::NEXT_CANDS_MAX
+        ));
+    }
+    items
+        .into_iter()
+        .map(|d| {
+            let need = |v: Option<String>, k: &str| {
+                v.filter(|s| !s.is_empty()).ok_or_else(|| {
+                    format!(
+                        "line {}: candidate \"{}\" has no \"- {k}:\" or it is empty",
+                        d.at, d.title
+                    )
+                })
+            };
+            Ok(Cand {
+                reason: need(d.reason.clone(), CAND_REASON)?,
+                body: need(d.body.clone(), CAND_BODY)?,
+                title: d.title,
+            })
+        })
+        .collect()
+}
+
+/// Puts the next candidates of a passed final into the backlog as unseen (new) candidates (inside the write transaction
+/// of post final). A title already added from the same job is not added again (a final posted again does not repeat
+/// them). Returns the added IDs.
+pub fn import_cands(conn: &Connection, actor: &str, job: &str, cands: &[Cand]) -> Res<Vec<i64>> {
+    let mut added = Vec::new();
+    for c in cands {
+        let have: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM backlog WHERE kind=?1 AND source_job=?2 AND title=?3 LIMIT 1",
+                params![KIND_CAND, job, c.title],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if have.is_some() {
+            continue;
+        }
+        added.push(add_item(
+            conn,
+            actor,
+            &NewItem {
+                kind: KIND_CAND,
+                state: STATE_NEW,
+                title: &c.title,
+                reason: Some(&c.reason),
+                body: Some(&c.body),
+                source_job: Some(job),
+                when_job: None,
+            },
+        )?);
+    }
+    Ok(added)
+}
+
+/// The open checks triggered by this job (when_job), oldest first.
+pub fn checks_for(conn: &Connection, job: &str) -> Res<Vec<Item>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM backlog WHERE kind=?1 AND when_job=?2 AND {OPEN_SQL} ORDER BY id"
+    ))?;
+    let rows = st
+        .query_map(params![KIND_CHECK, job], row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The check lines of next in the final-ready and awaiting-final phases.
+pub fn check_lines(conn: &Connection, job: &str) -> Res<Vec<String>> {
+    Ok(checks_for(conn, job)?
+        .iter()
+        .map(|it| {
+            format!(
+                "Check: {} {}. Write the result in a decision or the history of the final",
+                fmt_id(it.id),
+                first_line(&it.title, 80)
+            )
+        })
+        .collect())
+}
+
+/// The line of unseen candidates in the banto's inbox (None when none).
+pub fn unseen_line(conn: &Connection) -> Res<Option<String>> {
+    let n = counts(conn)?.new;
+    Ok((n > 0).then(|| {
+        format!(
+            "backlog: new candidates: {n}. See {BIN} backlog list; keep with {BIN} backlog keep <B>, drop with {BIN} backlog drop <B> --why '<reason>'"
+        )
+    }))
+}

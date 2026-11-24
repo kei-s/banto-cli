@@ -1,0 +1,3194 @@
+//! The lead's tools for integration and PRs: `bnt merge`, `bnt cleanup`, `bnt pr create`, `bnt automerge enable|disable`.
+//!
+//! - Outside commands (git, gh, hc) run outside the transaction, and their results go into the ledger in short
+//!   transactions
+//! - gh is `BANTO_GH_BIN` (the fake in tests), else `gh` on PATH. hc is `BANTO_HC_BIN` ([`crate::hc::hc_path`])
+//! - An operation still on the always-ask list (`src/config.rs`) is refused (exit 5) without the banto's typed approval
+//!   (`post answer <ID> --approve …`) in the ledger
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::context::Ctx;
+use crate::env::Env;
+use crate::error::{Code, Fail, Res};
+use crate::ext::gh::{FEEDBACK_KINDS, PrView, gh_bin, gh_json, gh_ok, pr_view};
+use crate::ext::git::{branch_head, git, git_ok, is_ancestor, is_git, same_sha};
+use crate::ext::proc::{Ran, gh_timeout, run_ext};
+use crate::launch;
+use crate::ledger::Ledger;
+use crate::message;
+use crate::names::{self, BIN};
+use crate::records::{self, JobFull, TaskRow};
+use crate::steps;
+use crate::timefmt;
+
+/// The folder name of the integration worktree (`jobs/<job>/wt/<this>`; task names have no `_`, so they never clash).
+pub const INTEGRATION_DIR: &str = "_integration";
+
+pub const ASK_PR: &str = "pr-create";
+pub const ASK_MERGE: &str = "main-merge";
+pub const ASK_DISCARD: &str = "data-delete";
+
+const EV_MERGE: &str = "merge";
+pub const EV_CLEANUP: &str = "cleanup";
+const EV_PR: &str = "pr";
+pub const EV_AUTOMERGE: &str = "automerge";
+
+/// The head of the job's integration branch (None without an integration branch, a git repository or the branch).
+pub fn integration_head(r: &JobFull) -> Option<String> {
+    let (repo, branch) = git_target(r).ok()?;
+    branch_head(&repo, &branch).ok().flatten()
+}
+
+/// The job's repo and integration branch (only for kind repo or machine with git; otherwise exit 5).
+pub fn git_target(r: &JobFull) -> Res<(PathBuf, String)> {
+    let (Some(repo), Some(int)) = (r.repo.as_deref(), r.branch.as_deref()) else {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "job {} is kind {} and has no integration branch",
+                r.name, r.kind
+            ),
+            "integration and PRs are only for jobs of kind repo or machine (git). Put the results in reports/",
+        ));
+    };
+    let repo = PathBuf::from(repo);
+    if !is_git(&repo) {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("repo {} is not a git repo", repo.display()),
+            "check the job's repo (bnt show)",
+        ));
+    }
+    Ok((repo, int.to_string()))
+}
+
+/// A kind machine job whose repo is not a git repository (for example `~/.config/herdr-app`). No integration branch or
+/// worktree is made, and `bnt merge` only records the check without integrating. It has no sync, pr, automerge or
+/// install.
+pub fn is_nogit_machine(r: &JobFull) -> bool {
+    r.kind == "machine" && r.repo.as_deref().is_some_and(|p| !is_git(Path::new(p)))
+}
+
+/// Where the worker of a machine job outside git puts its copy from before the change (`jobs/<job>/backup/<task>`).
+pub fn nogit_backup_dir(root: &Path, job: &str, task: &str) -> PathBuf {
+    launch::job_dir(root, job)
+        .join(names::JOB_BACKUP_DIR)
+        .join(task)
+}
+
+/// Where the job's worktrees go (`jobs/<job>/wt`).
+pub fn wt_root(root: &Path, job: &str) -> PathBuf {
+    launch::job_dir(root, job).join("wt")
+}
+
+/// The worktree that has the integration branch open (None when none).
+fn worktree_of_branch(repo: &Path, branch: &str) -> Res<Option<PathBuf>> {
+    let list = git_ok(repo, &["worktree", "list", "--porcelain"], "worktree list")?;
+    let want = format!("branch refs/heads/{branch}");
+    let mut cur: Option<&str> = None;
+    for line in list.stdout.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            cur = Some(p);
+        } else if line == want
+            && let Some(p) = cur
+        {
+            return Ok(Some(PathBuf::from(p)));
+        }
+    }
+    Ok(None)
+}
+
+/// Makes the integration branch (jobs.branch) from the base when missing (no checkout). Returns its name.
+pub fn ensure_integration_branch(repo: &Path, r: &JobFull) -> Res<String> {
+    let int = r.branch.clone().ok_or_else(|| {
+        Fail::new(
+            Code::Guard,
+            format!(
+                "job {} is kind {} and has no integration branch",
+                r.name, r.kind
+            ),
+            "integration is only for jobs of kind repo or machine (git)",
+        )
+    })?;
+    if branch_head(repo, &int)?.is_none() {
+        let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+        let from = base_start_point(repo, base)?;
+        git_ok(
+            repo,
+            &["branch", &int, &from],
+            "branch (integration branch)",
+        )?;
+    }
+    enable_rerere(repo)?;
+    Ok(int)
+}
+
+/// The start point of the integration branch. `git fetch origin <base>` updates only the remote-tracking ref (the local
+/// base and the work tree do not move). When the local base is contained in `origin/<base>` (behind or equal), the tip of
+/// `origin/<base>`; when the local base has commits that origin lacks (ahead or diverged), the local base. When the fetch
+/// fails (no remote, offline), the local base. Making it from the local base prints a warning on stderr (nothing stops).
+fn base_start_point(repo: &Path, base: &str) -> Res<String> {
+    use crate::sync::REMOTE;
+    let upstream = format!("{REMOTE}/{base}");
+    let refspec = format!("+refs/heads/{base}:refs/remotes/{upstream}");
+    let fetched = match git(repo, &["fetch", "-q", REMOTE, &refspec]) {
+        Ok(f) if f.ok() => Ok(()),
+        Ok(f) => Err(f.why()),
+        Err(e) => Err(e.msg.clone()),
+    };
+    if let Err(why) = fetched {
+        eprintln!(
+            "Warning: git fetch {REMOTE} {base} failed ({}). Creating the integration branch from the local {base} (it may be old)",
+            why.trim()
+        );
+        return Ok(base.to_string());
+    }
+    let rev = |r: &str| -> Res<Option<String>> {
+        let o = git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{r}^{{commit}}"),
+            ],
+        )?;
+        Ok(o.ok().then(|| o.stdout.trim().to_string()))
+    };
+    let Some(up) = rev(&format!("refs/remotes/{upstream}"))? else {
+        eprintln!(
+            "Warning: cannot read {upstream} after the fetch. Creating the integration branch from the local {base}"
+        );
+        return Ok(base.to_string());
+    };
+    let Some(local) = rev(&format!("refs/heads/{base}"))? else {
+        // no local branch for the base (a tag or SHA base, or the branch was never made)
+        return Ok(if rev(base)?.is_some() {
+            base.to_string()
+        } else {
+            up
+        });
+    };
+    if is_ancestor(repo, &local, &up)? {
+        return Ok(up);
+    }
+    let count = |range: String| -> Res<String> {
+        Ok(
+            git_ok(repo, &["rev-list", "--count", &range], "rev-list --count")?
+                .stdout
+                .trim()
+                .to_string(),
+        )
+    };
+    let ahead = count(format!("{up}..{local}"))?;
+    let behind = count(format!("{local}..{up}"))?;
+    eprintln!(
+        "Warning: the local {base} is {ahead} commits ahead of and {behind} commits behind {upstream} (it has commits not in origin). Creating the integration branch from the local {base}"
+    );
+    Ok(base.to_string())
+}
+
+/// Turns on rerere for the repo (the integration and worker worktrees share the repo's config, so resolutions are
+/// remembered and reused by the take-ins of `bnt sync` and `bnt merge`). An explicit setting of the repo is kept.
+pub fn enable_rerere(repo: &Path) -> Res<()> {
+    let r = git(repo, &["config", "--get", "rerere.enabled"])?;
+    if r.code == Some(1) {
+        git_ok(
+            repo,
+            &["config", "rerere.enabled", "true"],
+            "config rerere.enabled",
+        )?;
+    }
+    Ok(())
+}
+
+/// The integration worktree: the worktree that has the integration branch open, else `jobs/<job>/wt/_integration`. With
+/// `create`, it is made when missing (and the integration branch from the base when that is missing too).
+pub fn integration_wt(root: &Path, r: &JobFull, create: bool) -> Res<PathBuf> {
+    let (repo, int) = git_target(r)?;
+    if let Some(p) = worktree_of_branch(&repo, &int)? {
+        return Ok(p);
+    }
+    let path = wt_root(root, &r.name).join(INTEGRATION_DIR);
+    if !create {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("no integration worktree (branch {int})"),
+            format!("first merge with {BIN} merge <task>"),
+        ));
+    }
+    ensure_integration_branch(&repo, r)?;
+    std::fs::create_dir_all(wt_root(root, &r.name))?;
+    git_ok(
+        &repo,
+        &["worktree", "add", "-q", &path.display().to_string(), &int],
+        "worktree add (integration)",
+    )?;
+    Ok(path)
+}
+
+/// The task's branch (tasks.branch, else `banto/<theme>--<task>`).
+pub fn task_branch(r: &JobFull, t: &TaskRow) -> String {
+    t.branch
+        .clone()
+        .unwrap_or_else(|| format!("{}{}--{}", names::BRANCH_PREFIX, r.theme, t.task))
+}
+
+fn must_task(conn: &Connection, job: &str, task: &str) -> Res<TaskRow> {
+    records::get_task(conn, job, task)?.ok_or_else(|| {
+        Fail::usage(
+            format!("task {task} is not in the ledger"),
+            format!("see the list with {BIN} task"),
+        )
+    })
+}
+
+/// The message ID of the job's latest typed approval (`post answer <ID> --approve <kind>`). One answer with several
+/// approvals (the `approve` column is comma-separated, for example `merge,install`) matches each of them. Withdrawn
+/// answers (`superseded=1`: `bnt withdraw`, cleanup, a later message replacing it) do not count as approvals.
+pub fn latest_approval(conn: &Connection, job: &str, kind: &str) -> Res<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT max(id) FROM messages WHERE job=?1 AND kind='answer' AND superseded=0
+           AND instr(',' || approve || ',', ',' || ?2 || ',') > 0",
+        params![job, kind],
+        |r| r.get(0),
+    )?)
+}
+
+/// automerge enable refused the merge approval `ap` because its head differs from the current head (the automerge
+/// refuse of events). A refused approval does not move to the approved phase (final is asked again).
+pub fn approval_refused(conn: &Connection, job: &str, ap: i64) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op')='refuse'
+           AND json_extract(data, '$.why')='head-changed' AND json_extract(data, '$.approve')=?3)",
+        params![job, EV_AUTOMERGE, ap],
+        |r| r.get::<_, i64>(0),
+    )? != 0)
+}
+
+fn approval_fail(kind: &str, ask: &str, what: &str) -> Fail {
+    Fail::new(
+        Code::Guard,
+        format!(
+            "{what} needs the banto's approval (--approve {kind}; always-ask item {ask}). None in the ledger"
+        ),
+        format!(
+            "ask with {BIN} post question (the banto asks the user with buttons and, once pressed, answers with {BIN} post answer <ID> --approve {kind}. Put the job name or #PR in the question). Run the same command again after the approval comes"
+        ),
+    )
+}
+
+// ---------------------------------------------------------------- merge
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merged {
+    /// merged (the new integration head)
+    New(String),
+    /// already contained in the integration
+    Already,
+    /// no integration (a machine outside git). The check was recorded (`already`: recorded before)
+    NoGit { already: bool },
+}
+
+/// The result of merge: the result, the task's branch, the integration worktree, and what was removed from the task's
+/// workspace after the merge (None when nothing was: outside git, `sweep_on_merge = false`, or no workspace).
+pub type MergeOut = (Merged, String, PathBuf, Option<Swept>);
+
+/// `bnt merge <task>` (the lead's command line). Takes the step key (steps `job/task/merge/<rework count>/-`) and runs it.
+/// exit 7 when someone else runs it.
+pub fn merge(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<MergeOut> {
+    let s = merge_spec(l, ctx, task)?;
+    steps::cli_guarded(l, &ctx.actor(), &s, &format!("{BIN} merge {task}"), |l| {
+        merge_task(l, ctx, task)
+    })
+}
+
+fn merge_spec(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<steps::Spec> {
+    ctx.require_role(&["lead"], &format!("{BIN} merge"))?;
+    let job = ctx.job_name()?.to_string();
+    let t = l.read(|tx| must_task(tx, &job, task))?;
+    Ok(steps::Spec::new(
+        &job,
+        task,
+        steps::kind::MERGE,
+        u32::try_from(t.rework).unwrap_or(0),
+        None,
+    ))
+}
+
+/// The body of merge (the caller takes the key).
+fn merge_task(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<MergeOut> {
+    ctx.require_role(&["lead"], &format!("{BIN} merge"))?;
+    let job = ctx.job_name()?.to_string();
+    let (r, t) = l.read(|tx| {
+        Ok((
+            records::must_job_full(tx, &job)?,
+            must_task(tx, &job, task)?,
+        ))
+    })?;
+    unread_gate(l, &job, task)?;
+    if is_nogit_machine(&r) {
+        let (m, b, p) = merge_nogit(l, &r, &t)?;
+        return Ok((m, b, p, None));
+    }
+    let (repo, _int) = git_target(&r)?;
+    let branch = task_branch(&r, &t);
+    let Some(head) = branch_head(&repo, &branch)? else {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("task {task} has no branch {branch}"),
+            format!(
+                "see the task state with {BIN} show (if no worker was started, {BIN} worker {task})"
+            ),
+        ));
+    };
+    let iwt = integration_wt(&l.root, &r, true)?;
+    // idempotent: 0 when already contained in the integration (merged_at is written when missing)
+    if is_ancestor(&iwt, &head, "HEAD")? {
+        let swept = merge_sweep(&l.root, &job, task);
+        record_merged(l, &job, task, &branch, &head, true, swept.as_ref())?;
+        return Ok((Merged::Already, branch, iwt, swept));
+    }
+    // the guard: checked (verify_rc=0 and verify_head is the current head)
+    let verified: Option<(Option<i64>, Option<String>)> = l.read(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT verify_rc, verify_head FROM tasks WHERE job=?1 AND task=?2",
+                params![job, task],
+                |x| Ok((x.get(0)?, x.get(1)?)),
+            )
+            .optional()?)
+    })?;
+    let (rc, vhead) = verified.unwrap_or((None, None));
+    let ok = rc == Some(0) && vhead.as_deref().is_some_and(|v| same_sha(v, &head));
+    if !ok {
+        let why = match (rc, vhead.as_deref()) {
+            (None, _) => "not verified yet".to_string(),
+            (Some(c), _) if c != 0 => format!("the last verify failed (exit {c})"),
+            (_, Some(v)) => format!(
+                "the verified head {} differs from the current head {}",
+                short(v),
+                short(&head)
+            ),
+            (_, None) => "no verified head recorded".to_string(),
+        };
+        return Err(Fail::new(
+            Code::Guard,
+            format!("task {task} is not verified ({why})"),
+            format!("run {BIN} verify {task}; once it passes, {BIN} merge {task}"),
+        ));
+    }
+    reviewer_gate(l, &job, &t)?;
+    let dirty = git_ok(
+        &iwt,
+        &["status", "--porcelain", "--untracked-files=no"],
+        "status (integration)",
+    )?;
+    if !dirty.stdout.trim().is_empty() {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "the integration worktree {} has uncommitted changes",
+                iwt.display()
+            ),
+            "do not work in the integration worktree. Check the changes, clean them up, then run the same command again",
+        ));
+    }
+    // merge the matched SHA itself (even when the branch moves after the match, no unchecked commit goes in)
+    let msg = format!("Merge branch '{branch}'");
+    let m = git(&iwt, &["merge", "--no-ff", "-m", &msg, &head])?;
+    if !m.ok() {
+        let files = git(&iwt, &["diff", "--name-only", "--diff-filter=U"])
+            .map(|r| {
+                r.stdout
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        // when the merge started (MERGE_HEAD exists), abort it. When git refused before it started, there is nothing to abort
+        let started = git(&iwt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?.ok();
+        let aborted = !started || git(&iwt, &["merge", "--abort"])?.ok();
+        let clean = git(&iwt, &["status", "--porcelain", "--untracked-files=no"])?
+            .stdout
+            .trim()
+            .is_empty();
+        let back = match (started, aborted && clean) {
+            (true, true) => "aborted and restored",
+            (false, true) => "the integration branch did not change",
+            (_, false) => "cannot confirm it was restored (see git status)",
+        };
+        if files.is_empty() {
+            // a git failure that is not a conflict (no name or email set, a lock, a broken state, …); handing it to a worker would
+            // not fix it
+            return Err(Fail::new(
+                Code::External,
+                format!(
+                    "git refused to merge task {task} (not a conflict: {}). {back}",
+                    m.why()
+                ),
+                format!(
+                    "check and fix the git config (user.name, user.email and so on) and the integration worktree (git -C {} status), then run {BIN} merge {task} again",
+                    iwt.display()
+                ),
+            ));
+        }
+        let int = r.branch.clone().unwrap_or_default();
+        let list = files.join(" ");
+        return Err(Fail::new(
+            Code::External,
+            format!("merging task {task} conflicted ({list}). {back}"),
+            format!(
+                "ask the worker to merge in: echo 'Merge in the integration branch {int}, resolve the conflicts ({list}), pass verify, then report' | {BIN} post rework {task}"
+            ),
+        ));
+    }
+    let new_head = git_ok(&iwt, &["rev-parse", "HEAD"], "rev-parse")?
+        .stdout
+        .trim()
+        .to_string();
+    if !is_ancestor(&iwt, &head, "HEAD")? {
+        return Err(Fail::internal(format!(
+            "merged, but the verified head {} is not in the integration branch",
+            short(&head)
+        )));
+    }
+    // remove the build output of the task's workspace (after it went into the integration; reworks happen before merge, so
+    // there is no reason to build again in this workspace). events only append, so remove it right before the record to put
+    // it on the merged line
+    let swept = merge_sweep(&l.root, &job, task);
+    record_merged(l, &job, task, &branch, &head, false, swept.as_ref())?;
+    Ok((Merged::New(new_head), branch, iwt, swept))
+}
+
+/// After a merge, removes the sweep_dirs of the task's workspace ([`crate::workers::wt_path`]; the integration workspace
+/// is not touched). None with `sweep_on_merge = false` or when the workspace is not a folder (links included). A failure
+/// goes into a note and the merge goes on.
+fn merge_sweep(root: &Path, job: &str, task: &str) -> Option<Swept> {
+    let env = Env::from_process();
+    let cfg = crate::config::Config::load(&env);
+    if !cfg.sweep_on_merge(&env) || task == INTEGRATION_DIR {
+        return None;
+    }
+    let base = wt_root(root, job);
+    let wt = crate::workers::wt_path(root, job, task);
+    if !std::fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir())
+        || !std::fs::symlink_metadata(&wt).is_ok_and(|m| m.is_dir())
+    {
+        return None;
+    }
+    let canon = std::fs::canonicalize(&base).ok()?;
+    Some(sweep_build_dirs(&wt, &canon, &cfg.sweep_dirs(&env)))
+}
+
+/// Refuses when there are unread instructions to the worker (reworks, answers; withdrawn ones left out), so that an
+/// instruction that came after the report is not taken as checked by the earlier report and verify (the same as
+/// [`crate::guide::Step::Unread`] of bnt next).
+fn unread_gate(l: &mut Ledger, job: &str, task: &str) -> Res<()> {
+    let addr = crate::context::Role::Worker(task.into()).addr();
+    let n = l.read(|tx| crate::message::unread_instructions(tx, job, &addr))?;
+    if n == 0 {
+        return Ok(());
+    }
+    Err(Fail::new(
+        Code::Guard,
+        format!(
+            "task {task}: {} (unread for the worker: {n})",
+            crate::guide::UNREAD_WHY
+        ),
+        format!(
+            "wait for the worker to read, fix and report again ({BIN} wait. Report → {BIN} verify {task}, then {BIN} merge {task}. If the instruction is not needed, {BIN} withdraw <ID>)"
+        ),
+    ))
+}
+
+/// For a task with REVIEW: yes, refuses unless the reviewer's latest result is VERDICT: OK for the current check (the
+/// same GUARD exit as "not checked"; the rule is the same as bnt next, [`crate::guide::reviewer_unapproved`]).
+fn reviewer_gate(l: &mut Ledger, job: &str, t: &TaskRow) -> Res<()> {
+    let root = l.root.clone();
+    let why = l.read(|tx| crate::guide::reviewer_unapproved(tx, &root, job, t))?;
+    let Some(why) = why else {
+        return Ok(());
+    };
+    let task = t.task.as_str();
+    Err(Fail::new(
+        Code::Guard,
+        format!("task {task} has no VERDICT: OK from the reviewer ({why}; REVIEW: yes)"),
+        format!(
+            "have the reviewer check it with {BIN} reviewer {task} (if it needs fixes, have them fixed with {BIN} post rework {task}, then report → {BIN} verify {task} → {BIN} reviewer {task}). After VERDICT: OK, {BIN} merge {task}"
+        ),
+    ))
+}
+
+/// The merge of a machine outside git: no integration. When the last verify started after the worker's latest report and
+/// has rc=0, it writes merged_at and events (merge, `nogit: true`). There is no head, so "unchanged since the check" is
+/// judged by the time of the report.
+fn merge_nogit(l: &mut Ledger, r: &JobFull, t: &TaskRow) -> Res<(Merged, String, PathBuf)> {
+    let repo = PathBuf::from(r.repo.clone().unwrap_or_default());
+    let (job, task) = (r.name.as_str(), t.task.as_str());
+    if t.merged_at.is_some() {
+        return Ok((Merged::NoGit { already: true }, String::new(), repo));
+    }
+    let (report_at, verify_at): (Option<i64>, Option<i64>) = l.read(|tx| {
+        let report_at = tx.query_row(
+            "SELECT max(created_at) FROM messages WHERE job=?1 AND kind='report' AND sender=?2",
+            params![job, format!("worker:{task}")],
+            |x| x.get(0),
+        )?;
+        let verify_at = tx
+            .query_row(
+                "SELECT at FROM events WHERE job=?1 AND ev='note'
+                   AND json_extract(data, '$.op')='verify-start' AND json_extract(data, '$.task')=?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![job, task],
+                |x| x.get(0),
+            )
+            .optional()?;
+        Ok((report_at, verify_at))
+    })?;
+    let why = match (t.verify_rc, verify_at) {
+        (_, None) | (None, _) => Some("not verified yet, or verify is running".to_string()),
+        (Some(c), _) if c != 0 => Some(format!("the last verify failed (exit {c})")),
+        (_, Some(v)) if report_at.is_some_and(|rep| v < rep) => {
+            Some("the last verify is older than the worker's latest report".to_string())
+        }
+        _ => None,
+    };
+    if let Some(why) = why {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("task {task} is not verified ({why})"),
+            format!("run {BIN} verify {task}; once it passes, {BIN} merge {task}"),
+        ));
+    }
+    reviewer_gate(l, job, t)?;
+    l.write(|tx| {
+        let n = tx.execute(
+            "UPDATE tasks SET merged_at=?3 WHERE job=?1 AND task=?2 AND merged_at IS NULL",
+            params![job, task, timefmt::now_ms()],
+        )?;
+        if n > 0 {
+            message::event(
+                tx,
+                Some(job),
+                "lead",
+                EV_MERGE,
+                json!({"task": task, "nogit": true, "repo": repo.display().to_string(), "already": false}),
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok((Merged::NoGit { already: false }, String::new(), repo))
+}
+
+fn record_merged(
+    l: &mut Ledger,
+    job: &str,
+    task: &str,
+    branch: &str,
+    head: &str,
+    already: bool,
+    swept: Option<&Swept>,
+) -> Res<()> {
+    let mut data = json!({"task": task, "branch": branch, "head": head, "already": already});
+    if let Some(s) = swept {
+        data["swept"] = json!(s.dirs);
+        data["swept_bytes"] = json!(s.bytes);
+        if !s.notes.is_empty() {
+            data["swept_notes"] = json!(s.notes);
+        }
+    }
+    l.write(|tx| {
+        let n = tx.execute(
+            "UPDATE tasks SET merged_at=?3 WHERE job=?1 AND task=?2 AND merged_at IS NULL",
+            params![job, task, timefmt::now_ms()],
+        )?;
+        if n > 0 {
+            message::event(tx, Some(job), "lead", EV_MERGE, data)?;
+        }
+        Ok(())
+    })
+}
+
+/// Whether the repo has any remote (`git remote`). For a repo with a remote, the base is reached through a PR and
+/// auto-merge.
+pub fn has_remote(repo: &Path) -> Res<bool> {
+    Ok(!git_ok(repo, &["remote"], "remote")?
+        .stdout
+        .trim()
+        .is_empty())
+}
+
+/// The result of `bnt merge --to-base`.
+#[derive(Debug, Clone)]
+pub struct ToBase {
+    pub base: String,
+    pub branch: String,
+    /// the integration head that went in
+    pub head: String,
+    /// the merge commit on the base (None when it was already in, or put in by hand)
+    pub merge: Option<String>,
+    /// the work tree that has the base open
+    pub wt: PathBuf,
+    /// already contained in the base
+    pub already: bool,
+}
+
+/// The record of the merge into the job's base (the latest events merge with `to_base: true`): (merge commit,
+/// integration head).
+pub fn base_merged(conn: &Connection, job: &str) -> Res<Option<(Option<String>, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(data, '$.merge'), json_extract(data, '$.head') FROM events
+               WHERE job=?1 AND ev=?2 AND json_extract(data, '$.to_base')=1
+             ORDER BY seq DESC LIMIT 1",
+            params![job, EV_MERGE],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// When the first integration verify (verify-done rc=0) passed at the integration head; None when none.
+fn integration_verified_at(conn: &Connection, job: &str, head: &str) -> Res<Option<i64>> {
+    let mut st = conn.prepare(
+        "SELECT at, json_extract(data, '$.head') FROM events WHERE job=?1 AND ev='note'
+           AND json_extract(data, '$.op')='verify-done' AND json_extract(data, '$.task')=?2
+           AND json_extract(data, '$.rc')=0 AND json_extract(data, '$.head') IS NOT NULL
+         ORDER BY seq",
+    )?;
+    let rows = st
+        .query_map(params![job, INTEGRATION_DIR], |x| {
+            Ok((x.get::<_, i64>(0)?, x.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, h)| same_sha(h, head))
+        .map(|(at, _)| at))
+}
+
+/// `bnt merge --to-base` (lead): for a job in a repo without a remote, `git merge --no-ff` of the integration branch into
+/// the base. The gates in order: the integration branch exists, there is no remote, the integration verify passed at the
+/// current integration head, the merge approval (when main-merge is on the always-ask list, an answer with
+/// `--approve merge` that came after that verify), and a work tree that has the base open without uncommitted changes.
+/// The work tree is not switched (it runs as `git -C <the work tree that has the base open>`).
+pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
+    ctx.require_role(&["lead"], &format!("{BIN} merge --to-base"))?;
+    let job = ctx.job_name()?.to_string();
+    let r = l.read(|tx| records::must_job_full(tx, &job))?;
+    let (repo, int) = git_target(&r)?;
+    let base = r
+        .base
+        .clone()
+        .unwrap_or_else(|| crate::limits::BASE_DEFAULT.to_string());
+    if has_remote(&repo)? {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "repo {} has a remote. Merge into base ({base}) with a PR and auto-merge ({BIN} merge --to-base is only for repos without a remote)",
+                repo.display()
+            ),
+            format!(
+                "{BIN} pr create --title '<title>' --file <body.md> → after the merge approval (--approve merge), {BIN} automerge enable ({BIN} help pr)"
+            ),
+        ));
+    }
+    let Some(head) = branch_head(&repo, &int)? else {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("no integration branch {int}"),
+            format!("first merge with {BIN} merge <task>"),
+        ));
+    };
+    let base_ref = format!("refs/heads/{base}");
+    let Some(base_head) = branch_head(&repo, &base)? else {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("base {base} is not a local branch ({base_ref})"),
+            format!("check the job's base ({BIN} show)"),
+        ));
+    };
+    let done = |merge: Option<String>, wt: PathBuf, already: bool| ToBase {
+        base: base.clone(),
+        branch: int.clone(),
+        head: head.clone(),
+        merge,
+        wt,
+        already,
+    };
+    // idempotent: the integration head is already contained in the base
+    if is_ancestor(&repo, &head, &base_head)? {
+        let rec = l.read(|tx| base_merged(tx, &job))?;
+        let wt = worktree_of_branch(&repo, &base)?.unwrap_or_else(|| repo.clone());
+        if let Some((m, h)) = rec
+            && same_sha(&h, &head)
+        {
+            return Ok(done(m, wt, true));
+        }
+        l.write(|tx| {
+            message::event(
+                tx,
+                Some(&job),
+                "lead",
+                EV_MERGE,
+                json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": null,
+                       "already": true}),
+            )
+            .map(|_| ())
+        })?;
+        return Ok(done(None, wt, true));
+    }
+    // the integration verify (the one that passed at the current integration head)
+    let Some(verified_at) = l.read(|tx| integration_verified_at(tx, &job, &head))? else {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "the integration verify has not passed at the current integration head {}",
+                short(&head)
+            ),
+            format!(
+                "run {BIN} verify --integration; once it passes, ask for merge approval at final (after the approval, {BIN} merge --to-base)"
+            ),
+        ));
+    };
+    let needs = Config::load(env).asks_id(ASK_MERGE);
+    let approval = l.read(|tx| latest_approval(tx, &job, "merge"))?;
+    if needs {
+        let Some(ap) = approval else {
+            return Err(approval_fail("merge", ASK_MERGE, "merging into base"));
+        };
+        let ap_at: i64 = l.read(|tx| {
+            Ok(tx.query_row(
+                "SELECT created_at FROM messages WHERE id=?1",
+                params![ap],
+                |x| x.get(0),
+            )?)
+        })?;
+        // a delegated approval passes only at the head kept in events (it goes straight into the base, so no carry)
+        if let Some(Err(why)) = l.read(|tx| crate::delegate::bound_head(tx, &job, ap, &head))? {
+            return Err(Fail::new(
+                Code::Guard,
+                format!("{why}. Not merging into base"),
+                format!(
+                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} (ask with buttons)",
+                    short(&head)
+                ),
+            ));
+        }
+        if ap_at < verified_at {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "merge approval {ap} is older than the verify of the current integration head {} (the integration branch changed after the approval)",
+                    short(&head)
+                ),
+                format!(
+                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} ({BIN} merge --to-base after the --approve merge answer comes)",
+                    short(&head)
+                ),
+            ));
+        }
+    }
+    let Some(wt) = worktree_of_branch(&repo, &base)? else {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("no worktree has base {base} checked out ({BIN} does not switch worktrees)"),
+            format!(
+                "git switch {base} in the main worktree of repo {} (finish any work first), then run {BIN} merge --to-base again",
+                repo.display()
+            ),
+        ));
+    };
+    let dirty = git_ok(
+        &wt,
+        &["status", "--porcelain", "--untracked-files=no"],
+        "status (base)",
+    )?;
+    if !dirty.stdout.trim().is_empty() {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "the worktree {} that has base {base} checked out has uncommitted changes",
+                wt.display()
+            ),
+            format!(
+                "check the changes and clean them up (commit or revert; {BIN} does not touch them). Then run {BIN} merge --to-base again"
+            ),
+        ));
+    }
+    let msg = format!("Merge branch '{int}'");
+    let m = git(&wt, &["merge", "--no-ff", "-m", &msg, &head])?;
+    if !m.ok() {
+        let started = git(&wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?.ok();
+        let aborted = !started || git(&wt, &["merge", "--abort"])?.ok();
+        let same = branch_head(&repo, &base)?.is_some_and(|h| h == base_head);
+        let back = match (started, aborted && same) {
+            (true, true) => "aborted and restored",
+            (false, true) => "base did not change",
+            (_, false) => "cannot confirm it was restored (see git status)",
+        };
+        return Err(Fail::new(
+            Code::External,
+            format!(
+                "git refused to merge the integration branch {int} into base {base} ({}). {back}",
+                m.why()
+            ),
+            format!(
+                "check with git -C {} status. If base moved after the integration branch was created, have the worker merge in base ({BIN} help merge, item 5), merge again, and redo verify --integration and the approval",
+                wt.display()
+            ),
+        ));
+    }
+    let new_head = branch_head(&repo, &base)?.unwrap_or_default();
+    if !is_ancestor(&repo, &head, &new_head)? {
+        return Err(Fail::internal(format!(
+            "merged, but the integration head {} is not in base {base}",
+            short(&head)
+        )));
+    }
+    l.write(|tx| {
+        message::event(
+            tx,
+            Some(&job),
+            "lead",
+            EV_MERGE,
+            json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": new_head,
+                   "approve": approval, "wt": wt.display().to_string(), "already": false}),
+        )
+        .map(|_| ())
+    })?;
+    Ok(done(Some(new_head), wt, false))
+}
+
+pub fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(10)]
+}
+
+// ---------------------------------------------------------------- cleanup
+
+/// How cleanup picks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// by name (merged only)
+    Tasks(Vec<String>),
+    /// all merged tasks
+    Merged,
+    /// discard (with no names, every task not cleaned up; unmerged ones are removed too)
+    Discard(Vec<String>),
+}
+
+/// One cleaned up item.
+#[derive(Debug, Clone)]
+pub struct Cleaned {
+    pub task: String,
+    pub lines: Vec<String>,
+}
+
+struct Target {
+    t: TaskRow,
+    branch: String,
+    head: Option<String>,
+    merged: bool,
+    wt: Option<PathBuf>,
+}
+
+/// `bnt cleanup` (the lead's command line). The integration worktree is not removed. A step key (steps
+/// `job/task/cleanup/<rework count>/-`) is taken per task to clean up. exit 7 when someone else runs it.
+pub fn cleanup(l: &mut Ledger, env: &Env, ctx: &Ctx, pick: &Pick) -> Res<Vec<Cleaned>> {
+    match cleanup_step(l, env, ctx, pick, true)? {
+        steps::Guarded::Ran(v) => Ok(v),
+        steps::Guarded::Busy | steps::Guarded::Ended(_) => Err(Fail::new(
+            Code::Already,
+            format!(
+                "{BIN} cleanup is already running elsewhere (cleanup of the same task is running)"
+            ),
+            format!("wait for it to end, then see the next step with {BIN} next"),
+        )),
+    }
+}
+
+/// One cleanup step (the caller decides `retake`). Takes the keys of all the tasks to clean up in one transaction; when
+/// any cannot be taken, nothing is done.
+pub fn cleanup_step(
+    l: &mut Ledger,
+    env: &Env,
+    ctx: &Ctx,
+    pick: &Pick,
+    retake: bool,
+) -> Res<steps::Guarded<Vec<Cleaned>>> {
+    ctx.require_role(&["lead"], &format!("{BIN} cleanup"))?;
+    let job = ctx.job_name()?.to_string();
+    let rows = pick_rows(l, &job, pick)?;
+    let specs: Vec<steps::Spec> = rows
+        .iter()
+        .filter(|t| t.removed_at.is_none())
+        .map(|t| {
+            steps::Spec::new(
+                &job,
+                &t.task,
+                steps::kind::CLEANUP,
+                u32::try_from(t.rework).unwrap_or(0),
+                None,
+            )
+        })
+        .collect();
+    let actor = ctx.actor();
+    let pid = std::process::id();
+    let blocked = l.write(|tx| {
+        for s in &specs {
+            steps::insert_todo(tx, &s.job, &s.task, s.kind, s.attempt, None)?;
+            let st = steps::get(tx, &s.key())?.map(|r| r.state);
+            match st.as_deref() {
+                Some(steps::state::RUNNING) => return Ok(Some(steps::Guarded::Busy)),
+                Some(steps::state::TODO) | None => {}
+                Some(other) if !retake => {
+                    return Ok(Some(steps::Guarded::Ended(other.to_string())));
+                }
+                Some(_) => {}
+            }
+        }
+        for s in &specs {
+            steps::take(tx, s, pid, retake)?;
+            steps::event(tx, s, &actor, "start", json!({"pid": pid}))?;
+        }
+        Ok(None)
+    })?;
+    if let Some(g) = blocked {
+        return Ok(g);
+    }
+    let out = cleanup_rows(l, env, &job, pick, rows);
+    let exit = match &out {
+        Ok(_) => 0,
+        Err(f) => i64::from(f.code.exit()),
+    };
+    let _ = l.write_quiet(|tx| {
+        for s in &specs {
+            steps::end(tx, s, &actor, exit, None)?;
+        }
+        Ok(())
+    });
+    out.map(steps::Guarded::Ran)
+}
+
+/// The task rows for how cleanup picks.
+fn pick_rows(l: &mut Ledger, job: &str, pick: &Pick) -> Res<Vec<TaskRow>> {
+    l.read(|tx| {
+        let all = records::list_tasks(tx, job)?;
+        let named = |names: &[String]| -> Res<Vec<TaskRow>> {
+            names
+                .iter()
+                .map(|n| {
+                    all.iter().find(|t| &t.task == n).cloned().ok_or_else(|| {
+                        Fail::usage(
+                            format!("task {n} is not in the ledger"),
+                            format!("see the list with {BIN} task (only tasks in the ledger can be removed)"),
+                        )
+                    })
+                })
+                .collect()
+        };
+        Ok(match pick {
+            Pick::Tasks(n) => named(n)?,
+            Pick::Discard(n) if !n.is_empty() => named(n)?,
+            Pick::Merged => all
+                .iter()
+                .filter(|t| t.merged_at.is_some() && t.removed_at.is_none())
+                .cloned()
+                .collect(),
+            Pick::Discard(_) => all
+                .iter()
+                .filter(|t| t.removed_at.is_none())
+                .cloned()
+                .collect(),
+        })
+    })
+}
+
+/// The body of cleanup (the caller takes the keys).
+fn cleanup_rows(
+    l: &mut Ledger,
+    env: &Env,
+    job: &str,
+    pick: &Pick,
+    rows: Vec<TaskRow>,
+) -> Res<Vec<Cleaned>> {
+    let job = job.to_string();
+    let r = l.read(|tx| records::must_job_full(tx, &job))?;
+    let discard = matches!(pick, Pick::Discard(_));
+    let gitrepo = git_target(&r).ok();
+    let int_wt = match &gitrepo {
+        Some((repo, int)) => worktree_of_branch(repo, int)?,
+        None => None,
+    };
+    let wt_base = wt_root(&l.root, &job);
+    // check everything first, then remove (no refusal halfway that leaves it half removed)
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    for t in rows {
+        if t.removed_at.is_some() {
+            skipped.push(Cleaned {
+                task: t.task.clone(),
+                lines: vec![format!("{}: already cleaned up", t.task)],
+            });
+            continue;
+        }
+        let branch = task_branch(&r, &t);
+        let head = match &gitrepo {
+            Some((repo, _)) => branch_head(repo, &branch)?,
+            None => None,
+        };
+        let merged = match (&gitrepo, &head) {
+            (Some((repo, int)), Some(h)) => is_ancestor(repo, h, int)?,
+            _ => t.merged_at.is_some(),
+        };
+        // jobs without an integration branch (scratch, external, …) do not merge; once checked, they may be cleaned up
+        let no_merge = r.branch.is_none();
+        let root = l.root.clone();
+        if !discard && no_merge {
+            if let Some(why) = l.read(|tx| crate::guide::unchecked(tx, &root, &job, &t, &r.kind))? {
+                return Err(Fail::new(
+                    Code::Guard,
+                    format!("task {} is not verified ({why})", t.task),
+                    format!(
+                        "wait for the report; clean up after {BIN} verify {} passes (see the next step with {BIN} next). To throw it away, {BIN} cleanup --discard {}",
+                        t.task, t.task
+                    ),
+                ));
+            }
+            // before the results are checked and cleaned up, show how far origin/<base> moved since the attempt began (shown only;
+            // nothing stops)
+            for line in crate::basesha::drift_for(l, &job, Some(&t.task)) {
+                println!("{}: {line}", t.task);
+            }
+        } else if !discard && !merged {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "task {} is not in the integration branch (not merged{})",
+                    t.task,
+                    if t.merged_at.is_some() {
+                        "; there are commits after the merge"
+                    } else {
+                        ""
+                    }
+                ),
+                format!(
+                    "merge with {BIN} merge {}, then clean up. To throw it away, {BIN} cleanup --discard {}",
+                    t.task, t.task
+                ),
+            ));
+        }
+        let wt = match t.wt.as_deref().map(PathBuf::from) {
+            Some(p) => {
+                if !p.starts_with(&wt_base)
+                    || p.file_name().is_some_and(|n| n == INTEGRATION_DIR)
+                    || int_wt.as_deref() == Some(p.as_path())
+                {
+                    return Err(Fail::new(
+                        Code::Guard,
+                        format!(
+                            "task {}: worktree {} is not a task worktree under {}",
+                            t.task,
+                            p.display(),
+                            wt_base.display()
+                        ),
+                        "check tasks.wt in the ledger (cleanup does not remove the integration worktree or anything outside the workspace)",
+                    ));
+                }
+                Some(p)
+            }
+            None => None,
+        };
+        // the uncommitted-changes check is only for git jobs (a scratch workspace is not git, and git status would look at the
+        // outer repository)
+        if !discard
+            && gitrepo.is_some()
+            && let Some(p) = wt.as_deref().filter(|p| p.is_dir())
+        {
+            let st = git(p, &["status", "--porcelain"])?;
+            if st.ok() && !st.stdout.trim().is_empty() {
+                return Err(Fail::new(
+                    Code::Guard,
+                    format!(
+                        "task {}: the worktree has uncommitted changes: {}",
+                        t.task,
+                        first_lines(&st.stdout, 3)
+                    ),
+                    format!(
+                        "have the worker commit, then merge again. To throw it away, {BIN} cleanup --discard {}",
+                        t.task
+                    ),
+                ));
+            }
+        }
+        targets.push(Target {
+            t,
+            branch,
+            head,
+            merged,
+            wt,
+        });
+    }
+    // kind external: a successful cleanup needs a line with the job name in ops.md; a discard only warns
+    if r.kind == "external" && !targets.is_empty() {
+        use crate::recordcheck::{OpsCheck, ops_check, ops_fix, ops_why};
+        let c = ops_check(&l.root, &job);
+        if c != OpsCheck::Ok {
+            let why = ops_why(&l.root, &job, &c);
+            let fix = ops_fix(&l.root, &job);
+            if !discard {
+                return Err(Fail::new(
+                    Code::Guard,
+                    format!("no record of the kind external operations ({why})"),
+                    format!("{fix}. After writing it, {BIN} cleanup again"),
+                ));
+            }
+            println!("Note: no record of the kind external operations ({why}). {fix}");
+        }
+    }
+    if discard {
+        let unmerged: Vec<&str> = targets
+            .iter()
+            .filter(|x| !x.merged && (x.head.is_some() || x.wt.is_some()))
+            .map(|x| x.t.task.as_str())
+            .collect();
+        if !unmerged.is_empty() {
+            let cfg = Config::load(env);
+            if cfg.asks_id(ASK_DISCARD)
+                && l.read(|tx| latest_approval(tx, &job, "discard"))?.is_none()
+            {
+                return Err(approval_fail(
+                    "discard",
+                    ASK_DISCARD,
+                    &format!("discarding unmerged tasks ({})", unmerged.join(", ")),
+                ));
+            }
+        }
+        if let Some((repo, _)) = &gitrepo {
+            for x in &targets {
+                let remote = git(
+                    repo,
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname)",
+                        &format!("refs/remotes/*/{}", x.branch),
+                    ],
+                )?;
+                if !remote.stdout.trim().is_empty() {
+                    return Err(Fail::new(
+                        Code::Guard,
+                        format!(
+                            "task {}: branch {} is also on the remote ({})",
+                            x.t.task,
+                            x.branch,
+                            remote.stdout.trim()
+                        ),
+                        format!(
+                            "ask the banto with {BIN} post question whether to remove it (cleanup does not remove remote branches)"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    // the terminals of workers and reviewers (stopped before the worktree is removed, since it is their working folder):
+    // picked as cleanup --stray does, only for the target tasks. When hc does not answer, refuse without removing anything
+    let names: Vec<String> = targets.iter().map(|x| x.t.task.clone()).collect();
+    let stopped = crate::workers::stop_workers(
+        l,
+        env,
+        crate::workers::Scope::Tasks(&job, &names),
+        "cleanup",
+    )?;
+    let mut out = skipped;
+    for x in targets {
+        let mut lines = Vec::new();
+        let task = x.t.task.clone();
+        for s in stopped.iter().filter(|s| s.task == task) {
+            lines.push(format!("{task}: stopped and removed terminal {}", s.term));
+        }
+        if let Some(wt) = &x.wt {
+            if wt.exists() {
+                match &gitrepo {
+                    Some((repo, _)) => {
+                        let p = wt.display().to_string();
+                        let mut args = vec!["worktree", "remove"];
+                        if discard {
+                            args.push("--force");
+                        }
+                        args.push(&p);
+                        let rm = git(repo, &args)?;
+                        if !rm.ok() {
+                            return Err(Fail::new(
+                                Code::External,
+                                format!("cannot remove the worktree of task {task}: {}", rm.why()),
+                                format!(
+                                    "check the worktree with git status, then {BIN} cleanup again"
+                                ),
+                            ));
+                        }
+                    }
+                    None => std::fs::remove_dir_all(wt)?,
+                }
+                lines.push(format!("{task}: removed worktree {}", wt.display()));
+            } else {
+                lines.push(format!("{task}: worktree already gone"));
+            }
+        }
+        if let Some((repo, int)) = &gitrepo {
+            let _ = git(repo, &["worktree", "prune"]);
+            if let Some(h) = &x.head {
+                // before -D, check again that it is contained in the integration branch (--discard does not check)
+                if !discard && !is_ancestor(repo, h, int)? {
+                    return Err(Fail::new(
+                        Code::Guard,
+                        format!("branch {} is not in the integration branch {int}", x.branch),
+                        format!("{BIN} merge {task}, then clean up"),
+                    ));
+                }
+                git_ok(repo, &["branch", "-D", &x.branch], "branch -D")?;
+                lines.push(format!(
+                    "{task}: removed branch {} ({})",
+                    x.branch,
+                    if x.merged {
+                        "in the integration branch"
+                    } else {
+                        "discarded unmerged"
+                    }
+                ));
+            }
+        }
+        let withdrawn = l.write(|tx| {
+            tx.execute(
+                "UPDATE tasks SET removed_at=?3 WHERE job=?1 AND task=?2",
+                params![job, task, timefmt::now_ms()],
+            )?;
+            message::event(
+                tx,
+                Some(&job),
+                "lead",
+                EV_CLEANUP,
+                json!({"task": task, "branch": x.branch, "merged": x.merged, "discard": discard}),
+            )?;
+            // unread messages to the workers and reviewers of the cleaned up task have nobody to go to, so they are withdrawn
+            message::withdraw_for_removed_task(tx, &job, &task, "lead")
+        })?;
+        if !withdrawn.is_empty() {
+            lines.push(format!(
+                "{task}: withdrew unread messages to the worker and reviewer: {}",
+                withdrawn
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        out.push(Cleaned { task, lines });
+    }
+    Ok(out)
+}
+
+fn first_lines(s: &str, n: usize) -> String {
+    s.lines()
+        .take(n)
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// The folder name of cargo's build output (`target` right under the worktree).
+pub const CARGO_TARGET: &str = "target";
+/// The mark file that cargo puts in target, and its first line (Cache Directory Tagging Specification). A `target`
+/// without it is not taken as cargo's build output and is not removed (it may be a tracked folder).
+pub const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
+pub const CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+/// The result of finish's cleanup.
+#[derive(Debug, Clone, Default)]
+pub struct Sweep {
+    /// the worker and reviewer terminals stopped and removed (those step (2) of finish failed to stop)
+    pub stopped: Vec<crate::workers::Stray>,
+    /// the removed worktrees
+    pub worktrees: Vec<PathBuf>,
+    /// the number and size of the removed targets (bytes on disk)
+    pub targets: usize,
+    pub bytes: u64,
+    /// the worktrees kept (path, reason and the command to remove it by hand)
+    pub kept: Vec<(PathBuf, String)>,
+    /// targets that could not be removed and the like (note lines)
+    pub notes: Vec<String>,
+    /// held (the worktrees stay; only target is removed)
+    pub hold: bool,
+}
+
+impl Sweep {
+    /// The lines shown by finish (the last is "cleanup: removed worktrees N, targets M (about X MB)").
+    pub fn lines(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        for s in &self.stopped {
+            v.push(format!(
+                "Stopped: {} (task {}, {})",
+                s.term,
+                s.task,
+                s.role_label()
+            ));
+        }
+        for (p, why) in &self.kept {
+            v.push(format!("Kept: worktree {} ({why})", p.display()));
+        }
+        for n in &self.notes {
+            v.push(format!("Note: {n}"));
+        }
+        let mb = (self.bytes + 512 * 1024) / (1024 * 1024);
+        v.push(format!(
+            "Cleanup: removed {} worktrees and {} targets (about {mb} MB){}",
+            self.worktrees.len(),
+            self.targets,
+            if self.hold {
+                ". Held, so the worktrees are kept (continue with reopen)"
+            } else {
+                ""
+            }
+        ));
+        v
+    }
+}
+
+/// The cleanup after `bnt finish` (done or hold). It touches only the closed job's workspace `jobs/<job>/wt`.
+///
+/// - done: removes the worktrees of merged tasks (the same rule as cleanup --merged: the task's branch is contained in
+///   the integration branch) with `git worktree remove` (no --force). The integration worktree (`wt/_integration`) is
+///   removed when the PR is MERGED or CLOSED, or the result is abort. Ones with uncommitted changes or not merged are
+///   kept, with the reason and the command to remove them by hand
+/// - held: the worktrees stay (reopen goes on with them)
+/// - In both, the `target` of each folder right under the workspace (cargo's build output with the CACHEDIR.TAG mark)
+///   is removed. Symlinks are not followed (when the workspace, a folder or target is a link, it is not touched)
+/// - In both, the job's worker and reviewer terminals (terminals in the ledger that are not gone) are stopped and
+///   removed first (`workers::stop_workers`; it also picks up the ones step (2) of finish failed to stop, and a rerun's
+///   "already closed"). When they cannot be stopped, it notes it and goes on (the rest is the banto's cleanup --stray)
+/// - In both, the job's per-terminal meta and lock files under `locks/` are removed next
+///   ([`crate::workers::forget_job`]; locks someone holds stay)
+///
+/// Branches are not removed (neither local nor remote). Commits stay on the branch after the worktree is removed, and
+/// `git worktree add` brings it back.
+pub fn finish_sweep(l: &mut Ledger, env: &Env, job: &str) -> Res<Sweep> {
+    let r = l.read(|tx| records::must_job_full(tx, job))?;
+    let mut out = Sweep {
+        hold: r.state == "held",
+        ..Sweep::default()
+    };
+    if r.state != "done" && r.state != "held" {
+        return Ok(out);
+    }
+    // 0. the worker and reviewer terminals (before the worktrees are removed, since they are their working folders)
+    match crate::workers::stop_workers(l, env, crate::workers::Scope::Job(job), "finish") {
+        Ok(v) => out.stopped = v,
+        Err(f) => out.notes.push(format!(
+            "cannot stop the worker and reviewer terminals ({}). If any are left, the banto picks them up with {BIN} cleanup --stray",
+            f.msg
+        )),
+    }
+    // 0b. the per-terminal meta and the lock files of the closed job (kept locks are still held; not an error)
+    if let Err(f) = crate::workers::forget_job(l, job) {
+        out.notes.push(format!(
+            "cannot clean up the terminal records and lock files of {job} ({})",
+            f.msg
+        ));
+    }
+    let base = wt_root(&l.root, job);
+    let Ok(meta) = std::fs::symlink_metadata(&base) else {
+        return Ok(out);
+    };
+    if !meta.is_dir() {
+        out.notes.push(format!(
+            "workspace {} is not a folder (symlinks are not followed), so it is not cleaned up",
+            base.display()
+        ));
+        return Ok(out);
+    }
+    let canon = std::fs::canonicalize(&base)?;
+    let sweep_names = crate::config::Config::load(env).sweep_dirs(env);
+    // 1. target (before the worktrees are removed, so that a target that is not ignored does not count as uncommitted
+    // changes)
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&base)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    for d in &dirs {
+        let s = sweep_build_dirs(d, &canon, &sweep_names);
+        out.targets += s.dirs;
+        out.bytes += s.bytes;
+        out.notes.extend(s.notes);
+    }
+    // 2. worktrees (done only)
+    if r.state == "done"
+        && let Ok((repo, int)) = git_target(&r)
+    {
+        sweep_worktrees(l, env, &r, &repo, &int, &base, &canon, &mut out)?;
+        let _ = git(&repo, &["worktree", "prune"]);
+    }
+    let removed: Vec<String> = out
+        .worktrees
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let kept: Vec<String> = out
+        .kept
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    let stopped: Vec<&str> = out.stopped.iter().map(|s| s.term.as_str()).collect();
+    l.write(|tx| {
+        message::event(
+            tx,
+            Some(job),
+            "lead",
+            "note",
+            json!({"op": "finish-sweep", "stopped": stopped, "worktrees": removed, "kept": kept,
+                   "targets": out.targets, "bytes": out.bytes}),
+        )
+    })?;
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_worktrees(
+    l: &mut Ledger,
+    env: &Env,
+    r: &JobFull,
+    repo: &Path,
+    int: &str,
+    base: &Path,
+    canon: &Path,
+    out: &mut Sweep,
+) -> Res<()> {
+    let in_base = |p: &Path| -> bool {
+        // folders right under the workspace that are not links
+        p.parent() == Some(base)
+            && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+            && std::fs::canonicalize(p).is_ok_and(|c| c.parent() == Some(canon))
+    };
+    let tasks = l.read(|tx| records::list_tasks(tx, &r.name))?;
+    for t in &tasks {
+        let Some(p) = t.wt.as_deref().map(PathBuf::from) else {
+            continue;
+        };
+        if t.removed_at.is_some()
+            || p.file_name().is_some_and(|n| n == INTEGRATION_DIR)
+            || !in_base(&p)
+        {
+            continue;
+        }
+        let branch = task_branch(r, t);
+        let merged = match branch_head(repo, &branch)? {
+            Some(h) => is_ancestor(repo, &h, int)?,
+            None => false,
+        };
+        if !merged {
+            out.kept.push((
+                p.clone(),
+                format!(
+                    "task {} is not in the integration branch {int}. Branch {branch} stays. If not needed, git -C {} worktree remove {}",
+                    t.task,
+                    repo.display(),
+                    p.display()
+                ),
+            ));
+            continue;
+        }
+        remove_worktree(repo, &p, out)?;
+    }
+    let iwt = base.join(INTEGRATION_DIR);
+    if in_base(&iwt) {
+        let opened = worktree_of_branch(repo, int)?
+            .and_then(|p| std::fs::canonicalize(p).ok())
+            .is_some_and(|p| Some(p) == std::fs::canonicalize(&iwt).ok());
+        if !opened {
+            out.kept.push((
+                iwt.clone(),
+                format!("not the worktree of the integration branch {int}. Check its contents and remove it by hand"),
+            ));
+            return Ok(());
+        }
+        // the integration head put into the base is the current integration head (the integration did not move after that)
+        let int_head = branch_head(repo, int)?;
+        let to_base = l
+            .read(|tx| base_merged(tx, &r.name))?
+            .zip(int_head)
+            .is_some_and(|((_, h), now)| same_sha(&h, &now));
+        match integration_done(env, r, repo, to_base) {
+            Ok(()) => remove_worktree(repo, &iwt, out)?,
+            Err(why) => out.kept.push((
+                iwt.clone(),
+                format!(
+                    "{why}. Branch {int} stays. If not needed, git -C {} worktree remove {}",
+                    repo.display(),
+                    iwt.display()
+                ),
+            )),
+        }
+    }
+    Ok(())
+}
+
+/// Whether the integration worktree may be removed (the PR is MERGED or CLOSED, it was put into the base with
+/// `bnt merge --to-base` (`to_base`), or the result is abort). Otherwise the reason.
+fn integration_done(env: &Env, r: &JobFull, repo: &Path, to_base: bool) -> Result<(), String> {
+    if to_base
+        || crate::lifecycle::stored_outcome(r.result.as_deref())
+            == Some(crate::lifecycle::Outcome::Abort)
+    {
+        return Ok(());
+    }
+    let Some(url) = r.pr_url.as_deref() else {
+        return Err("no PR (and the result is not abort)".to_string());
+    };
+    let n = pr_number(url).ok_or_else(|| format!("bad PR URL: {url}"))?;
+    let gh = gh_bin(env).map_err(|f| format!("cannot read the PR state: {}", f.msg))?;
+    let (st, _) =
+        pr_state(&gh, repo, n).map_err(|f| format!("cannot read the PR state: {}", f.msg))?;
+    if st == "MERGED" || st == "CLOSED" {
+        Ok(())
+    } else {
+        Err(format!("PR #{n} is {st} (not merged or closed)"))
+    }
+}
+
+/// `git worktree remove` (no --force) when there are no uncommitted changes; when it cannot be removed, writes why it was
+/// kept.
+fn remove_worktree(repo: &Path, p: &Path, out: &mut Sweep) -> Res<()> {
+    let st = git(p, &["status", "--porcelain"])?;
+    let force = format!(
+        "check its contents, then git -C {} worktree remove --force {}",
+        repo.display(),
+        p.display()
+    );
+    if !st.ok() {
+        out.kept.push((
+            p.to_path_buf(),
+            format!("git status failed ({}). {force}", st.why()),
+        ));
+        return Ok(());
+    }
+    if !st.stdout.trim().is_empty() {
+        out.kept.push((
+            p.to_path_buf(),
+            format!(
+                "has uncommitted changes: {}. {force}",
+                first_lines(&st.stdout, 3)
+            ),
+        ));
+        return Ok(());
+    }
+    let rm = git(repo, &["worktree", "remove", &p.display().to_string()])?;
+    if rm.ok() {
+        out.worktrees.push(p.to_path_buf());
+    } else {
+        out.kept.push((
+            p.to_path_buf(),
+            format!("git worktree remove failed ({}). {force}", rm.why()),
+        ));
+    }
+    Ok(())
+}
+
+/// Bytes to MB (rounded).
+pub fn mb(bytes: u64) -> u64 {
+    (bytes + 512 * 1024) / (1024 * 1024)
+}
+
+/// What was removed from one workspace ([`sweep_build_dirs`]).
+#[derive(Debug, Clone, Default)]
+pub struct Swept {
+    /// the number and size of the removed folders (bytes on disk)
+    pub dirs: usize,
+    pub bytes: u64,
+    /// what was not or could not be removed (note lines)
+    pub notes: Vec<String>,
+}
+
+impl Swept {
+    /// The line shown by merge.
+    pub fn line(&self) -> String {
+        let mb = mb(self.bytes);
+        let mut v = format!(
+            "Cleanup: removed {} build output dirs in the task workspace (about {mb} MB)",
+            self.dirs
+        );
+        for n in &self.notes {
+            v.push_str(&format!(". Note: {n}"));
+        }
+        v
+    }
+}
+
+/// Removes `names` (sweep_dirs) inside the workspace `dir` (a folder right under `base`, the normalized workspace root).
+/// [`sweep_target`] decides what may be removed, and a target that holds a cargo lock stays ([`cargo_lock_held`]). Used
+/// by finish and merge.
+pub fn sweep_build_dirs(dir: &Path, base: &Path, names: &[String]) -> Swept {
+    let mut out = Swept::default();
+    for name in names {
+        let Some(t) = sweep_target(dir, base, name) else {
+            continue;
+        };
+        if let Some(lock) = cargo_lock_held(&t) {
+            out.notes.push(format!(
+                "kept {name} {}: cargo is using it (lock {})",
+                t.display(),
+                lock.display()
+            ));
+            continue;
+        }
+        let bytes = disk_bytes(&t);
+        match std::fs::remove_dir_all(&t) {
+            Ok(()) => {
+                out.dirs += 1;
+                out.bytes += bytes;
+            }
+            Err(e) => out
+                .notes
+                .push(format!("cannot remove {name} {} ({e})", t.display())),
+        }
+    }
+    out
+}
+
+/// The names of the closed jobs (done, held; [`crate::lifecycle::CLOSED_STATES`]), in name order.
+fn closed_jobs(l: &mut Ledger) -> Res<Vec<String>> {
+    let states = crate::lifecycle::sql_list(crate::lifecycle::CLOSED_STATES);
+    l.read(|tx| {
+        let mut st = tx.prepare(&format!(
+            "SELECT name FROM jobs WHERE state IN ({states}) ORDER BY name"
+        ))?;
+        let v = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(v)
+    })
+}
+
+/// The normalized root of the job's workspace (`jobs/<job>/wt`) and each folder right under it (in name order). None when
+/// the workspace is missing or not a folder (links included).
+fn workspace_dirs(root: &Path, job: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let base = wt_root(root, job);
+    if !std::fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let canon = std::fs::canonicalize(&base).ok()?;
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&base)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    Some((canon, dirs))
+}
+
+/// What `bnt cleanup --sweep-done` removed from one job.
+#[derive(Debug, Clone)]
+pub struct SweptJob {
+    pub job: String,
+    pub swept: Swept,
+}
+
+/// `bnt cleanup --sweep-done` (banto): runs [`sweep_build_dirs`] on each worktree right under the workspaces of closed
+/// jobs (done, held); the names removed are sweep_dirs, and ones holding a cargo lock or a target without the mark stay.
+/// Workspaces of running jobs, the worktrees themselves, the ledger and reports are not touched. It returns only the jobs
+/// where something was removed or noted, and writes one events note (op [`names::OP_SWEEP_DONE`]); this command exists to
+/// free space, so it writes without the free-space gate.
+pub fn sweep_done(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<SweptJob>> {
+    ctx.require_role(&["banto"], &format!("{BIN} cleanup --sweep-done"))?;
+    let names = Config::load(env).sweep_dirs(env);
+    let mut out = Vec::new();
+    for job in closed_jobs(l)? {
+        let Some((canon, dirs)) = workspace_dirs(&l.root, &job) else {
+            continue;
+        };
+        let mut sw = Swept::default();
+        for d in &dirs {
+            let s = sweep_build_dirs(d, &canon, &names);
+            sw.dirs += s.dirs;
+            sw.bytes += s.bytes;
+            sw.notes.extend(s.notes);
+        }
+        if sw.dirs > 0 || !sw.notes.is_empty() {
+            out.push(SweptJob { job, swept: sw });
+        }
+    }
+    let jobs: Vec<Value> = out
+        .iter()
+        .map(|r| json!({"job": r.job, "dirs": r.swept.dirs, "bytes": r.swept.bytes}))
+        .collect();
+    let dirs: usize = out.iter().map(|r| r.swept.dirs).sum();
+    let bytes: u64 = out.iter().map(|r| r.swept.bytes).sum();
+    let guard = l.space_guard;
+    l.space_guard = false;
+    let w = l.write(|tx| {
+        message::event(
+            tx,
+            None,
+            "banto",
+            "note",
+            json!({"op": names::OP_SWEEP_DONE, "jobs": jobs, "dirs": dirs, "bytes": bytes}),
+        )
+    });
+    l.space_guard = guard;
+    w?;
+    Ok(out)
+}
+
+/// How much `bnt cleanup --sweep-done` can remove (bytes on disk; reads only). It counts only the targets of the
+/// sweep_dirs of each worktree in the workspaces of closed jobs (those [`sweep_target`] lets through), including ones
+/// that hold a cargo lock (an estimate).
+pub fn sweep_done_bytes(l: &mut Ledger, env: &Env) -> Res<u64> {
+    let names = Config::load(env).sweep_dirs(env);
+    let mut n = 0;
+    for job in closed_jobs(l)? {
+        let Some((canon, dirs)) = workspace_dirs(&l.root, &job) else {
+            continue;
+        };
+        for d in &dirs {
+            for name in &names {
+                if let Some(t) = sweep_target(d, &canon, name) {
+                    n += disk_bytes(&t);
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// Tries the cargo locks ([`names::CARGO_LOCK_FILES`]) under `t` (two levels; links not followed) with
+/// `flock(LOCK_EX | LOCK_NB)` and returns the path of one it cannot take (cargo is building or running). Locks it took are
+/// let go at once.
+fn cargo_lock_held(t: &Path) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    let subdirs = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut dirs = vec![t.to_path_buf()];
+    for d in subdirs(t) {
+        dirs.extend(subdirs(&d));
+        dirs.push(d);
+    }
+    for d in dirs {
+        for n in names::CARGO_LOCK_FILES {
+            let p = d.join(n);
+            if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            let Ok(f) = std::fs::File::open(&p) else {
+                continue;
+            };
+            // SAFETY: it only runs flock on the fd while f is open; closing lets it go
+            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `dir/<name>` is a folder that may be removed. `name` is a relative path inside the workspace (for example
+/// `target`, `sdk-host/node_modules`). None for an empty name, an absolute path, one with `.` or `..`, one with a link on
+/// the way or at the end, and one that leaves the workspace (`dir` right under `base`). When the last name is `target`,
+/// only with cargo's mark (CACHEDIR.TAG); other names are removed without a mark.
+pub fn sweep_target(dir: &Path, base: &Path, name: &str) -> Option<PathBuf> {
+    let rel = Path::new(name);
+    if name.is_empty()
+        || !rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let cdir = std::fs::canonicalize(dir).ok()?;
+    if cdir.parent() != Some(base) {
+        return None;
+    }
+    // a folder with no link on the way or at the end
+    let mut t = dir.to_path_buf();
+    for c in rel.components() {
+        t.push(c);
+        if !std::fs::symlink_metadata(&t).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+    }
+    if std::fs::canonicalize(&t).ok()? != cdir.join(rel) {
+        return None;
+    }
+    if rel.file_name() != Some(std::ffi::OsStr::new(CARGO_TARGET)) {
+        return Some(t);
+    }
+    let tag = std::fs::symlink_metadata(t.join(CACHEDIR_TAG))
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|_| std::fs::read_to_string(t.join(CACHEDIR_TAG)).ok())?;
+    tag.starts_with(CACHEDIR_SIGNATURE).then_some(t)
+}
+
+/// The size of a folder on disk (links not followed; what cannot be read is not counted).
+pub fn disk_bytes(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(m) = std::fs::symlink_metadata(p) else {
+        return 0;
+    };
+    let mut n = m.blocks() * 512;
+    if m.is_dir()
+        && let Ok(rd) = std::fs::read_dir(p)
+    {
+        for e in rd.flatten() {
+            n += disk_bytes(&e.path());
+        }
+    }
+    n
+}
+
+// ---------------------------------------------------------------- pr create
+
+/// jobs.pr_head (the head auto-merge was turned on with; NULL after it was turned off).
+pub fn pr_head(conn: &Connection, job: &str) -> Res<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT pr_head FROM jobs WHERE name=?1",
+        params![job],
+        |r| r.get(0),
+    )?)
+}
+
+/// The states of a closed PR (the mark that the auto-merge record is stale).
+pub const PR_CLOSED_STATES: &[&str] = &["MERGED", "CLOSED"];
+
+/// When the PR of the auto-merge record (pr_head) is closed ([`PR_CLOSED_STATES`]), clears pr_head, writes the automerge
+/// op=stale (PR number, state, via) in events and returns true. For an open PR or a record without a PR it does nothing
+/// and returns false. A gh failure is exit 13 (shared by `pr create` and `automerge disable`; sync does not use it).
+pub fn forget_if_closed(
+    l: &mut Ledger,
+    gh: &Path,
+    cwd: &Path,
+    r: &JobFull,
+    via: &str,
+) -> Res<bool> {
+    if r.pr_url.is_none() {
+        return Ok(false);
+    }
+    let (_, n) = pr_of(r)?;
+    let state = pr_view(gh, cwd, n)?.state;
+    forget_stale(l, &r.name, n, &state, via)
+}
+
+/// When the state read is closed, clears pr_head, writes op=stale and returns true (the write side of
+/// [`forget_if_closed`]).
+pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &str, via: &str) -> Res<bool> {
+    if !PR_CLOSED_STATES.contains(&state) {
+        return Ok(false);
+    }
+    l.write(|tx| {
+        let was = pr_head(tx, job)?;
+        tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
+        message::event(
+            tx,
+            Some(job),
+            "lead",
+            EV_AUTOMERGE,
+            json!({"op": "stale", "pr": n, "state": state, "head": was, "via": via}),
+        )?;
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// The PR number (`/pull/<number>` of the URL).
+pub fn pr_number(url: &str) -> Option<u64> {
+    url.trim_end_matches('/')
+        .rsplit_once("/pull/")
+        .and_then(|(_, n)| n.parse().ok())
+}
+
+#[derive(Debug, Clone)]
+pub struct PrOut {
+    pub url: String,
+    pub created: bool,
+    pub head: String,
+    pub info: Option<i64>,
+}
+
+/// `bnt pr create --title T --file F` (lead).
+pub fn pr_create(l: &mut Ledger, env: &Env, ctx: &Ctx, title: &str, file: &Path) -> Res<PrOut> {
+    ctx.require_role(&["lead"], &format!("{BIN} pr create"))?;
+    let job = ctx.job_name()?.to_string();
+    let r = l.read(|tx| records::must_job_full(tx, &job))?;
+    let (_, int) = git_target(&r)?;
+    if Config::load(env).asks_id(ASK_PR) && l.read(|tx| latest_approval(tx, &job, "pr"))?.is_none()
+    {
+        return Err(approval_fail("pr", ASK_PR, "creating a PR"));
+    }
+    // refuse before calling gh (as a gh failure it would show the guidance for authentication, which misses the point)
+    if !file.exists() {
+        return Err(Fail::usage(
+            format!("no body file: {}", file.display()),
+            "write the PR body to a file and pass it with --file <path>",
+        ));
+    }
+    if let Err(e) = std::fs::File::open(file).and_then(|f| {
+        if f.metadata()?.is_file() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("not a file"))
+        }
+    }) {
+        return Err(Fail::usage(
+            format!("cannot read the body file: {} ({e})", file.display()),
+            "write the PR body to a regular, readable file and pass it with --file <path>",
+        ));
+    }
+    let iwt = integration_wt(&l.root, &r, false)?;
+    let head = git_ok(&iwt, &["rev-parse", "HEAD"], "rev-parse")?
+        .stdout
+        .trim()
+        .to_string();
+    let gh = gh_bin(env)?;
+    // after auto-merge was turned on, no push (it would change the approved head). But when the PR of the record is closed
+    // (MERGED, CLOSED), the record is stale: clear it and go on (even with the same head, a record of a closed PR would
+    // mislead the wait for the new PR)
+    let mut pr_head = l.read(|tx| pr_head(tx, &job))?;
+    if pr_head.is_some() && forget_if_closed(l, &gh, &iwt, &r, "pr-create")? {
+        pr_head = None;
+    }
+    if let Some(ph) = pr_head.as_deref()
+        && !same_sha(ph, &head)
+    {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "auto-merge is enabled at head {}. Pushing the current head {} would change what was approved",
+                short(ph),
+                short(&head)
+            ),
+            format!(
+                "disable it with ~/{} automerge disable and ask the banto again for merge approval first",
+                names::BIN_LINK_REL
+            ),
+        ));
+    }
+    // no force: when the remote moved ahead this fails (fetch and take it in)
+    let push = git(&iwt, &["push", "-u", crate::sync::REMOTE, &int])?;
+    if !push.ok() {
+        return Err(Fail::new(
+            Code::External,
+            format!("git push failed: {}", push.why()),
+            "if the remote has moved ahead, fetch and merge in from the integration worktree, pass verify, then run it again (no force push)",
+        ));
+    }
+    // when a PR of this branch is already open, do not make one
+    let existing = run_ext(
+        &gh,
+        &["pr", "view", &int, "--json", "url,state"],
+        &iwt,
+        gh_timeout(),
+    )?;
+    let open_url = existing
+        .ok()
+        .then(|| serde_json::from_str::<Value>(existing.stdout.trim()).ok())
+        .flatten()
+        .filter(|v| v.get("state").and_then(Value::as_str) == Some("OPEN"))
+        .and_then(|v| v.get("url").and_then(Value::as_str).map(str::to_string));
+    let (url, created) = match open_url {
+        Some(u) => (u, false),
+        None => {
+            let base = r
+                .base
+                .as_deref()
+                .unwrap_or(crate::limits::BASE_DEFAULT)
+                .to_string();
+            let f = file.display().to_string();
+            let c = gh_ok(
+                &gh,
+                &[
+                    "pr",
+                    "create",
+                    "--base",
+                    &base,
+                    "--head",
+                    &int,
+                    "--title",
+                    title,
+                    "--body-file",
+                    &f,
+                ],
+                &iwt,
+                "pr create",
+            )?;
+            let u = c
+                .stdout
+                .lines()
+                .map(str::trim)
+                .rfind(|x| x.starts_with("http"))
+                .ok_or_else(|| {
+                    Fail::new(
+                        Code::External,
+                        "no URL in the gh pr create output",
+                        format!("check the PR with gh pr view {int}; if it exists, run the same command again"),
+                    )
+                })?
+                .to_string();
+            (u, true)
+        }
+    };
+    let info = l.write(|tx| {
+        let prev: Option<String> =
+            tx.query_row("SELECT pr_url FROM jobs WHERE name=?1", params![job], |x| {
+                x.get(0)
+            })?;
+        tx.execute("UPDATE jobs SET pr_url=?2 WHERE name=?1", params![job, url])?;
+        pr_event(tx, &job, &url, &head, created, None, None)?;
+        if prev.as_deref() == Some(url.as_str()) {
+            return Ok(None);
+        }
+        let body = format!("PR: {url}\n{title} (head {})", short(&head));
+        // the role was checked at the start (lead)
+        let p = message::post_as_lead(tx, &job, "info", &body)?;
+        Ok(Some(p.posted.id()))
+    })?;
+    Ok(PrOut {
+        url,
+        created,
+        head,
+        info,
+    })
+}
+
+/// Writes the head of the pushed PR in events (`ev=pr`; automerge enable reads the approved head from it). Called by
+/// `bnt pr create` and `bnt sync` (`via` sync).
+pub fn pr_event(
+    tx: &Connection,
+    job: &str,
+    url: &str,
+    head: &str,
+    created: bool,
+    via: Option<&str>,
+    extra: Option<Value>,
+) -> Res<i64> {
+    let mut data = json!({"url": url, "head": head, "created": created});
+    if let Some(v) = via {
+        data["via"] = json!(v);
+    }
+    if let Some(Value::Object(m)) = extra {
+        for (k, v) in m {
+            data[k] = v;
+        }
+    }
+    message::event(tx, Some(job), "lead", EV_PR, data)
+}
+
+// ---------------------------------------------------------------- automerge
+
+/// The merge methods.
+pub const METHODS: &[(&str, &str)] = &[
+    ("merge", "allow_merge_commit"),
+    ("squash", "allow_squash_merge"),
+    ("rebase", "allow_rebase_merge"),
+];
+
+/// The result of the check before.
+#[derive(Debug, Clone)]
+pub struct Precheck {
+    pub repo: String,
+    pub method: String,
+    /// how bnt picked the method when it did (None with --method, or when only one method is allowed)
+    pub how: Option<String>,
+    pub checks: String,
+}
+
+/// The default method (when the recent PRs do not decide it; the main of this repository has the merge commit form).
+pub const DEFAULT_METHOD: &str = "merge";
+
+/// How to pick when several methods are allowed and there is no --method: follow the method of the most recently merged
+/// PR, else the default (the first allowed one when merge is not allowed). A gh failure does not stop it (it writes the
+/// reason in how and falls back to the default).
+fn pick_method(
+    gh: &Path,
+    cwd: &Path,
+    repo: &str,
+    base: &str,
+    allowed: &[&str],
+) -> (String, String) {
+    let fallback = |why: String| {
+        let m = if allowed.contains(&DEFAULT_METHOD) {
+            DEFAULT_METHOD
+        } else {
+            allowed[0]
+        };
+        (m.to_string(), format!("default ({why})"))
+    };
+    match last_merged_method(gh, cwd, repo, base) {
+        Ok((m, n)) if allowed.contains(&m) => {
+            (m.to_string(), format!("matched the last merged PR #{n}"))
+        }
+        Ok((m, n)) => fallback(format!(
+            "method {m} of the last merged PR #{n} is not allowed now"
+        )),
+        Err(why) => fallback(why),
+    }
+}
+
+/// The method and number of the PR most recently merged into the base: merge when the merge commit has two parents,
+/// squash when it has one and the title ends with `(#number)`, else rebase (GitHub does not return a PR's merge method,
+/// so it is read from the shape).
+fn last_merged_method(
+    gh: &Path,
+    cwd: &Path,
+    repo: &str,
+    base: &str,
+) -> Result<(&'static str, u64), String> {
+    let o = run_ext(
+        gh,
+        &[
+            "pr",
+            "list",
+            "--state",
+            "merged",
+            "--base",
+            base,
+            "--limit",
+            "1",
+            "--json",
+            "number,mergeCommit",
+        ],
+        cwd,
+        gh_timeout(),
+    )
+    .map_err(|e| format!("gh pr list does not run: {}", e.msg))?;
+    if !o.ok() {
+        return Err("gh pr list --state merged failed".into());
+    }
+    let v: Value =
+        serde_json::from_str(&o.stdout).map_err(|_| "gh pr list output is not JSON".to_string())?;
+    let Some(pr) = v.as_array().and_then(|a| a.first()) else {
+        return Err(format!("no PR merged into {base}"));
+    };
+    let n = pr.get("number").and_then(Value::as_u64).unwrap_or(0);
+    let oid = pr
+        .pointer("/mergeCommit/oid")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()))
+        .ok_or_else(|| format!("cannot read the merge commit of PR #{n}"))?;
+    let c = run_ext(
+        gh,
+        &["api", &format!("repos/{repo}/commits/{oid}")],
+        cwd,
+        gh_timeout(),
+    )
+    .map_err(|e| format!("gh api does not run: {}", e.msg))?;
+    if !c.ok() {
+        return Err(format!(
+            "cannot read the merge commit of PR #{n} with gh api"
+        ));
+    }
+    let cv: Value = serde_json::from_str(&c.stdout)
+        .map_err(|_| "gh api commits output is not JSON".to_string())?;
+    let parents = cv
+        .get("parents")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .ok_or_else(|| format!("cannot read the parents of the merge commit of PR #{n}"))?;
+    let title = cv
+        .pointer("/commit/message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_end();
+    let m = if parents >= 2 {
+        "merge"
+    } else if title.ends_with(&format!("(#{n})")) {
+        "squash"
+    } else {
+        "rebase"
+    };
+    Ok((m, n))
+}
+
+fn not_enabled(why: impl Into<String>) -> Fail {
+    Fail::new(
+        Code::Guard,
+        format!("not enabling auto-merge: {}", why.into()),
+        format!(
+            "the user merges by hand. Reply with {BIN} finish hold --result success and say so in the body (the user merges by hand)"
+        ),
+    )
+}
+
+/// The merge path ([`probe`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// the repo allows auto-merge and the base has required checks: `gh pr merge --auto` (GitHub waits for the checks)
+    Auto,
+    /// one of them is missing: bnt waits for the checks to pass, checks the head SHA and merges
+    Serial,
+}
+
+impl Way {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Way::Auto => "auto",
+            Way::Serial => SERIAL,
+        }
+    }
+}
+
+/// The mode value in events for the serial path.
+pub const SERIAL: &str = "serial";
+
+/// The result of looking at the repo and the base ([`probe`]).
+#[derive(Debug, Clone)]
+pub struct Probe {
+    pub pc: Precheck,
+    pub way: Way,
+    /// the required checks of the base (empty when none; the serial path then waits for all the PR's checks)
+    pub required: Vec<String>,
+    /// one line with what it saw and the path it chose
+    pub line: String,
+}
+
+/// Decides the path from the repo (allow_auto_merge, allowed methods) and the protection of the base (required checks):
+/// [`Way::Auto`] when auto-merge is allowed and there are required checks, [`Way::Serial`] when either is missing. When
+/// the protection cannot be read (for example a 403 on a free private repo), serial too (bnt waits, so the guard does not
+/// get weaker). exit 5 or 13 when the repo or the methods cannot be read.
+pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Probe> {
+    let v = gh_json(
+        &gh_ok(
+            gh,
+            &["repo", "view", "--json", "nameWithOwner"],
+            cwd,
+            "repo view",
+        )?,
+        "repo view",
+    )?;
+    let repo = v
+        .get("nameWithOwner")
+        .and_then(Value::as_str)
+        .filter(|s| s.contains('/'))
+        .ok_or_else(|| not_enabled("cannot read the repo name (owner/repo)"))?
+        .to_string();
+    // `gh repo view --json autoMergeAllowed` fails on the missing field, so read the REST value
+    let rv = gh_json(
+        &gh_ok(gh, &["api", &format!("repos/{repo}")], cwd, "api repos")?,
+        "api repos",
+    )?;
+    let allow = rv.get("allow_auto_merge").and_then(Value::as_bool) == Some(true);
+    let (required, unread) = match required_checks(gh, cwd, &repo, base) {
+        Ok(c) => (c, None),
+        Err(f) => (Vec::new(), Some(f.msg)),
+    };
+    let allowed: Vec<&str> = METHODS
+        .iter()
+        .filter(|(_, k)| rv.get(*k).and_then(Value::as_bool) == Some(true))
+        .map(|(m, _)| *m)
+        .collect();
+    let mut how = None;
+    let method = match method {
+        Some(m) if allowed.contains(&m) => m.to_string(),
+        Some(m) => {
+            return Err(not_enabled(format!(
+                "method {m} is not allowed in {repo} (allowed: {})",
+                if allowed.is_empty() {
+                    "none".to_string()
+                } else {
+                    allowed.join(", ")
+                }
+            )));
+        }
+        None => match allowed.as_slice() {
+            [m] => m.to_string(),
+            [] => return Err(not_enabled(format!("{repo} allows no merge method"))),
+            many => {
+                let (m, h) = pick_method(gh, cwd, &repo, base, many);
+                how = Some(h);
+                m
+            }
+        },
+    };
+    let way = if allow && !required.is_empty() {
+        Way::Auto
+    } else {
+        Way::Serial
+    };
+    let seen = format!(
+        "allow_auto_merge={allow}, required checks on {base}: {}",
+        match (&unread, required.is_empty()) {
+            (Some(why), _) => format!("cannot read ({why})"),
+            (None, true) => "none".to_string(),
+            (None, false) => required.join(","),
+        }
+    );
+    let line = match way {
+        Way::Auto => format!("Merge way: auto-merge ({seen})"),
+        Way::Serial => format!(
+            "Merge way: serial ({seen}). {BIN} waits for {} to pass, checks the head and merges",
+            if required.is_empty() {
+                "all PR checks".to_string()
+            } else {
+                format!("the required checks {}", required.join(","))
+            }
+        ),
+    };
+    Ok(Probe {
+        pc: Precheck {
+            repo,
+            method,
+            how,
+            checks: required.join(","),
+        },
+        way,
+        required,
+        line,
+    })
+}
+
+/// The check before (allow_auto_merge, the required checks of the base, exactly one method). exit 5 when it is not the
+/// auto-merge path (only places that turn auto-merge on use it, such as the re-entry of sync).
+pub fn precheck(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Precheck> {
+    let p = probe(gh, cwd, base, method)?;
+    if p.way != Way::Auto {
+        return Err(not_enabled(p.line));
+    }
+    Ok(p.pc)
+}
+
+/// The names of the required checks of the base (rulesets, else branch protection). exit 5 when they cannot be checked.
+fn required_checks(gh: &Path, cwd: &Path, repo: &str, base: &str) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    let rules = run_ext(
+        gh,
+        &["api", &format!("repos/{repo}/rules/branches/{base}")],
+        cwd,
+        gh_timeout(),
+    )?;
+    if rules.ok() {
+        let v = gh_json(&rules, "api rules")?;
+        for rule in v.as_array().into_iter().flatten() {
+            if rule.get("type").and_then(Value::as_str) == Some("required_status_checks") {
+                for c in rule
+                    .pointer("/parameters/required_status_checks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(n) = c.get("context").and_then(Value::as_str) {
+                        out.push(n.to_string());
+                    }
+                }
+            }
+        }
+    } else if !is_404(&rules) {
+        return Err(not_enabled(format!(
+            "cannot read the rulesets of {base}: {}",
+            rules.why()
+        )));
+    }
+    if !out.is_empty() {
+        return Ok(out);
+    }
+    let prot = run_ext(
+        gh,
+        &["api", &format!("repos/{repo}/branches/{base}/protection")],
+        cwd,
+        gh_timeout(),
+    )?;
+    if prot.ok() {
+        let v = gh_json(&prot, "api protection")?;
+        if let Some(rs) = v.get("required_status_checks") {
+            for c in rs
+                .get("contexts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(n) = c.as_str() {
+                    out.push(n.to_string());
+                }
+            }
+            for c in rs
+                .get("checks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(n) = c.get("context").and_then(Value::as_str)
+                    && !out.iter().any(|o| o == n)
+                {
+                    out.push(n.to_string());
+                }
+            }
+        }
+    } else if !is_404(&prot) {
+        return Err(not_enabled(format!(
+            "cannot read the branch protection of {base}: {}",
+            prot.why()
+        )));
+    }
+    Ok(out)
+}
+
+fn is_404(r: &Ran) -> bool {
+    r.stderr.contains("HTTP 404") || r.stdout.contains("\"status\":\"404\"")
+}
+
+/// The approved head: the last head pushed by `bnt pr create` up to the time the approval message (the `approve` ID) was
+/// posted.
+pub fn approved_head(conn: &Connection, job: &str, approve: i64) -> Res<Option<String>> {
+    let data: Option<String> = conn
+        .query_row(
+            "SELECT e.data FROM events e, messages m WHERE m.id=?3 AND e.job=?1 AND e.ev=?2 AND e.at<=m.created_at
+             ORDER BY e.seq DESC LIMIT 1",
+            params![job, EV_PR, approve],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(data.and_then(|d| {
+        let v: Value = serde_json::from_str(&d).ok()?;
+        Some(v.get("head")?.as_str()?.to_string())
+    }))
+}
+
+#[derive(Debug, Clone)]
+pub struct AutoOut {
+    pub number: u64,
+    pub head: String,
+    pub method: String,
+    /// how bnt picked the method when it did
+    pub how: Option<String>,
+    pub checks: String,
+    /// the chosen path (auto-merge or serial)
+    pub way: Way,
+    /// one line with what it saw and the path it chose ([`Probe::line`])
+    pub line: String,
+    /// merged now on the serial path
+    pub merged: bool,
+    /// the checks the serial path waits for (empty when it merged)
+    pub waiting: Vec<String>,
+}
+
+fn pr_of(r: &JobFull) -> Res<(String, u64)> {
+    let url = r.pr_url.clone().ok_or_else(|| {
+        Fail::new(
+            Code::Guard,
+            format!("job {} has no PR", r.name),
+            format!("first {BIN} pr create"),
+        )
+    })?;
+    let n = pr_number(&url)
+        .ok_or_else(|| Fail::internal(format!("bad jobs.pr_url (no /pull/<number>): {url}")))?;
+    Ok((url, n))
+}
+
+/// The op of the events note: reviews and comments that wait --pr told (the PR number and the list of IDs).
+pub const OP_PR_SEEN: &str = "pr-seen";
+/// The op of the events note: back to wait --pr after it told (closes the "read" step of next).
+pub const OP_PR_ACK: &str = "pr-ack";
+
+/// The count per kind (in the order of [`FEEDBACK_KINDS`]; kinds with 0 are left out).
+pub fn feedback_counts<'a>(kinds: impl IntoIterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let kinds: Vec<&str> = kinds.into_iter().collect();
+    FEEDBACK_KINDS
+        .iter()
+        .filter_map(|k| {
+            let n = kinds.iter().filter(|x| *x == k).count();
+            (n > 0).then(|| (k.to_string(), n))
+        })
+        .collect()
+}
+
+/// "K new reviews and comments (MEMBER a, bot b)".
+pub fn feedback_phrase(counts: &[(String, usize)]) -> String {
+    let total: usize = counts.iter().map(|(_, n)| n).sum();
+    let parts: Vec<String> = counts.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    format!("new reviews and comments: {total} ({})", parts.join(", "))
+}
+
+impl PrView {
+    /// A change the lead acts on (None: keep waiting). `auto_on` is whether the ledger has pr_head (auto-merge was turned
+    /// on). Order: merged or closed → conflict → behind → failed checks → a review requesting changes
+    /// (reviewDecision=CHANGES_REQUESTED) → auto-merge off. BLOCKED (without failures), CLEAN, UNSTABLE, HAS_HOOKS and UNKNOWN
+    /// (still computing) alone are no change. New reviews and comments need the ledger (pr-seen), so the caller looks at
+    /// them with [`PrView::new_feedback`].
+    pub fn change(&self, auto_on: bool) -> Option<PrChange> {
+        self.change_in(&if auto_on { Watch::Auto } else { Watch::Off })
+    }
+
+    /// [`PrView::change`] with the way of waiting. Serial ([`Watch::Serial`]) does not look at auto-merge off and gives
+    /// [`PrChange::Ready`] once the checks passed (bnt automerge enable runs again and merges).
+    pub fn change_in(&self, w: &Watch) -> Option<PrChange> {
+        match self.state.as_str() {
+            "MERGED" => return Some(PrChange::Merged),
+            "CLOSED" => return Some(PrChange::Closed),
+            _ => {}
+        }
+        match self.merge_state.as_str() {
+            "DIRTY" => return Some(PrChange::Dirty),
+            "BEHIND" => return Some(PrChange::Behind),
+            _ => {}
+        }
+        if !self.failed_checks.is_empty() {
+            return Some(PrChange::ChecksFailed(self.failed_checks.clone()));
+        }
+        if self.review_decision == "CHANGES_REQUESTED" {
+            return Some(PrChange::ChangesRequested(self.number));
+        }
+        match w {
+            Watch::Auto if self.auto_merge == Some(false) => Some(PrChange::AutoOff),
+            Watch::Serial(job, ci) if self.state == "OPEN" && self.serial_ready(job, *ci) => {
+                Some(PrChange::Ready)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the serial merge can go on: all required checks `required` passed (without them, all the PR's checks ended
+    /// without a failure). With no required checks and no checks at all on the PR (right after a push, before the Actions
+    /// check runs are attached, and so on), it waits when the repo has CI (`ci`, [`base_has_ci`]); only a repo without CI
+    /// passes.
+    pub fn serial_ready(&self, required: &[String], ci: bool) -> bool {
+        if !self.failed_checks.is_empty() {
+            return false;
+        }
+        if required.is_empty() {
+            let none = self.passed_checks.is_empty() && self.pending_checks.is_empty();
+            self.pending_checks.is_empty() && !(none && ci)
+        } else {
+            required.iter().all(|r| self.passed_checks.contains(r))
+        }
+    }
+}
+
+/// A change of the PR ([`PrView::change`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrChange {
+    Merged,
+    Closed,
+    /// behind the base (BEHIND)
+    Behind,
+    /// conflicts with the base (DIRTY)
+    Dirty,
+    /// checks failed (names and conclusions)
+    ChecksFailed(Vec<String>),
+    /// a review requesting changes (reviewDecision=CHANGES_REQUESTED; the PR number)
+    ChangesRequested(u64),
+    /// auto-merge was turned off (autoMergeRequest is null while pr_head is set)
+    AutoOff,
+    /// new reviews and comments (the PR number and the counts per kind, [`feedback_counts`])
+    Feedback(u64, Vec<(String, usize)>),
+    /// the checks a serial merge waits for passed (bnt automerge enable merges)
+    Ready,
+}
+
+/// How the PR is waited for (the ledger's pr_head and the last automerge events; [`watch_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Watch {
+    /// neither auto-merge nor a serial wait is on
+    Off,
+    /// auto-merge is on
+    Auto,
+    /// a serial merge wait (the names of the required checks; empty means all the PR's checks) and whether the repo has CI
+    /// ([`base_has_ci`]; without required checks, a PR without checks does not pass)
+    Serial(Vec<String>, bool),
+}
+
+/// How the job's PR is waited for: Off without pr_head; with it, Serial when the mode of the last automerge enable or
+/// carry is serial.
+pub fn watch_of(conn: &Connection, job: &str) -> Res<Watch> {
+    if pr_head(conn, job)?.is_none() {
+        return Ok(Watch::Off);
+    }
+    let data: Option<String> = conn
+        .query_row(
+            "SELECT data FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.op') IN ('enable', 'carry')
+             ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let v: Value = data
+        .and_then(|d| serde_json::from_str(&d).ok())
+        .unwrap_or(Value::Null);
+    if v.get("mode").and_then(Value::as_str) != Some(SERIAL) {
+        return Ok(Watch::Auto);
+    }
+    let job_checks = v
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    // no record, or unreadable: take it as having CI (lean to waiting)
+    let ci = v.get("ci").and_then(Value::as_bool).unwrap_or(true);
+    Ok(Watch::Serial(job_checks, ci))
+}
+
+/// Whether the repo has CI (for the serial path without required checks): true when the tip commit of the base has any
+/// check run (total_count of `gh api repos/<repo>/commits/<base>/check-runs`) or commit status (statuses of `…/status`).
+/// false only when both were read and are 0 (a repo without CI). true when they cannot be read (the side that does not
+/// pass a PR without checks).
+pub fn base_has_ci(gh: &Path, cwd: &Path, repo: &str, base: &str) -> bool {
+    let read = |path: String| -> Option<Value> {
+        let o = run_ext(gh, &["api", &path], cwd, gh_timeout()).ok()?;
+        if !o.ok() {
+            return None;
+        }
+        serde_json::from_str(o.stdout.trim()).ok()
+    };
+    let runs = read(format!("repos/{repo}/commits/{base}/check-runs"))
+        .and_then(|v| v.get("total_count").and_then(Value::as_u64));
+    let statuses = read(format!("repos/{repo}/commits/{base}/status"))
+        .and_then(|v| v.get("statuses").and_then(Value::as_array).map(Vec::len));
+    !matches!((runs, statuses), (Some(0), Some(0)))
+}
+
+impl PrChange {
+    /// A one-line description (for example "the PR is behind main (BEHIND)").
+    pub fn line(&self, base: &str) -> String {
+        match self {
+            PrChange::Merged => "the PR was merged (MERGED)".into(),
+            PrChange::Closed => "the PR was closed without merging (CLOSED)".into(),
+            PrChange::Behind => format!("the PR is behind {base} (BEHIND)"),
+            PrChange::Dirty => format!("the PR conflicts with {base} (DIRTY)"),
+            PrChange::ChecksFailed(v) => format!("PR checks failed: {}", v.join(", ")),
+            PrChange::AutoOff => "PR auto-merge was turned off (autoMergeRequest is null)".into(),
+            PrChange::Ready => "the checks for the serial merge passed".into(),
+            PrChange::ChangesRequested(n) => format!(
+                "PR #{n} has a review requesting changes (reviewDecision is CHANGES_REQUESTED). To fix, {BIN} post rework <task> --from-pr"
+            ),
+            PrChange::Feedback(n, c) => format!(
+                "PR #{n} has {}. To fix, {BIN} post rework <task> --from-pr",
+                feedback_phrase(c)
+            ),
+        }
+    }
+}
+
+/// The events notes (op) of the job whose PR number is `n` (seq and content, oldest first).
+#[expect(clippy::cast_possible_wrap, reason = "stage 6c")]
+fn pr_notes(conn: &Connection, job: &str, op: &str, n: u64) -> Res<Vec<(i64, Value)>> {
+    let mut st = conn.prepare(
+        "SELECT seq, data FROM events WHERE job=?1 AND ev='note'
+           AND json_extract(data, '$.op')=?2 AND json_extract(data, '$.pr')=?3 ORDER BY seq",
+    )?;
+    let rows = st
+        .query_map(params![job, op, n as i64], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(seq, d)| serde_json::from_str(&d).ok().map(|v| (seq, v)))
+        .collect())
+}
+
+/// The IDs told (the union of the ids of pr-seen).
+pub fn pr_seen_ids(conn: &Connection, job: &str, n: u64) -> Res<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for (_, v) in pr_notes(conn, job, OP_PR_SEEN, n)? {
+        if let Some(a) = v.get("ids").and_then(Value::as_array) {
+            out.extend(a.iter().filter_map(Value::as_str).map(str::to_string));
+        }
+    }
+    Ok(out)
+}
+
+/// The last pr-seen that has not gone back to wait --pr yet (no pr-ack after it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrTold {
+    /// the IDs told (also the keys of reviews requesting changes)
+    pub ids: Vec<String>,
+    /// the counts of reviews and comments per kind
+    pub counts: Vec<(String, usize)>,
+}
+
+/// The content of the last pr-seen when it is before the return to wait --pr (no pr-ack after it). None otherwise.
+pub fn pr_told_unacked(conn: &Connection, job: &str, n: u64) -> Res<Option<PrTold>> {
+    let Some((seq, v)) = pr_notes(conn, job, OP_PR_SEEN, n)?.pop() else {
+        return Ok(None);
+    };
+    if pr_notes(conn, job, OP_PR_ACK, n)?
+        .last()
+        .is_some_and(|(a, _)| *a > seq)
+    {
+        return Ok(None);
+    }
+    let ids = v
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let counts = v
+        .get("counts")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let k = p.get(0)?.as_str()?.to_string();
+                    let c = usize::try_from(p.get(1)?.as_u64()?).ok()?;
+                    Some((k, c))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Some(PrTold { ids, counts }))
+}
+
+/// Writes the IDs of the reviews and comments told in events (ev=note, op=pr-seen; no bodies).
+pub fn record_pr_seen(
+    conn: &Connection,
+    job: &str,
+    n: u64,
+    ids: &[String],
+    counts: &[(String, usize)],
+) -> Res<()> {
+    let counts: Vec<Value> = counts.iter().map(|(k, c)| json!([k, c])).collect();
+    message::event(
+        conn,
+        Some(job),
+        "lead",
+        "note",
+        json!({"op": OP_PR_SEEN, "pr": n, "ids": ids, "counts": counts}),
+    )?;
+    Ok(())
+}
+
+/// After telling, back in wait --pr: writes pr-ack (only when the last pr-seen has no pr-ack after it).
+pub fn ack_pr_seen(conn: &Connection, job: &str, n: u64) -> Res<()> {
+    let Some((seen, _)) = pr_notes(conn, job, OP_PR_SEEN, n)?.pop() else {
+        return Ok(());
+    };
+    if pr_notes(conn, job, OP_PR_ACK, n)?
+        .last()
+        .is_some_and(|(a, _)| *a > seen)
+    {
+        return Ok(());
+    }
+    message::event(
+        conn,
+        Some(job),
+        "lead",
+        "note",
+        json!({"op": OP_PR_ACK, "pr": n}),
+    )?;
+    Ok(())
+}
+
+/// The cwd for reading the PR: the job's repo when it exists, else the state root.
+pub fn pr_cwd(r: &JobFull, root: &Path) -> PathBuf {
+    r.repo
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_dir())
+        .unwrap_or(root)
+        .to_path_buf()
+}
+
+/// The state and the head ([`pr_view`]; exit 13 when the head cannot be read).
+pub fn pr_state(gh: &Path, cwd: &Path, n: u64) -> Res<(String, String)> {
+    let v = pr_view(gh, cwd, n)?;
+    let head = v.head.ok_or_else(|| {
+        Fail::new(
+            Code::External,
+            format!("cannot read the head of PR {n}"),
+            "check the PR with gh pr view",
+        )
+    })?;
+    Ok((v.state, head))
+}
+
+pub fn disable_auto(gh: &Path, cwd: &Path, n: u64) -> Res<()> {
+    gh_ok(
+        gh,
+        &["pr", "merge", &n.to_string(), "--disable-auto"],
+        cwd,
+        "pr merge --disable-auto",
+    )
+    .map(|_| ())
+}
+
+pub fn enable_auto(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> Res<()> {
+    gh_ok(
+        gh,
+        &[
+            "pr",
+            "merge",
+            &n.to_string(),
+            "--auto",
+            "--match-head-commit",
+            head,
+            &format!("--{method}"),
+        ],
+        cwd,
+        "pr merge --auto",
+    )
+    .map(|_| ())
+}
+
+/// The current auto-merge method (the method in the events of the last enable or re-entry).
+pub fn automerge_method(conn: &Connection, job: &str) -> Res<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(data, '$.method') FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.op') IN ('enable', 'carry')
+               AND json_extract(data, '$.method') IS NOT NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The PR number (from `jobs.pr_url`).
+pub fn pr_number_of(r: &JobFull) -> Res<u64> {
+    pr_of(r).map(|(_, n)| n)
+}
+
+/// `bnt automerge enable [--method m]` (lead).
+pub fn automerge_enable(
+    l: &mut Ledger,
+    env: &Env,
+    ctx: &Ctx,
+    method: Option<&str>,
+) -> Res<AutoOut> {
+    ctx.require_role(&["lead"], &format!("{BIN} automerge"))?;
+    let job = ctx.job_name()?.to_string();
+    let r = l.read(|tx| records::must_job_full(tx, &job))?;
+    let (_, n) = pr_of(&r)?;
+    let needs = Config::load(env).asks_id(ASK_MERGE);
+    let approval = l.read(|tx| latest_approval(tx, &job, "merge"))?;
+    if needs && approval.is_none() {
+        return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
+    }
+    let iwt = integration_wt(&l.root, &r, false)?;
+    let gh = gh_bin(env)?;
+    let (state, head) = pr_state(&gh, &iwt, n)?;
+    if state != "OPEN" {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("PR {n} is not open ({state})"),
+            format!("check the PR with {BIN} show (if merged, clean up and finish)"),
+        ));
+    }
+    // match the approved head (the head pushed by the last pr create before the approval message) with the current PR head.
+    // When they differ, do not turn it on (turn it off when on) and ask again. When the config needs no approval, turn it
+    // on at the current head
+    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    let mut carried: Option<crate::sync::Carry> = None;
+    if needs {
+        let ap = approval.unwrap_or_default();
+        // for a delegated approval the head kept in the approval's events is the approved head, with the same carry as for
+        // buttons (chain, diff). After a carry, the range, the expiry and the approval core of the delegation are checked again
+        let delegated = l.read(|tx| crate::delegate::delegated_head(tx, &job, ap))?;
+        let approved = match &delegated {
+            Some(h) => h.clone(),
+            None => l.read(|tx| approved_head(tx, &job, ap))?,
+        };
+        let mut ok = approved.as_deref().is_some_and(|h| same_sha(h, &head));
+        // a head changed only by sync's take-ins, or one whose PR changed lines equal those at approval, carries the earlier
+        // approval (checked with git)
+        let mut why_not: Option<String> = None;
+        if !ok && let Some(a) = approved.as_deref() {
+            match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, delegated.is_some())
+            {
+                Ok(c) => {
+                    carried = Some(c);
+                    ok = true;
+                }
+                Err(w) => why_not = Some(w),
+            }
+        }
+        if !ok {
+            let was = l.read(|tx| pr_head(tx, &job))?;
+            // a serial wait put nothing on GitHub, so there is nothing to turn off
+            let serial = matches!(l.read(|tx| watch_of(tx, &job))?, Watch::Serial(..));
+            if was.is_some() && !serial {
+                disable_auto(&gh, &iwt, n)?;
+            }
+            l.write(|tx| {
+                tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
+                message::event(
+                    tx,
+                    Some(&job),
+                    "lead",
+                    EV_AUTOMERGE,
+                    json!({"op": "refuse", "why": "head-changed", "approve": ap,
+                           "approved": approved, "head": head, "disabled": was.is_some(),
+                           "carry": why_not}),
+                )?;
+                Ok(())
+            })?;
+            let what = match &approved {
+                Some(h) => format!(
+                    "the head {} of PR {n} differs from the approved head {}, and it cannot be confirmed as only {BIN} sync merge-ins or as the same PR changed lines ({})",
+                    short(&head),
+                    short(h),
+                    why_not.as_deref().unwrap_or("?")
+                ),
+                None if delegated.is_some() => {
+                    format!("the delegated approval (message {ap}) has no head")
+                }
+                None => format!(
+                    "no PR head pushed before the approval (message {ap}) in the ledger (the PR was created after the approval)"
+                ),
+            };
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "{what}. Auto-merge {}",
+                    if was.is_some() {
+                        "was disabled"
+                    } else {
+                        "is not enabled"
+                    }
+                ),
+                format!(
+                    "with {BIN} post question, ask the banto again for merge approval at the current head {} ({BIN} automerge enable after the --approve merge answer comes)",
+                    short(&head)
+                ),
+            ));
+        }
+    }
+    // decide the path by whether the repo allows auto-merge and the base has required checks (serial otherwise)
+    let pb = probe(&gh, &iwt, base, method)?;
+    // when the head is behind the base, do not turn it on (strict required checks would stop it; also on the serial path,
+    // no untested combination goes in; bnt sync catches up)
+    crate::sync::refuse_behind(&gh, &iwt, &pb.pc.repo, base, &head)?;
+    if pb.way == Way::Serial {
+        return serial_merge(
+            l,
+            &gh,
+            &iwt,
+            &job,
+            n,
+            &head,
+            approval,
+            pb,
+            carried.as_ref(),
+            base,
+        );
+    }
+    let pc = pb.pc;
+    enable_auto(&gh, &iwt, n, &head, &pc.method)?;
+    l.write(|tx| {
+        tx.execute(
+            "UPDATE jobs SET pr_head=?2 WHERE name=?1",
+            params![job, head],
+        )?;
+        message::event(
+            tx,
+            Some(&job),
+            "lead",
+            EV_AUTOMERGE,
+            json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
+                   "carried": carried.as_ref().map(crate::sync::Carry::json)}),
+        )?;
+        Ok(())
+    })?;
+    // after a carry, show what was taken in (the lead tells the banto with an info)
+    if let Some(c) = &carried {
+        for line in c.lines(base) {
+            println!("{line}");
+        }
+    }
+    Ok(AutoOut {
+        number: n,
+        head,
+        method: pc.method,
+        how: pc.how,
+        checks: pc.checks,
+        way: Way::Auto,
+        line: pb.line,
+        merged: false,
+        waiting: Vec::new(),
+    })
+}
+
+/// The serial path (a repo without auto-merge or base protection): called after the approval and head gates passed. When
+/// the checks it waits for (the required checks, else all the PR's checks) passed, it merges with
+/// `gh pr merge --match-head-commit <head>` (GitHub checks the head too); otherwise it writes pr_head and the checks to
+/// wait for in the ledger and returns (`bnt wait --pr` returns the pass as [`PrChange::Ready`], and `bnt next` runs this
+/// enable again; the approval and head checks happen every time at the head of enable).
+#[allow(clippy::too_many_arguments)]
+fn serial_merge(
+    l: &mut Ledger,
+    gh: &Path,
+    iwt: &Path,
+    job: &str,
+    n: u64,
+    head: &str,
+    approval: Option<i64>,
+    pb: Probe,
+    carried: Option<&crate::sync::Carry>,
+    base: &str,
+) -> Res<AutoOut> {
+    let v = pr_view(gh, iwt, n)?;
+    if !v.head.as_deref().is_some_and(|h| same_sha(h, head)) {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "the head of PR {n} changed while checking ({} → {}). Not merging",
+                short(head),
+                v.head.as_deref().map(short).unwrap_or("?")
+            ),
+            format!("check the next step with {BIN} next"),
+        ));
+    }
+    // only without required checks, look whether the repo has CI, so that a PR does not pass before checks are attached
+    let ci = pb.required.is_empty() && base_has_ci(gh, iwt, &pb.pc.repo, base);
+    let ready = v.state == "OPEN" && v.serial_ready(&pb.required, ci);
+    let waiting: Vec<String> = if pb.required.is_empty() {
+        if !ready && v.pending_checks.is_empty() && v.passed_checks.is_empty() {
+            vec!["(waiting for checks on the PR)".to_string()]
+        } else {
+            v.pending_checks.clone()
+        }
+    } else {
+        pb.required
+            .iter()
+            .filter(|r| !v.passed_checks.contains(r))
+            .cloned()
+            .collect()
+    };
+    let method = pb.pc.method.clone();
+    l.write(|tx| {
+        tx.execute(
+            "UPDATE jobs SET pr_head=?2 WHERE name=?1",
+            params![job, head],
+        )?;
+        message::event(
+            tx,
+            Some(job),
+            "lead",
+            EV_AUTOMERGE,
+            json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
+                   "how": pb.pc.how, "pr": n, "required": pb.required, "ci": ci, "ready": ready,
+                   "carried": carried.map(crate::sync::Carry::json)}),
+        )?;
+        Ok(())
+    })?;
+    if let Some(c) = carried {
+        for line in c.lines(base) {
+            println!("{line}");
+        }
+    }
+    if ready {
+        merge_head(gh, iwt, n, head, &method)?;
+        l.write(|tx| {
+            message::event(
+                tx,
+                Some(job),
+                "lead",
+                EV_AUTOMERGE,
+                json!({"op": "merge", "mode": SERIAL, "approve": approval, "head": head,
+                       "method": method, "pr": n}),
+            )
+            .map(|_| ())
+        })?;
+    }
+    Ok(AutoOut {
+        number: n,
+        head: head.to_string(),
+        method,
+        how: pb.pc.how,
+        checks: pb.pc.checks,
+        way: Way::Serial,
+        line: pb.line,
+        merged: ready,
+        waiting,
+    })
+}
+
+/// `gh pr merge <number> --match-head-commit <head> --<method>` (the serial path: merge now, not auto; GitHub refuses a
+/// different head).
+pub fn merge_head(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> Res<()> {
+    gh_ok(
+        gh,
+        &[
+            "pr",
+            "merge",
+            &n.to_string(),
+            "--match-head-commit",
+            head,
+            &format!("--{method}"),
+        ],
+        cwd,
+        "pr merge (serial)",
+    )
+    .map(|_| ())
+}
+
+/// `bnt automerge disable` (lead).
+pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
+    ctx.require_role(&["lead"], &format!("{BIN} automerge"))?;
+    let job = ctx.job_name()?.to_string();
+    let r = l.read(|tx| records::must_job_full(tx, &job))?;
+    let (_, n) = pr_of(&r)?;
+    let iwt = integration_wt(&l.root, &r, false)?;
+    let gh = gh_bin(env)?;
+    // a serial wait put nothing on GitHub (only pr_head in the ledger is cleared)
+    let serial = matches!(l.read(|tx| watch_of(tx, &job))?, Watch::Serial(..));
+    if !serial {
+        // nothing is turned off on a closed PR (MERGED, CLOSED; gh refuses with a GraphQL error); clear the stale record and end
+        let state = pr_view(&gh, &iwt, n)?.state;
+        if forget_stale(l, &job, n, &state, "disable")? {
+            return Ok(n);
+        }
+        disable_auto(&gh, &iwt, n)?;
+    }
+    l.write(|tx| {
+        tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
+        message::event(
+            tx,
+            Some(&job),
+            "lead",
+            EV_AUTOMERGE,
+            json!({"op": "disable", "pr": n}),
+        )?;
+        Ok(())
+    })?;
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_numbers() {
+        assert_eq!(pr_number("https://github.com/o/r/pull/12"), Some(12));
+        assert_eq!(pr_number("https://github.com/o/r/pull/12/"), Some(12));
+        assert_eq!(pr_number("https://github.com/o/r"), None);
+    }
+}

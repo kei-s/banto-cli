@@ -14,13 +14,18 @@ path = "src/main.rs"
 
 [dependencies]
 # Calls into the C library that std does not wrap: getpwuid_r (the real home), localtime_r (the local offset), sysconf
-# (memory size), kill (whether a process is alive).
+# (memory size), kill (whether a process is alive, signals to process groups), statvfs (free space), flock (locks),
+# getloadavg (the load gate), setsid (new sessions for children), getuid (the scratchpad root).
 libc = "0.2"
 # The ledger is SQLite. `bundled` builds SQLite from source, so the binary does not depend on the system's version.
-# Stage 1 uses only its error type (a full disk and a busy ledger map to their own exit codes).
+# A full disk and a busy ledger map to their own exit codes.
 rusqlite = { version = "0.43", features = ["bundled"] }
-# JSON in and out (`--json`, hook input, events data); stage 1 matches tool input in the approval guard.
+# JSON in and out (`--json`, hook input, events data, tool input in the approval guard).
 serde_json = "1"
+# Typed JSON rows (decisions, asks, gh output) are derived instead of read field by field.
+serde = { version = "1", features = ["derive"] }
+# The personal config is TOML that people write by hand with comments; only the parser is needed (no serializer).
+toml = { version = "1", default-features = false, features = ["std", "parse"] }
 
 [profile.dev]
 # Line tables keep backtraces useful while the debug info stays small and builds stay fast.

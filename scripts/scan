@@ -54,10 +54,12 @@ for entry in "${patterns[@]}"; do
 	fi
 done
 
-# Email addresses other than GitHub noreply addresses.
+# Email addresses other than GitHub noreply addresses. Test values may use the reserved example domains (RFC 2606)
+# and the SSH user of a git URL (`git@github.com:owner/repo`); those are not anyone's address.
 email='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}'
 noreply='[0-9]+[+][A-Za-z0-9-]+@users[.]noreply[.]github[.]com'
-if hits=$(git grep -n -I -o -E --untracked -e "$email" | grep -v -E ":$noreply\$"); then
+example='[^@]+@(example[.](com|org|net)|[A-Za-z0-9.-]+[.](invalid|example|test))|git@github[.]com'
+if hits=$(git grep -n -I -o -E --untracked -e "$email" | grep -v -E ":($noreply|$example)\$"); then
 	printf '%s\n' "$hits" >&2
 	fail "email address that is not a GitHub noreply address"
 fi

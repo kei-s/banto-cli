@@ -697,8 +697,8 @@ pub const BANTO_TAB_NAME: &str = "banto";
 /// info with this mark.
 pub const WAKE_INFO_EVENT: &str = "wake-info";
 
-/// The events `ev` of the machine code of a routine message (one row in the same transaction as the message; data
-/// `{"message", "code"}`; `message::mark_code`). The `code` of the message JSON (Message codes in
+/// The events `ev` of the machine code of a message (data `{"message", "code"}`). Nothing writes it now;
+/// `message::code_of` still reads it next to the routine kinds. The `code` of the message JSON (Message codes in
 /// docs/machine-codes.md).
 pub const MESSAGE_CODE_EVENT: &str = "message-code";
 
@@ -811,9 +811,6 @@ pub const STEP_EVENT: &str = "step";
 /// The events `ev` that marks a routine question that the code of `bnt` built itself (data `{"message", "kind", …}`).
 /// Only an internal function (`message::mark_routine`) adds it; post arguments and bodies cannot.
 pub const ROUTINE_KIND_EVENT: &str = "routine-kind";
-/// The failure reason word: the limit of answers to questions and instructions before the report (exit 5 of
-/// post rework).
-pub const REASON_ANSWER_LIMIT: &str = "answer-limit";
 /// meta: the largest ask ID the banto's Stop gave in its last unrelayed-ask block (`askrelay::stop`).
 pub const ASK_RELAY_STOP_META: &str = "hook_stop_last:banto-ask-relay";
 /// meta key prefix (`<prefix><ask ID>` = `<count>:<last ms>`): how many times `bnt sdk tick` woke the idle SDK banto

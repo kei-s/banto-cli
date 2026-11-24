@@ -1,0 +1,1308 @@
+//! `bnt queue add|list|next` (banto) and the tie to `bnt start --from-queue <ID>`.
+//!
+//! - add: puts the same arguments as start (checked by the same parser), the job text (stdin) and a reason in the queue
+//!   table
+//! - list: the queued items, oldest first (`--all` adds the started and cancelled ones)
+//! - cancel: cancels an item not started yet, with a reason. The cancel is written only in events (ev=queue,
+//!   op=cancel); the shape of the queue table does not change (no ledger migration, and the UI reads it from events)
+//! - next: when the concurrency limit has room, shows the first item that is neither started nor cancelled (items that
+//!   would stop on an overlap with a running job's declaration are skipped). Overlaps between kind repo jobs are not
+//!   skipped; they are shown with a notice. `--exclusive` is ignored (later items of the same repo are shown too; set the
+//!   order with `--after`). It does not start anything (`bnt start --from-queue <ID>` starts it and writes the started
+//!   job's name in `started`)
+//! - hold, unhold: the banto's mark to put an item back on purpose. Like cancel it is written only in events (ev=queue,
+//!   op=hold|unhold), and the last hold or unhold decides (the queue table and SCHEMA do not change). next skips held
+//!   items and the watcher does not wake for them. A hold whose reason is `after:<job name|q<ID>>[,…]` counts as none
+//!   once all named jobs have finished ([`after_check`]), and that is written once per item in events
+//!   (ev=queue-after-released)
+//! - The watcher's wake ([`wake_check`], [`mark_woken`], [`clear_woken`]): wakes the banto when there is room and next
+//!   would show an item that can start
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::json;
+
+use crate::config::Config;
+use crate::ctx::{Args, no_args, open_ctx, read_body};
+use crate::env::Env;
+use crate::error::{Code, Fail, Res};
+use crate::external::{append_external, load_external_file, split_external_file};
+use crate::ledger::Ledger;
+use crate::lifecycle;
+use crate::message;
+use crate::names::{self, BIN, NEXT_MARK as NEXT};
+use crate::records::{self, first_line};
+use crate::startargs::{StartArgs, parse_start, warn_exclusive};
+use crate::timefmt;
+
+#[derive(Debug, Clone)]
+pub struct QueueRow {
+    pub id: i64,
+    pub at: Option<i64>,
+    pub args: Vec<String>,
+    pub body: String,
+    pub reason: Option<String>,
+    pub started: Option<String>,
+    /// the reason it was cancelled (events op=cancel; None when not cancelled)
+    pub cancelled: Option<String>,
+    /// the hold mark (the last op=hold|unhold of events is hold)
+    pub held: bool,
+    /// the reason of the hold (None when not held or without a reason)
+    pub hold_reason: Option<String>,
+    /// the backlog IDs that close when the job started from this item closes with done and success (`queue add --closes`;
+    /// closed ones too)
+    pub closes: Vec<i64>,
+}
+
+/// Joins the cancels (events ev=queue, op=cancel) to the queue rows.
+const FROM: &str = "queue q LEFT JOIN (
+    SELECT json_extract(data, '$.id') AS qid, json_extract(data, '$.reason') AS why, max(seq)
+      FROM events WHERE ev='queue' AND json_extract(data, '$.op')='cancel' GROUP BY qid
+  ) c ON c.qid = q.id
+  LEFT JOIN (
+    SELECT json_extract(data, '$.id') AS qid, json_extract(data, '$.op') AS op,
+           json_extract(data, '$.reason') AS why, max(seq)
+      FROM events WHERE ev='queue' AND json_extract(data, '$.op') IN ('hold', 'unhold') GROUP BY qid
+  ) h ON h.qid = q.id";
+const COLS: &str = "q.id, q.at, q.args, q.body, q.reason, q.started, c.why,
+  coalesce(h.op = 'hold', 0), CASE WHEN h.op = 'hold' THEN h.why END,
+  (SELECT group_concat(b.id) FROM backlog b WHERE b.closes_q = q.id)";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<QueueRow> {
+    let args: String = r.get(2)?;
+    Ok(QueueRow {
+        id: r.get(0)?,
+        at: r.get(1)?,
+        args: serde_json::from_str(&args).unwrap_or_default(),
+        body: r.get(3)?,
+        reason: r.get(4)?,
+        started: r.get(5)?,
+        cancelled: r.get(6)?,
+        held: r.get(7)?,
+        hold_reason: r.get(8)?,
+        closes: {
+            let s: Option<String> = r.get(9)?;
+            let mut v: Vec<i64> = s
+                .as_deref()
+                .unwrap_or("")
+                .split(',')
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            v.sort_unstable();
+            v
+        },
+    })
+}
+
+/// The mark of the line of the first item that queue next can start (the queue ID follows; the e2e scenarios read it).
+pub const CAN_START_MARK: &str = "Can start: ";
+
+pub fn parse_qid(s: &str) -> Res<i64> {
+    s.parse::<i64>().ok().filter(|i| *i > 0).ok_or_else(|| {
+        Fail::usage(
+            format!("queue ID is not a number: {s}"),
+            format!("the ID is the number at the left of {BIN} queue list"),
+        )
+    })
+}
+
+pub fn get(conn: &Connection, id: i64) -> Res<Option<QueueRow>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLS} FROM {FROM} WHERE q.id=?1"),
+            params![id],
+            row,
+        )
+        .optional()?)
+}
+
+/// Checks that it is still queued (not started, not cancelled).
+pub fn must_unstarted(q: Option<QueueRow>, id: i64) -> Res<QueueRow> {
+    let q = q.ok_or_else(|| missing(id))?;
+    if let Some(name) = &q.started {
+        return Err(already(id, name));
+    }
+    if let Some(why) = &q.cancelled {
+        return Err(cancelled(id, why));
+    }
+    Ok(q)
+}
+
+fn missing(id: i64) -> Fail {
+    Fail::usage(
+        format!("no queue {id}"),
+        format!("check the ID with {BIN} queue list --all"),
+    )
+}
+
+fn cancelled(id: i64, why: &str) -> Fail {
+    Fail::new(
+        Code::Already,
+        format!("queue {id} is cancelled (reason: {why})"),
+        format!(
+            "to start it, queue it again with {BIN} queue add (see it with {BIN} queue list --all)"
+        ),
+    )
+}
+
+fn already(id: i64, name: &str) -> Fail {
+    Fail::new(
+        Code::Already,
+        format!("queue {id} is already started as job {name}"),
+        format!(
+            "see it with {BIN} show {name} (to start it again, queue it again with {BIN} queue add)"
+        ),
+    )
+}
+
+pub fn list(conn: &Connection, all: bool) -> Res<Vec<QueueRow>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM {FROM} WHERE (?1 OR (q.started IS NULL AND c.qid IS NULL)) ORDER BY q.id"
+    ))?;
+    let rows = st
+        .query_map(params![all], row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn add(conn: &Connection, args: &[String], body: &str, reason: Option<&str>) -> Res<i64> {
+    conn.execute(
+        "INSERT INTO queue(at, args, body, reason) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            timefmt::now_ms(),
+            serde_json::to_string(args)?,
+            body,
+            reason
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    message::event(
+        conn,
+        None,
+        "banto",
+        "queue",
+        json!({"op": "add", "id": id, "args": args, "reason": reason}),
+    )?;
+    Ok(id)
+}
+
+/// Cancels an item not started yet (writes op=cancel in events). Started or already cancelled is exit 7; missing is
+/// exit 2.
+pub fn cancel(conn: &Connection, id: i64, reason: &str) -> Res<QueueRow> {
+    let q = must_unstarted(get(conn, id)?, id)?;
+    message::event(
+        conn,
+        None,
+        "banto",
+        "queue",
+        json!({"op": "cancel", "id": id, "reason": reason}),
+    )?;
+    Ok(q)
+}
+
+/// Sets the hold (`on`) or unhold mark. Started, cancelled or already with that mark is exit 7; missing is exit 2.
+pub fn set_hold(conn: &Connection, id: i64, on: bool, reason: Option<&str>) -> Res<QueueRow> {
+    let q = must_unstarted(get(conn, id)?, id)?;
+    if q.held == on {
+        let (now, how) = if on {
+            ("already on hold", "unhold")
+        } else {
+            ("not on hold", "hold")
+        };
+        return Err(Fail::new(
+            Code::Already,
+            format!("queue {id} is {now}"),
+            format!(
+                "nothing to do (to change it: {BIN} queue {how} {id}; see the marks with {BIN} queue list)"
+            ),
+        ));
+    }
+    let op = if on { "hold" } else { "unhold" };
+    message::event(
+        conn,
+        None,
+        "banto",
+        "queue",
+        json!({"op": op, "id": id, "reason": reason}),
+    )?;
+    Ok(q)
+}
+
+/// The parsed hold reason `after:<name>[,<name>…] <text>[／<another condition>]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfterSpec {
+    /// job names or `q<ID>` (in the order written)
+    pub names: Vec<String>,
+    /// another condition after `／` (with one, it is not removed automatically even when every name has finished)
+    pub other: Option<String>,
+    /// the list of names ends with `,` and no name follows (it cannot be read, so it is not removed)
+    pub malformed: bool,
+}
+
+/// Reads the reason text. None (an ordinary hold) when it does not start with `after:` or has no name (and the list is
+/// not broken). Spaces right after `after:` are allowed. A name runs up to a space, `,` or `／`, and spaces around `,`
+/// continue the list (`after:a, b text` is a and b). A list that ends after `,` or meets `／` is `malformed`. Empty names
+/// (`a,,b`) are dropped.
+pub fn parse_after(reason: &str) -> Option<AfterSpec> {
+    let sep = names::QUEUE_AFTER_OTHER_SEP;
+    let mut rest = reason
+        .trim_start()
+        .strip_prefix(names::QUEUE_AFTER_PREFIX)?
+        .trim_start();
+    let mut names = Vec::new();
+    let mut malformed = false;
+    loop {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ',' || c == sep)
+            .unwrap_or(rest.len());
+        if end > 0 {
+            names.push(rest[..end].to_string());
+        }
+        let after = rest[end..].trim_start();
+        let Some(next) = after.strip_prefix(',') else {
+            rest = &rest[end..];
+            break;
+        };
+        rest = next.trim_start();
+        if rest.is_empty() || rest.starts_with(sep) {
+            malformed = true;
+            break;
+        }
+    }
+    if names.is_empty() && !malformed {
+        return None;
+    }
+    let other = rest.split_once(sep).map(|(_, o)| o.trim().to_string());
+    Some(AfterSpec {
+        names,
+        other,
+        malformed,
+    })
+}
+
+/// The state of one after name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NameState {
+    /// finished (the name of the started job)
+    Done(String),
+    /// not yet (the word shown)
+    Pending(String),
+    /// not in the ledger
+    Missing,
+}
+
+/// A job has finished when its state is done (finish done) and its result is success. done with failure or abort, held
+/// and waiting still wait.
+fn job_state(conn: &Connection, name: &str) -> Res<NameState> {
+    let r: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT state, result FROM jobs WHERE name=?1",
+            params![name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match r {
+        None => NameState::Missing,
+        Some((s, res))
+            if s == "done"
+                && lifecycle::stored_outcome(res.as_deref())
+                    == Some(lifecycle::Outcome::Success) =>
+        {
+            NameState::Done(name.to_string())
+        }
+        Some((s, Some(res))) if s == "done" => NameState::Pending(format!(
+            "{}, {}",
+            message::state_label(&s),
+            lifecycle::result_label(&res)
+        )),
+        Some((s, _)) => NameState::Pending(message::state_label(&s).to_string()),
+    })
+}
+
+fn name_state(conn: &Connection, name: &str) -> Res<NameState> {
+    let qid = name
+        .strip_prefix(names::QUEUE_AFTER_QID_PREFIX)
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse::<i64>().ok());
+    let Some(qid) = qid else {
+        return job_state(conn, name);
+    };
+    let Some(q) = get(conn, qid)? else {
+        return Ok(NameState::Missing);
+    };
+    Ok(match (&q.started, &q.cancelled) {
+        (Some(job), _) => match job_state(conn, job)? {
+            NameState::Pending(w) => NameState::Pending(format!("{job}, {w}")),
+            other => other,
+        },
+        (None, Some(_)) => NameState::Pending("cancelled".into()),
+        (None, None) => NameState::Pending("not started yet".into()),
+    })
+}
+
+/// How `--after` names were rewritten (name, `q<ID>`).
+type Resolved = Vec<(String, String)>;
+
+/// The IDs of queued items whose title (the theme of start: the part after the date of the job name) matches `name`
+/// (cancelled ones left out).
+fn title_matches(conn: &Connection, name: &str) -> Res<Vec<i64>> {
+    Ok(list(conn, true)?
+        .into_iter()
+        .filter(|q| q.cancelled.is_none())
+        .filter(|q| parse_start(&q.args).is_ok_and(|a| a.theme == name))
+        .map(|q| q.id)
+        .collect())
+}
+
+/// Checks the names of `queue add --after`. Job names and existing `q<ID>` stay; a name that matches the title of exactly
+/// one queued item becomes that `q<ID>`. Any name that matches nothing or the titles of two or more items is exit 2 (the
+/// caller's transaction rolls back). Returns (the list after the rewrite, the rewrites (name, q<ID>)).
+fn resolve_after(conn: &Connection, after: &[String]) -> Res<(Vec<String>, Resolved)> {
+    let flag = format!("--{}", names::QUEUE_AFTER_FLAG);
+    let qp = names::QUEUE_AFTER_QID_PREFIX;
+    let mut out: Vec<String> = Vec::new();
+    let mut resolved = Vec::new();
+    let mut missing = Vec::new();
+    let mut ambiguous = Vec::new();
+    for n in after {
+        let r = if name_state(conn, n)? != NameState::Missing {
+            n.clone()
+        } else {
+            match title_matches(conn, n)?.as_slice() {
+                [id] => {
+                    let q = format!("{qp}{id}");
+                    resolved.push((n.clone(), q.clone()));
+                    q
+                }
+                [] => {
+                    missing.push(n.clone());
+                    continue;
+                }
+                ids => {
+                    let c = ids.iter().map(|i| format!("{qp}{i}")).collect::<Vec<_>>();
+                    ambiguous.push(format!("{n} (candidates: {})", c.join(", ")));
+                    continue;
+                }
+            }
+        };
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    if missing.is_empty() && ambiguous.is_empty() {
+        return Ok((out, resolved));
+    }
+    let mut msg = Vec::new();
+    if !missing.is_empty() {
+        msg.push(format!(
+            "{flag} names that match no job name, {qp}<ID> or queued title: {}",
+            missing.join(", ")
+        ));
+    }
+    if !ambiguous.is_empty() {
+        msg.push(format!(
+            "{flag} titles that match two or more queued items: {}",
+            ambiguous.join(", ")
+        ));
+    }
+    Err(Fail::usage(
+        format!("{} (not queued)", msg.join(". ")),
+        format!(
+            "find the ID with {BIN} queue list --all and run again with {flag} {qp}<ID> (for a job, use the name in {BIN} status as is)"
+        ),
+    ))
+}
+
+/// The check of an after: hold.
+#[derive(Debug, Clone)]
+pub struct AfterCheck {
+    pub spec: AfterSpec,
+    /// the names of finished jobs (`q<ID>` rewritten to the name of the job it started)
+    pub done: Vec<String>,
+    /// the names not yet finished (`name (state)`)
+    pub pending: Vec<String>,
+    /// the names not found in the ledger
+    pub missing: Vec<String>,
+}
+
+impl AfterCheck {
+    /// Whether the hold counts as none (every name has finished and there is no other condition).
+    pub fn released(&self) -> bool {
+        !self.spec.malformed
+            && self.pending.is_empty()
+            && self.missing.is_empty()
+            && self.spec.other.is_none()
+    }
+
+    /// The state shown in list and next.
+    pub fn note(&self) -> String {
+        let mut v = Vec::new();
+        if self.spec.malformed {
+            v.push("cannot read the after names (no name after `,`)".to_string());
+        }
+        if !self.missing.is_empty() {
+            v.push(format!(
+                "after names not found: {}",
+                self.missing.join(", ")
+            ));
+        }
+        if !self.pending.is_empty() {
+            v.push(format!("after waiting for: {}", self.pending.join(", ")));
+        }
+        if v.is_empty() {
+            match &self.spec.other {
+                Some(o) => v.push(format!("after done, other condition left ({o})")),
+                None => v.push("after done (the hold counts as off)".into()),
+            }
+        }
+        v.join(". ")
+    }
+}
+
+/// Checks a held item whose reason is after: (None when not held or not after:).
+pub fn after_check(conn: &Connection, q: &QueueRow) -> Res<Option<AfterCheck>> {
+    let Some(spec) = q
+        .held
+        .then_some(q.hold_reason.as_deref())
+        .flatten()
+        .and_then(parse_after)
+    else {
+        return Ok(None);
+    };
+    let mut c = AfterCheck {
+        spec,
+        done: Vec::new(),
+        pending: Vec::new(),
+        missing: Vec::new(),
+    };
+    for n in &c.spec.names {
+        match name_state(conn, n)? {
+            NameState::Done(r) => c.done.push(r),
+            NameState::Pending(w) => c.pending.push(format!("{n} ({w})")),
+            NameState::Missing => c.missing.push(n.clone()),
+        }
+    }
+    Ok(Some(c))
+}
+
+/// Whether the hold is in effect (held, and not removed by after:).
+fn hold_effective(q: &QueueRow, after: Option<&AfterCheck>) -> bool {
+    q.held && !after.is_some_and(AfterCheck::released)
+}
+
+fn after_recorded(conn: &Connection, id: i64) -> Res<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM events WHERE ev=?1 AND json_extract(data, '$.id')=?2",
+        params![names::QUEUE_AFTER_RELEASED_EVENT, id],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// The queued, held items removed by after: that are not recorded in events yet.
+pub fn pending_released(conn: &Connection) -> Res<Vec<(i64, AfterCheck)>> {
+    let mut out = Vec::new();
+    for q in list(conn, false)? {
+        if let Some(a) = after_check(conn, &q)?
+            && a.released()
+            && !after_recorded(conn, q.id)?
+        {
+            out.push((q.id, a));
+        }
+    }
+    Ok(out)
+}
+
+/// Writes the items removed by after: in events once (it looks again inside the write transaction, so next and the
+/// watcher looking at the same time never write twice). Returns how many it wrote.
+pub fn record_released(conn: &Connection) -> Res<usize> {
+    let rel = pending_released(conn)?;
+    for (id, a) in &rel {
+        message::event(
+            conn,
+            None,
+            "banto",
+            names::QUEUE_AFTER_RELEASED_EVENT,
+            json!({"id": id, "after": a.spec.names, "jobs": a.done}),
+        )?;
+    }
+    Ok(rel.len())
+}
+
+/// Records any removed items (when reading is enough it takes no write transaction; a failure does not stop next or the
+/// watcher).
+pub fn note_released(l: &mut Ledger) {
+    if l.read(|tx| pending_released(tx))
+        .is_ok_and(|v| !v.is_empty())
+    {
+        let _ = l.write_quiet(|tx| record_released(tx));
+    }
+}
+
+/// Records the started job (called in the same transaction as start; when someone started or cancelled it first, exit 7
+/// rolls back).
+pub fn mark_started(conn: &Connection, id: i64, name: &str) -> Res<()> {
+    // check that it was not cancelled between the read and the write (looked at again inside the same write transaction)
+    if let Some(why) = get(conn, id)?.and_then(|q| q.cancelled) {
+        return Err(cancelled(id, &why));
+    }
+    let n = conn.execute(
+        "UPDATE queue SET started=?2 WHERE id=?1 AND started IS NULL",
+        params![id, name],
+    )?;
+    if n == 0 {
+        let q = get(conn, id)?;
+        return Err(match q.and_then(|q| q.started) {
+            Some(other) => already(id, &other),
+            None => missing(id),
+        });
+    }
+    message::event(
+        conn,
+        Some(name),
+        "banto",
+        "queue",
+        json!({"op": "started", "id": id, "job": name}),
+    )?;
+    Ok(())
+}
+
+/// What queue next sees.
+#[derive(Debug, Clone)]
+pub struct NextPick {
+    pub running: u32,
+    pub limit: u32,
+    /// the first item that can start
+    pub pick: Option<QueueRow>,
+    /// the after: check, when the first item that can start was released from an after: hold
+    pub pick_after: Option<AfterCheck>,
+    /// the overlaps told and let through for the first item that can start
+    pub overlaps: Vec<records::Overlap>,
+    /// the skipped items (ID and reason)
+    pub skipped: Vec<(i64, String)>,
+    /// how many are still queued (not started)
+    pub waiting: usize,
+}
+
+/// The concurrency by the ledger count. Jobs waiting for final count, since whether their terminal is live is unknown
+/// (never an undercount). start also counts hc's live lead terminals, so start can refuse where this does not.
+pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
+    let running = lifecycle::count_new_root(conn, &HashMap::new())?;
+    let rows = list(conn, false)?;
+    let waiting = rows.len();
+    let mut skipped = Vec::new();
+    let mut pick = None;
+    let mut pick_after = None;
+    let mut overlaps = Vec::new();
+    if running < limit {
+        for q in rows {
+            let after = after_check(conn, &q)?;
+            if hold_effective(&q, after.as_ref()) {
+                let why = match &after {
+                    Some(a) => format!(
+                        "hold ({}; to undo by hand: {BIN} queue unhold {})",
+                        a.note(),
+                        q.id
+                    ),
+                    None => format!(
+                        "hold (the banto put it off; to undo: {BIN} queue unhold {})",
+                        q.id
+                    ),
+                };
+                skipped.push((q.id, why));
+                continue;
+            }
+            let sa = match parse_start(&q.args) {
+                Err(f) => {
+                    skipped.push((q.id, format!("the arguments do not pass now ({})", f.msg)));
+                    continue;
+                }
+                Ok(sa) => sa,
+            };
+            match overlap(conn, &sa)? {
+                Err(why) => skipped.push((q.id, why)),
+                Ok(o) => {
+                    pick = Some(q);
+                    pick_after = after;
+                    overlaps = o;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(NextPick {
+        running,
+        limit,
+        pick,
+        pick_after,
+        overlaps,
+        skipped,
+        waiting,
+    })
+}
+
+/// Whether it can run next to the running jobs (the same rule as start). Err(reason) when it stops; otherwise the
+/// overlaps to tell.
+fn overlap(conn: &Connection, sa: &StartArgs) -> Res<Result<Vec<records::Overlap>, String>> {
+    let d = sa.declare.clone().unwrap_or_else(|| records::Declare {
+        repo: sa.repo.clone(),
+        ..Default::default()
+    });
+    // compare under a job name that does not exist yet (a name the rule that skips oneself does not match)
+    match records::check_declare(conn, "", &sa.kind, &d) {
+        Ok(o) => Ok(Ok(o)),
+        Err(f) if f.code == Code::Gate => Ok(Err(f.msg)),
+        Err(f) => Err(f),
+    }
+}
+
+/// The meta key that remembers the woken pair (queue ID and free room); the same pair is not woken twice.
+pub const WAKE_KEY: &str = "watch_queue_woken";
+
+/// A candidate for the watcher to wake the banto (decided from the ledger, the load and the free space only; hc is not
+/// called).
+#[derive(Debug, Clone)]
+pub struct WakeCand {
+    pub id: i64,
+    /// the title (the theme of start's arguments)
+    pub theme: String,
+    pub limit: u32,
+    /// the mark of the woken pair (`<ID>:<ledger concurrency>/<limit>`)
+    pub key: String,
+}
+
+/// The 1-minute load average (tests replace it with `BANTO_DEV=1` and `BANTO_DEV_LOADAVG_FILE` or `BANTO_DEV_LOADAVG`).
+/// None when it cannot be read.
+pub fn load1(env: &Env) -> Option<f64> {
+    if env.dev_enabled() {
+        // the file is read on every call (tests change the load halfway)
+        if let Some(p) = env.banto(names::DEV_LOADAVG_FILE) {
+            return std::fs::read_to_string(p).ok()?.trim().parse().ok();
+        }
+        if let Some(v) = env.banto(names::DEV_LOADAVG) {
+            return v.parse().ok();
+        }
+    }
+    let mut a = [0f64; 3];
+    // SAFETY: a has room for 3 f64; getloadavg returns how many it wrote, and a is read only when that is 1 or more
+    let n = unsafe { libc::getloadavg(a.as_mut_ptr(), 1) };
+    (n >= 1).then_some(a[0])
+}
+
+/// The result of the watcher's check.
+#[derive(Debug, Clone)]
+pub enum WakeCheck {
+    /// a candidate to wake for
+    Wake(WakeCand),
+    /// stopped by the resource gate ([`crate::loadgate::judge`]). `marked` says whether there is a wake mark (if so the caller
+    /// removes it with [`clear_woken`]; once the gate opens, the same pair wakes again)
+    GateClosed { marked: bool },
+    /// do not wake (the mark stays)
+    Quiet,
+}
+
+fn woken(conn: &Connection) -> Res<Option<String>> {
+    crate::ledger::meta_get(conn, WAKE_KEY)
+}
+
+/// Decides whether to wake. Quiet when new starts are paused, nothing can start (the same rule as queue next; held items
+/// are skipped), the ledger count has no room, the load average is at or above the watcher's limit
+/// ([`crate::loadgate::wake_load_max`]: the threshold minus the margin), or the same pair was woken already.
+/// GateClosed when the resource gate stops it ([`crate::loadgate::judge`]: the load average at or above the threshold, or
+/// the worktree free space below its threshold). When the load or the free space cannot be read, it leans to not waking
+/// (GateClosed).
+pub fn wake_check(conn: &Connection, env: &Env, root: &Path) -> Res<WakeCheck> {
+    if crate::pause::get(conn)?.is_some() {
+        return Ok(WakeCheck::Quiet);
+    }
+    let cfg = Config::load(env);
+    let limit = cfg.max_leads(env);
+    let p = pick_next(conn, limit)?;
+    let Some(q) = p.pick else {
+        return Ok(WakeCheck::Quiet);
+    };
+    // the load and the free space use the same gate as start and worker (unreadable leans to not waking)
+    let gate = crate::loadgate::read(env, root);
+    let woken = woken(conn)?;
+    if crate::loadgate::judge(&gate, crate::loadgate::OnUnknown::Refuse).is_some() {
+        return Ok(WakeCheck::GateClosed {
+            marked: woken.is_some(),
+        });
+    }
+    // a little below the gate threshold (within the margin), neither wake nor remove the mark
+    if gate
+        .load
+        .is_none_or(|x| x >= crate::loadgate::wake_load_max(env))
+    {
+        return Ok(WakeCheck::Quiet);
+    }
+    let key = format!("{}:{}/{}", q.id, p.running, limit);
+    if woken.as_deref() == Some(key.as_str()) {
+        return Ok(WakeCheck::Quiet);
+    }
+    let theme = parse_start(&q.args).map(|sa| sa.theme).unwrap_or_default();
+    Ok(WakeCheck::Wake(WakeCand {
+        id: q.id,
+        theme,
+        limit,
+        key,
+    }))
+}
+
+/// Remembers the woken pair (a pair that hc checked and did not wake is not remembered).
+pub fn mark_woken(conn: &Connection, c: &WakeCand) -> Res<()> {
+    crate::ledger::meta_put(conn, WAKE_KEY, &c.key)
+}
+
+/// Removes the wake mark (only the mark of queue ID `id` when given). Afterwards, when the gate passes, the same pair
+/// wakes again.
+pub fn clear_woken(conn: &Connection, id: Option<i64>) -> Res<()> {
+    match id {
+        None => {
+            crate::ledger::meta_del(conn, WAKE_KEY)?;
+        }
+        Some(id) => {
+            conn.execute(
+                "DELETE FROM meta WHERE key=?1 AND value LIKE ?2",
+                params![WAKE_KEY, format!("{id}:%")],
+            )?;
+        }
+    };
+    Ok(())
+}
+
+/// The resource gate of the entry ([`crate::loadgate::enter`]). When it refuses, it removes the wake mark of `id` first
+/// (the watcher waits for the gate to open and wakes again).
+pub fn enter_gate(
+    l: &mut Ledger,
+    env: &Env,
+    id: Option<i64>,
+    cmd: &str,
+    force: bool,
+) -> Res<Option<(crate::loadgate::Reading, crate::loadgate::Why)>> {
+    let at = l.root.join(names::JOBS_DIR);
+    let mut refused = None;
+    let got = crate::loadgate::enter_noted(env, &at, cmd, force, |r, why| {
+        refused = Some(r.refused_event(crate::loadgate::CMD_START, why, None, None));
+    });
+    // keep the step the gate refused in events (start has no step key)
+    if let Some(mut d) = refused {
+        d["queue"] = serde_json::json!(id);
+        d["line"] = serde_json::json!(cmd);
+        let _ = l.write_quiet(|tx| message::event(tx, None, "banto", "note", d).map(|_| ()));
+    }
+    got.inspect_err(|f| {
+        if let Some(id) = id
+            && (f.code == Code::Gate || f.code == Code::Full)
+        {
+            let _ = l.write_quiet(|tx| clear_woken(tx, Some(id)));
+        }
+    })
+}
+
+/// The concurrency counted as start counts it (the larger of the ledger count and hc's live lead terminals; a lead
+/// waiting for final counts when it is unknown whether its terminal is live). None when hc does not answer.
+pub fn live_running(l: &mut Ledger, hc_path: &Path) -> Option<u32> {
+    let p = lifecycle::probe_leads(l, hc_path).ok()?;
+    lifecycle::running_count(l, &p).ok()
+}
+
+/// The queue half of the watcher's wake check, shared by the Herdr watcher and the SDK banto's tick. When the gate is
+/// closed and a pair was woken, the mark is removed so the same pair wakes again once the gate opens. Any error reads as
+/// "no wake".
+pub fn wake_scan(l: &mut Ledger, env: &Env, root: &Path) -> Option<WakeCand> {
+    match l.read(|tx| wake_check(tx, env, root)) {
+        Ok(WakeCheck::Wake(c)) => Some(c),
+        Ok(WakeCheck::GateClosed { marked: true }) => {
+            let _ = l.write_quiet(|tx| clear_woken(tx, None));
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Whether a free slot is really there for `c`, counted as start counts (hc's live lead terminals too).
+/// Returns the running count, or None while a gate turn is held or unreadable ([`crate::loadgate::turn_live`]), when
+/// there is no hc, when hc does not answer, or when the slots are full. It does not write the mark; the caller marks
+/// only when the wake is given.
+pub fn wake_free(l: &mut Ledger, hc_path: Option<&Path>, c: &WakeCand) -> Option<u32> {
+    let now = timefmt::now_ms();
+    if !l
+        .read(|tx| crate::loadgate::turn_live(tx, now))
+        .is_ok_and(|t| t.is_none())
+    {
+        return None;
+    }
+    live_running(l, hc_path?).filter(|n| *n < c.limit)
+}
+
+/// The wake text.
+pub fn wake_line(running: u32, c: &WakeCand) -> String {
+    format!(
+        "{BIN} free slot: leads {running}/{}, queue {} can start ({}). {BIN} start --from-queue {}",
+        c.limit, c.id, c.theme, c.id
+    )
+}
+
+fn row_line(q: &QueueRow, after: Option<&AfterCheck>) -> String {
+    let mut s = format!(
+        "{} {} {}",
+        q.id,
+        q.at.map(timefmt::local_full).unwrap_or_else(|| "-".into()),
+        q.args.join(" ")
+    );
+    if let Some(r) = &q.reason {
+        s.push_str(&format!(" reason={r}"));
+    }
+    if let Some(n) = &q.started {
+        s.push_str(&format!(" started={n}"));
+    }
+    if let Some(w) = &q.cancelled {
+        s.push_str(&format!(" cancelled={w}"));
+    }
+    if !q.closes.is_empty() {
+        s.push_str(&format!(
+            " closes={}",
+            q.closes
+                .iter()
+                .map(|id| crate::backlog::fmt_id(*id))
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    if q.held {
+        s.push_str(&format!(
+            " hold={}",
+            q.hold_reason.as_deref().unwrap_or("no reason")
+        ));
+        if let Some(a) = after {
+            s.push_str(&format!(" {}", a.note()));
+        }
+    }
+    s.push_str(&format!(" — {}", first_line(&q.body, 60)));
+    s
+}
+
+/// Removes `--closes B1,B2` (queue add only) and returns the IDs read and the rest.
+fn split_closes(rest: &[String], usage: &str) -> Res<(Vec<i64>, Vec<String>)> {
+    let flag = format!("--{}", names::QUEUE_CLOSES_FLAG);
+    let mut ids = Vec::new();
+    let mut out = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let v = if *a == flag {
+            Some(
+                it.next()
+                    .ok_or_else(|| Fail::usage(format!("{flag} needs a value"), usage.to_string()))?
+                    .clone(),
+            )
+        } else {
+            a.strip_prefix(&format!("{flag}=")).map(str::to_string)
+        };
+        match v {
+            Some(v) => {
+                for id in crate::backlog::parse_ids(&v)? {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            None => out.push(a.clone()),
+        }
+    }
+    Ok((ids, out))
+}
+
+/// Removes `--after a,q3` (queue add only; any number of times) and returns the names read (in the order written,
+/// without duplicates) and the rest. A list of names that cannot be read (empty, `a,`, only `,`, with spaces or `／`) is
+/// exit 2.
+fn split_after(rest: &[String], usage: &str) -> Res<(Vec<String>, Vec<String>)> {
+    let flag = format!("--{}", names::QUEUE_AFTER_FLAG);
+    let mut found = Vec::new();
+    let mut out = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let v = if *a == flag {
+            Some(
+                it.next()
+                    .ok_or_else(|| Fail::usage(format!("{flag} needs a value"), usage.to_string()))?
+                    .clone(),
+            )
+        } else {
+            a.strip_prefix(&format!("{flag}=")).map(str::to_string)
+        };
+        let Some(v) = v else {
+            out.push(a.clone());
+            continue;
+        };
+        for n in v.split(',') {
+            let n = n.trim();
+            if n.is_empty()
+                || n.contains(|c: char| c.is_whitespace() || c == names::QUEUE_AFTER_OTHER_SEP)
+            {
+                return Err(Fail::usage(
+                    format!("cannot read the {flag} names: {v:?}"),
+                    format!(
+                        "write {flag} <job|{q}<ID>>[,…] with no empty name (e.g. {flag} 20261119-foo,{q}3)",
+                        q = names::QUEUE_AFTER_QID_PREFIX
+                    ),
+                ));
+            }
+            if !found.iter().any(|f| f == n) {
+                found.push(n.to_string());
+            }
+        }
+    }
+    Ok((found, out))
+}
+
+/// The hold reason of `queue add --after` (`after:<names> <R or the default text>`).
+fn after_reason(after: &[String], reason: Option<&str>) -> String {
+    let note = reason
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or(names::QUEUE_AFTER_DEFAULT_NOTE);
+    format!("{}{} {note}", names::QUEUE_AFTER_PREFIX, after.join(","))
+}
+
+/// Removes `--reason` and returns the rest as start's arguments.
+fn split_reason(rest: &[String], usage: &str) -> Res<(Option<String>, Vec<String>)> {
+    let mut reason = None;
+    let mut out = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if a == "--reason" {
+            let v = it
+                .next()
+                .ok_or_else(|| Fail::usage("--reason needs a value", usage.to_string()))?;
+            reason = Some(v.clone());
+        } else if let Some(v) = a.strip_prefix("--reason=") {
+            reason = Some(v.to_string());
+        } else if a.starts_with("--from-queue") {
+            return Err(Fail::usage(
+                "queue add does not take --from-queue",
+                usage.to_string(),
+            ));
+        } else {
+            out.push(a.clone());
+        }
+    }
+    Ok((reason, out))
+}
+
+pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} queue add [--after <job|q<ID>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>; a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] | {BIN} queue unhold <ID>"
+    );
+    let Some(sub) = rest.first().map(String::as_str) else {
+        return Err(Fail::usage(
+            "after queue: add, list, next, cancel, hold or unhold",
+            usage,
+        ));
+    };
+    let rest = &rest[1..];
+    match sub {
+        "add" => {
+            let (closes, rest) = split_closes(rest, &usage)?;
+            let (after, rest) = split_after(&rest, &usage)?;
+            let (reason, rest) = split_reason(&rest, &usage)?;
+            // the pasted text is wrapped and added to the job text when queued (it is not kept in the queued arguments; start
+            // --from-queue gets the same body)
+            let (external, args) = split_external_file(&rest, &usage)?;
+            if args.is_empty() {
+                return Err(Fail::usage("no start arguments", usage));
+            }
+            // check with the same parser as start first (so that a wrong form is not found only after it was queued)
+            parse_start(&args)?;
+            warn_exclusive(&args);
+            let external = external.map(|p| load_external_file(&p)).transpose()?;
+            let (mut l, ctx) = open_ctx(env)?;
+            ctx.require_role(&["banto"], &format!("{BIN} queue add"))?;
+            let body = read_body()?;
+            if body.trim().is_empty() {
+                return Err(Fail::usage(
+                    "the job text is empty",
+                    format!("pass the job text on stdin (e.g. cat job.md | {BIN} queue add …)"),
+                ));
+            }
+            let body = append_external(&body, external.as_deref());
+            let (id, after, resolved) = l.write(|tx| {
+                // a name that matches nothing is refused with exit 2 before queueing (a title becomes q<ID>)
+                let (after, resolved) = resolve_after(tx, &after)?;
+                let id = add(tx, &args, &body, reason.as_deref())?;
+                // a closed or missing item is exit 2 and rolls back the queued item too
+                crate::backlog::link_queue(tx, &closes, id)?;
+                if after.is_empty() {
+                    return Ok((id, after, resolved));
+                }
+                // the order is kept with the same mark as an after: hold (the check, list, next, the watcher and the JSON are reused)
+                let why = after_reason(&after, reason.as_deref());
+                message::event(
+                    tx,
+                    None,
+                    "banto",
+                    "queue",
+                    json!({"op": "hold", "id": id, "reason": why}),
+                )?;
+                Ok((id, after, resolved))
+            })?;
+            println!("Queued: queue {id} ({})", args.join(" "));
+            for (n, q) in &resolved {
+                println!(
+                    "Resolved: {n} in --{} is a queued title, so {q}",
+                    names::QUEUE_AFTER_FLAG
+                );
+            }
+            if !after.is_empty() {
+                println!(
+                    "Order: queue next and the watcher skip it until {} all finish (done, success)",
+                    after.join(",")
+                );
+            }
+            if !closes.is_empty() {
+                println!(
+                    "Linked: backlog {} (closed when the started job finishes with done, success)",
+                    closes
+                        .iter()
+                        .map(|b| crate::backlog::fmt_id(*b))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                );
+            }
+            println!(
+                "{NEXT}when there is a free slot, check with {BIN} queue next, then {BIN} start --from-queue {id}"
+            );
+            Ok(())
+        }
+        "cancel" => {
+            let (reason, pos) = split_reason(rest, &usage)?;
+            let [id] = pos.as_slice() else {
+                return Err(Fail::usage("give one queue ID to cancel", usage));
+            };
+            let id = parse_qid(id)?;
+            let reason = reason
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .ok_or_else(|| {
+                    Fail::usage(
+                        "no reason to cancel",
+                        format!("{BIN} queue cancel {id} --reason '<reason>' (e.g. --reason 'done in PR #3')"),
+                    )
+                })?;
+            let (mut l, ctx) = open_ctx(env)?;
+            ctx.require_role(&["banto"], &format!("{BIN} queue cancel"))?;
+            let q = l.write(|tx| cancel(tx, id, &reason))?;
+            println!(
+                "Cancelled: queue {id} ({}) reason={reason}",
+                q.args.join(" ")
+            );
+            println!("{NEXT}nothing to do (it stays in {BIN} queue list --all with the reason)");
+            Ok(())
+        }
+        "hold" | "unhold" => {
+            let on = sub == "hold";
+            let (reason, pos) = split_reason(rest, &usage)?;
+            let [id] = pos.as_slice() else {
+                return Err(Fail::usage(format!("give one queue ID to {sub}"), usage));
+            };
+            let id = parse_qid(id)?;
+            if !on && reason.is_some() {
+                return Err(Fail::usage("unhold does not take --reason", usage));
+            }
+            let reason = reason
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            let (mut l, ctx) = open_ctx(env)?;
+            ctx.require_role(&["banto"], &format!("{BIN} queue {sub}"))?;
+            let q = l.write(|tx| set_hold(tx, id, on, reason.as_deref()))?;
+            if on {
+                println!("On hold: queue {id} ({})", q.args.join(" "));
+                println!(
+                    "{NEXT}nothing to do ({BIN} queue next and the watcher skip it; when it may start: {BIN} queue unhold {id})"
+                );
+            } else {
+                println!("Hold removed: queue {id} ({})", q.args.join(" "));
+                println!("{NEXT}check for a free slot with {BIN} queue next");
+            }
+            Ok(())
+        }
+        "list" => {
+            let a = Args::parse(rest, &[], &["all", "json"], &usage)?;
+            no_args(&a.pos, &usage)?;
+            let (mut l, _ctx) = open_ctx(env)?;
+            if a.has("json") {
+                let all = a.has("all");
+                let v = l.read(|tx| crate::jsonout::queue(tx, &list(tx, all)?, all))?;
+                println!("{}", serde_json::to_string(&v)?);
+                return Ok(());
+            }
+            let rows = l.read(|tx| {
+                list(tx, a.has("all"))?
+                    .into_iter()
+                    .map(|q| Ok((after_check(tx, &q)?, q)))
+                    .collect::<Res<Vec<_>>>()
+            })?;
+            for (after, q) in &rows {
+                println!("{}", row_line(q, after.as_ref()));
+            }
+            println!("Queue: {}", rows.len());
+            if rows
+                .iter()
+                .any(|(_, q)| q.started.is_none() && q.cancelled.is_none())
+            {
+                println!("{NEXT}check for a free slot with {BIN} queue next");
+            } else {
+                println!("{NEXT}nothing to do");
+            }
+            Ok(())
+        }
+        "next" => {
+            let a = Args::parse(rest, &[], &[names::FORCE_FLAG], &usage)?;
+            no_args(&a.pos, &usage)?;
+            let (mut l, ctx) = open_ctx(env)?;
+            ctx.require_role(&["banto"], &format!("{BIN} queue next"))?;
+            let limit = Config::load(env).max_leads(env);
+            note_released(&mut l);
+            let (p, paused) = l.read(|tx| {
+                Ok((
+                    pick_next(tx, limit)?,
+                    crate::pause::notice(tx, crate::timefmt::now_ms())?,
+                ))
+            })?;
+            // look at the resource gate only when it suggests an item that can start (unreadable passes)
+            if paused.is_none() && p.running < p.limit && p.pick.is_some() {
+                let cmd = "queue next";
+                let forced = enter_gate(
+                    &mut l,
+                    env,
+                    p.pick.as_ref().map(|q| q.id),
+                    &format!("{BIN} {cmd}"),
+                    a.has(names::FORCE_FLAG),
+                )?;
+                if let Some((g, why)) = forced {
+                    l.write(|tx| {
+                        message::event(tx, None, "banto", "note", g.forced_event(cmd, why))
+                            .map(|_| ())
+                    })?;
+                    println!(
+                        "{} (start --from-queue needs --force too)",
+                        g.forced_line(why)
+                    );
+                }
+            }
+            print_next(&p, paused.as_deref())
+        }
+        other => Err(Fail::usage(
+            format!("unknown queue command: {other}"),
+            usage,
+        )),
+    }
+}
+
+/// `paused` is the one line while new starts are paused (then no start is suggested, and with queued items exit 12).
+fn print_next(p: &NextPick, paused: Option<&str>) -> Res<()> {
+    let gate = format!(
+        "Running: {}/{} (ledger count; {BIN} start also counts lead terminals in hc)",
+        p.running, p.limit
+    );
+    if let Some(x) = paused {
+        println!("{x}");
+    }
+    if p.waiting == 0 {
+        println!("The queue is empty. {gate}");
+        println!("{NEXT}nothing to do");
+        return Ok(());
+    }
+    if let Some(x) = paused {
+        println!("Queued: {}. {gate}", p.waiting);
+        return Err(Fail::new(
+            Code::Gate,
+            x.to_string(),
+            format!("keep them queued. The user or the UI lifts the pause ({BIN} resume)"),
+        ));
+    }
+    if p.running >= p.limit {
+        println!("No free slot: {gate}. Queued: {}", p.waiting);
+        return Err(Fail::new(
+            Code::Gate,
+            format!(
+                "the limit of running jobs is reached ({}/{})",
+                p.running, p.limit
+            ),
+            format!(
+                "wait for a running job to finish ({BIN} status). {} changes the limit",
+                names::env_var("MAX_LEADS")
+            ),
+        ));
+    }
+    for (id, why) in &p.skipped {
+        println!("Skipped: queue {id} ({why})");
+    }
+    match &p.pick {
+        Some(q) => {
+            println!("{CAN_START_MARK}{}", row_line(q, p.pick_after.as_ref()));
+            for x in records::overlap_notice(&p.overlaps) {
+                println!("{x}");
+            }
+            println!("{gate}");
+            println!("{NEXT}{BIN} start --from-queue {}", q.id);
+            Ok(())
+        }
+        None => {
+            println!("Nothing can start (all {} skipped). {gate}", p.waiting);
+            Err(Fail::new(
+                Code::Gate,
+                "none of the queued jobs can start now",
+                format!(
+                    "read the skip reasons; wait for the overlapping job to finish, or fix the arguments and queue again with {BIN} queue add"
+                ),
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[expect(clippy::unnecessary_wraps, reason = "stage 6c")]
+    fn spec(names: &[&str], other: Option<&str>) -> Option<AfterSpec> {
+        Some(AfterSpec {
+            names: names.iter().map(|s| s.to_string()).collect(),
+            other: other.map(String::from),
+            malformed: false,
+        })
+    }
+
+    #[test]
+    fn parse_after_reads_names_and_other_condition() {
+        assert_eq!(parse_after("after:a"), spec(&["a"], None));
+        assert_eq!(parse_after("after:a,q3 文"), spec(&["a", "q3"], None));
+        // spaces around `,` continue the list
+        assert_eq!(parse_after(" after: a, 文"), spec(&["a", "文"], None));
+        assert_eq!(parse_after("after:a, b 両方の後"), spec(&["a", "b"], None));
+        assert_eq!(parse_after("after:a ,b"), spec(&["a", "b"], None));
+        assert_eq!(
+            parse_after("after:a , b／答え"),
+            spec(&["a", "b"], Some("答え"))
+        );
+        // a list ending with `,` cannot be read (it stays held)
+        for r in ["after:a,", "after:a, ", "after:a,／答え", "after:,"] {
+            assert!(parse_after(r).is_some_and(|x| x.malformed), "{r}");
+        }
+        assert_eq!(parse_after("after:a,,b"), spec(&["a", "b"], None));
+        assert_eq!(
+            parse_after("after:a 文／答え待ち"),
+            spec(&["a"], Some("答え待ち"))
+        );
+        assert_eq!(parse_after("after:a／b"), spec(&["a"], Some("b")));
+        assert_eq!(parse_after("after:"), None);
+        // spaces right after it are allowed, so a text without names is read as a name (not in the ledger, it shows in list and
+        // stays held)
+        assert_eq!(parse_after("after: 文"), spec(&["文"], None));
+        assert_eq!(parse_after("a の後 after:b"), None);
+        assert_eq!(parse_after("After:a"), None);
+    }
+}

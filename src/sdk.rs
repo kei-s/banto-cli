@@ -1,0 +1,2388 @@
+//! Who owns a conversation (table convs), and the `bnt sdk claim|state|closed` that the Agent SDK host (`bnt-sdk-host` of
+//! sdk-host) runs.
+//!
+//! - One convs row is one conversation (session_id). surface is `sdk` (a host holds claude) or `term` (claude in a
+//!   terminal)
+//! - The generation (epoch) is decided by whoever made the row. A host claims with the generation it was started with;
+//!   a mismatch is exit 7 and the host stops claude and ends (an old host does not take a new conversation)
+//! - bnt itself sees whether a host went down ([`mark_lost_hosts`]): no answer on the socket and a dead owner pid make it
+//!   lost
+//! - Changes go into events as `ev=conv` (data `op` is start, claim, lost or close, with the generation, surface and why)
+//! - `bnt banto start --sdk` ([`cmd_banto_start`]) makes the row and starts the host with `hc run`
+//! - Replacing the banto: when an SDK banto passes `banto handoff --file`, the replace request (meta [`RELAUNCH_META`]) is
+//!   placed. At the idle at the end of the turn ([`after_idle`]) the current row is closed, a new row with a new
+//!   session-id and generation + 1 is made for the same terminal name, and a detached `bnt sdk relaunch` closes the old
+//!   host, then starts the new one
+//! - Delivery ([`deliver`]): when the target terminal is surface sdk, `POST /input` goes to the socket instead of hc
+//!   send. It counts as delivered once `input_passed` of that input_id shows in the host's `GET /events`. HTTP/1.1 is
+//!   written by hand on std's UnixStream
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::context;
+use crate::ctx::{Args, open};
+use crate::deliver::{self, Delivery};
+use crate::env::Env;
+use crate::error::{Code, Fail, Res};
+use crate::hc;
+use crate::launch;
+use crate::ledger::{self, Ledger};
+use crate::limits::SURFACE_SDK;
+use crate::message;
+use crate::names::{self, BIN};
+use crate::sys;
+use crate::timefmt;
+
+pub const EV: &str = "conv";
+
+/// The state words (the same word goes into convs.state and terms.status).
+pub const IDLE: &str = "idle";
+pub const WORKING: &str = "working";
+pub const BLOCKED: &str = "blocked";
+pub const LOST: &str = "lost";
+pub const CLOSED: &str = "closed";
+
+/// The words a host may write with `sdk state`.
+pub const STATES: &[&str] = &[IDLE, WORKING, BLOCKED, LOST];
+
+/// The why bnt writes when it finds a lost host.
+pub const WHY_HOST_GONE: &str = "host-gone";
+
+/// The why bnt writes for lost: a row made by `banto start --sdk` that was not claimed within
+/// [`crate::limits::CLAIM_GRACE_MS`].
+pub const WHY_NEVER_CLAIMED: &str = "never-claimed";
+
+/// The why of the earlier conversation that `banto start --sdk` closed.
+const WHY_REPLACED: &str = "replaced";
+/// The why of the earlier conversation closed by replacing the banto.
+const WHY_HANDOFF: &str = "handoff";
+/// The why of a conversation made lost because its restart failed.
+const WHY_LAUNCH_FAILED: &str = "launch-failed";
+
+/// The replace request for the banto (a meta key; the value is the session_id of the conversation to close). Placed by
+/// `banto handoff --file`, removed by [`after_idle`].
+pub const RELAUNCH_META: &str = "banto_relaunch";
+
+/// How long (ms) a replacement waits for the socket to go after `POST /close` to the old host; past it, the terminal is
+/// stopped too. Tests replace it with `BANTO_SDK_CLOSE_MS`.
+pub const CLOSE_WAIT_MS: u64 = 10_000;
+
+/// How long (ms) the cleanup ([`close_host`]) waits with `kill -0`, after `POST /close`, for claude (convs.owner_pid) to
+/// end; past it, SIGTERM. Tests replace it with `BANTO_SDK_STOP_MS` (which also sets [`STOP_TERM_WAIT_MS`]).
+pub const STOP_WAIT_MS: u64 = 15_000;
+/// How long (ms) to wait for claude to end after SIGTERM; past it, nonzero with "does not stop" (the terminal is not
+/// removed).
+pub const STOP_TERM_WAIT_MS: u64 = 5_000;
+/// The why of a conversation closed by cleanup (`bnt finish` and `cleanup` close it with [`close_host`]).
+const WHY_CLEANUP: &str = "cleanup";
+/// The why of the earlier conversation closed by a reopen of the job.
+const WHY_REOPEN: &str = "reopen";
+
+/// How long a lost check tries to connect to the socket.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long (ms) delivery waits for the host's endpoints (`/state`, `/input`, `/events`). Without `input_passed` in this
+/// time it stays undelivered. An idle host takes and passes at once, so this can be short. Tests replace it with
+/// `BANTO_SDK_PASS_MS`.
+pub const PASS_TIMEOUT_MS: u64 = 10_000;
+
+/// The generation of a `banto start --sdk` conversation (the terminal name changes on each start, so it starts at 1 per
+/// name).
+pub const FIRST_EPOCH: i64 = 1;
+
+/// The events actor (the host ran the endpoint).
+const ACTOR_HOST: &str = "sdk-host";
+/// The events actor (bnt itself found it lost).
+const ACTOR_BANTO: &str = BIN;
+
+/// The path of the host's socket (`<state root>/sdk/<terminal name>.sock`).
+pub fn sock_path(root: &Path, term: &str) -> PathBuf {
+    root.join(names::SDK_DIR)
+        .join(format!("{term}{}", names::SDK_SOCK_EXT))
+}
+
+#[derive(Debug, Clone)]
+pub struct Conv {
+    pub session_id: String,
+    pub term: String,
+    pub job: Option<String>,
+    pub role: String,
+    pub surface: String,
+    pub epoch: i64,
+    pub cwd: String,
+    pub owner_pid: Option<i64>,
+    pub sock: Option<String>,
+    pub state: Option<String>,
+    pub pending: i64,
+    pub cc_version: Option<String>,
+}
+
+const CONV_COLS: &str =
+    "session_id, term, job, role, surface, epoch, cwd, owner_pid, sock, state, pending, cc_version";
+
+fn conv_of(r: &rusqlite::Row) -> rusqlite::Result<Conv> {
+    Ok(Conv {
+        session_id: r.get(0)?,
+        term: r.get(1)?,
+        job: r.get(2)?,
+        role: r.get(3)?,
+        surface: r.get(4)?,
+        epoch: r.get(5)?,
+        cwd: r.get(6)?,
+        owner_pid: r.get(7)?,
+        sock: r.get(8)?,
+        state: r.get(9)?,
+        pending: r.get(10)?,
+        cc_version: r.get(11)?,
+    })
+}
+
+fn event(conn: &Connection, c: &Conv, actor: &str, op: &str, why: Option<&str>) -> Res<()> {
+    message::event(
+        conn,
+        c.job.as_deref(),
+        actor,
+        EV,
+        json!({"op": op, "term": c.term, "session_id": c.session_id, "epoch": c.epoch,
+               "surface": c.surface, "why": why}),
+    )?;
+    Ok(())
+}
+
+/// Makes the conversation row (replacing one with the same session_id); events op=start. `bnt banto start --sdk` calls it
+/// before it starts the host.
+pub fn start(conn: &Connection, c: &Conv) -> Res<()> {
+    conn.execute(
+        "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, owner_pid, sock, state, state_at,
+           pending, cc_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(session_id) DO UPDATE SET term=excluded.term, job=excluded.job, role=excluded.role,
+           surface=excluded.surface, epoch=excluded.epoch, cwd=excluded.cwd, owner_pid=excluded.owner_pid,
+           sock=excluded.sock, state=excluded.state, state_at=excluded.state_at, pending=excluded.pending,
+           cc_version=excluded.cc_version",
+        params![
+            c.session_id,
+            c.term,
+            c.job,
+            c.role,
+            c.surface,
+            c.epoch,
+            c.cwd,
+            c.owner_pid,
+            c.sock,
+            c.state,
+            timefmt::now_ms(),
+            c.pending,
+            c.cc_version
+        ],
+    )?;
+    event(conn, c, ACTOR_BANTO, "start", None)
+}
+
+/// The surface sdk row of the terminal name (newest generation first, for a restart in the same terminal).
+pub fn sdk_conv(conn: &Connection, term: &str) -> Res<Option<Conv>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {CONV_COLS} FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}'
+                 ORDER BY epoch DESC, state_at DESC LIMIT 1"
+            ),
+            params![term],
+            conv_of,
+        )
+        .optional()?)
+}
+
+/// Reads the terminal state from convs (Some only when the terminal name has a surface sdk conversation; the status of
+/// `hc get` is not read, since the host's terminal tells only the host's state). Before the claim it reads as working
+/// (it is still starting and does not count as stopped).
+pub fn conv_peer(conn: &Connection, term: &str) -> Res<Option<hc::Peer>> {
+    Ok(sdk_conv(conn, term)?.map(|c| match c.state.as_deref() {
+        Some(IDLE) => hc::Peer::Idle,
+        Some(BLOCKED) => hc::Peer::Blocked,
+        Some(LOST | CLOSED) => hc::Peer::Gone,
+        _ => hc::Peer::Working,
+    }))
+}
+
+fn conv_by_sid(conn: &Connection, sid: &str) -> Res<Option<Conv>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {CONV_COLS} FROM convs WHERE session_id=?1"),
+            params![sid],
+            conv_of,
+        )
+        .optional()?)
+}
+
+fn must_sdk_conv(conn: &Connection, term: &str) -> Res<Conv> {
+    sdk_conv(conn, term)?.ok_or_else(|| {
+        Fail::context(
+            format!("no conversation for terminal {term} (surface {SURFACE_SDK}) in the ledger"),
+            format!(
+                "run it from a host {BIN} launched (the terminal name is convs[].term in {BIN} status --json)"
+            ),
+        )
+    })
+}
+
+/// Writes the state (state, state_at and pending of convs, and terms.status of the same name).
+fn put_state(conn: &Connection, c: &Conv, state: &str, pending: Option<i64>) -> Res<()> {
+    let now = timefmt::now_ms();
+    conn.execute(
+        "UPDATE convs SET state=?2, state_at=?3, pending=coalesce(?4, pending) WHERE session_id=?1",
+        params![c.session_id, state, now, pending],
+    )?;
+    conn.execute(
+        "UPDATE terms SET status=?2, status_at=?3 WHERE name=?1",
+        params![c.term, state, now],
+    )?;
+    Ok(())
+}
+
+/// Called after idle was written (after the commit): delivers the undelivered messages to that terminal to the host
+/// ([`deliver::redeliver`] groups them per recipient and calls [`deliver`]). For the banto, the unread messages to the
+/// banto (not bundled info; like the watcher, that alone does not wake it, `message::wakes_banto`); for other roles, the
+/// undelivered messages of the job and role of the terms row. The banto then also gets the wake text of answered ledger
+/// asks ([`pass_asks`]; not in an idle where the wake text of messages was passed).
+pub fn after_idle(l: &mut Ledger, env: &Env, term: &str) -> Res<()> {
+    if relaunch_if_requested(l, env, term)? {
+        return Ok(());
+    }
+    if pass_first_prompt(l, env, term)? {
+        return Ok(());
+    }
+    let ids = l.read(|tx| idle_message(tx, term))?;
+    let mut posted = false;
+    if !ids.is_empty() {
+        for d in deliver::redeliver(l, env, &ids)? {
+            posted |= matches!(d, Delivery::Posted { .. });
+            println!("{}", d.line());
+        }
+    }
+    // answered ledger asks (banto only). When the wake text of messages was passed, they show in that inbox, so do not pass
+    // them again
+    if !posted && let Some(d) = deliver::wake_asks(l, env, Some(term), None)? {
+        posted |= matches!(d, Delivery::Posted { .. });
+        println!("{}", d.line());
+    }
+    // The free-slot wake at the end of a turn (banto only; the same judgment as the Herdr watcher)
+    if !posted && let Some(d) = queue_wake(l, env, term)? {
+        println!("{}", d.line());
+    }
+    Ok(())
+}
+
+/// The free-slot wake for the SDK banto (the Herdr watcher's `queue_wake`, through the socket). None when `term`
+/// is not the registered SDK banto or there is nothing to wake. It holds the banto's delivery lock, and marks
+/// the pair only when the line is posted.
+pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
+    let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
+        return Ok(None);
+    };
+    if c.term != term {
+        return Ok(None);
+    }
+    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
+        return Ok(Some(Delivery::Busy { term: c.term }));
+    };
+    if let Some(d) = prompt_first(l, &c)? {
+        return Ok(Some(d));
+    }
+    let root = l.root.clone();
+    let Some(cand) = crate::queue::wake_scan(l, env, &root) else {
+        return Ok(None);
+    };
+    let hc_path = hc::check(l, env).ok().map(|i| i.path);
+    let Some(n) = crate::queue::wake_free(l, hc_path.as_deref(), &cand) else {
+        return Ok(None);
+    };
+    let input_id = format!("{BIN}-queue-{}-{}", cand.id, timefmt::now_ms());
+    let d = pass_text(
+        l,
+        env,
+        &c,
+        &crate::queue::wake_line(n, &cand),
+        &input_id,
+        false,
+    )?;
+    if matches!(d, Delivery::Posted { .. }) {
+        l.write_quiet(|tx| crate::queue::mark_woken(tx, &cand))?;
+    }
+    Ok(Some(d))
+}
+
+/// The message IDs that [`after_idle`] delivers.
+fn idle_message(conn: &Connection, term: &str) -> Res<Vec<i64>> {
+    let Some(c) = sdk_conv(conn, term)? else {
+        return Ok(Vec::new());
+    };
+    if c.role == context::Role::Banto.kind() {
+        // The same judgment and dedupe as the Herdr watcher (`message::banto_wakers`)
+        return Ok(message::banto_wakers(conn)?.wakers);
+    }
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT role, job FROM terms WHERE name=?1",
+            params![term],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((role, Some(job))) = row else {
+        return Ok(Vec::new());
+    };
+    Ok(deliver::undelivered(conn, None, Some(&job))?
+        .into_iter()
+        .filter(|p| p.recipient == role)
+        .map(|p| p.id)
+        .collect())
+}
+
+/// The meta key of the start text ([`names::SDK_PROMPT_META`] and the session_id).
+fn prompt_key(sid: &str) -> String {
+    format!("{}{sid}", names::SDK_PROMPT_META)
+}
+
+/// For a conversation that has not got its start text yet, passes it before any message (the host does not take the
+/// first text as an argument, so it is `POST /input` at the idle after the claim). Removes the meta once passed. True
+/// for a conversation waiting for its start text (no messages in this idle).
+fn pass_first_prompt(l: &mut Ledger, env: &Env, term: &str) -> Res<bool> {
+    let Some((c, text)) = l.read(|tx| {
+        let Some(c) = sdk_conv(tx, term)? else {
+            return Ok(None);
+        };
+        let text = ledger::meta_get(tx, &prompt_key(&c.session_id))?;
+        Ok(Some((c, text)))
+    })?
+    else {
+        return Ok(false);
+    };
+    let Some(text) = text else {
+        // a conversation without start text (a new banto after a replacement with nothing carried over): release the hold at
+        // the idle after the claim
+        if matches!(c.state.as_deref(), Some(s) if s != LOST && s != CLOSED) {
+            release_hold(l, &c)?;
+        }
+        return Ok(false);
+    };
+    let input_id = format!("{BIN}-prompt-{}", c.session_id);
+    // the start text goes through the hold (the host of a new banto after a replacement is held from its start)
+    let d = pass_text(l, env, &c, &text, &input_id, true)?;
+    if matches!(d, Delivery::Posted { .. }) {
+        l.write(|tx| ledger::meta_del(tx, &prompt_key(&c.session_id)))?;
+        release_hold(l, &c)?;
+        println!("Passed the launch prompt to {term}");
+    } else {
+        println!("Cannot pass the launch prompt to {term} yet (it is passed on the next idle)");
+    }
+    Ok(true)
+}
+
+/// Places the replace request (after `banto handoff --file`; SDK banto only). When sid is not an open surface sdk banto
+/// row, the newest open banto row. Nothing when there is neither. Returns the session_id of the conversation that got
+/// the request.
+pub fn request_relaunch(conn: &Connection, sid: Option<&str>) -> Res<Option<String>> {
+    let open_banto = |sid: Option<&str>| -> Res<Option<String>> {
+        Ok(conn
+            .query_row(
+                &format!(
+                    "SELECT session_id FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}'
+                       AND (state IS NULL OR state NOT IN ('{LOST}','{CLOSED}'))
+                       AND (?2 IS NULL OR session_id=?2)
+                     ORDER BY epoch DESC, coalesce(state_at, 0) DESC LIMIT 1"
+                ),
+                params![context::Role::Banto.kind(), sid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    };
+    let target = match sid {
+        Some(s) => open_banto(Some(s))?,
+        None => None,
+    };
+    let Some(target) = target.map_or_else(|| open_banto(None), |t| Ok(Some(t)))? else {
+        return Ok(None);
+    };
+    ledger::meta_put(conn, RELAUNCH_META, &target)?;
+    Ok(Some(target))
+}
+
+/// That row, when the terminal's current conversation has a replace request (only open banto rows that were claimed).
+fn relaunch_due(conn: &Connection, term: &str) -> Res<Option<Conv>> {
+    let want = ledger::meta_get(conn, RELAUNCH_META)?;
+    let Some(want) = want else {
+        return Ok(None);
+    };
+    Ok(sdk_conv(conn, term)?.filter(|c| {
+        c.session_id == want
+            && c.role == context::Role::Banto.kind()
+            && matches!(c.state.as_deref(), Some(s) if s != LOST && s != CLOSED)
+    }))
+}
+
+/// With a replace request, replaces the row and hands off a detached `bnt sdk relaunch` (true: no delivery). [`deliver`]
+/// passes nothing to a conversation with a request (Deferred), so a running delivery ends at once; its lock is waited
+/// for, taken and held while the row is closed (a delivery after the lock sees the new row, which is before its claim,
+/// so it is deferred and passes once at the new host's idle).
+fn relaunch_if_requested(l: &mut Ledger, env: &Env, term: &str) -> Res<bool> {
+    if l.read(|tx| relaunch_due(tx, term))?.is_none() {
+        return Ok(false);
+    }
+    let _lock = deliver::deliver_lock(&l.root, term)?;
+    let new = l.write(|tx| {
+        let Some(old) = relaunch_due(tx, term)? else {
+            return Ok(None);
+        };
+        tx.execute(
+            "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
+            params![old.session_id, CLOSED, timefmt::now_ms()],
+        )?;
+        event(tx, &old, ACTOR_BANTO, "close", Some(WHY_HANDOFF))?;
+        ledger::meta_del(tx, RELAUNCH_META)?;
+        let new = Conv {
+            session_id: new_uuid()?,
+            epoch: old.epoch + 1,
+            owner_pid: None,
+            state: None,
+            pending: 0,
+            cc_version: None,
+            ..old.clone()
+        };
+        start(tx, &new)?;
+        message::event(
+            tx,
+            None,
+            context::Role::Banto.kind(),
+            names::BANTO_HANDOFF_EVENT,
+            json!({"op": crate::handoff::OP_RELAUNCH, "surface": SURFACE_SDK, "term": term,
+                   "from": old.session_id, "to": new.session_id, "epoch": new.epoch}),
+        )?;
+        Ok(Some(new))
+    })?;
+    let Some(new) = new else {
+        return Ok(false);
+    };
+    if let Err(e) = spawn_relaunch(env, term, new.epoch) {
+        let _ = l.write(|tx| {
+            put_state(tx, &new, LOST, None)?;
+            event(tx, &new, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))?;
+            clear_hold(tx, term, WHY_LAUNCH_FAILED)
+        });
+        // the old host is still open; do not leave it held
+        let _ = post_hold(&sock_of(&l.root, &new), &json!({"release": true}));
+        return Err(Fail::new(
+            Code::External,
+            format!("cannot issue {BIN} sdk relaunch for the banto handoff: {e}"),
+            format!("relaunch with {BIN} banto start --sdk"),
+        ));
+    }
+    println!(
+        "Switching the banto: terminal {term}, conversation {} (epoch {})",
+        new.session_id, new.epoch
+    );
+    Ok(true)
+}
+
+/// Hands off `bnt sdk relaunch <terminal name> --epoch N` detached (a new session, so stopping the old host's terminal
+/// does not take it along). The old host closes after the current `sdk state` ends, so this does not wait.
+fn spawn_relaunch(env: &Env, term: &str, epoch: i64) -> std::io::Result<()> {
+    spawn_sdk(env, &["relaunch", term, "--epoch", &epoch.to_string()])
+}
+
+/// Hands off `bnt sdk <args…>` detached (a new session; stdin and stdout are dropped).
+fn spawn_sdk(env: &Env, args: &[&str]) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut c = std::process::Command::new(exe);
+    c.env_clear()
+        .envs(env.iter())
+        .arg(names::SDK_CMD)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::verify::new_session(&mut c);
+    c.spawn()?;
+    Ok(())
+}
+
+fn close_wait(env: &Env) -> Duration {
+    Duration::from_millis(
+        env.banto("SDK_CLOSE_MS")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(CLOSE_WAIT_MS),
+    )
+}
+
+/// `bnt sdk relaunch <terminal name> --epoch N` (handed off by [`relaunch_if_requested`]): sends `POST /close` to the old
+/// host, waits for the socket to go ([`CLOSE_WAIT_MS`]), stops and removes the old terminal, then starts a new host with
+/// the same terminal name and `--session-id`. Nothing unless the row is generation N before its claim. When it cannot
+/// start it, the row becomes lost (why `launch-failed`).
+fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    let a = Args::parse(rest, &["epoch"], &[], usage)?;
+    let term = one_term(&a, usage)?;
+    let epoch: i64 = num(&a, "epoch", usage)?;
+    let mut l = open(env)?;
+    l.space_guard = false;
+    let Some(c) = l
+        .read(|tx| sdk_conv(tx, term))?
+        .filter(|c| c.epoch == epoch && c.state.is_none())
+    else {
+        println!("epoch {epoch} of terminal {term} is not a row before claim; not launching");
+        return Ok(());
+    };
+    let sock = sock_of(&l.root, &c);
+    let closed = match request(&sock, "POST", "/close", None, CONNECT_TIMEOUT).and_then(json_of) {
+        Ok((200..=299, v)) => Ok(unprocessed_of(&v)),
+        Ok((code, v)) => Err(format!(
+            "{code} {}",
+            v["error"].as_str().unwrap_or_default()
+        )),
+        Err(e) => Err(e.to_string()),
+    };
+    let until = Instant::now() + close_wait(env);
+    while sock_answers(&sock.to_string_lossy()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // the words the earlier conversation did not process become the start text of the new conversation (through the
+    // hold). When the reply cannot be read, record that some may have been dropped and pass a notice to the new
+    // conversation (placed before the start; pass_first_prompt passes it at the idle after the claim)
+    l.write(|tx| {
+        let (text, op, data) = match &closed {
+            Ok(u) if u.is_empty() => return Ok(()),
+            Ok(u) => (
+                u.iter()
+                    .map(|(_, t)| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                names::OP_HANDOFF_CARRY,
+                json!({"term": term, "to": c.session_id, "count": u.len(),
+                       "input_ids": u.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>()}),
+            ),
+            Err(why) => (
+                maybe_dropped_text(why),
+                names::OP_HANDOFF_MAYBE_DROPPED,
+                json!({"term": term, "to": c.session_id, "why": why}),
+            ),
+        };
+        ledger::meta_put(tx, &prompt_key(&c.session_id), &text)?;
+        hold_event(tx, op, data)
+    })?;
+    if let Err(f) = relaunch_host(&mut l, env, &c) {
+        let _ = l.write(|tx| {
+            put_state(tx, &c, LOST, None)?;
+            event(tx, &c, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))?;
+            clear_hold(tx, term, WHY_LAUNCH_FAILED)
+        });
+        return Err(f);
+    }
+    println!(
+        "Relaunched: the banto host (terminal {term}, conversation {}, epoch {epoch})",
+        c.session_id
+    );
+    Ok(())
+}
+
+fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
+    let hc_path = hc::check(l, env)?.path;
+    let claude = launch::claude_bin(env)?;
+    let host = host_bin(env)?;
+    // the tab's place comes from the old terminal's labels (read before stopping it)
+    let herdr = launch::banto_herdr(env, &hc_path, Some(&c.term), &c.term);
+    // during a replacement the new host also starts held (for the time left; pass_first_prompt releases it once the start
+    // text is passed)
+    let hold = l.read(|tx| hold_args(tx, &c.term))?;
+    let args = host_run_args(
+        env,
+        &l.root,
+        &c.term,
+        Path::new(&c.cwd),
+        &c.session_id,
+        c.epoch,
+        herdr.as_ref(),
+        &host,
+        &claude,
+        hold.as_ref(),
+    )?;
+    restart_host(&hc_path, &c.term, &args)?;
+    if let Some(h) = &herdr {
+        launch::rename_herdr_tab(env, h);
+    }
+    Ok(())
+}
+
+/// Starts a host again with the same terminal name (for replacing the banto, [`relaunch_host`], and for the reopen of a
+/// job, [`reopen_lead_host`]): stops the shell left after the old host to free the terminal name, then `hc run`.
+fn restart_host(hc_path: &Path, term: &str, args: &[String]) -> Res<()> {
+    hc::kill_and_rm(hc_path, term)?;
+    hc::run_bg(hc_path, args)?;
+    Ok(())
+}
+
+/// The socket of the conversation's host (the row's sock, or the default place).
+fn sock_of(root: &Path, c: &Conv) -> PathBuf {
+    c.sock
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| sock_path(root, &c.term))
+}
+
+/// How long to hold (ms; `BANTO_HANDOFF_HOLD_MS`, else [`names::HANDOFF_HOLD_MS`]).
+fn hold_ms(env: &Env) -> u64 {
+    env.banto(names::HANDOFF_HOLD_MS_VAR)
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|n: &u64| *n > 0)
+        .unwrap_or(names::HANDOFF_HOLD_MS)
+}
+
+/// The hold in the ledger (meta [`names::BANTO_HOLD_META`]; returned even past until).
+fn read_hold(conn: &Connection) -> Res<Option<Value>> {
+    let v = ledger::meta_get(conn, names::BANTO_HOLD_META)?;
+    Ok(v.and_then(|v| serde_json::from_str::<Value>(&v).ok()))
+}
+
+/// until of the hold (UNIX ms).
+fn hold_until(h: &Value) -> i64 {
+    h["until"].as_i64().unwrap_or(0)
+}
+
+/// The shape of the hold shown outside (`{"reason", "since", "until"}`).
+fn hold_shape(h: &Value) -> Value {
+    json!({"reason": h["reason"], "since": h["since"], "until": h["until"]})
+}
+
+/// The current hold of terminal `term` (only before until; `hold` of convs in status).
+fn live_hold(conn: &Connection, term: &str) -> Res<Option<Value>> {
+    Ok(read_hold(conn)?.filter(|h| h["term"] == term && hold_until(h) > timefmt::now_ms()))
+}
+
+fn hold_event(conn: &Connection, op: &str, data: Value) -> Res<()> {
+    let mut d = data;
+    d["op"] = json!(op);
+    message::event(conn, None, ACTOR_BANTO, names::BANTO_HANDOFF_EVENT, d)?;
+    Ok(())
+}
+
+/// Removes the hold in the ledger (on a failed restart; the host releases itself at until).
+fn clear_hold(conn: &Connection, term: &str, why: &str) -> Res<()> {
+    if read_hold(conn)?.is_some_and(|h| h["term"] == term) {
+        ledger::meta_del(conn, names::BANTO_HOLD_META)?;
+        hold_event(
+            conn,
+            names::OP_HANDOFF_HOLD_CLEARED,
+            json!({"term": term, "why": why}),
+        )?;
+    }
+    Ok(())
+}
+
+/// `POST /hold` to the host (the reason text when it is not 2xx).
+fn post_hold(sock: &Path, body: &Value) -> Result<(), String> {
+    match request(
+        sock,
+        "POST",
+        names::SDK_HOLD_PATH,
+        Some(body),
+        CONNECT_TIMEOUT,
+    )
+    .and_then(json_of)
+    {
+        Ok((200..=299, _)) => Ok(()),
+        Ok((code, v)) => Err(format!(
+            "{code} {}",
+            v["error"].as_str().unwrap_or_default()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// After `banto handoff --file` (SDK banto): places the replace request, puts the hold in the ledger and sends
+/// `POST /hold {"reason": "handoff", "ttl_ms"}` to the conversation's host. A failure to reach it is not a failure (a
+/// warning and events op hold-failed).
+pub fn hold_for_handoff(l: &mut Ledger, env: &Env, sid: Option<&str>) -> Res<()> {
+    let ms = hold_ms(env);
+    let target = l.write(|tx| {
+        let Some(sid) = request_relaunch(tx, sid)? else {
+            return Ok(None);
+        };
+        let Some(c) = conv_by_sid(tx, &sid)? else {
+            return Ok(None);
+        };
+        let now = timefmt::now_ms();
+        let h = json!({"term": c.term, "session_id": c.session_id,
+                       "reason": names::HANDOFF_HOLD_REASON, "since": now,
+                       "until": now.saturating_add(i64::try_from(ms).unwrap_or(i64::MAX))});
+        ledger::meta_put(tx, names::BANTO_HOLD_META, &h.to_string())?;
+        Ok(Some(c))
+    })?;
+    let Some(c) = target else {
+        return Ok(());
+    };
+    let body = json!({"reason": names::HANDOFF_HOLD_REASON, "ttl_ms": ms});
+    let res = post_hold(&sock_of(&l.root, &c), &body);
+    if let Err(e) = &res {
+        eprintln!(
+            "{BIN}: Warning: cannot hold the host of terminal {} (messages during the handoff are not refused): {e}",
+            c.term
+        );
+    }
+    let _ = l.write(|tx| match &res {
+        Ok(()) => hold_event(
+            tx,
+            names::OP_HANDOFF_HOLD,
+            json!({"term": c.term, "session_id": c.session_id, "ttl_ms": ms}),
+        ),
+        Err(e) => hold_event(
+            tx,
+            names::OP_HANDOFF_HOLD_FAILED,
+            json!({"term": c.term, "session_id": c.session_id, "why": e}),
+        ),
+    });
+    Ok(())
+}
+
+/// Releases the hold of the host of the new conversation (a session_id other than the held earlier one), after its start
+/// text was passed, or at the idle after the claim of a conversation without start text. When the ledger's hold is past
+/// until, it is only removed (the host has released itself). When it cannot be released, the ledger's hold stays (the
+/// next idle tries again; until releases it).
+fn release_hold(l: &mut Ledger, c: &Conv) -> Res<()> {
+    let Some(h) = l.read(|tx| read_hold(tx))? else {
+        return Ok(());
+    };
+    if h["term"] != c.term.as_str() || h["session_id"] == c.session_id.as_str() {
+        return Ok(());
+    }
+    if hold_until(&h) <= timefmt::now_ms() {
+        return l.write(|tx| clear_hold(tx, &c.term, "expired"));
+    }
+    let res = post_hold(&sock_of(&l.root, c), &json!({"release": true}));
+    if let Err(e) = &res {
+        eprintln!(
+            "{BIN}: Warning: cannot release the hold on the host of terminal {} (released again on the next idle): {e}",
+            c.term
+        );
+    }
+    l.write(|tx| {
+        match &res {
+            Ok(()) => {
+                ledger::meta_del(tx, names::BANTO_HOLD_META)?;
+                hold_event(
+                    tx,
+                    names::OP_HANDOFF_RELEASE,
+                    json!({"term": c.term, "session_id": c.session_id}),
+                )?;
+            }
+            Err(e) => hold_event(
+                tx,
+                names::OP_HANDOFF_RELEASE_FAILED,
+                json!({"term": c.term, "session_id": c.session_id, "why": e}),
+            )?,
+        }
+        Ok(())
+    })
+}
+
+/// The hold in a new host's start arguments (the reason and the ms left, when the ledger's hold is for that terminal and
+/// before until).
+fn hold_args(conn: &Connection, term: &str) -> Res<Option<(String, i64)>> {
+    Ok(live_hold(conn, term)?.map(|h| {
+        (
+            h["reason"]
+                .as_str()
+                .unwrap_or(names::HANDOFF_HOLD_REASON)
+                .to_string(),
+            hold_until(&h) - timefmt::now_ms(),
+        )
+    }))
+}
+
+/// unprocessed of the reply to `POST /close` (`[{"input_id", "text"}]`; empty for an old host without the key).
+fn unprocessed_of(v: &Value) -> Vec<(String, String)> {
+    v["unprocessed"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|u| {
+                    let text = u["text"].as_str()?;
+                    Some((
+                        u["input_id"].as_str().unwrap_or_default().to_string(),
+                        text.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The notice passed to the new conversation when the reply to `POST /close` could not be read.
+fn maybe_dropped_text(why: &str) -> String {
+    format!(
+        "{BIN} notice: during the banto handoff, the reply to POST /close from the previous conversation's host could not be read ({why}). A message the user sent just before the handoff may have been lost. Tell the user in one line to send it again if they sent one just before the handoff"
+    )
+}
+
+fn stop_wait(env: &Env) -> (Duration, Duration) {
+    match env.banto("SDK_STOP_MS").and_then(|v| v.trim().parse().ok()) {
+        Some(ms) => (Duration::from_millis(ms), Duration::from_millis(ms)),
+        None => (
+            Duration::from_millis(STOP_WAIT_MS),
+            Duration::from_millis(STOP_TERM_WAIT_MS),
+        ),
+    }
+}
+
+/// Waits with `kill -0` for the pid to go (true when gone).
+fn wait_pid_gone(pid: i64, max: Duration) -> bool {
+    let until = Instant::now() + max;
+    while sys::pid_alive(pid) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// Whether that job's terminal name has a surface sdk conversation row (closed rows too; whether the cleanup goes to
+/// [`close_host`]).
+pub fn is_sdk_term(conn: &Connection, term: &str, job: &str) -> Res<bool> {
+    Ok(sdk_conv(conn, term)?.is_some_and(|c| c.job.as_deref() == Some(job)))
+}
+
+/// Closes the sdk conversation and cleans up the terminal (`bnt sdk close`, which `bnt finish` hands off detached): for
+/// an open conversation, `POST /close` to the host → wait with `kill -0` for claude (convs.owner_pid) to go for
+/// [`STOP_WAIT_MS`] → SIGTERM when it stays → [`STOP_TERM_WAIT_MS`] → when it still stays, nonzero "does not stop" (the
+/// terminal is not removed). Once gone, the row is closed and the terminal is killed and removed.
+pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<()> {
+    let c = l.read(|tx| must_sdk_conv(tx, term))?;
+    let open = !matches!(c.state.as_deref(), Some(LOST | CLOSED));
+    if open {
+        let sock = c
+            .sock
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| sock_path(&l.root, term));
+        let _ = request(&sock, "POST", "/close", None, CONNECT_TIMEOUT).and_then(json_of);
+    }
+    if let Some(pid) = c.owner_pid {
+        let (first, after_term) = stop_wait(env);
+        if !wait_pid_gone(pid, first) {
+            if let Ok(p) = libc::pid_t::try_from(pid) {
+                // SAFETY: only sends SIGTERM to the claude pid written at the claim
+                unsafe { libc::kill(p, libc::SIGTERM) };
+            }
+            if !wait_pid_gone(pid, after_term) {
+                return Err(Fail::new(
+                    Code::External,
+                    format!("the claude of terminal {term} (pid {pid}) does not stop"),
+                    format!(
+                        "check pid {pid} and stop it, then run {BIN} {} close {term} again (it removes the terminal and closes the row)",
+                        names::SDK_CMD
+                    ),
+                ));
+            }
+        }
+    }
+    l.write(|tx| {
+        let Some(now) = conv_by_sid(tx, &c.session_id)? else {
+            return Ok(());
+        };
+        if now.state.as_deref() != Some(CLOSED) {
+            put_state(tx, &now, CLOSED, None)?;
+            event(tx, &now, ACTOR_BANTO, "close", Some(WHY_CLEANUP))?;
+        }
+        Ok(())
+    })?;
+    hc::kill_and_rm(hc_path, term)
+}
+
+/// At the end of `bnt finish`: hands off the cleanup of its own host (an sdk lead) detached (it runs from inside claude,
+/// so a child that does not stop when claude closes does it).
+pub fn spawn_close(env: &Env, term: &str) -> std::io::Result<()> {
+    spawn_sdk(env, &["close", term])
+}
+
+/// `bnt sdk close <terminal name>` (handed off by [`spawn_close`]). A failure is kept in events as op close-failed (the
+/// child's output is dropped).
+fn cmd_close(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    let a = Args::parse(rest, &[], &[], usage)?;
+    let term = one_term(&a, usage)?;
+    let mut l = open(env)?;
+    l.space_guard = false;
+    let res = hc::check(&mut l, env).and_then(|i| close_host(&mut l, env, &i.path, term));
+    if let Err(f) = &res {
+        let _ = l.write(|tx| {
+            if let Some(c) = sdk_conv(tx, term)? {
+                event(tx, &c, ACTOR_BANTO, "close-failed", Some(&f.msg))?;
+            }
+            Ok(())
+        });
+    }
+    res?;
+    println!("Closed: the Agent SDK host and terminal of {term}");
+    Ok(())
+}
+
+/// Whether the socket answers (gives up after [`CONNECT_TIMEOUT`]; a path that does not listen or does not exist is false
+/// at once).
+fn sock_answers(path: &str) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let p = path.to_string();
+    // connect can wait when the other side's backlog is full, so connect in another thread and cut it by time
+    std::thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(&p).is_ok());
+    });
+    rx.recv_timeout(CONNECT_TIMEOUT).unwrap_or(false)
+}
+
+/// Whether terminal `term` has an SDK conversation waiting for its claim (no state; not lost or closed)
+/// (`context::live_other_banto`). A conversation whose session_id is `except_sid` does not count (the SessionStart and
+/// register that an SDK banto's claude runs before its claim must not read its own conversation as another banto).
+pub fn claim_pending(conn: &Connection, term: &str, except_sid: Option<&str>) -> Res<bool> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT 1 FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}' AND state IS NULL
+                   AND (?2 IS NULL OR session_id<>?2) LIMIT 1"
+            ),
+            params![term, except_sid],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The SDK banto conversation of the claude that ran `bnt banto register` (role banto, surface sdk, not lost or closed).
+/// With `sdk_surface` (`BANTO_SURFACE=sdk`), the conversation whose session_id is `sid`; otherwise the one whose terminal
+/// name or remembered hc address ([`context::term_addr`]) is `hc` (newest generation first). None when neither (a Herdr
+/// banto).
+pub fn banto_conv_for(
+    conn: &Connection,
+    sid: Option<&str>,
+    hc: Option<&str>,
+    sdk_surface: bool,
+) -> Res<Option<Conv>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {CONV_COLS} FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}'
+           AND (state IS NULL OR state NOT IN ('{LOST}','{CLOSED}'))
+         ORDER BY epoch DESC, state_at DESC"
+    ))?;
+    let open: Vec<Conv> = st
+        .query_map(params![context::Role::Banto.kind()], conv_of)?
+        .collect::<Result<_, _>>()?;
+    if sdk_surface
+        && let Some(sid) = sid
+        && let Some(c) = open.iter().find(|c| c.session_id == sid)
+    {
+        return Ok(Some(c.clone()));
+    }
+    let Some(hc) = hc else {
+        return Ok(None);
+    };
+    for c in open {
+        if c.term == hc || context::term_addr(conn, &c.term)?.as_deref() == Some(hc) {
+            return Ok(Some(c));
+        }
+    }
+    Ok(None)
+}
+
+/// The result of [`mark_lost_hosts_nowait`].
+#[derive(Debug, Default)]
+pub struct LostScan {
+    /// the terminal names written as lost
+    pub terms: Vec<String>,
+    /// the session_ids of conversations seen as lost that could not be written because the write lock was held (they read as
+    /// lost; the next status writes them)
+    pub unwritten: Vec<String>,
+}
+
+/// Checks whether hosts went down and makes those conversations lost (for each surface sdk row not lost or closed). No
+/// answer on the socket and a dead owner pid give `state='lost'` and events op=lost (why `host-gone`). A row before its
+/// claim (no state) is still starting, so it is checked the same way only past the claim grace
+/// ([`crate::limits::CLAIM_GRACE_MS`], `BANTO_SDK_CLAIM_GRACE_MS`, `[limits] sdk_claim_grace_ms`), with why
+/// `never-claimed` (no row is left for a host that died without ever claiming). Returns the terminal names made lost.
+/// Called before delivery (it waits for the write lock; `bnt status` uses [`mark_lost_hosts_nowait`], which does not).
+pub fn mark_lost_hosts(l: &mut Ledger, env: &Env) -> Res<Vec<String>> {
+    let gone = gone_hosts(l, env)?;
+    if gone.is_empty() {
+        return Ok(Vec::new());
+    }
+    l.write(|tx| write_lost(tx, &gone))
+}
+
+/// [`mark_lost_hosts`] for `bnt status`: when the write lock is held (after waiting up to
+/// [`crate::ledger::TRY_WRITE_WAIT`]), it returns without writing and puts the conversations seen as lost in `unwritten`
+/// (so that the lock wait does not eat the UI's 5-second limit for status).
+pub fn mark_lost_hosts_nowait(l: &mut Ledger, env: &Env) -> Res<LostScan> {
+    let gone = gone_hosts(l, env)?;
+    if gone.is_empty() {
+        return Ok(LostScan::default());
+    }
+    match l.try_write(crate::ledger::TRY_WRITE_WAIT, |tx| write_lost(tx, &gone))? {
+        Some(terms) => Ok(LostScan {
+            terms,
+            unwritten: Vec::new(),
+        }),
+        None => Ok(LostScan {
+            terms: Vec::new(),
+            unwritten: gone.into_iter().map(|c| c.session_id).collect(),
+        }),
+    }
+}
+
+/// The lost candidates whose host went down. The socket checks (up to one [`CONNECT_TIMEOUT`] each) run in a thread per
+/// conversation.
+fn gone_hosts(l: &mut Ledger, env: &Env) -> Res<Vec<Conv>> {
+    let grace = Config::load(env).sdk_claim_grace_ms(env);
+    let before = timefmt::now_ms() - grace;
+    let cands = l.read(|tx| {
+        let mut st = tx.prepare(&format!(
+            "SELECT {CONV_COLS} FROM convs WHERE surface='{SURFACE_SDK}'
+               AND ((state IS NOT NULL AND state NOT IN ('{LOST}','{CLOSED}'))
+                 OR (state IS NULL AND coalesce(state_at, 0) <= ?1))
+             ORDER BY term"
+        ))?;
+        let rows = st
+            .query_map(params![before], conv_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    let alive: Vec<bool> = std::thread::scope(|sc| {
+        let hs: Vec<_> = cands
+            .iter()
+            .map(|c| {
+                sc.spawn(move || {
+                    c.owner_pid.is_some_and(sys::pid_alive)
+                        || c.sock.as_deref().is_some_and(sock_answers)
+                })
+            })
+            .collect();
+        // when a check thread dies, take it as alive (not lost)
+        hs.into_iter().map(|h| h.join().unwrap_or(true)).collect()
+    });
+    Ok(cands
+        .into_iter()
+        .zip(alive)
+        .filter(|(_, a)| !a)
+        .map(|(c, _)| c)
+        .collect())
+}
+
+/// Writes the gone conversations as lost (rows whose state changed meanwhile are not touched). Returns the terminal names
+/// written.
+fn write_lost(tx: &Connection, gone: &[Conv]) -> Res<Vec<String>> {
+    let mut out = Vec::new();
+    for c in gone {
+        // rows whose state changed meanwhile (claimed again, closed) are not touched
+        let now: Option<(i64, Option<String>)> = tx
+            .query_row(
+                "SELECT epoch, state FROM convs WHERE session_id=?1",
+                params![c.session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if now.as_ref() != Some(&(c.epoch, c.state.clone())) {
+            continue;
+        }
+        put_state(tx, c, LOST, None)?;
+        let why = if c.state.is_none() {
+            WHY_NEVER_CLAIMED
+        } else {
+            WHY_HOST_GONE
+        };
+        event(tx, c, ACTOR_BANTO, "lost", Some(why))?;
+        out.push(c.term.clone());
+    }
+    Ok(out)
+}
+
+/// The convs of `status --json` (only the job's rows when given). A row whose session_id is in `lost` shows state lost
+/// ([`LostScan::unwritten`]: lost that could not be written).
+pub fn convs_json(conn: &Connection, only: Option<&str>, lost: &[String]) -> Res<Value> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {CONV_COLS} FROM convs WHERE ?1 IS NULL OR job=?1 ORDER BY term, epoch"
+    ))?;
+    let rows = st
+        .query_map(params![only], conv_of)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // the hold during a replacement (on that terminal's row; not past until)
+    let hold = read_hold(conn)?.filter(|h| hold_until(h) > timefmt::now_ms());
+    Ok(Value::Array(
+        rows.into_iter()
+            .map(|c| {
+                let h = hold
+                    .as_ref()
+                    .filter(|h| h["term"] == c.term.as_str())
+                    .map(hold_shape);
+                json!({
+                    "term": c.term,
+                    "role": c.role,
+                    "job": c.job,
+                    "session_id": c.session_id,
+                    "surface": c.surface,
+                    "sock": c.sock,
+                    "state": if lost.contains(&c.session_id) { Some(LOST.to_string()) } else { c.state },
+                    "pending": c.pending,
+                    "epoch": c.epoch,
+                    "cwd": c.cwd,
+                    "cc_version": c.cc_version,
+                    "hold": h,
+                })
+            })
+            .collect(),
+    ))
+}
+
+fn usage() -> String {
+    format!(
+        "{BIN} {cmd} claim <terminal> --epoch N --pid <pid> --cc-version <version> | {BIN} {cmd} state <terminal> {} [--pending n] [--why <word>] [--epoch N] | {BIN} {cmd} closed <terminal> | {BIN} {cmd} relaunch <terminal> --epoch N | {BIN} {cmd} tick <terminal> --epoch N | {BIN} {cmd} close <terminal>",
+        STATES.join("|"),
+        cmd = names::SDK_CMD
+    )
+}
+
+/// `bnt sdk …` (the host runs it).
+pub fn cmd_sdk(rest: &[String], env: &Env) -> Res<()> {
+    let usage = usage();
+    let Some((sub, rest)) = rest.split_first() else {
+        return Err(Fail::usage(
+            format!(
+                "after {}, give claim, state, closed, relaunch, tick or close",
+                names::SDK_CMD
+            ),
+            usage,
+        ));
+    };
+    match sub.as_str() {
+        "claim" => cmd_claim(rest, env, &usage),
+        "state" => cmd_state(rest, env, &usage),
+        "closed" => cmd_closed(rest, env, &usage),
+        "close" => cmd_close(rest, env, &usage),
+        "relaunch" => cmd_relaunch(rest, env, &usage),
+        "tick" => cmd_tick(rest, env, &usage),
+        other => Err(Fail::usage(
+            format!("unknown {} subcommand: {other}", names::SDK_CMD),
+            usage,
+        )),
+    }
+}
+
+fn one_term<'a>(a: &'a Args, usage: &str) -> Res<&'a str> {
+    match a.pos.as_slice() {
+        [t] => Ok(t.as_str()),
+        _ => Err(Fail::usage("give one terminal name", usage.to_string())),
+    }
+}
+
+fn need<'a>(a: &'a Args, k: &str, usage: &str) -> Res<&'a str> {
+    a.val(k)
+        .ok_or_else(|| Fail::usage(format!("--{k} is required"), usage.to_string()))
+}
+
+fn num<T: std::str::FromStr>(a: &Args, k: &str, usage: &str) -> Res<T> {
+    let v = need(a, k, usage)?;
+    v.parse()
+        .map_err(|_| Fail::usage(format!("--{k} is not an integer: {v}"), usage.to_string()))
+}
+
+fn cmd_claim(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    let a = Args::parse(rest, &["epoch", "pid", "cc-version"], &[], usage)?;
+    let term = one_term(&a, usage)?;
+    let epoch: i64 = num(&a, "epoch", usage)?;
+    let pid: u32 = num(&a, "pid", usage)?;
+    let ver = need(&a, "cc-version", usage)?;
+    let mut l = open(env)?;
+    // like the banto's register, pass even with low free space (otherwise the host could not hold claude; it writes only a
+    // few rows)
+    l.space_guard = false;
+    let c = l.write(|tx| {
+        let c = must_sdk_conv(tx, term)?;
+        if c.epoch != epoch {
+            return Err(Fail::new(
+                Code::Already,
+                format!(
+                    "the conversation of terminal {term} is at epoch {}; --epoch {epoch} is old (another host holds it)",
+                    c.epoch
+                ),
+                "this host stops claude and exits",
+            ));
+        }
+        tx.execute(
+            "UPDATE convs SET owner_pid=?2, cc_version=?3 WHERE session_id=?1",
+            params![c.session_id, pid, ver],
+        )?;
+        // make the terminal row first (so that put_state can write the same word into terms.status)
+        if c.role == context::Role::Banto.kind() {
+            context::register_banto(tx, term, Some(&c.session_id), Some(pid), false)?;
+            // HC_TERMINAL_ID in the host's env is the hc address (claude inherits the same value). Remember it, so that the role
+            // check knows the banto by the address too
+            context::set_term_addr(tx, term, env.get(crate::env::HC_TERMINAL_VAR))?;
+        }
+        put_state(tx, &c, IDLE, None)?;
+        event(tx, &c, ACTOR_HOST, "claim", None)?;
+        Ok(c)
+    })?;
+    // no delivery inside the claim (the host passes no words until the claim returns, so waiting for input_passed would
+    // block). After the claim the host reports idle with `sdk state`, and after_idle delivers then
+    println!(
+        "This host holds the conversation of terminal {term} (epoch {}, {})",
+        c.epoch, c.session_id
+    );
+    Ok(())
+}
+
+fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    let a = Args::parse(rest, &["pending", "why", "epoch"], &[], usage)?;
+    let (term, state) = match a.pos.as_slice() {
+        [t, s] => (t.as_str(), s.as_str()),
+        _ => {
+            return Err(Fail::usage(
+                "give one terminal name and one state word",
+                usage.to_string(),
+            ));
+        }
+    };
+    if !STATES.contains(&state) {
+        return Err(Fail::usage(
+            format!("unknown state: {state}"),
+            usage.to_string(),
+        ));
+    }
+    let pending: Option<i64> = match a.val("pending") {
+        None => None,
+        Some(_) => Some(num(&a, "pending", usage)?),
+    };
+    let why = a.val("why");
+    let epoch: Option<i64> = match a.val("epoch") {
+        None => None,
+        Some(_) => Some(num(&a, "epoch", usage)?),
+    };
+    let mut l = open(env)?;
+    l.space_guard = false;
+    let wrote = l.write(|tx| {
+        let c = must_sdk_conv(tx, term)?;
+        // a closed conversation stays closed (the lost the host writes when claude ends does not overwrite it)
+        if c.state.as_deref() == Some(CLOSED) {
+            return Ok(false);
+        }
+        // a host of an old generation (a rerun of a restart and the like) does not rewrite the new generation's row and
+        // terms.status
+        if epoch.is_some_and(|e| e != c.epoch) {
+            return Ok(false);
+        }
+        put_state(tx, &c, state, pending)?;
+        if state == LOST {
+            event(tx, &c, ACTOR_HOST, "lost", why)?;
+        }
+        Ok(true)
+    })?;
+    if !wrote {
+        println!(
+            "The conversation of terminal {term} is closed or at another epoch; state not written"
+        );
+        return Ok(());
+    }
+    if state == IDLE {
+        after_idle(&mut l, env, term)?;
+    }
+    println!("State of terminal {term}: {state}");
+    Ok(())
+}
+
+/// `bnt sdk tick <terminal> --epoch N` (the banto's host, on its timer while idle): the rewake for answered asks
+/// not relayed ([`ask_rewake`]), else the stale notice ([`stale_wake`]), else the free-slot wake ([`queue_wake`]). It
+/// never writes the state. A closed or lost conversation, or another epoch, does nothing.
+fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    let a = Args::parse(rest, &["epoch"], &[], usage)?;
+    let term = one_term(&a, usage)?;
+    let epoch: i64 = num(&a, "epoch", usage)?;
+    let mut l = open(env)?;
+    l.space_guard = false;
+    let c = l.read(|tx| must_sdk_conv(tx, term))?;
+    if matches!(c.state.as_deref(), Some(CLOSED | LOST)) || c.epoch != epoch {
+        println!(
+            "The conversation of terminal {term} is closed, lost or at another epoch; no tick"
+        );
+        return Ok(());
+    }
+    // One input per tick: the rewake for an answer the user is waiting on comes first; the free-slot wake
+    // waits for the next tick.
+    // The stale notice (undelivered 30 min, terminal gone 5 min) sits between them, like in the watcher's text
+    let d = match ask_rewake(&mut l, env, term)? {
+        Some(d) => Some(d),
+        None => match stale_wake(&mut l, env, term)? {
+            Some(d) => Some(d),
+            None => queue_wake(&mut l, env, term)?,
+        },
+    };
+    match d {
+        Some(d) => println!("{}", d.line()),
+        None => println!("No wake"),
+    }
+    Ok(())
+}
+
+/// Wake the idle SDK banto again for answered asks that are still not relayed (`askrelay::rewake_due`). None
+/// when `term` is not the registered SDK banto or nothing is due. It holds the banto's delivery lock and
+/// counts the rewake only when the text is posted.
+pub(crate) fn ask_rewake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
+    let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
+        return Ok(None);
+    };
+    if c.term != term {
+        return Ok(None);
+    }
+    let now = timefmt::now_ms();
+    if l.read(|tx| crate::askrelay::rewake(tx, now))?.is_none() {
+        return Ok(None);
+    }
+    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
+        return Ok(Some(Delivery::Busy { term: c.term }));
+    };
+    if let Some(d) = prompt_first(l, &c)? {
+        return Ok(Some(d));
+    }
+    // Read again inside the lock (another tick may have just counted them)
+    let Some(r) = l.read(|tx| crate::askrelay::rewake(tx, now))? else {
+        return Ok(None);
+    };
+    let joined: Vec<String> = r.asks.iter().map(i64::to_string).collect();
+    let input_id = format!("{BIN}-rewake-{}-{now}", joined.join("-"));
+    let d = pass_text(l, env, &c, &r.text, &input_id, false)?;
+    if matches!(d, Delivery::Posted { .. }) {
+        l.write_quiet(|tx| crate::askrelay::mark_rewoken(tx, &r.asks, now))?;
+    }
+    Ok(Some(d))
+}
+
+/// The stale notice for the idle SDK banto (the Herdr watcher's "undelivered 30 min" and "terminal gone 5 min",
+/// `deliver::stale_wake`). None when `term` is not the registered SDK banto or nothing is due. It holds the
+/// banto's delivery lock and writes the shared mark (`deliver::mark_stale_woken`) only when the text is posted.
+pub(crate) fn stale_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
+    let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
+        return Ok(None);
+    };
+    if c.term != term {
+        return Ok(None);
+    }
+    let now = timefmt::now_ms();
+    let minute = deliver::minute_ms(env);
+    if l.read(|tx| deliver::stale_wake(tx, now, minute))?.is_none() {
+        return Ok(None);
+    }
+    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
+        return Ok(Some(Delivery::Busy { term: c.term }));
+    };
+    if let Some(d) = prompt_first(l, &c)? {
+        return Ok(Some(d));
+    }
+    // Read again inside the lock (another tick may have just marked them)
+    let Some(st) = l.read(|tx| deliver::stale_wake(tx, now, minute))? else {
+        return Ok(None);
+    };
+    let ids: Vec<i64> = st.message.iter().map(|p| p.id).collect();
+    let joined: Vec<String> = ids.iter().map(i64::to_string).collect();
+    let input_id = format!("{BIN}-stale-{}-{now}", joined.join("-"));
+    let d = pass_text(l, env, &c, &st.lines.join("\n"), &input_id, false)?;
+    if matches!(d, Delivery::Posted { .. }) {
+        l.write_quiet(|tx| deliver::mark_stale_woken(tx, &ids))?;
+    }
+    Ok(Some(d))
+}
+
+fn cmd_closed(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    let a = Args::parse(rest, &[], &[], usage)?;
+    let term = one_term(&a, usage)?;
+    let mut l = open(env)?;
+    l.space_guard = false;
+    l.write(|tx| {
+        let c = must_sdk_conv(tx, term)?;
+        put_state(tx, &c, CLOSED, None)?;
+        event(tx, &c, ACTOR_HOST, "close", None)
+    })?;
+    println!("Closed the conversation of terminal {term}");
+    Ok(())
+}
+
+/// How the body of a response is framed.
+#[derive(Debug, Clone, Copy)]
+enum Framing {
+    Chunked,
+    Len(usize),
+    /// until the connection closes
+    Close,
+}
+
+/// The body of a response (only the content, whether chunked, content-length or until close).
+struct Body {
+    r: BufReader<UnixStream>,
+    framing: Framing,
+    /// what is left of the current chunk (chunked) or of content-length
+    left: usize,
+    done: bool,
+}
+
+impl Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.done || buf.is_empty() {
+            return Ok(0);
+        }
+        match self.framing {
+            Framing::Close => self.r.read(buf),
+            Framing::Len(_) => {
+                if self.left == 0 {
+                    return Ok(0);
+                }
+                let k = buf.len().min(self.left);
+                let n = self.r.read(&mut buf[..k])?;
+                self.left -= n;
+                Ok(n)
+            }
+            Framing::Chunked => {
+                if self.left == 0 {
+                    let mut line = String::new();
+                    if self.r.read_line(&mut line)? == 0 {
+                        self.done = true;
+                        return Ok(0);
+                    }
+                    let size = line.trim().split(';').next().unwrap_or("").trim();
+                    let size = usize::from_str_radix(size, 16).map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("cannot read the chunk length: {}", line.trim()),
+                        )
+                    })?;
+                    if size == 0 {
+                        self.done = true;
+                        return Ok(0);
+                    }
+                    self.left = size;
+                }
+                let k = buf.len().min(self.left);
+                let n = self.r.read(&mut buf[..k])?;
+                if n == 0 {
+                    self.done = true;
+                    return Ok(0);
+                }
+                self.left -= n;
+                if self.left == 0 {
+                    // the CRLF after a chunk
+                    let mut crlf = String::new();
+                    self.r.read_line(&mut crlf)?;
+                }
+                Ok(n)
+            }
+        }
+    }
+}
+
+/// A response (the status code and the body reader; `ctl` changes the read timeout).
+struct Resp {
+    status: u16,
+    body: BufReader<Body>,
+    ctl: UnixStream,
+}
+
+/// Connects to the socket (like [`sock_answers`], in another thread, cut by time).
+fn connect(path: &Path, timeout: Duration) -> std::io::Result<UnixStream> {
+    let (tx, rx) = mpsc::channel();
+    let p = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = tx.send(UnixStream::connect(&p));
+    });
+    rx.recv_timeout(timeout).unwrap_or_else(|_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "cannot connect to the socket (timed out)",
+        ))
+    })
+}
+
+/// One request (`Connection: close`); the body is JSON.
+fn request(
+    sock: &Path,
+    method: &str,
+    target: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> std::io::Result<Resp> {
+    let mut s = connect(sock, timeout)?;
+    // macOS refuses with EINVAL to set options on a socket the other side closed; then reads and writes return at once, so
+    // ignore it
+    let _ = s.set_read_timeout(Some(timeout));
+    let _ = s.set_write_timeout(Some(timeout));
+    let payload = body.map(|v| v.to_string()).unwrap_or_default();
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {BIN}\r\nConnection: close\r\n");
+    if body.is_some() {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            payload.len()
+        ));
+    }
+    head.push_str("\r\n");
+    // the head and the body in one write
+    s.write_all(format!("{head}{payload}").as_bytes())?;
+    let ctl = s.try_clone()?;
+    let mut r = BufReader::new(s);
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let status: u16 = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("not an HTTP response: {}", line.trim()),
+            )
+        })?;
+    let mut framing = Framing::Close;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h)? == 0 || h.trim().is_empty() {
+            break;
+        }
+        let Some((k, v)) = h.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase());
+        if k == "transfer-encoding" && v.contains("chunked") {
+            framing = Framing::Chunked;
+        } else if k == "content-length"
+            && !matches!(framing, Framing::Chunked)
+            && let Ok(n) = v.parse()
+        {
+            framing = Framing::Len(n);
+        }
+    }
+    let left = match framing {
+        Framing::Len(n) => n,
+        _ => 0,
+    };
+    Ok(Resp {
+        status,
+        body: BufReader::new(Body {
+            r,
+            framing,
+            left,
+            done: false,
+        }),
+        ctl,
+    })
+}
+
+/// Reads the body as JSON.
+fn json_of(mut r: Resp) -> std::io::Result<(u16, Value)> {
+    let mut b = Vec::new();
+    r.body.read_to_end(&mut b)?;
+    let v = serde_json::from_slice(&b).unwrap_or(Value::Null);
+    Ok((r.status, v))
+}
+
+/// Reads `GET /events?after=<after>` (a stream) and returns true when `input_passed` of that input_id shows. False when
+/// it closes without it. A timeout error past `deadline`.
+fn wait_passed(
+    sock: &Path,
+    after: i64,
+    input_id: &str,
+    deadline: Instant,
+) -> std::io::Result<bool> {
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let mut r = request(
+        sock,
+        "GET",
+        &format!("/events?after={after}"),
+        None,
+        left().max(Duration::from_millis(1)),
+    )?;
+    if r.status != 200 {
+        return Ok(false);
+    }
+    loop {
+        let rest = left();
+        if rest.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out waiting for input_passed",
+            ));
+        }
+        // after the other side closed, EINVAL (the read returns what is left and ends at once)
+        let _ = r.ctl.set_read_timeout(Some(rest));
+        let mut line = String::new();
+        if r.body.read_line(&mut line)? == 0 {
+            return Ok(false);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if v["event"] == "input_passed" && v["input_id"] == input_id {
+            return Ok(true);
+        }
+    }
+}
+
+fn pass_timeout(env: &Env) -> Duration {
+    Duration::from_millis(
+        env.banto("SDK_PASS_MS")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(PASS_TIMEOUT_MS),
+    )
+}
+
+/// Delivery to an SDK host ([`deliver::deliver_to`] calls it when the target terminal has a surface sdk conversation; the
+/// caller holds the per-recipient lock).
+///
+/// 1. Marks hosts that went down as lost ([`mark_lost_hosts`]), then reads the row again. lost and closed are not sent
+///    (gone); before the claim it is deferred ([`after_idle`] delivers at the idle after the claim); blocked or
+///    pending>0 is not sent (blocked)
+/// 2. `GET /state`: waiting for a permission is blocked; idle with a non-empty queue is working (delivered when the host
+///    reports idle)
+/// 3. `POST /input {text, input_id}`. 409 (after close) is gone
+/// 4. When `input_passed` of that input_id shows in `GET /events?after=<last_seq of state>`, it is delivered. Closing
+///    without it, or a timeout, is deferred (it stays undelivered and is delivered again at the next idle)
+pub fn deliver(l: &mut Ledger, env: &Env, c: &Conv, messages: &[(i64, String)]) -> Res<Delivery> {
+    if let Some(d) = prompt_first(l, c)? {
+        return Ok(d);
+    }
+    let ids: Vec<String> = messages.iter().map(|(id, _)| id.to_string()).collect();
+    let input_id = format!("{BIN}-message-{}-{}", ids.join("-"), timefmt::now_ms());
+    pass_text(l, env, c, &deliver::wake_text(messages), &input_id, false)
+}
+
+/// A conversation that has not got its start text gets no messages or wake texts first, whatever the delivery path (the
+/// start text is passed by [`pass_first_prompt`] at the idle after the claim, and messages at the idle after that). Some
+/// when it passes nothing.
+fn prompt_first(l: &mut Ledger, c: &Conv) -> Res<Option<Delivery>> {
+    let key = prompt_key(&c.session_id);
+    let waiting = l.read(|tx| ledger::meta_has(tx, &key))?;
+    Ok(waiting.then(|| {
+        Delivery::Deferred(format!(
+            "the launch prompt has not reached {} yet (passed on the idle after the launch prompt)",
+            c.term
+        ))
+    }))
+}
+
+/// Wakes the SDK banto for answered ledger asks (from [`deliver::wake_ask`] and [`after_idle`]; the caller holds the
+/// recipient's lock). None when there is no ask to wake for. Only for `Posted` it writes `woke_at` and `woke_session`;
+/// working, waiting for a permission or deferred write nothing (a later idle's [`after_idle`] picks them up).
+pub(crate) fn pass_asks(
+    l: &mut Ledger,
+    env: &Env,
+    c: &Conv,
+    only: Option<i64>,
+) -> Res<Option<Delivery>> {
+    let asks = l.read(|tx| crate::ask::to_wake(tx, &c.session_id, only))?;
+    if asks.is_empty() {
+        return Ok(None);
+    }
+    if let Some(d) = prompt_first(l, c)? {
+        return Ok(Some(d));
+    }
+    let ids: Vec<i64> = asks.iter().map(|a| a.id).collect();
+    let joined: Vec<String> = ids.iter().map(i64::to_string).collect();
+    let input_id = format!(
+        "{BIN}-{}-{}-{}",
+        names::ASK_CMD,
+        joined.join("-"),
+        timefmt::now_ms()
+    );
+    let d = pass_text(l, env, c, &crate::ask::wake_text(&asks), &input_id, false)?;
+    if matches!(d, Delivery::Posted { .. }) {
+        l.write_quiet(|tx| crate::ask::mark_woke(tx, &ids, &c.session_id))?;
+    }
+    Ok(Some(d))
+}
+
+/// Passes one text to the host (steps 1 to 4 of [`deliver`]; the wake texts of messages and the lead's start text go
+/// through this too). With `through_hold`, the body gets `"through_hold": true` (start texts and carried words that bnt
+/// itself passes go through the replacement hold).
+fn pass_text(
+    l: &mut Ledger,
+    env: &Env,
+    c: &Conv,
+    text: &str,
+    input_id: &str,
+    through_hold: bool,
+) -> Res<Delivery> {
+    let term = c.term.clone();
+    if let Err(f) = mark_lost_hosts(l, env) {
+        eprintln!("{BIN}: Warning: failed to check hosts for lost: {}", f.msg);
+    }
+    let Some(c) = l.read(|tx| conv_by_sid(tx, &c.session_id))? else {
+        return Ok(Delivery::Gone { term: Some(term) });
+    };
+    // a conversation waiting for a replacement gets nothing (it passes at the idle of the new conversation after the
+    // replacement)
+    if l.read(|tx| relaunch_due(tx, &term))?
+        .is_some_and(|d| d.session_id == c.session_id)
+    {
+        return Ok(Delivery::Deferred(format!(
+            "the banto of {term} waits for the handoff (passed on the new conversation's idle)"
+        )));
+    }
+    match c.state.as_deref() {
+        Some(LOST | CLOSED) => return Ok(Delivery::Gone { term: Some(term) }),
+        None => {
+            return Ok(Delivery::Deferred(format!(
+                "the host of {term} has not claimed yet (passed on the idle after claim)"
+            )));
+        }
+        Some(BLOCKED) => return Ok(Delivery::Blocked { term }),
+        _ if c.pending > 0 => return Ok(Delivery::Blocked { term }),
+        // do not send while working (the Stop hook passes it at the end of the turn, and after_idle delivers when the host
+        // reports idle)
+        Some(WORKING) => return Ok(Delivery::Working { term }),
+        _ => {}
+    }
+    let sock = c
+        .sock
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| sock_path(&l.root, &term));
+    let timeout = pass_timeout(env);
+    let deadline = Instant::now() + timeout;
+    let (code, st) = match request(&sock, "GET", "/state", None, timeout).and_then(json_of) {
+        Ok(x) => x,
+        Err(e) => {
+            return Ok(Delivery::Deferred(format!(
+                "the socket of the {term} host does not answer: {e}"
+            )));
+        }
+    };
+    if code != 200 {
+        return Ok(Delivery::Deferred(format!(
+            "GET /state of the {term} host returned {code}"
+        )));
+    }
+    if st["pending"].as_array().is_some_and(|a| !a.is_empty()) {
+        return Ok(Delivery::Blocked { term });
+    }
+    match st["state"].as_str() {
+        Some(LOST | CLOSED) => return Ok(Delivery::Gone { term: Some(term) }),
+        Some(IDLE) if st["queued"].as_i64().unwrap_or(0) == 0 => {}
+        _ => return Ok(Delivery::Working { term }),
+    }
+    let after = st["last_seq"].as_i64().unwrap_or(0);
+    let mut body = json!({"text": text, "input_id": input_id});
+    if through_hold {
+        body["through_hold"] = json!(true);
+    }
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(1));
+    match request(&sock, "POST", "/input", Some(&body), left).and_then(json_of) {
+        Ok((200..=299, _)) => {}
+        // a 409 with a reason (the replacement hold) is deferred (passed at an idle after the hold is released); other 409s mean
+        // after close
+        Ok((409, v)) if v["reason"].is_string() => {
+            return Ok(Delivery::Deferred(format!(
+                "the {term} host is on hold ({}; passed on the idle after release)",
+                v["reason"].as_str().unwrap_or_default()
+            )));
+        }
+        Ok((409, _)) => return Ok(Delivery::Gone { term: Some(term) }),
+        Ok((code, v)) => {
+            return Ok(Delivery::Deferred(format!(
+                "the {term} host refused POST /input with {code}: {}",
+                v["error"].as_str().unwrap_or("")
+            )));
+        }
+        Err(e) => {
+            return Ok(Delivery::Deferred(format!(
+                "cannot POST /input to the {term} host: {e}"
+            )));
+        }
+    }
+    Ok(match wait_passed(&sock, after, input_id, deadline) {
+        Ok(true) => Delivery::Posted { term },
+        Ok(false) => Delivery::Deferred(format!(
+            "the {term} host closed before input_passed (passed again on the next idle)"
+        )),
+        Err(e) => Delivery::Deferred(format!(
+            "cannot wait for input_passed from the {term} host: {e} (passed again on the next idle)"
+        )),
+    })
+}
+
+// ---- bnt banto start --sdk ------------------------------------------------------------------------------
+
+/// A UUID v4 (from /dev/urandom; no new dependency).
+pub fn new_uuid() -> Res<String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    ))
+}
+
+/// The absolute path of the host's entry (`BANTO_SDK_HOST_BIN`, else `$HOME/.claude/banto/sdk-host/bin/bnt-sdk-host`).
+/// exit 13 when missing.
+pub fn host_bin(env: &Env) -> Res<PathBuf> {
+    let var = names::env_var("SDK_HOST_BIN");
+    let p = match env.banto("SDK_HOST_BIN") {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            if !p.is_absolute() {
+                return Err(Fail::usage(
+                    format!("{var} is not an absolute path"),
+                    format!("set {var} to an absolute path"),
+                ));
+            }
+            p
+        }
+        None => env.home()?.join(names::SDK_HOST_REL),
+    };
+    if p.is_file() {
+        return Ok(p);
+    }
+    Err(Fail::new(
+        Code::External,
+        format!("no Agent SDK host: {}", p.display()),
+        format!(
+            "install it with bnt-install (a version with sdk-host/); in tests, a fake in {var}"
+        ),
+    ))
+}
+
+/// The banto's cwd: the config (`BANTO_CWD`, else `[banto] cwd`), else the cwd of the earlier SDK banto conversation, else
+/// the folder where start ran.
+fn banto_cwd(conn: &Connection, env: &Env, cfg: &Config) -> Res<PathBuf> {
+    if let Some(p) = cfg.banto_cwd(env) {
+        return Ok(p);
+    }
+    let prev: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT cwd FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}'
+                 ORDER BY coalesce(state_at, 0) DESC LIMIT 1"
+            ),
+            params![context::Role::Banto.kind()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match prev {
+        Some(p) if Path::new(&p).is_dir() => Ok(PathBuf::from(p)),
+        _ => Ok(std::env::current_dir()?),
+    }
+}
+
+/// The `hc run` arguments that start the host.
+#[allow(clippy::too_many_arguments)]
+fn host_run_args(
+    env: &Env,
+    root: &Path,
+    term: &str,
+    cwd: &Path,
+    sid: &str,
+    epoch: i64,
+    herdr: Option<&launch::HerdrTab>,
+    host: &Path,
+    claude: &Path,
+    hold: Option<&(String, i64)>,
+) -> Res<Vec<String>> {
+    let home = env.home()?;
+    let mut labels: Vec<(String, String)> = vec![(
+        names::label("role"),
+        context::Role::Banto.kind().to_string(),
+    )];
+    if let Some(h) = herdr {
+        labels.push((names::HERDR_SPACE_LABEL.to_string(), h.space.clone()));
+        labels.push((names::HERDR_TAB_LABEL.to_string(), h.tab.clone()));
+    }
+    let bin = env
+        .banto("BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(names::BIN_LINK_REL));
+    let mut a = hc::run_args(term, cwd, &labels, crate::shell::launch_head(env));
+    a.extend([
+        "env".into(),
+        format!("{}={SURFACE_SDK}", names::env_var(names::SURFACE)),
+        format!("{}={}", names::env_var("BIN"), bin.display()),
+        format!("{}={}", names::env_var(names::ROOT), root.display()),
+    ]);
+    // the hc override (tests, development) goes to the child too. The personal config gets the parent's result (a path or
+    // none)
+    if let Some(v) = env.banto("HC_BIN") {
+        a.push(format!("{}={v}", names::env_var("HC_BIN")));
+    }
+    a.push(format!(
+        "{}={}",
+        names::env_var(names::CONFIG),
+        crate::config::value_for_child(env)
+    ));
+    // stop the built-in nudge (the host's buildEnv adds it too, but the start environment also gets it; the same value as
+    // for role terminals)
+    a.push(launch::silent_turn_reminder_env(env));
+    a.extend([
+        host.display().to_string(),
+        "--term".into(),
+        term.into(),
+        "--role".into(),
+        context::Role::Banto.kind().into(),
+        "--epoch".into(),
+        epoch.to_string(),
+        "--cwd".into(),
+        cwd.display().to_string(),
+        "--session-id".into(),
+        sid.into(),
+    ]);
+    // the subscription kinds allowed (not passed when empty; then the host only checks that subscriptionType is not empty)
+    let subs = Config::load(env).banto_subscriptions(env);
+    if !subs.is_empty() {
+        a.extend([names::SDK_HOST_SUBSCRIPTIONS_ARG.into(), subs.join(",")]);
+    }
+    // The tick period (one source: `hook::tick_ms`; the host has no default of its own)
+    a.extend([
+        names::SDK_HOST_TICK_ARG.into(),
+        crate::hook::tick_ms(env).to_string(),
+    ]);
+    if let Some((reason, ms)) = hold
+        && *ms > 0
+    {
+        a.extend([
+            names::SDK_HOST_HOLD_ARG.into(),
+            reason.clone(),
+            names::SDK_HOST_HOLD_TTL_ARG.into(),
+            ms.to_string(),
+        ]);
+    }
+    a.extend([
+        "--".into(),
+        claude.display().to_string(),
+        // the banto's hooks also come with the plugin, as for the roles
+        names::CLAUDE_PLUGIN_DIR_ARG.into(),
+        home.join(names::PLUGIN_DIR_REL).display().to_string(),
+        // the banto is always auto (the same value as for starting leads; default would ask permission for most operations)
+        names::CLAUDE_PERMISSION_MODE_ARG.into(),
+        names::CLAUDE_PERMISSION_MODE_AUTO.into(),
+        // the banto makes no artifacts (the Artifact and Claude Docs writes are removed; the hook stops them too)
+        launch::banto_disallowed_tools_arg(),
+        // the banto's tools are an allowlist (limits the built-in tools; it does not work on MCP, so --disallowedTools above
+        // and the hook guard that)
+        launch::banto_tools_arg(),
+    ]);
+    Ok(a)
+}
+
+/// The `hc run` arguments that start a lead's host (the host goes between [`launch::hc_run_head`] and
+/// [`launch::claude_opts`], the same as a terminal lead). With resume, `--resume <session_id>` (reopen continues the
+/// conversation); otherwise `--session-id`.
+fn lead_host_args(
+    env: &Env,
+    root: &Path,
+    la: &launch::Launch,
+    sid: &str,
+    epoch: i64,
+    resume: bool,
+) -> Res<Vec<String>> {
+    let claude = launch::claude_bin(env)?;
+    let host = host_bin(env)?;
+    let mut a = launch::hc_run_head(env, la);
+    let home = env.home()?;
+    let bin = env
+        .banto("BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(names::BIN_LINK_REL));
+    a.extend([
+        format!("{}={SURFACE_SDK}", names::env_var(names::SURFACE)),
+        format!("{}={}", names::env_var("BIN"), bin.display()),
+        format!("{}={}", names::env_var(names::ROOT), root.display()),
+        host.display().to_string(),
+        "--term".into(),
+        la.term.clone(),
+        "--role".into(),
+        la.role.kind().into(),
+        "--epoch".into(),
+        epoch.to_string(),
+        "--cwd".into(),
+        la.cwd.display().to_string(),
+        if resume { "--resume" } else { "--session-id" }.into(),
+        sid.into(),
+    ]);
+    let subs = Config::load(env).banto_subscriptions(env);
+    if !subs.is_empty() {
+        a.extend([names::SDK_HOST_SUBSCRIPTIONS_ARG.into(), subs.join(",")]);
+    }
+    a.extend(["--".into(), claude.display().to_string()]);
+    a.extend(launch::claude_opts(env, la)?);
+    Ok(a)
+}
+
+/// Starts the lead of a surface sdk job in an Agent SDK host (`bnt start --surface sdk`). The same name, labels, role
+/// variables (with the bind) and claude arguments (hooks, tool limits, MCP, extra folders) as a terminal lead come from
+/// [`launch::hc_run_head`] and [`launch::claude_opts`], with the host put before claude. It makes a convs row with role
+/// lead and the job, and puts the start text in meta, to be passed at the idle after the claim ([`pass_first_prompt`]).
+pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::Launch) -> Res<()> {
+    // before writing the ledger, check that it can start (claude and the host exist)
+    launch::claude_bin(env)?;
+    host_bin(env)?;
+    let sid = new_uuid()?;
+    let mut conv = Conv {
+        session_id: sid.clone(),
+        term: la.term.clone(),
+        job: Some(la.job.clone()),
+        role: la.role.kind().into(),
+        surface: SURFACE_SDK.into(),
+        epoch: FIRST_EPOCH,
+        cwd: la.cwd.display().to_string(),
+        owner_pid: None,
+        sock: Some(sock_path(&l.root, &la.term).display().to_string()),
+        state: None,
+        pending: 0,
+        cc_version: None,
+    };
+    l.write(|tx| {
+        // close the earlier conversation with the same terminal name (the lead of an old job that was not closed), as banto
+        // start --sdk does
+        let mut st = tx.prepare(&format!(
+            "SELECT {CONV_COLS} FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}'
+               AND (state IS NULL OR state NOT IN ('{LOST}','{CLOSED}'))"
+        ))?;
+        let old = st
+            .query_map(params![conv.term], conv_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for c in &old {
+            tx.execute(
+                "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
+                params![c.session_id, CLOSED, timefmt::now_ms()],
+            )?;
+            event(tx, c, ACTOR_BANTO, "close", Some(WHY_REPLACED))?;
+        }
+        // the generation is the next after the largest of the terminal name's rows (even with a closed row whose generation an
+        // earlier job's reopen raised, the claim picks this row)
+        let c = Conv {
+            epoch: next_epoch(tx, &conv.term)?,
+            ..conv.clone()
+        };
+        start(tx, &c)?;
+        ledger::meta_put(tx, &prompt_key(&sid), &la.prompt)?;
+        Ok(c.epoch)
+    })
+    .map(|e| conv.epoch = e)?;
+    let a = lead_host_args(env, &l.root, la, &sid, conv.epoch, false)?;
+    if let Err(f) = hc::run_bg(hc_path, &a) {
+        let _ = l.write(|tx| {
+            put_state(tx, &conv, LOST, None)?;
+            event(tx, &conv, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))
+        });
+        return Err(Fail::new(
+            f.code,
+            format!(
+                "cannot launch the host terminal {1} of the {0}: {2}",
+                la.role.label(),
+                la.term,
+                f.msg
+            ),
+            format!(
+                "the ledger is written; check Herdr, then relaunch with {BIN} reopen {}",
+                la.job
+            ),
+        ));
+    }
+    if let Some(h) = &la.herdr {
+        launch::rename_herdr_tab(env, h);
+    }
+    Ok(())
+}
+
+/// The next generation of a terminal name (the largest generation of its convs rows + 1, or [`FIRST_EPOCH`] without
+/// rows). [`sdk_conv`] picks the row with the largest generation, so a new conversation for the same terminal name
+/// always takes its generation from here.
+fn next_epoch(conn: &Connection, term: &str) -> Res<i64> {
+    let max: Option<i64> = conn.query_row(
+        "SELECT max(epoch) FROM convs WHERE term=?1",
+        params![term],
+        |r| r.get(0),
+    )?;
+    Ok(max.map_or(FIRST_EPOCH, |m| m + 1))
+}
+
+/// The lead conversation of that terminal name of the job (surface sdk; newest generation first).
+fn lead_conv(conn: &Connection, term: &str, job: &str) -> Res<Option<Conv>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {CONV_COLS} FROM convs WHERE term=?1 AND job=?2 AND role=?3 AND surface='{SURFACE_SDK}'
+                 ORDER BY epoch DESC, coalesce(state_at, 0) DESC LIMIT 1"
+            ),
+            params![term, job, context::Role::Lead.kind()],
+            conv_of,
+        )
+        .optional()?)
+}
+
+/// Restarts the lead of a surface sdk job on `bnt reopen`. With an earlier conversation, it continues the same session_id
+/// with `--resume`, raises the generation by 1 and goes back to before the claim (other sdk conversations of the same
+/// terminal name are closed). The restart takes the same way as replacing the banto ([`restart_host`]). The start text
+/// in meta is `la.prompt` (the first text and the reopen notice) when the first text was not passed yet, else only the
+/// reopen notice (`extra`): the resumed conversation has the first text, so it is not passed twice. Without an earlier
+/// conversation it starts a new one ([`launch_lead_host`]).
+pub fn reopen_lead_host(
+    l: &mut Ledger,
+    env: &Env,
+    hc_path: &Path,
+    la: &launch::Launch,
+    extra: &str,
+) -> Res<()> {
+    let Some(prev) = l.read(|tx| lead_conv(tx, &la.term, &la.job))? else {
+        return launch_lead_host(l, env, hc_path, la);
+    };
+    launch::claude_bin(env)?;
+    host_bin(env)?;
+    let epoch = l.read(|tx| next_epoch(tx, &la.term))?;
+    let conv = Conv {
+        epoch,
+        cwd: la.cwd.display().to_string(),
+        owner_pid: None,
+        sock: prev
+            .sock
+            .clone()
+            .or_else(|| Some(sock_path(&l.root, &la.term).display().to_string())),
+        state: None,
+        pending: 0,
+        cc_version: None,
+        ..prev.clone()
+    };
+    l.write(|tx| {
+        let mut st = tx.prepare(&format!(
+            "SELECT {CONV_COLS} FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}'
+               AND session_id<>?2 AND (state IS NULL OR state<>'{CLOSED}')"
+        ))?;
+        let old = st
+            .query_map(params![conv.term, conv.session_id], conv_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // terms.status is not written (it is the state of the new conversation with the same terminal name; the claim makes it
+        // idle)
+        for c in &old {
+            tx.execute(
+                "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
+                params![c.session_id, CLOSED, timefmt::now_ms()],
+            )?;
+            event(tx, c, ACTOR_BANTO, "close", Some(WHY_REOPEN))?;
+        }
+        start(tx, &conv)?;
+        let key = prompt_key(&conv.session_id);
+        let first_pending = ledger::meta_has(tx, &key)?;
+        let text = if first_pending {
+            la.prompt.as_str()
+        } else {
+            extra
+        };
+        ledger::meta_put(tx, &key, text)
+    })?;
+    let args = lead_host_args(env, &l.root, la, &conv.session_id, conv.epoch, true)?;
+    if let Err(f) = restart_host(hc_path, &la.term, &args) {
+        let _ = l.write(|tx| {
+            put_state(tx, &conv, LOST, None)?;
+            event(tx, &conv, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))
+        });
+        return Err(Fail::new(
+            f.code,
+            format!(
+                "cannot relaunch the lead host terminal {}: {}",
+                la.term, f.msg
+            ),
+            format!(
+                "the ledger is written; check Herdr, then run {BIN} reopen {} again",
+                la.job
+            ),
+        ));
+    }
+    if let Some(h) = &la.herdr {
+        launch::rename_herdr_tab(env, h);
+    }
+    Ok(())
+}
+
+/// `bnt banto start --sdk`: starts the banto in an Agent SDK host. exit 7 when a banto is alive (the pid of the register
+/// row lives). It decides a UUID, makes a convs row (earlier conversations of the same role that are not lost or closed
+/// are closed), and starts the host with `hc run` in the banto's tab (the same space as the current banto). The register
+/// row is written at the claim.
+pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!("{BIN} banto start --sdk [--{}]", names::TAKE_OVER_FLAG);
+    let a = Args::parse(rest, &[], &["sdk", names::TAKE_OVER_FLAG], &usage)?;
+    if !a.pos.is_empty() || !a.has("sdk") {
+        return Err(Fail::usage(
+            "banto start takes only --sdk (a terminal banto starts claude and runs banto register; to take over, banto register --take-over)",
+            usage,
+        ));
+    }
+    let take_over = a.has(names::TAKE_OVER_FLAG);
+    if env.banto("ROLE").is_some() {
+        return Err(Fail::context(
+            format!(
+                "cannot launch the banto from a terminal with {} (lead, worker)",
+                names::env_var("ROLE")
+            ),
+            "run it from the user's shell",
+        ));
+    }
+    let cfg = Config::load(env);
+    cfg.require_sound("banto start")?;
+    let mut l = open(env)?;
+    let live = l.read(|tx| {
+        Ok(match (context::banto_term(tx)?, context::banto_pid(tx)?) {
+            (Some(t), Some(p)) if sys::pid_alive(i64::from(p)) => Some((t, p)),
+            _ => None,
+        })
+    })?;
+    if let Some((t, p)) = &live
+        && !take_over
+    {
+        return Err(Fail::new(
+            Code::Already,
+            format!("a live banto exists (terminal {t}, claude pid {p})"),
+            format!(
+                "end that claude, then run it again (there is one banto); only to take over, {BIN} banto start --sdk --{}",
+                names::TAKE_OVER_FLAG
+            ),
+        ));
+    }
+    let hc_path = hc::check(&mut l, env)?.path;
+    let claude = launch::claude_bin(env)?;
+    let host = host_bin(env)?;
+    let cwd = l.read(|tx| banto_cwd(tx, env, &cfg))?;
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Err(Fail::usage(
+            format!("the banto cwd is not a directory: {}", cwd.display()),
+            format!(
+                "set {} or [banto] cwd in config.toml to the absolute path of an existing directory",
+                names::env_var("CWD")
+            ),
+        ));
+    }
+    let sid = new_uuid()?;
+    let term = format!(
+        "{}{}",
+        names::BANTO_SDK_TERM_PREFIX,
+        timefmt::now_ms() / 1000
+    );
+    let prev_term = l.read(|tx| context::banto_term(tx))?;
+    let herdr = launch::banto_herdr(env, &hc_path, prev_term.as_deref(), &term);
+    // the earlier registration when taking over (put back if the start fails)
+    let prev_reg = l.read(|tx| {
+        Ok((
+            context::banto_term(tx)?,
+            context::banto_session(tx)?,
+            context::banto_pid(tx)?,
+        ))
+    })?;
+    let conv = Conv {
+        session_id: sid.clone(),
+        term: term.clone(),
+        job: None,
+        role: context::Role::Banto.kind().into(),
+        surface: SURFACE_SDK.into(),
+        epoch: FIRST_EPOCH,
+        cwd: cwd.display().to_string(),
+        owner_pid: None,
+        sock: Some(sock_path(&l.root, &term).display().to_string()),
+        state: None,
+        pending: 0,
+        cc_version: None,
+    };
+    // close the earlier conversations (an old generation left with the same terminal name would rewrite terms.status too
+    // when that row became lost). When taking over from a live banto, close them after the start succeeded (if it fails,
+    // the old banto's conversation stays open)
+    let take_live = take_over && live.is_some();
+    let close_old = |tx: &Connection| -> Res<()> {
+        let mut st = tx.prepare(&format!(
+            "SELECT {CONV_COLS} FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}' AND session_id<>?2
+               AND (state IS NULL OR state NOT IN ('{LOST}','{CLOSED}'))"
+        ))?;
+        let old = st
+            .query_map(params![conv.role, conv.session_id], conv_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for c in &old {
+            tx.execute(
+                "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
+                params![c.session_id, CLOSED, timefmt::now_ms()],
+            )?;
+            event(tx, c, ACTOR_BANTO, "close", Some(WHY_REPLACED))?;
+        }
+        Ok(())
+    };
+    l.write(|tx| {
+        if !take_live {
+            close_old(tx)?;
+        }
+        start(tx, &conv)?;
+        // taking over from another live banto: the registration moves to the new terminal now (the claim writes the pid; until
+        // then the old banto has no role). The same function as register --take-over: events get take_over and prev_pid, and the
+        // old banto gets the notice mark
+        if take_live {
+            context::register_banto(tx, &term, Some(&sid), None, true)?;
+        }
+        Ok(())
+    })?;
+    let args = host_run_args(
+        env,
+        &l.root,
+        &term,
+        &cwd,
+        &sid,
+        FIRST_EPOCH,
+        herdr.as_ref(),
+        &host,
+        &claude,
+        None,
+    )?;
+    if let Err(f) = hc::run_bg(&hc_path, &args) {
+        // a conversation that never started is made lost (no wait for the claim)
+        let _ = l.write(|tx| {
+            put_state(tx, &conv, LOST, None)?;
+            event(tx, &conv, ACTOR_BANTO, "lost", Some("launch-failed"))?;
+            // put the take-over registration back to the old banto (the notice mark goes too)
+            if take_live && let (Some(pt), ps, pp) = &prev_reg {
+                context::register_banto(tx, pt, ps.as_deref(), *pp, false)?;
+            }
+            Ok(())
+        });
+        return Err(Fail::new(
+            f.code,
+            format!("cannot launch the banto host terminal {term}: {}", f.msg),
+            format!("check Herdr and hc, then run {BIN} banto start --sdk again"),
+        ));
+    }
+    if take_live {
+        l.write(|tx| close_old(tx))?;
+    }
+    if let Some(h) = &herdr {
+        launch::rename_herdr_tab(env, h);
+    }
+    println!(
+        "Launched: the banto host (terminal {term}, conversation {sid}, cwd {}, permission mode {})",
+        cwd.display(),
+        names::CLAUDE_PERMISSION_MODE_AUTO
+    );
+    println!(
+        "Note: do not run a bare claude -c in the same folder (another claude would continue this conversation and disagree with the host)"
+    );
+    if let (true, Some((t, p))) = (take_over, &live) {
+        println!(
+            "Took over: moved the banto registration from terminal {t} (claude pid {p}) to {term}. The previous claude is not stopped (it learns of the takeover on its next message or Stop hook)"
+        );
+    }
+    println!(
+        "{}once the host claims, it shows in convs of {BIN} status --json with state idle",
+        names::NEXT_MARK
+    );
+    Ok(())
+}

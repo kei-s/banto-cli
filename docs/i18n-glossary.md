@@ -22,6 +22,8 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | Files and modules | state `~/.local/state/banto/`; config `~/.config/banto/config.toml` (or `$XDG_CONFIG_HOME/banto/`); guides `~/.claude/banto/`; binary link `~/.claude/banto/bin/bnt`; releases `~/.local/share/banto/releases/` |
 | Environment | prefix `BANTO_`: `BANTO_ROOT`, `BANTO_CONFIG`, `BANTO_DEV`, `BANTO_ROLE`, `BANTO_JOB`, `BANTO_TASK`, `BANTO_HC_BIN`, … |
 
+The UI is a separate screen app in its own repository.
+
 ### Roles
 
 | | banto | lead | worker | reviewer | autopilot |
@@ -34,13 +36,17 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | Screen words | banto | lead | worker | reviewer | autopilot |
 | Subcommands | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | none | `bnt worker <task>` | `bnt reviewer <task>` | none |
 | Config | table `[banto]` (`subscriptions`); `[limits] banto_context_k` | `[models] lead`; `[limits] max_leads` | `[models] worker` | `[models] reviewer` | `[autopilot]` is retired: read only to warn |
-| Environment | `BANTO_SUBSCRIPTIONS`, `BANTO_CONTEXT_K` (see the rule below) | `BANTO_LEAD_MODEL`, `BANTO_MAX_LEADS` | `BANTO_WORKER_MODEL`, `BANTO_WORKER_IDLE_MS` | `BANTO_REVIEWER_MODEL` | none |
+| Environment | `BANTO_SUBSCRIPTIONS`, `BANTO_CONTEXT_K`, `BANTO_CWD` (see the rule below) | `BANTO_LEAD_MODEL`, `BANTO_MAX_LEADS` | `BANTO_WORKER_MODEL`, `BANTO_WORKER_IDLE_MS` | `BANTO_REVIEWER_MODEL` | none |
 | Files and modules | `share/docs/banto.md`; state folder `banto/` (handoff notes); Herdr tab `banto` | `share/docs/lead.md`, `lead-start.md`, `lead-workers.md`, `lead-merge.md`, `lead-install.md`, `lead-decision.md`, `lead-finish.md` | `share/docs/worker.md`; `src/workers.rs`, `src/workercmd.rs`, `tests/worker.rs`; `reports/<task>.worker-verify.log`; Herdr tab suffix `-workers` | `share/docs/reviewer.md`; `reports/<task>.reviewer.md` | none |
 | Events and meta | `banto-ask`, `banto-handoff`; meta `banto_hold`, `banto_kick`, `banto_taken:`, `hook_stop_last:banto-ask-relay`; SDK terminal names `banto-sdk-<secs>` | none | none | none | none |
 
 Rule: an environment variable never repeats the product prefix. Where the role banto would follow it
 (`BANTO_BANTO_…`), the role word is dropped, because only the banto has the setting: `BANTO_CONTEXT_K`,
-`BANTO_SUBSCRIPTIONS`.
+`BANTO_SUBSCRIPTIONS`, `BANTO_CWD` (the cwd of an SDK banto; `[banto] cwd`).
+
+The pre-tool hook calls "the lead or the banto" together a leader (`pretool::Leader`, `find_leader`); "lead" is
+only the one role. Some names that cover workers and reviewers together say worker (`worker_pids`,
+`WORKER_TOOLS`, `Who::Worker`).
 
 Allowed: `watchdog` (not the role word).
 
@@ -52,10 +58,12 @@ Allowed: `watchdog` (not the role word).
 | Code identifiers | `Job`, `job`, `jobs`; `names::JOBS_DIR`, `JOB_BACKUP_DIR`, `JOB_OPS_FILE`, `INSTALL_JOB_ENV` |
 | Stored values | reasons `job-held`, `job-done`; events data `job`, `jobs` |
 | Ledger tables and columns | table `jobs`; column `job` in every table that refers to a job (events, messages, tasks, terms, declares, ops, convs, steps, judges, asks); `backlog.source_job`, `backlog.when_job`; indexes `jobs_live_short`, `events_job_ev`, `messages_job_kind` |
-| JSON keys | `job`, `jobs` |
+| JSON keys | `job` (also the job object of `show <job> --json`), `jobs` |
 | Screen words | job |
 | Files and modules | `~/.local/state/banto/jobs/<job>/` with `briefs/`, `reports/`, `wt/`, `backup/`, `external/`, `ops.md` |
 | Arguments and environment | `--job`; `BANTO_JOB`; label `banto.job` |
+| Config | `[[delegate]] jobs` |
+| Message bodies | the field `- Job:` of an item under `## Next candidates` |
 
 The message kind `request` is `request` (`bnt post request`): it is a message that asks the lead for something, not a
 job. Since jobs are called jobs, "request" has only this one meaning.
@@ -68,7 +76,7 @@ job. Since jobs are called jobs, "request" has only this one meaning.
 | Code identifiers | `Message`, `message`, `messages`; `names::MESSAGE_CODE_EVENT` |
 | Stored values | reasons `no-message`, `message-done`; events `message-code`; events data key `message` |
 | Ledger tables and columns | table `messages`; `deliveries.message`; index `messages_unread` |
-| JSON keys | `message` (an ID), `messages`, `open_messages` |
+| JSON keys | `message` (an ID; also the message object of `show <message ID> --json`), `messages` (the list of `show <job> --json`), `open_messages` |
 | Screen words | message (one), messages |
 | Files and modules | `src/message.rs`, `src/messageview.rs`, `tests/message.rs` |
 
@@ -83,7 +91,8 @@ The message kinds are: question, info, final, answer, request, stop, report, rew
 | Stored values | the heading `## Decision N: <title>` in message bodies |
 | Ledger tables and columns | `messages.decisions` |
 | JSON keys | `decisions` |
-| Screen words | decision |
+| Screen words | decision (not "decision point") |
+| Config | the always-ask ID `other-decisions` |
 | Files and modules | `src/decisions.rs`; `share/docs/lead-decision.md` |
 
 ### Other words
@@ -107,5 +116,23 @@ Japanese: `パス:` for `Paths:`, `なし` for `none`, `失敗` and `成果物` 
 `pitfalls`, `## 次の候補` for `## Next candidates`, `- MCP の代わり:` for `- MCP fallback:`, a full-width colon after
 a heading, and `，` or `、` between paths. These are kept as `*_JA` constants next to the English ones.
 
+The core reads these Japanese forms too:
+
+| Where | Japanese | English |
+|---|---|---|
+| decisions (`src/decisions.rs`) | `## 判断点 N:`, `## 経緯・試験詳細`, `- 決めること:`, `- 選択肢:`, `- 推奨:`, `- 理由:`, `- 選ばない場合:` (and `- 選ばない場合の影響:`), `- 要る承認:`, `なし`; option labels `案A`, `A案` | `## Decision N:`, `## History`, `- Decide:`, `- Options:`, `- Recommend:`, `- Why:`, `- If not chosen:`, `- Approval:`, `none`; `A` |
+| next candidates (`src/backlog.rs`) | `- 理由:`, `- 依頼文:`, `- なし` | `- Why:`, `- Job:`, `- none` |
+| readers section of a final (`src/readers.rs`) | `## 読み手` | `## Readers` |
+| handoff note headings (`src/handoff.rs`) | `話の続き`, `保留中`, `ユーザーの好み` | `Where we left off`, `On hold`, `User preferences` |
+| empty words of a report (`src/reportdoc.rs`) | `なし`, `無し`, `（なし）`, `特になし` | `none`, `(none)`, `n/a`, `-` |
+| report summary headings (`src/workers.rs`) | `未確認`, `前提`, `懸念`, `推測` | the English headings next to them |
+| finish route and result (`src/lifecycle.rs`) | `終了`, `保留`, `待機`; `成功`, `失敗`, `中止` | `done`, `hold`, `wait`; `success`, `failure`, `abort` |
+| queue `after:` reasons (`src/queue.rs`) | `／` before another condition | none |
+| job identifiers in approval words (`src/message.rs`) | `＃<n>` | `#<n>` |
+
+The ledger migration 1.9 turns the Japanese values of `jobs.result` (`成功`, `失敗`, `中止`) into English.
+
 `bnt` writes none of these, so nothing reads them: a Japanese report template mark, `宣言:` and `決めた:` in message
-bodies. There is no `help never-ask` and no `stats` subcommand (the stats are the separate binary `bnt-stats`).
+bodies, the placeholder `（未記入）` of the report template, the body mark `決めた(後で可):` and Japanese last lines of
+summarized or cut reports. There is no `help never-ask` and no `stats` subcommand (the stats are the separate binary
+`bnt-stats`).

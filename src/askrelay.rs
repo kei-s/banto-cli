@@ -1,0 +1,198 @@
+//! The banto's Stop check for answered asks that were not relayed.
+//!
+//! An ask (table asks, `bnt ask --ref`) that the user answered on the UI is "unrelayed" while its ref message
+//! is still open: no `bnt post answer` refers to the message, the message is not done or superseded, and the
+//! message's job is not done. The ask must be the last ask on that message (a newer ask means the banto
+//! already read the answer and asked again). The rule is [`ask::relayed_sql`], shared with `bnt inbox` and the
+//! wake notice. The check does not look at `seen_at` (an `inbox` whose output was cut sets it without the banto
+//! reading the lines).
+//!
+//! - A normal Stop blocks while any unrelayed ask is left, and names each one
+//! - A `stop_hook_active` continuation blocks only for an ask newer than the largest one given in the
+//!   previous block (meta [`names::ASK_RELAY_STOP_META`])
+//! - A ledger that cannot be opened or a busy lock lets the Stop through
+//!
+//! The idle banto is woken again for the same asks ([`rewake`]): an SDK banto by `bnt sdk tick`
+//! (`sdk::ask_rewake`), a Herdr banto by the watcher's timed re-read (`hook` `Watch::check`). First
+//! [`REWAKE_FIRST_MS`] after the answer, then every [`REWAKE_EVERY_MS`], at most [`REWAKE_MAX`] times per ask. The
+//! count and the last time are in meta ([`names::ASK_REWAKE_META`]).
+
+use std::time::Duration;
+
+use rusqlite::{Connection, params};
+use serde_json::Value;
+
+use crate::ask;
+use crate::env::Env;
+use crate::error::{Fail, Res};
+use crate::handoff;
+use crate::ledger::{self, Ledger};
+use crate::names::{self, BIN};
+
+/// The first rewake: this long after `asks.answered_at` (a normal relay happens in the same banto turn, and one
+/// tick is 60 s)
+pub const REWAKE_FIRST_MS: i64 = 3 * 60_000;
+/// The next rewakes: this long after the previous one
+pub const REWAKE_EVERY_MS: i64 = 10 * 60_000;
+/// At most this many rewakes per ask, then it stops (the Stop check still names the ask at every turn end)
+pub const REWAKE_MAX: i64 = 3;
+
+/// An answered ask whose ref message is still unanswered
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrelayed {
+    pub ask: i64,
+    pub message: i64,
+    pub job: String,
+}
+
+/// Answered asks of the banto whose ref message has no answer yet and whose job is open (oldest first)
+pub fn unrelayed(conn: &Connection) -> Res<Vec<Unrelayed>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT a.id, m.id, m.job FROM asks a
+           JOIN messages m ON m.id = a.ref
+           JOIN jobs r ON r.name = m.job
+         WHERE a.state='{}' AND a.asker=?1 AND NOT {}
+         ORDER BY a.id",
+        ask::STATE_ANSWERED,
+        ask::relayed_sql("a")
+    ))?;
+    let rows = st
+        .query_map(params![ask::ASKER], |r| {
+            Ok(Unrelayed {
+                ask: r.get(0)?,
+                message: r.get(1)?,
+                job: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn rewake_key(ask: i64) -> String {
+    format!("{}{ask}", names::ASK_REWAKE_META)
+}
+
+/// The unrelayed asks that are due for a rewake at `now` (ms): never rewoken and answered at least
+/// [`REWAKE_FIRST_MS`] ago, or rewoken fewer than [`REWAKE_MAX`] times and the last one at least
+/// [`REWAKE_EVERY_MS`] ago
+pub fn rewake_due(conn: &Connection, now: i64) -> Res<Vec<Unrelayed>> {
+    let mut out = Vec::new();
+    for u in unrelayed(conn)? {
+        let answered: Option<i64> = conn.query_row(
+            "SELECT answered_at FROM asks WHERE id=?1",
+            params![u.ask],
+            |r| r.get(0),
+        )?;
+        let mark: Option<String> = ledger::meta_get(conn, &rewake_key(u.ask)).ok().flatten();
+        let (count, last) = mark
+            .as_deref()
+            .and_then(|v| v.split_once(':'))
+            .and_then(|(c, t)| Some((c.parse::<i64>().ok()?, t.parse::<i64>().ok()?)))
+            .unwrap_or((0, 0));
+        let due = if count == 0 {
+            answered.is_some_and(|a| now - a >= REWAKE_FIRST_MS)
+        } else {
+            count < REWAKE_MAX && now - last >= REWAKE_EVERY_MS
+        };
+        if due {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
+
+/// A rewake that is due: the asks and the text to give the banto
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rewake {
+    pub asks: Vec<i64>,
+    pub text: String,
+}
+
+/// The rewake due at `now` ([`rewake_due`] and its [`reason`]), or None. The SDK tick and the Herdr watcher
+/// both call this, and both count with [`mark_rewoken`] only after the wake was given. The meta is per ask,
+/// so the count and the interval hold across a change of the banto's kind
+pub fn rewake(conn: &Connection, now: i64) -> Res<Option<Rewake>> {
+    let due = rewake_due(conn, now)?;
+    if due.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Rewake {
+        asks: due.iter().map(|u| u.ask).collect(),
+        text: reason(&due),
+    }))
+}
+
+/// Count one rewake of each ask at `now` (only after the text was passed)
+pub fn mark_rewoken(conn: &Connection, asks: &[i64], now: i64) -> Res<()> {
+    for &a in asks {
+        let key = rewake_key(a);
+        let count: i64 = ledger::meta_get(conn, &key)
+            .ok()
+            .flatten()
+            .and_then(|v| v.split_once(':').and_then(|(c, _)| c.parse().ok()))
+            .unwrap_or(0);
+        ledger::meta_put(conn, &key, &format!("{}:{now}", count + 1))?;
+    }
+    Ok(())
+}
+
+/// The block reason (one line per ask)
+pub fn reason(list: &[Unrelayed]) -> String {
+    let mut out = vec![format!(
+        "The user answered these asks, but the answers were not relayed to the lead. Read them with {BIN} show <ask> and relay each one:"
+    )];
+    for u in list {
+        out.push(format!(
+            "- {} (job {}, message {}) was answered by the user but not relayed. Run {BIN} post answer {} ...",
+            ask::fmt_id(u.ask),
+            u.job,
+            u.message,
+            u.message
+        ));
+    }
+    out.join("\n")
+}
+
+/// The banto's Stop check. Returns the block reason if it blocks
+pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
+    let Some(sid) = input
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
+        return Ok(None);
+    };
+    l.space_guard = false;
+    l.conn
+        .busy_timeout(Duration::from_millis(busy_ms))
+        .map_err(Fail::from)?;
+    let Ok(Some((list, last))) = l.read(|tx| {
+        if !handoff::is_banto_session(tx, sid)? {
+            return Ok(None);
+        }
+        let last: i64 = ledger::meta_get(tx, names::ASK_RELAY_STOP_META)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        Ok(Some((unrelayed(tx)?, last)))
+    }) else {
+        return Ok(None);
+    };
+    let Some(max) = list.iter().map(|u| u.ask).max() else {
+        return Ok(None);
+    };
+    let active = input
+        .get("stop_hook_active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if active && max <= last {
+        return Ok(None);
+    }
+    // The mark is best-effort: if it cannot be written, a continuation turn gives the same asks once more
+    let _ = l.write_quiet(|tx| ledger::meta_put(tx, names::ASK_RELAY_STOP_META, &max.to_string()));
+    Ok(Some(reason(&list)))
+}
