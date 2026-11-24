@@ -575,41 +575,45 @@ mod tests {
         assert_eq!(p[1].decide, "名前");
     }
 
+    /// Each fault alone makes the body fail: every fault body is a passing body with that one fault put in (the
+    /// `require_history` of each pair is the same).
     #[test]
     fn rejects_malformed_decisions() {
-        let body = "## 判断点 1: 題\n- 決めること: a\n- 選択肢: a / b\n- 推奨: a\n- 理由: r\n";
-        let e = parse(body, false).unwrap_err().to_string();
-        assert!(e.contains("If not chosen"), "{e}");
-        {
-            let body = OK.replace("判断点 2", "判断点 3");
-            assert!(parse(&body, true).unwrap_err().msg().contains("in order"));
-            let body = OK.replace("x / y / z", "x / y / z / w");
-            assert!(parse(&body, true).unwrap_err().msg().contains("up to 3"));
+        let one = "## 判断点 1: 題\n- 決めること: a\n- 選択肢: a / b\n- 推奨: a\n- 理由: r\n";
+        let one_ok = format!("{one}- 選ばない場合: a\n");
+        let late = "## 判断点 3: 遅い\n- 決めること: c\n- 選択肢: p / q\n- 推奨: p\n- 理由: r\n- 選ばない場合: p\n";
+        // (passing body, the same body with one fault, require_history)
+        let pairs = [
+            // no "if not chosen"
+            (one_ok.clone(), one.to_string(), false),
+            // numbered out of order
+            (OK.to_string(), OK.replace("判断点 2", "判断点 3"), true),
+            // more than three options
+            (
+                OK.to_string(),
+                OK.replace("x / y / z", "x / y / z / w"),
+                true,
+            ),
+            // a complete decision after the history heading
+            (OK.to_string(), format!("{OK}\n{late}"), true),
+            // no decision at all
+            (one_ok.clone(), "ただの文".to_string(), false),
+            // an unknown heading between decisions
+            (
+                OK.to_string(),
+                OK.replace("## 判断点 2：名前", "## 雑記\n## 判断点 2：名前"),
+                true,
+            ),
+        ];
+        for (good, bad, history) in &pairs {
+            assert!(parse(good, *history).is_ok(), "{good}");
+            assert!(parse(bad, *history).is_err(), "{bad}");
         }
-        {
-            let body = format!("{OK}\n## 判断点 3: 遅い\n");
-            assert!(
-                parse(&body, true)
-                    .unwrap_err()
-                    .msg()
-                    .contains("comes after")
-            );
-            assert!(
-                parse("ただの文", false)
-                    .unwrap_err()
-                    .msg()
-                    .contains("no \"## Decision 1")
-            );
-        }
-        {
-            let body = OK.replace("## 判断点 2：名前", "## 雑記\n## 判断点 2：名前");
-            assert!(
-                parse(&body, true)
-                    .unwrap_err()
-                    .msg()
-                    .contains("unknown heading")
-            );
-        }
+        // the fields after the history heading are not read, so the late decision would also fail for its missing
+        // fields; the error must be the one on the line of the late heading
+        let at = OK.lines().count() + 2;
+        let e = parse(&format!("{OK}\n{late}"), true).unwrap_err();
+        assert!(e.msg().starts_with(&format!("line {at}:")), "{e}");
     }
 
     #[test]

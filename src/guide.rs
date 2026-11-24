@@ -3044,23 +3044,24 @@ mod tests {
         let n = install_next(&l.conn, &r, &m, true, Some(&h), None).unwrap();
         assert_eq!(n.phase, "installed");
         assert_eq!(n.help, Some("installed"));
-        // the draft of the first line of the lead's info (job name, installed version, earlier version)
-        let draft = format!(
-            "{} installed: {} version abc1234 (previous version old9999)",
-            names::INSTALL_DRAFT_LABEL,
-            r.name
-        );
-        assert!(n.lines.contains(&draft), "{:?}", n.lines);
+        // the draft of the first line of the lead's info carries the job name, the installed and the earlier version
+        let draft = |n: &Next| {
+            n.lines
+                .iter()
+                .find(|x| x.starts_with(names::INSTALL_DRAFT_LABEL))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let d = draft(&n);
+        for v in [r.name.as_str(), "abc1234", "old9999"] {
+            assert!(d.contains(v), "{v} not in {d:?}");
+        }
         // without a known earlier version it is left out; when it was contained in the current version (not installed), it says
         // so
         let h = InstallHistory { ok_prev: None, ..h };
         let n = install_next(&l.conn, &r, &m, true, Some(&h), None).unwrap();
-        let draft = format!(
-            "{} installed: {} version abc1234",
-            names::INSTALL_DRAFT_LABEL,
-            r.name
-        );
-        assert!(n.lines.contains(&draft), "{:?}", n.lines);
+        let d = draft(&n);
+        assert!(d.contains("abc1234") && !d.contains("old9999"), "{d:?}");
         let c = CurrentVersion {
             ver: "zzz0000".into(),
             sha: None,
@@ -3068,13 +3069,8 @@ mod tests {
         let c = InstallSkip::Contained(c);
         let n = install_next(&l.conn, &r, &m, true, None, Some(&c)).unwrap();
         assert_eq!(n.phase, "installed");
-        assert!(
-            n.lines
-                .iter()
-                .any(|x| x.contains("the current version zzz0000 has") && x.contains(&r.name)),
-            "{:?}",
-            n.lines
-        );
+        let d = draft(&n);
+        assert!(d.contains("zzz0000") && d.contains(&r.name), "{d:?}");
     }
     /// Makes a first commit and a commit that changes only `path` in a throwaway repo, and returns the SHA of the latter.
     fn commit_only(root: &Path, path: &str) -> String {

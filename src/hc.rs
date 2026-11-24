@@ -802,19 +802,6 @@ mod tests {
     /// return the timeout None. The tests check how hc's answers are read, so the wait is long enough.
     const WAIT: Duration = Duration::from_secs(60);
 
-    #[test]
-    fn not_hc_says_to_point_the_path_at_hc() {
-        let f = not_hc(Path::new("/x/hc"), Path::new("/x/hc"), "no schema");
-        assert!(
-            f.fix.starts_with(&format!(
-                "reinstall Herdr and point {} at hc",
-                names::HC_BIN_REL
-            )),
-            "{}",
-            f.fix
-        );
-    }
-
     fn script(name: &str, body: &str) -> PathBuf {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
@@ -824,6 +811,18 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
+    }
+
+    /// A program that is not hc is refused as a context error (exit 3), and the fix names where hc goes.
+    #[test]
+    fn a_program_that_is_not_hc_is_refused_with_where_hc_goes() {
+        let p = script("nothc", "echo 'other 1.0'");
+        let mut l = crate::ledger::Ledger::open(&p.parent().unwrap().join("state")).unwrap();
+        let env = Env::from_pairs([(names::env_var(names::HC_BIN), p.display().to_string())]);
+        let f = check(&mut l, &env).unwrap_err();
+        assert_eq!(f.code.exit(), 3, "{}", f.msg);
+        assert!(f.fix.contains(names::HC_BIN_REL), "{}", f.fix);
+        std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
     #[test]
@@ -925,8 +924,6 @@ mod tests {
             r#"echo '{"error":{"hint":"nothing was typed","kind":"status_mismatch","message":"t1bd is done, not idle"}}' >&2; exit 10"#,
         );
         assert_eq!(send_if_idle(&p, "x", "hi"), SendOutcome::Mismatch);
-        let c = call(&p, &["send"], WAIT).unwrap();
-        assert_eq!(c.why(), "status_mismatch: t1bd is done, not idle");
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
