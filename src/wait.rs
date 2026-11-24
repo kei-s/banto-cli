@@ -292,7 +292,7 @@ pub fn unread(conn: &Connection, addr: &str, job: Option<&str>) -> Res<Vec<Unrea
 pub fn worker_terms(conn: &Connection, job: &str) -> Res<BTreeMap<String, String>> {
     let mut st = conn.prepare(
         "SELECT task, worker FROM tasks WHERE job=?1 AND worker IS NOT NULL AND removed_at IS NULL
-         UNION SELECT substr(role, 5) || '-reviewer', name FROM terms WHERE job=?1 AND role LIKE 'reviewer:%'",
+         UNION SELECT substr(role, instr(role, ':') + 1) || '-reviewer', name FROM terms WHERE job=?1 AND role LIKE 'reviewer:%'",
     )?;
     let rows = st
         .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?

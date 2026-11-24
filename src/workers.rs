@@ -1641,7 +1641,7 @@ pub fn stray_candidates_in(conn: &Connection, scope: Scope) -> Res<Vec<Stray>> {
         "SELECT t.name, t.job, r.state, t.role FROM terms t JOIN jobs r ON r.name=t.job
           WHERE (t.role LIKE 'worker:%' OR t.role LIKE 'reviewer:%') AND t.status IS NOT 'gone'
             AND (CASE WHEN ?1 IS NULL THEN r.state IN ({states}) ELSE t.job=?1 END)
-            AND (?2 IS NULL OR substr(t.role, 5) IN (SELECT value FROM json_each(?2)))
+            AND (?2 IS NULL OR substr(t.role, instr(t.role, ':') + 1) IN (SELECT value FROM json_each(?2)))
          UNION
          SELECT k.worker, k.job, r.state, 'worker:' || k.task FROM tasks k JOIN jobs r ON r.name=k.job
           WHERE k.worker IS NOT NULL AND k.removed_at IS NULL
