@@ -45,36 +45,6 @@ fn dead_pid() -> u32 {
     pid
 }
 
-/// A 1.2 ledger (no convs) runs the 1.3 step, gets convs and ends at 1.3.
-#[test]
-fn ledger_migrates_1_2_to_1_3_with_convs() {
-    let s = Sandbox::seeded();
-    s.db()
-        .execute_batch(
-            "DROP TABLE IF EXISTS convs;
-             UPDATE meta SET value='1.2' WHERE key='schema_version';",
-        )
-        .unwrap();
-    run(s.cmd().args(["status", "--no-hc"]), None).ok();
-    let db = s.db();
-    let v: String = db
-        .query_row(
-            "SELECT value FROM meta WHERE key='schema_version'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(v, "1.9");
-    let n: i64 = db
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='convs'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(n, 1);
-}
-
 /// A ledger ask (`bnt ask`) can be put only by an SDK banto with `[ask] channel = ledger`. A terminal banto, and an SDK
 /// banto with channel dialog, get exit 5 and nothing is put.
 #[test]

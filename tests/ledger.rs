@@ -482,82 +482,60 @@ fn schema_1_0_and_1_1_ledgers_are_migrated() {
     }
 }
 
-/// A 1.3 ledger (no steps, no judges) runs the steps from 1.4, gets both tables and ends at the current version.
+/// A ledger of each older minor, made by dropping what a later step adds, runs the steps from there, gets back what
+/// was dropped and ends at the current version. One row per step that adds a table or an index: (the version, the SQL
+/// that takes the ledger back to it, the tables it must get, the indexes it must get with their columns).
 #[test]
-fn ledger_migrates_1_3_to_1_4_with_steps_and_judges() {
-    let s = Sandbox::seeded();
-    s.db()
-        .execute_batch(
-            "DROP TABLE IF EXISTS steps;
-             DROP TABLE IF EXISTS judges;
-             UPDATE meta SET value='1.3' WHERE key='schema_version';",
-        )
-        .unwrap();
-    run(s.cmd().args(["status", "--no-hc"]), None).ok();
-    let db = s.db();
-    assert_eq!(schema_of(&db), "1.9");
-    assert!(has_table(&db, "steps"));
-    assert!(has_table(&db, "judges"));
-}
-
-/// A 1.4 ledger (no backlog) runs the 1.5 step, gets the backlog table and ends at the current version.
-#[test]
-fn ledger_migrates_1_4_to_1_5_with_backlog() {
-    let s = Sandbox::seeded();
-    s.db()
-        .execute_batch(
-            "DROP TABLE IF EXISTS backlog;
-             UPDATE meta SET value='1.4' WHERE key='schema_version';",
-        )
-        .unwrap();
-    run(s.cmd().args(["status", "--no-hc"]), None).ok();
-    let db = s.db();
-    assert_eq!(schema_of(&db), "1.9");
-    assert!(has_table(&db, "backlog"));
-}
-
-/// A 1.6 ledger (no asks) runs the 1.7 step, gets the asks table and ends at the current version.
-#[test]
-fn ledger_migrates_1_6_to_1_7_with_asks() {
-    let s = Sandbox::seeded();
-    s.db()
-        .execute_batch(
-            "DROP TABLE IF EXISTS asks;
-             UPDATE meta SET value='1.6' WHERE key='schema_version';",
-        )
-        .unwrap();
-    run(s.cmd().args(["status", "--no-hc"]), None).ok();
-    let db = s.db();
-    assert_eq!(schema_of(&db), "1.9");
-    assert!(has_table(&db, "asks"));
-}
-
-/// A 1.7 ledger (no job indexes on events and messages) runs the 1.8 step, gets both indexes and ends at 1.8.
-#[test]
-fn ledger_migrates_1_7_to_1_8_with_job_indexes() {
-    let s = Sandbox::seeded();
-    s.db()
-        .execute_batch(
-            "DROP INDEX IF EXISTS events_job_ev;
-             DROP INDEX IF EXISTS messages_job_kind;
-             UPDATE meta SET value='1.7' WHERE key='schema_version';",
-        )
-        .unwrap();
-    run(s.cmd().args(["status", "--no-hc"]), None).ok();
-    let db = s.db();
-    assert_eq!(schema_of(&db), "1.9");
-    for (ix, cols) in [
-        ("events_job_ev", "job,ev"),
-        ("messages_job_kind", "job,kind"),
-    ] {
-        let got: String = db
-            .query_row(
-                "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info(?1) ORDER BY seqno)",
-                [ix],
-                |r| r.get(0),
-            )
+fn ledger_migrates_older_minors_to_the_current_version() {
+    type Row = (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static [(&'static str, &'static str)],
+    );
+    let rows: &[Row] = &[
+        ("1.2", "DROP TABLE IF EXISTS convs;", &["convs"], &[]),
+        (
+            "1.3",
+            "DROP TABLE IF EXISTS steps; DROP TABLE IF EXISTS judges;",
+            &["steps", "judges"],
+            &[],
+        ),
+        ("1.4", "DROP TABLE IF EXISTS backlog;", &["backlog"], &[]),
+        ("1.6", "DROP TABLE IF EXISTS asks;", &["asks"], &[]),
+        (
+            "1.7",
+            "DROP INDEX IF EXISTS events_job_ev; DROP INDEX IF EXISTS messages_job_kind;",
+            &[],
+            &[
+                ("events_job_ev", "job,ev"),
+                ("messages_job_kind", "job,kind"),
+            ],
+        ),
+    ];
+    for (version, drop, tables, indexes) in rows {
+        let s = Sandbox::seeded();
+        s.db()
+            .execute_batch(&format!(
+                "{drop} UPDATE meta SET value='{version}' WHERE key='schema_version';"
+            ))
             .unwrap();
-        assert_eq!(got, cols, "{ix}");
+        run(s.cmd().args(["status", "--no-hc"]), None).ok();
+        let db = s.db();
+        assert_eq!(schema_of(&db), "1.9", "from {version}");
+        for t in *tables {
+            assert!(has_table(&db, t), "from {version}: no table {t}");
+        }
+        for (ix, cols) in *indexes {
+            let got: String = db
+                .query_row(
+                    "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info(?1) ORDER BY seqno)",
+                    [ix],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(&got, cols, "from {version}: {ix}");
+        }
     }
 }
 
