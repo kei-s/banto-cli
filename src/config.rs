@@ -599,57 +599,45 @@ impl Config {
                         c.read_ask(&mut r, t);
                     }
                 }
-                "models" => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                "worker" => c.worker_model = r.model(k, v),
-                                "reviewer" => c.reviewer_model = r.model(k, v),
-                                names::MODELS_KEY_LEAD => c.lead_model = r.model(k, v),
-                                _ => r.unknown_key("models", k),
-                            }
-                        }
+                "models" => r.each("models", k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        "worker" => c.worker_model = r.model(k, v),
+                        "reviewer" => c.reviewer_model = r.model(k, v),
+                        names::MODELS_KEY_LEAD => c.lead_model = r.model(k, v),
+                        _ => return false,
                     }
-                }
-                "limits" => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                "wave_parallel" => {
-                                    c.wave_parallel = r.int(k, v, 1).map(crate::num::saturating_u32)
-                                }
-                                "max_leads" => {
-                                    c.max_leads = r.int(k, v, 1).map(crate::num::saturating_u32)
-                                }
-                                names::LIMITS_KEY_LOAD_MAX => c.load_max = r.positive(k, v),
-                                names::LIMITS_KEY_WAKE_LOAD_MARGIN => {
-                                    c.wake_load_margin = r.positive(k, v)
-                                }
-                                "verify_slots" => {
-                                    c.verify_slots = r.int(k, v, 0).map(crate::num::saturating_u32)
-                                }
-                                "heavy_cmds" => c.heavy_cmds = r.cmds(k, v),
-                                "sweep_dirs" => c.sweep_dirs = r.cmds(k, v),
-                                SWEEP_ON_MERGE_KEY => c.sweep_on_merge = r.boolean(k, v),
-                                "min_free_mb" => c.min_free_mb = r.int(k, v, 0),
-                                "worktree_min_free_mb" => c.worktree_min_free_mb = r.int(k, v, 0),
-                                names::LIMITS_KEY_BACKUP_MAX_MB => c.backup_max_mb = r.int(k, v, 1),
-                                CARGO_INCREMENTAL_KEY => c.cargo_incremental = r.boolean(k, v),
-                                "banto_context_k" => c.banto_context_k = r.int(k, v, 1),
-                                names::LIMITS_KEY_SETUP_TIMEOUT_S => {
-                                    c.setup_timeout_s = r.int(k, v, 1)
-                                }
-                                names::LIMITS_KEY_TRUST_WAIT_MS => c.trust_wait_ms = r.int(k, v, 1),
-                                names::LIMITS_KEY_GIT_TIMEOUT_S => c.git_timeout_s = r.int(k, v, 1),
-                                names::LIMITS_KEY_GH_TIMEOUT_S => c.gh_timeout_s = r.int(k, v, 1),
-                                names::LIMITS_KEY_SDK_CLAIM_GRACE_MS => {
-                                    c.sdk_claim_grace_ms = r.int(k, v, 0)
-                                }
-                                _ => r.unknown_key("limits", k),
-                            }
+                    true
+                }),
+                "limits" => r.each("limits", k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        "wave_parallel" => {
+                            c.wave_parallel = r.int(k, v, 1).map(crate::num::saturating_u32)
                         }
+                        "max_leads" => c.max_leads = r.int(k, v, 1).map(crate::num::saturating_u32),
+                        names::LIMITS_KEY_LOAD_MAX => c.load_max = r.positive(k, v),
+                        names::LIMITS_KEY_WAKE_LOAD_MARGIN => c.wake_load_margin = r.positive(k, v),
+                        "verify_slots" => {
+                            c.verify_slots = r.int(k, v, 0).map(crate::num::saturating_u32)
+                        }
+                        "heavy_cmds" => c.heavy_cmds = r.cmds(k, v),
+                        "sweep_dirs" => c.sweep_dirs = r.cmds(k, v),
+                        SWEEP_ON_MERGE_KEY => c.sweep_on_merge = r.boolean(k, v),
+                        "min_free_mb" => c.min_free_mb = r.int(k, v, 0),
+                        "worktree_min_free_mb" => c.worktree_min_free_mb = r.int(k, v, 0),
+                        names::LIMITS_KEY_BACKUP_MAX_MB => c.backup_max_mb = r.int(k, v, 1),
+                        CARGO_INCREMENTAL_KEY => c.cargo_incremental = r.boolean(k, v),
+                        "banto_context_k" => c.banto_context_k = r.int(k, v, 1),
+                        names::LIMITS_KEY_SETUP_TIMEOUT_S => c.setup_timeout_s = r.int(k, v, 1),
+                        names::LIMITS_KEY_TRUST_WAIT_MS => c.trust_wait_ms = r.int(k, v, 1),
+                        names::LIMITS_KEY_GIT_TIMEOUT_S => c.git_timeout_s = r.int(k, v, 1),
+                        names::LIMITS_KEY_GH_TIMEOUT_S => c.gh_timeout_s = r.int(k, v, 1),
+                        names::LIMITS_KEY_SDK_CLAIM_GRACE_MS => {
+                            c.sdk_claim_grace_ms = r.int(k, v, 0)
+                        }
+                        _ => return false,
                     }
-                }
+                    true
+                }),
                 // a retired table: not read, only told about (not NG)
                 names::RETIRED_TABLE_AUTOPILOT => r.retired_key(
                     k,
@@ -658,21 +646,18 @@ impl Config {
                         k.get_ref()
                     ),
                 ),
-                "banto" => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                "cwd" => c.banto_cwd = r.path("banto", k, v),
-                                names::BANTO_KEY_SUBSCRIPTIONS => {
-                                    r.sec = "banto";
-                                    c.banto_subscriptions = r.cmds(k, v);
-                                    r.sec = "limits";
-                                }
-                                _ => r.unknown_key("banto", k),
-                            }
+                "banto" => r.each("banto", k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        "cwd" => c.banto_cwd = r.path("banto", k, v),
+                        names::BANTO_KEY_SUBSCRIPTIONS => {
+                            r.sec = "banto";
+                            c.banto_subscriptions = r.cmds(k, v);
+                            r.sec = "limits";
                         }
+                        _ => return false,
                     }
-                }
+                    true
+                }),
                 "projects" => {
                     if let Some(t) = r.table(k, v) {
                         for (pk, pv) in t.iter() {
@@ -695,78 +680,60 @@ impl Config {
                         }
                     }
                 }
-                names::AGENT_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::AGENT_KEY_KIND => c.agent_kind = r.agent_kind(k, v),
-                                names::AGENT_KEY_CODEX_MODEL => {
-                                    // empty: codex's own default (the shipped example writes it so)
-                                    c.codex_model = match v.get_ref() {
-                                        DeValue::String(m) if m.is_empty() => None,
-                                        _ => r.model(k, v),
-                                    }
-                                }
-                                _ => r.unknown_key(names::AGENT_TABLE, k),
+                names::AGENT_TABLE => r.each(names::AGENT_TABLE, k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        names::AGENT_KEY_KIND => c.agent_kind = r.agent_kind(k, v),
+                        names::AGENT_KEY_CODEX_MODEL => {
+                            // empty: codex's own default (the shipped example writes it so)
+                            c.codex_model = match v.get_ref() {
+                                DeValue::String(m) if m.is_empty() => None,
+                                _ => r.model(k, v),
                             }
                         }
+                        _ => return false,
                     }
-                }
-                names::LAUNCH_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::LAUNCH_KEY_SURFACE => c.launch_surface = r.surface(k, v),
-                                _ => r.unknown_key(names::LAUNCH_TABLE, k),
-                            }
-                        }
+                    true
+                }),
+                names::LAUNCH_TABLE => r.each(names::LAUNCH_TABLE, k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        names::LAUNCH_KEY_SURFACE => c.launch_surface = r.surface(k, v),
+                        _ => return false,
                     }
-                }
-                names::OUTPUT_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::OUTPUT_KEY_NARRATION => c.narration = r.boolean(k, v),
-                                names::OUTPUT_KEY_USER_LANG => c.user_lang = r.user_lang(k, v),
-                                _ => r.unknown_key(names::OUTPUT_TABLE, k),
-                            }
-                        }
+                    true
+                }),
+                names::OUTPUT_TABLE => r.each(names::OUTPUT_TABLE, k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        names::OUTPUT_KEY_NARRATION => c.narration = r.boolean(k, v),
+                        names::OUTPUT_KEY_USER_LANG => c.user_lang = r.user_lang(k, v),
+                        _ => return false,
                     }
-                }
-                names::SCRATCH_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::SCRATCH_KEY_BASH_ALLOWLIST => {
-                                    c.scratch_allowlist = r.boolean(k, v)
-                                }
-                                _ => r.unknown_key(names::SCRATCH_TABLE, k),
-                            }
-                        }
+                    true
+                }),
+                names::SCRATCH_TABLE => r.each(names::SCRATCH_TABLE, k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        names::SCRATCH_KEY_BASH_ALLOWLIST => c.scratch_allowlist = r.boolean(k, v),
+                        _ => return false,
                     }
-                }
-                names::HERDR_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::HERDR_KEY_STATUS_OSC => c.herdr_status_osc = r.boolean(k, v),
-                                _ => r.unknown_key(names::HERDR_TABLE, k),
-                            }
-                        }
+                    true
+                }),
+                names::HERDR_TABLE => r.each(names::HERDR_TABLE, k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        names::HERDR_KEY_STATUS_OSC => c.herdr_status_osc = r.boolean(k, v),
+                        _ => return false,
                     }
-                }
+                    true
+                }),
                 names::MCP_TABLE => {
-                    if let Some(t) = r.table(k, v) {
-                        r.sec = names::MCP_TABLE;
-                        for (k, v) in t.iter() {
-                            match k.get_ref().as_ref() {
-                                names::MCP_KEY_REQUIRED => c.mcp_required = r.cmds(k, v),
-                                names::MCP_KEY_WAIT_S => c.mcp_wait_s = r.int(k, v, 0),
-                                _ => r.unknown_key(names::MCP_TABLE, k),
-                            }
+                    r.sec = names::MCP_TABLE;
+                    r.each(names::MCP_TABLE, k, v, |r, k, v| {
+                        match k.get_ref().as_ref() {
+                            names::MCP_KEY_REQUIRED => c.mcp_required = r.cmds(k, v),
+                            names::MCP_KEY_WAIT_S => c.mcp_wait_s = r.int(k, v, 0),
+                            _ => return false,
                         }
-                        r.sec = "limits";
-                    }
+                        true
+                    });
+                    r.sec = "limits";
                 }
                 names::CONFIG_KEY_SHELL => c.shell = r.shell_path(k, v),
                 names::CONFIG_KEY_HC_BIN => c.hc_bin = r.hc_bin(k, v),
@@ -1941,6 +1908,24 @@ impl Reader<'_> {
             format!("unknown key {name} (ignored)"),
             format!("change it to a key in the template of {BIN} help config, or remove it"),
         );
+    }
+
+    /// Reads the table `k` (`[name]`) key by key: `read` returns false for a key it does not know, which is told as an
+    /// unknown key of `[name]`. A value that is not a table is NG ([`Reader::table`]).
+    fn each(
+        &mut self,
+        name: &str,
+        k: &Key,
+        v: &Spanned<DeValue>,
+        mut read: impl FnMut(&mut Self, &Key, &Spanned<DeValue>) -> bool,
+    ) {
+        if let Some(t) = self.table(k, v) {
+            for (k, v) in t.iter() {
+                if !read(self, k, v) {
+                    self.unknown_key(name, k);
+                }
+            }
+        }
     }
 
     fn table<'a, 'i>(&mut self, k: &Key, v: &'a Spanned<DeValue<'i>>) -> Option<&'a DeTable<'i>> {
