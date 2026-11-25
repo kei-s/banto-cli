@@ -17,6 +17,7 @@ mod finish;
 mod inbox;
 mod misc;
 mod post;
+mod selfinstall;
 mod show;
 mod start;
 mod task;
@@ -173,6 +174,9 @@ Commands:
   sdk close <terminal>                close an Agent SDK host, check that the agent ended and remove the terminal (finish runs it;
                                       lead: run it again when finish left the terminal)
   doctor                              check yourself, the ledger, hc and the personal config
+  self install (--approved <ID> --job <job>|--first-install) [--force]
+                                      install this {BIN} (a release put in a throwaway folder by the installer) into $HOME: smoke test,
+                                      ledger copy and approval checks, then the switch (bnt self install --help)
   hook session-start|stop|watch|pre-tool
                                       called from the agent's hooks (people do not run it. pre-tool denies the forbidden operations of workers and reviewers,
                                       a git checkout that writes a file back (fix: git show <rev>:./<path> > <path>),
@@ -247,6 +251,8 @@ pub enum Cmd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Hook,
+    /// `bnt self install`: it never opens the real ledger, so it does not end through [`finish`]
+    SelfInstall,
     Run(Cmd),
 }
 
@@ -304,6 +310,9 @@ impl Entry {
         if word == "hook" {
             return Some(Entry::Hook);
         }
+        if word == selfinstall::WORD {
+            return Some(Entry::SelfInstall);
+        }
         CMD_WORDS
             .iter()
             .find(|(w, _)| *w == word)
@@ -346,6 +355,7 @@ pub fn main(args: &[String], env: &Env) -> u8 {
         None => None,
         Some(Ok(Entry::Run(c))) => Some(c),
         Some(Ok(Entry::Hook)) => return hook_entry(rest, env),
+        Some(Ok(Entry::SelfInstall)) => return selfinstall::main(rest, env),
         Some(Err(w)) => {
             install_panic_fix();
             return finish(Err(unknown_command(w)), None, rest, env);

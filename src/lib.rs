@@ -9,6 +9,7 @@ pub mod backlog;
 pub mod basesha;
 pub mod brief;
 pub mod briefcheck;
+pub mod bundle;
 pub mod cli;
 pub mod config;
 pub mod configview;

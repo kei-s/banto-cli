@@ -15,6 +15,9 @@ src/main.rs cli hooks worker
 # lib.rs: the module list and version_json (ledger and release read the version)
 src/lib.rs cli ledger release
 src/cli.rs cli lifecycle message json hooks
+# bnt self install: the install of a release (tests/self_install.rs) and the built-in files it writes
+src/cli/selfinstall.rs self_install
+src/bundle.rs self_install
 src/cli/* cli lifecycle message json hooks
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker
@@ -118,7 +121,7 @@ tests/e2e/* none
 # Shipped scripts, guides and hooks
 scripts/install.sh release
 scripts/bnt-install release
-scripts/bnt-rollback release
+scripts/bnt-rollback release self_install
 scripts/check-guide-*.sh release
 docs/guide-reasons-baseline.txt release
 # the layers check has no test; mise run lint runs it
@@ -128,7 +131,7 @@ scripts/check-banned-words.sh none
 docs/layers-baseline.txt none
 # tests/json.rs checks the codes of machine-codes.md; tests/docs.rs the names, paths and commands of every doc
 docs/machine-codes.md json docs
-share/* release guide docs
+share/* release self_install guide docs
 
 # sdk-host and its node_modules: only mise run ci runs sdk-test
 sdk-host/* all

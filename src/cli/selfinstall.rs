@@ -1,0 +1,1480 @@
+//! `bnt self install`: the production install of the running `bnt` (a release that the dist installer put in a
+//! throwaway folder). It does what scripts/bnt-install does for a source build, with the guides, the plugin, the
+//! sdk-host sources, bnt-rollback and the fake hc built into the binary ([`crate::bundle`]), and the ledger copy read
+//! with rusqlite (no sqlite3). The places, the history format, the exit codes and the lines it prints are those of
+//! bnt-install, so bnt-rollback and `bnt next` read both the same way.
+//!
+//! The approval gate is that of bnt-install without "the job's repo is the same git": a release has no repo. To update,
+//! make the update one job and pass the `--approve install` answer of that job.
+//!
+//! It never opens the real ledger (only `cp`), so it does not end through [`super::finish`].
+
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::agent::claude::{CONFIG_DIR_VAR, PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON};
+use crate::bundle;
+use crate::ctx::Args;
+use crate::env::Env;
+use crate::error::{Code, Fail, Res, install_panic_fix, print_fail_as};
+use crate::guide::{
+    INSTALL_APPROVED, INSTALL_EXIT_CHECK, INSTALL_EXIT_MAJOR, INSTALL_FIRST, INSTALL_JOB,
+    INSTALL_LOCK_WAIT_MS, INSTALL_RESTART_LINE,
+};
+use crate::names::{self, BIN, env_var};
+use crate::{GIT_HASH, PKG_VERSION};
+
+/// The subcommand word (`bnt self install`).
+pub const WORD: &str = "self";
+
+fn usage() -> String {
+    format!(
+        "{BIN} {WORD} install ({INSTALL_APPROVED} <message ID> {INSTALL_JOB} <job> | {INSTALL_FIRST}) [--force]"
+    )
+}
+
+fn help() -> String {
+    format!(
+        "\
+Usage: {u}
+Installs this {BIN} (for example the one the release installer put in a throwaway folder) into $HOME, as
+scripts/bnt-install does for a source build: releases/<git>/, the {BIN} symlink, the guides, the plugin, the
+sdk-host (npm install with the npm next to node), bnt-rollback and history. It switches only after the smoke test,
+the ledger copy check and the approval gate.
+  {INSTALL_FIRST}                 the first install, when there is no ledger yet
+  {INSTALL_APPROVED} <ID> {INSTALL_JOB} <job>  the banto's answer with --approve install for the job of this update
+  --force                         install a version older than the current one
+Exit: 0 installed / 1 failed (written to history) / 2 usage / 3 older than the current version / {INSTALL_EXIT_CHECK} installed,
+but a check after it was nonzero / {INSTALL_EXIT_MAJOR} the ledger major goes up while other jobs are not done / 14 another
+install holds the lock
+",
+        u = usage()
+    )
+}
+
+/// The entry of `bnt self …`. Returns the exit code.
+pub fn main(rest: &[String], env: &Env) -> u8 {
+    install_panic_fix();
+    let out = match rest.split_first() {
+        Some((w, r)) if w == "install" => {
+            if r.iter().any(|a| a == "--help" || a == "-h") {
+                print!("{}", help());
+                Ok(())
+            } else {
+                Opts::parse(r).and_then(|o| install(&o, env))
+            }
+        }
+        _ => Err(Fail::usage(
+            format!("unknown {BIN} {WORD} command: {}", rest.join(" ")),
+            usage(),
+        )),
+    };
+    match out {
+        Ok(()) => 0,
+        Err(f) => {
+            print_fail_as(BIN, &f);
+            f.code.exit()
+        }
+    }
+}
+
+/// What lets the install switch: the first install without a ledger, or the install answer of a job.
+enum Approval {
+    First,
+    Answer { id: i64, job: String },
+}
+
+struct Opts {
+    approval: Approval,
+    force: bool,
+}
+
+/// A usage error of the approval arguments (exit 2; nothing is written).
+fn gate_usage(msg: &str) -> Fail {
+    Fail::usage(
+        msg,
+        format!(
+            "pass the message ID of the banto's install approval ({BIN} post answer <ID> --approve install) and its job \
+             as {INSTALL_APPROVED} <ID> {INSTALL_JOB} <job>. Only a first install without a ledger uses {INSTALL_FIRST}"
+        ),
+    )
+}
+
+impl Opts {
+    fn parse(rest: &[String]) -> Res<Opts> {
+        let a = Args::parse(
+            rest,
+            &["approved", "job"],
+            &["first-install", "force"],
+            &usage(),
+        )?;
+        crate::ctx::no_args(&a.pos, &usage())?;
+        let approval = match (a.has("first-install"), a.val("approved"), a.val("job")) {
+            (true, None, None) => Approval::First,
+            (true, _, _) => {
+                return Err(gate_usage(&format!(
+                    "{INSTALL_FIRST} cannot be used with {INSTALL_APPROVED} or {INSTALL_JOB}"
+                )));
+            }
+            (false, Some(id), Some(job)) => {
+                let id = id
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| *n > 0 && !id.starts_with('0') && !id.starts_with('+'))
+                    .ok_or_else(|| {
+                        gate_usage(&format!(
+                            "{INSTALL_APPROVED} must be a message ID (an integer of 1 or more): {id}"
+                        ))
+                    })?;
+                Approval::Answer {
+                    id,
+                    job: job.to_string(),
+                }
+            }
+            (false, Some(_), None) => {
+                return Err(gate_usage(&format!(
+                    "{INSTALL_APPROVED} needs {INSTALL_JOB} <job>"
+                )));
+            }
+            (false, None, _) => {
+                return Err(gate_usage(&format!(
+                    "no install approval ({INSTALL_APPROVED} <message ID> {INSTALL_JOB} <job>)"
+                )));
+            }
+        };
+        Ok(Opts {
+            approval,
+            force: a.has("force"),
+        })
+    }
+}
+
+/// The places under `$HOME` (the same as scripts/bnt-install).
+struct Places {
+    home: PathBuf,
+    rel: PathBuf,
+    link: PathBuf,
+    stats_link: PathBuf,
+    rollback: PathBuf,
+    plugin_dir: PathBuf,
+    docs: PathBuf,
+    db: PathBuf,
+    sdk_dir: PathBuf,
+    sdk_entry: PathBuf,
+    history: PathBuf,
+}
+
+impl Places {
+    fn new(home: &Path) -> Places {
+        let rel = home.join(names::RELEASES_REL);
+        let link = home.join(names::BIN_LINK_REL);
+        let sdk_entry = home.join(names::SDK_HOST_REL);
+        Places {
+            home: home.to_path_buf(),
+            history: rel.join(names::RELEASES_HISTORY),
+            stats_link: link.with_file_name(names::STATS_BIN),
+            rollback: home.join(names::ROLLBACK_REL),
+            plugin_dir: home.join(PLUGIN_DIR_REL),
+            docs: home.join(names::DOCS_DIR_REL),
+            db: home.join(names::STATE_ROOT_REL).join(names::DB_FILE),
+            // <sdk-host>/bin/bnt-sdk-host
+            sdk_dir: sdk_entry
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+            sdk_entry,
+            rel,
+            link,
+        }
+    }
+}
+
+/// What the install made that must go away however it ends (the lock only if taken; the plugin moved aside comes back
+/// when the new one is not in place).
+struct Cleanup {
+    tmp: Option<PathBuf>,
+    stage: PathBuf,
+    plugin_new: PathBuf,
+    plugin_dir: PathBuf,
+    plugin_old: Option<PathBuf>,
+    lock: Option<PathBuf>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(t) = &self.tmp {
+            let _ = fs::remove_dir_all(t);
+        }
+        let _ = fs::remove_dir_all(&self.stage);
+        let _ = fs::remove_dir_all(&self.plugin_new);
+        if let Some(old) = &self.plugin_old
+            && old.is_dir()
+        {
+            if self.plugin_dir.is_dir() {
+                let _ = fs::remove_dir_all(old);
+            } else {
+                let _ = fs::rename(old, &self.plugin_dir);
+            }
+        }
+        if let Some(l) = &self.lock {
+            let _ = fs::remove_dir_all(l);
+        }
+    }
+}
+
+/// One install: the places, the version and what history gets.
+struct Run<'a> {
+    p: Places,
+    env: &'a Env,
+    opts: &'a Opts,
+    /// The version name (releases/<this>): the short git hash of the build
+    hash: &'static str,
+    /// The current version (where the symlink points), if any
+    cur: Option<String>,
+    /// The job column of history (the job once the approval is checked)
+    hist_job: String,
+    tmp: PathBuf,
+    stage: PathBuf,
+}
+
+/// The time of a history line (`date '+%Y-%m-%dT%H:%M:%S%z'`).
+fn history_time() -> String {
+    let ms = crate::timefmt::now_ms();
+    let off = crate::timefmt::offset_ms(ms);
+    let m = off.abs() / 60_000;
+    let sign = if off < 0 { '-' } else { '+' };
+    format!(
+        "{}{sign}{:02}{:02}",
+        crate::timefmt::full_at(ms, off).replace(' ', "T"),
+        m / 60,
+        m % 60
+    )
+}
+
+fn exit_code(n: i32) -> Code {
+    Code::from_status(n)
+}
+
+/// The fix of a failure written to history.
+const FAIL_FIX: &str = "read the lines above, fix the cause and run the same command again";
+
+impl Run<'_> {
+    fn cur_or(&self, none: &str) -> String {
+        self.cur.clone().unwrap_or_else(|| none.to_string())
+    }
+
+    /// Without history, write the header and the current version as a seed line, so that it can be rolled back to.
+    fn history_init(&self) -> Res<()> {
+        if self.p.history.exists() {
+            return Ok(());
+        }
+        let mut t = String::from("# time\tkind\tversion\tprevious\tresult\tSHA\tnote\tjob\n");
+        if let Some(c) = &self.cur
+            && is_exec(&self.p.rel.join(c).join(BIN))
+        {
+            t.push_str(&format!(
+                "{}\tseed\t{c}\t-\tok\t-\tcurrent version of an older install\n",
+                history_time()
+            ));
+        }
+        let tmp = self
+            .p
+            .history
+            .with_extension(format!("tmp.{}", std::process::id()));
+        fs::write(&tmp, t)?;
+        fs::rename(&tmp, &self.p.history)?;
+        Ok(())
+    }
+
+    /// One install line in history (one write call).
+    fn record(&self, result: &str, note: &str) -> Res<()> {
+        self.history_init()?;
+        let note = if self.opts.force {
+            format!("{note}, force")
+        } else {
+            note.to_string()
+        };
+        let line = format!(
+            "{}\tinstall\t{}\t{}\t{result}\t{}\t{note}\t{}\n",
+            history_time(),
+            self.hash,
+            self.cur_or("-"),
+            self.hash,
+            self.hist_job
+        );
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&self.p.history)?
+            .write_all(line.as_bytes())?;
+        Ok(())
+    }
+
+    /// Writes `result` to history and gives the failure (exit 1, nothing switched).
+    fn fail(&self, result: &str, msg: &str) -> Fail {
+        if let Err(e) = self.record(result, msg) {
+            return e;
+        }
+        Fail::new(
+            Code::Internal,
+            format!(
+                "{msg}. Not switched (current version: {}). Wrote {result} to history",
+                self.cur_or("none")
+            ),
+            FAIL_FIX,
+        )
+    }
+}
+
+fn is_exec(p: &Path) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn write_file(p: &Path, text: &[u8], exec: bool) -> Res<()> {
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d)?;
+    }
+    fs::write(p, text)?;
+    fs::set_permissions(
+        p,
+        fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+    )?;
+    Ok(())
+}
+
+/// Writes `text` next to `dst`, then renames it over `dst` (a reader never sees half a file).
+fn replace_file(dst: &Path, text: &[u8], exec: bool) -> Res<()> {
+    let tmp = PathBuf::from(format!("{}.tmp.{}", dst.display(), std::process::id()));
+    write_file(&tmp, text, exec)?;
+    fs::rename(&tmp, dst)?;
+    Ok(())
+}
+
+/// Writes the built-in files under `dir` into `to`, with `@HOME@` in the plugin's hooks.json replaced by `home`.
+fn write_bundle(dir: &'static str, to: &Path, home: &Path) -> Res<()> {
+    for (rest, f) in bundle::under(dir) {
+        let text = if dir == bundle::PLUGIN_DIR && rest == PLUGIN_HOOKS_JSON {
+            f.text.replace("@HOME@", &home.display().to_string())
+        } else {
+            f.text.to_string()
+        };
+        write_file(&to.join(rest), text.as_bytes(), f.exec)?;
+    }
+    Ok(())
+}
+
+/// The time limit of the smoke test and of each check after the switch.
+const LIMIT: Duration = Duration::from_secs(180);
+
+/// Runs `c` (stdin from `input`, or none) with stdout to `out` and stderr to `err` in its own session, up to
+/// `deadline`. Ok(true) when it exited 0; a child past the deadline is stopped with its group.
+fn run_until(
+    c: &mut Command,
+    input: Option<&Path>,
+    out: Stdio,
+    err: Stdio,
+    deadline: Instant,
+) -> Res<bool> {
+    crate::verify::new_session(c);
+    c.stdin(match input {
+        Some(p) => Stdio::from(fs::File::open(p)?),
+        None => Stdio::null(),
+    })
+    .stdout(out)
+    .stderr(err);
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            eprintln!("cannot start {:?}: {e}", c.get_program());
+            return Ok(false);
+        }
+    };
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(st.success());
+        }
+        if Instant::now() >= deadline {
+            crate::verify::stop_tree(&mut child);
+            eprintln!("{:?} did not end in time; stopped", c.get_program());
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Both streams appended to `log`.
+fn to_log(log: &Path) -> Res<(Stdio, Stdio)> {
+    let f = fs::OpenOptions::new().create(true).append(true).open(log)?;
+    Ok((Stdio::from(f.try_clone()?), Stdio::from(f)))
+}
+
+/// Both streams to this process's stdout (the post-install checks print their output).
+fn to_stdout() -> Res<(Stdio, Stdio)> {
+    use std::os::fd::AsFd as _;
+    std::io::stdout().flush()?;
+    let out = std::io::stdout().as_fd().try_clone_to_owned()?;
+    let err = out.try_clone()?;
+    Ok((Stdio::from(out), Stdio::from(err)))
+}
+
+fn log_line(log: &Path, line: &str) -> Res<()> {
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?
+        .write_all(format!("{line}\n").as_bytes())?;
+    Ok(())
+}
+
+/// The last `n` lines of a log on stderr.
+fn tail(log: &Path, n: usize) {
+    let t = fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = t.lines().collect();
+    for l in &lines[lines.len().saturating_sub(n)..] {
+        eprintln!("{l}");
+    }
+}
+
+/// The shell of the slot in the smoke test: `BANTO_SHELL=/bin/sh`, or the `SHELL` of the install's environment, to go
+/// through the same choice as production.
+enum SlotShell<'a> {
+    Fixed,
+    Login(&'a str),
+}
+
+/// A clean environment with the fakes of the folder `d` (made by [`fake_dir`]).
+fn fake_env(d: &Path, prog: &Path, shell: &SlotShell) -> Command {
+    let mut c = Command::new(prog);
+    c.env_clear()
+        .env("HOME", d.join("home"))
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env(env_var(names::ROOT), d.join("root"))
+        .env(env_var(names::CONFIG), names::CONFIG_NONE)
+        .env(env_var(names::HC_BIN), d.join("hc"))
+        .env(env_var("CLAUDE_BIN"), d.join("true"))
+        .env(env_var("GH_BIN"), d.join("no-gh"))
+        .env(env_var("HERDR_APP_BIN"), d.join("no-herdr-app"));
+    match shell {
+        SlotShell::Fixed => c.env(env_var(names::SHELL), "/bin/sh"),
+        SlotShell::Login(s) => c.env(names::LOGIN_SHELL_VAR, s),
+    };
+    c
+}
+
+/// The folder of the fakes: home/, root/, the fake hc (its Herdr labels match nothing) and a `true`.
+fn fake_dir(d: &Path) -> Res<()> {
+    for s in ["home", "root", "hc-status"] {
+        fs::create_dir_all(d.join(s))?;
+    }
+    let hc = bundle::FAKE_HC
+        .text
+        .replace("@DIR@", &d.display().to_string())
+        .replace("@HERDR_TAB@", "bnt-install-none")
+        .replace("@HERDR_SPACE@", "bnt-install-none");
+    write_file(&d.join("hc"), hc.as_bytes(), true)?;
+    write_file(&d.join("true"), b"#!/bin/sh\nexit 0\n", true)?;
+    Ok(())
+}
+
+/// Every `command` string in a hooks.json.
+fn hook_commands(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, x) in m {
+                match (k.as_str(), x) {
+                    ("command", serde_json::Value::String(s)) => out.push(s.clone()),
+                    _ => hook_commands(x, out),
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| hook_commands(x, out)),
+        _ => {}
+    }
+}
+
+/// Whether hooks.json `p` has at least one command and each is `<bnt> hook <name>`; otherwise the reason.
+fn hook_paths(p: &Path, bnt: &Path) -> Result<Vec<String>, String> {
+    let v: serde_json::Value = fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or_else(|| format!("cannot read {}", p.display()))?;
+    let mut cmds = Vec::new();
+    hook_commands(&v, &mut cmds);
+    if cmds.is_empty() {
+        return Err(format!("no command: {}", p.display()));
+    }
+    let head = format!("{} hook ", bnt.display());
+    for c in &cmds {
+        let ok = c.strip_prefix(&head).is_some_and(|n| {
+            !n.is_empty() && n.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-')
+        });
+        if !ok {
+            return Err(format!(
+                "{c}: the command does not point at {}: {}",
+                bnt.display(),
+                p.display()
+            ));
+        }
+    }
+    Ok(cmds)
+}
+
+/// The `version` of `bnt version --json` as (major, minor, patch); None when it cannot be read.
+fn semver(v: &str) -> Option<(u64, u64, u64)> {
+    let core = v.split(['-', '+']).next()?;
+    let mut it = core.split('.').map(|n| n.parse::<u64>().ok());
+    let t = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(t)
+}
+
+/// The `version` that `bnt version --json` of `bin` prints (None when it cannot be read).
+fn version_of(bin: &Path, tmp: &Path) -> Option<String> {
+    let out = tmp.join("current-version.json");
+    let f = fs::File::create(&out).ok()?;
+    let mut c = Command::new(bin);
+    c.env_clear().args(["version", "--json"]);
+    let ok = run_until(
+        &mut c,
+        None,
+        Stdio::from(f),
+        Stdio::null(),
+        Instant::now() + Duration::from_secs(30),
+    )
+    .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&out).ok()?).ok()?;
+    ok.then(|| v.get("version")?.as_str().map(str::to_string))?
+}
+
+fn install(opts: &Opts, env: &Env) -> Res<()> {
+    let home = env.home()?;
+    if !home.is_absolute() {
+        return Err(Fail::context(
+            format!("HOME is not an absolute path: {}", home.display()),
+            "set HOME to an absolute path",
+        ));
+    }
+    let hash = GIT_HASH;
+    if hash.is_empty()
+        || hash.starts_with('.')
+        || hash.contains('/')
+        || hash.contains(char::is_whitespace)
+    {
+        return Err(Fail::internal(format!(
+            "cannot be used as a version name: {hash}"
+        )));
+    }
+    let exe = std::env::current_exe()?;
+    let p = Places::new(&home);
+    fs::create_dir_all(&p.rel)?;
+    if let Some(d) = p.link.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let pid = std::process::id();
+    let stage = p.rel.join(format!(".stage.{pid}"));
+    let mut guard = Cleanup {
+        tmp: None,
+        stage: stage.clone(),
+        plugin_new: PathBuf::from(format!("{}.new.{pid}", p.plugin_dir.display())),
+        plugin_dir: p.plugin_dir.clone(),
+        plugin_old: None,
+        lock: None,
+    };
+    take_lock(&p.rel.join(".install.lock"), env, &mut guard)?;
+
+    let cur = fs::read_link(&p.link).ok().and_then(|t| {
+        t.parent()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+    });
+
+    // the throwaway places (smoke test, ledger copy), under TMPDIR
+    let tmp_root = env
+        .get("TMPDIR")
+        .filter(|t| !t.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    let tmp = tmp_root.join(format!("bnt-install.{pid}.{}", crate::timefmt::now_ms()));
+    fs::create_dir_all(&tmp)?;
+    let tmp = fs::canonicalize(&tmp)?;
+    guard.tmp = Some(tmp.clone());
+
+    let mut run = Run {
+        p,
+        env,
+        opts,
+        hash,
+        cur,
+        hist_job: "-".to_string(),
+        tmp,
+        stage,
+    };
+    // 0. Do not overwrite a newer version with an older one (before anything is written)
+    run.check_older()?;
+    // 3. Stage under releases (the same file system, so the switch is a rename)
+    let sdk_note = run.stage_version(&exe)?;
+    // 4. Smoke test
+    run.smoke_test()?;
+    // 5. The ledger copy and the approval and major gates
+    let (note, post_dir) = run.ledger_gates()?;
+    // 5'. The plugin
+    let plugin_changed = run.place_plugin(&mut guard)?;
+    // 6. Switch
+    let sync_ng = run.switch()?;
+    let note = format!("release {PKG_VERSION}, {note}{sdk_note}");
+    run.record("ok", &note)?;
+    // 7. Prune
+    run.prune()?;
+    println!(
+        "Installed: {hash} (previous version: {}, smoke test OK, {note})",
+        run.cur_or("none")
+    );
+    if plugin_changed {
+        println!("{INSTALL_RESTART_LINE}");
+    }
+    // 8. The post-install checks
+    run.post_checks(&post_dir, sync_ng)
+}
+
+fn take_lock(lock: &Path, env: &Env, guard: &mut Cleanup) -> Res<()> {
+    let num = |k: &str, default: u64, min: u64| -> Res<u64> {
+        match env.banto(k) {
+            None => Ok(default),
+            Some(v) => v.parse::<u64>().ok().filter(|n| *n >= min).ok_or_else(|| {
+                Fail::internal(format!(
+                    "{} is not an integer of {min} or more: {v}",
+                    env_var(k)
+                ))
+            }),
+        }
+    };
+    let wait = num("INSTALL_LOCK_WAIT_MS", INSTALL_LOCK_WAIT_MS, 0)?;
+    let poll = num("INSTALL_LOCK_POLL_MS", 1000, 1)?;
+    let mut waited = 0;
+    loop {
+        match fs::create_dir(lock) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        let owner = fs::read_to_string(lock.join("pid"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let owner_shown = if owner.is_empty() { "unknown" } else { &owner };
+        if waited >= wait {
+            let alive = owner.parse::<i64>().is_ok_and(crate::sys::pid_alive);
+            return Err(Fail::new(
+                Code::Lock,
+                format!(
+                    "another install holds the lock: {} (pid {owner_shown}, {}). Waited {waited} ms; refusing. Nothing \
+                     was switched or written to history",
+                    lock.display(),
+                    if alive { "running" } else { "not running" }
+                ),
+                "run it again after that install ends. If the pid is not running, it is left over from a failed \
+                 install: check, then remove the lock directory",
+            ));
+        }
+        if waited == 0 {
+            eprintln!(
+                "{BIN} {WORD} install: another install holds the lock (pid {owner_shown}); waiting until it is free"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(poll));
+        waited += poll;
+    }
+    guard.lock = Some(lock.to_path_buf());
+    fs::write(lock.join("pid"), format!("{}\n", std::process::id()))?;
+    Ok(())
+}
+
+impl Run<'_> {
+    /// Refuses a version older than the current one (by the version of `version --json`; exit 3, `--force` installs
+    /// it). When it cannot tell (no current version, a current one that does not answer), it goes on.
+    fn check_older(&self) -> Res<()> {
+        let Some(cur) = self.cur.as_deref().filter(|c| *c != self.hash) else {
+            return Ok(());
+        };
+        let Some(old) = version_of(&self.p.rel.join(cur).join(BIN), &self.tmp) else {
+            return Ok(());
+        };
+        let (Some(o), Some(n)) = (semver(&old), semver(PKG_VERSION)) else {
+            return Ok(());
+        };
+        if n >= o {
+            return Ok(());
+        }
+        if self.opts.force {
+            eprintln!(
+                "{BIN} {WORD} install: installing {PKG_VERSION} ({}), older than the current version {old} ({cur}), with --force",
+                self.hash
+            );
+            return Ok(());
+        }
+        Err(Fail::new(
+            exit_code(3),
+            format!(
+                "the version to install, {PKG_VERSION} ({}), is older than the current version {old} ({cur}). That \
+                 overwrites a newer version with an older one (nothing was switched or written to history)",
+                self.hash
+            ),
+            "if you mean it, use --force",
+        ))
+    }
+
+    /// Stages bnt, bnt-stats, the guides, the plugin and the sdk-host. Returns the note of the sdk-host.
+    fn stage_version(&self, exe: &Path) -> Res<&'static str> {
+        let _ = fs::remove_dir_all(&self.stage);
+        fs::create_dir_all(self.stage.join("docs"))?;
+        fs::copy(exe, self.stage.join(BIN))?;
+        fs::set_permissions(self.stage.join(BIN), fs::Permissions::from_mode(0o755))?;
+        let stats = exe.with_file_name(names::STATS_BIN);
+        if !stats.is_file() {
+            return Err(self.fail(
+                "ng-build",
+                &format!(
+                    "no {} next to the {BIN} binary: {}",
+                    names::STATS_BIN,
+                    stats.display()
+                ),
+            ));
+        }
+        fs::copy(&stats, self.stage.join(names::STATS_BIN))?;
+        fs::set_permissions(
+            self.stage.join(names::STATS_BIN),
+            fs::Permissions::from_mode(0o755),
+        )?;
+        write_bundle(bundle::PLUGIN_DIR, &self.stage.join("plugin"), &self.p.home)?;
+        write_bundle(bundle::DOCS_DIR, &self.stage.join("docs"), &self.p.home)?;
+        self.stage_sdk_host()?;
+        Ok(", sdk-host")
+    }
+
+    /// node: BANTO_NODE_BIN (absolute and executable), then `mise which node`, then node on PATH. With where it came
+    /// from.
+    fn node(&self) -> Res<(PathBuf, &'static str)> {
+        let var = env_var("NODE_BIN");
+        if let Some(n) = self.env.banto("NODE_BIN").filter(|n| !n.is_empty()) {
+            let p = PathBuf::from(n);
+            if !p.is_absolute() {
+                return Err(self.fail(
+                    "ng-build",
+                    &format!(
+                        "pass {var} as an absolute path: {n} (for example {var}=\"$(command -v node)\"; unset it if unused)"
+                    ),
+                ));
+            }
+            if !is_exec(&p) {
+                return Err(self.fail(
+                    "ng-build",
+                    &format!(
+                        "{var} is not an executable file: {n} (set it to the absolute path of node or unset it)"
+                    ),
+                ));
+            }
+            return Ok((p, "BANTO_NODE_BIN"));
+        }
+        if let Ok(o) = Command::new("mise")
+            .args(["which", "node"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            && o.status.success()
+        {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Ok((PathBuf::from(s), "mise"));
+            }
+        }
+        let on_path = self
+            .env
+            .get("PATH")
+            .into_iter()
+            .flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>())
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join("node"))
+            .find(|p| is_exec(p));
+        match on_path {
+            Some(p) => Ok((p, "PATH")),
+            None => Err(self.fail(
+                "ng-build",
+                &format!(
+                    "no node for sdk-host (set {var} to the absolute path of node, install node with mise, or put \
+                     node on PATH)"
+                ),
+            )),
+        }
+    }
+
+    /// Step 3': sdk-host: write its sources, npm install with the npm next to the chosen node (nothing global), and check
+    /// that the host starts and ends with its usage (exit 2).
+    fn stage_sdk_host(&self) -> Res<()> {
+        if self.p.sdk_dir.exists() && !self.p.sdk_dir.is_dir() {
+            return Err(self.fail(
+                "ng-build",
+                &format!(
+                    "something that is not a directory is where the sdk-host goes: {}",
+                    self.p.sdk_dir.display()
+                ),
+            ));
+        }
+        let (node, from) = self.node()?;
+        println!("sdk-host: node from {from}: {}", node.display());
+        let node_dir = node.parent().map(Path::to_path_buf).unwrap_or_default();
+        let npm = node_dir.join("npm");
+        if !is_exec(&npm) {
+            return Err(self.fail("ng-build", &format!("no npm: {}", npm.display())));
+        }
+        let host = self.stage.join("sdk-host");
+        write_bundle(bundle::SDK_HOST_DIR, &host, &self.p.home)?;
+        fs::write(host.join("node-path"), format!("{}\n", node.display()))?;
+        println!("sdk-host: npm install ({})", node.display());
+        let path = format!(
+            "{}:{}",
+            node_dir.display(),
+            self.env.get("PATH").unwrap_or_default()
+        );
+        let npm_log = self.tmp.join("npm.log");
+        let (o, e) = to_log(&npm_log)?;
+        let mut c = Command::new(&npm);
+        c.current_dir(&host).env("PATH", &path).args([
+            "install",
+            "--omit=dev",
+            "--omit=optional",
+            "--ignore-scripts",
+            "--no-package-lock",
+            "--no-audit",
+            "--no-fund",
+        ]);
+        if !run_until(&mut c, None, o, e, Instant::now() + LIMIT)? {
+            tail(&npm_log, 30);
+            return Err(self.fail("ng-build", "npm install for sdk-host failed"));
+        }
+        // with no arguments the host loads the SDK, then exits 2 with its usage (it does not start the agent)
+        let sdk_log = self.tmp.join("sdk.log");
+        let (o, e) = to_log(&sdk_log)?;
+        let mut c = Command::new(host.join("bin/bnt-sdk-host"));
+        c.env(env_var("NODE_BIN"), "");
+        crate::verify::new_session(&mut c);
+        let st = c.stdin(Stdio::null()).stdout(o).stderr(e).status()?;
+        let usage_shown = fs::read_to_string(&sdk_log)
+            .unwrap_or_default()
+            .contains("bnt-sdk-host --term");
+        if st.code() != Some(2) || !usage_shown {
+            tail(&sdk_log, 30);
+            return Err(self.fail("ng-build", &format!("sdk-host does not start ({st})")));
+        }
+        Ok(())
+    }
+
+    /// Step 4: Lay the staged version out in a throwaway HOME as after an install and check in seconds that it starts:
+    /// version --json, status, bnt-stats --json, the plugin's hook commands and the slot shell. Not a whole job.
+    fn smoke_test(&self) -> Res<()> {
+        let d = self.tmp.join("smoke");
+        fake_dir(&d)?;
+        let log = self.tmp.join("smoke.log");
+        println!("Smoke test: {} (the log is shown on failure)", d.display());
+        match self.smoke(&d, &log, Instant::now() + LIMIT)? {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                log_line(&log, &why)?;
+                tail(&log, 30);
+                Err(self.fail("ng-smoke", "smoke test failed"))
+            }
+        }
+    }
+
+    /// The steps of the smoke test; Ok(Err(why)) when one fails.
+    fn smoke(&self, d: &Path, log: &Path, deadline: Instant) -> Res<Result<(), String>> {
+        let h = d.join("home");
+        // the places of the real HOME, under the throwaway HOME
+        let sm = Places::new(&h);
+        log_line(
+            log,
+            &format!(
+                "== layout (releases/{}/bnt, bin/bnt symlink, plugin, guides)",
+                self.hash
+            ),
+        )?;
+        let ver_dir = sm.rel.join(self.hash);
+        fs::create_dir_all(&ver_dir)?;
+        if let Some(b) = sm.link.parent() {
+            fs::create_dir_all(b)?;
+        }
+        std::os::unix::fs::symlink(self.stage.join(BIN), ver_dir.join(BIN))?;
+        std::os::unix::fs::symlink(ver_dir.join(BIN), &sm.link)?;
+        std::os::unix::fs::symlink(
+            self.stage.join(names::STATS_BIN),
+            ver_dir.join(names::STATS_BIN),
+        )?;
+        std::os::unix::fs::symlink(ver_dir.join(names::STATS_BIN), &sm.stats_link)?;
+        write_bundle(bundle::DOCS_DIR, &sm.docs, &h)?;
+        write_bundle(bundle::PLUGIN_DIR, &sm.plugin_dir, &h)?;
+        let step = |c: &mut Command, out: Option<&Path>, input: Option<&Path>| -> Res<bool> {
+            let (o, e) = to_log(log)?;
+            let o = match out {
+                Some(p) => Stdio::from(fs::File::create(p)?),
+                None => o,
+            };
+            run_until(c, input, o, e, deadline)
+        };
+        let schema_ok = |p: &Path| {
+            fs::read_to_string(p)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("schema")?.as_str().map(str::to_string))
+                .is_some_and(|s| {
+                    s.split_once('.').is_some_and(|(a, b)| {
+                        !a.is_empty()
+                            && !b.is_empty()
+                            && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
+                    })
+                })
+        };
+        log_line(log, "== version --json (schema is M.N)")?;
+        let vj = d.join("version.json");
+        if !step(
+            fake_env(d, &sm.link, &SlotShell::Fixed).args(["version", "--json"]),
+            Some(&vj),
+            None,
+        )? || !schema_ok(&vj)
+        {
+            return Ok(Err(format!(
+                "version --json failed or has no schema M.N: {}",
+                fs::read_to_string(&vj).unwrap_or_default()
+            )));
+        }
+        log_line(log, "== status (throwaway BANTO_ROOT)")?;
+        if !step(
+            fake_env(d, &sm.link, &SlotShell::Fixed).arg("status"),
+            None,
+            None,
+        )? {
+            return Ok(Err("status failed".into()));
+        }
+        log_line(
+            log,
+            &format!(
+                "== {} --json (the same throwaway BANTO_ROOT, read-only)",
+                names::STATS_BIN
+            ),
+        )?;
+        let sj = d.join("stats.json");
+        if !step(
+            fake_env(d, &sm.stats_link, &SlotShell::Fixed).arg("--json"),
+            Some(&sj),
+            None,
+        )? || !schema_ok(&sj)
+        {
+            return Ok(Err(format!("cannot read {} JSON", names::STATS_BIN)));
+        }
+        log_line(log, "== plugin hooks.json commands")?;
+        // every hook in the staged plugin (the real HOME) is the absolute path of bin/bnt after the install
+        if let Err(why) = hook_paths(
+            &self.stage.join("plugin").join(PLUGIN_HOOKS_JSON),
+            &self.p.link,
+        ) {
+            return Ok(Err(why));
+        }
+        let cmds = match hook_paths(&sm.plugin_dir.join(PLUGIN_HOOKS_JSON), &sm.link) {
+            Ok(c) => c,
+            Err(why) => return Ok(Err(why)),
+        };
+        // run each command of the throwaway HOME's hooks.json as it is (no role variables; it reads the ledger only)
+        let input = d.join("hook.json");
+        fs::write(
+            &input,
+            r#"{"session_id":"smoke","source":"startup","tool_name":"Bash","tool_input":{"command":"true"}}"#,
+        )?;
+        let mut uniq = cmds;
+        uniq.sort();
+        uniq.dedup();
+        for c in &uniq {
+            log_line(log, &format!("-- {c}"))?;
+            if !step(
+                fake_env(d, Path::new("/bin/sh"), &SlotShell::Fixed).args(["-c", c]),
+                None,
+                Some(&input),
+            )? {
+                return Ok(Err(format!("hook exited non-zero: {c}")));
+            }
+        }
+        // the slot runs one command through the chosen shell with -lic, as SETUP and VERIFY do
+        let login = self.env.get(names::LOGIN_SHELL_VAR).unwrap_or_default();
+        for (shell, what) in [
+            (SlotShell::Fixed, "BANTO_SHELL=/bin/sh".to_string()),
+            (
+                SlotShell::Login(login),
+                format!("no BANTO_SHELL, SHELL={login}"),
+            ),
+        ] {
+            log_line(log, &format!("== slot ({what})"))?;
+            if !step(
+                fake_env(d, &sm.link, &shell).args(["slot", "--", r#"echo "shell: $0""#]),
+                None,
+                None,
+            )? {
+                return Ok(Err(format!("slot failed ({what})")));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// Step 5: With a ledger: copy it (the real one is only read), check the approval and the major on the copy and open
+    /// the copy with the new version. Without one: only a first install goes on. Returns the note and the folder of
+    /// the fakes for the post-install checks.
+    fn ledger_gates(&mut self) -> Res<(String, PathBuf)> {
+        if !self.p.db.exists() {
+            if matches!(self.opts.approval, Approval::Answer { .. }) {
+                return Err(self.fail(
+                    "ng-approval",
+                    &format!(
+                        "no ledger ({}); for a first install without a ledger, use {INSTALL_FIRST}",
+                        self.p.db.display()
+                    ),
+                ));
+            }
+            let post = self.tmp.join("post");
+            fake_dir(&post)?;
+            return Ok(("no ledger (skipped the copy check)".into(), post));
+        }
+        let (id, job) = match &self.opts.approval {
+            Approval::First => {
+                return Err(self.fail(
+                    "ng-approval",
+                    &format!(
+                        "{INSTALL_FIRST} although a ledger exists (pass the approval answer as {INSTALL_APPROVED} \
+                         <message ID> {INSTALL_JOB} <job>)"
+                    ),
+                ));
+            }
+            Approval::Answer { id, job } => (*id, job.clone()),
+        };
+        let copy = self.tmp.join("copy");
+        fake_dir(&copy)?;
+        let db = copy.join("root").join(names::DB_FILE);
+        if let Err(why) = copy_ledger(&self.p.db, &db, &self.tmp.join("lc")) {
+            eprintln!("{why}");
+            return Err(self.fail("ng-ledger", "cannot make a copy of the ledger"));
+        }
+        if let Err(why) = gate_check(&db, id, &job) {
+            return Err(self.fail(
+                "ng-approval",
+                &format!("cannot confirm install approval: {why}"),
+            ));
+        }
+        let note = format!("ledger, approval {id} (job {job})");
+        self.hist_job.clone_from(&job);
+        self.major_check(&db, &job)?;
+        let log = self.tmp.join("ledger.log");
+        let (o, e) = to_log(&log)?;
+        if !run_until(
+            fake_env(&copy, &self.stage.join(BIN), &SlotShell::Fixed).arg("status"),
+            None,
+            o,
+            e,
+            Instant::now() + LIMIT,
+        )? {
+            tail(&log, 30);
+            return Err(self.fail("ng-ledger", "the new version cannot open the ledger copy"));
+        }
+        Ok((note, copy))
+    }
+
+    /// The major gate: when the ledger major of this version is higher than that of the copy and the copy has jobs
+    /// other than `job` that are not done, refuse with ng-major and exit 6 (no switch, no waiting).
+    fn major_check(&self, db: &Path, job: &str) -> Res<()> {
+        let read = || -> rusqlite::Result<(String, Vec<String>)> {
+            let c = rusqlite::Connection::open(db)?;
+            let v: String = c.query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [crate::ledger::META_SCHEMA_VERSION],
+                |r| r.get(0),
+            )?;
+            let mut st = c.prepare(
+                "SELECT name || ' (' || state || ')' FROM jobs WHERE state <> 'done' AND name <> ?1 ORDER BY name",
+            )?;
+            let left = st
+                .query_map([job], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok((v, left))
+        };
+        let Ok((v, left)) = read() else {
+            return Err(self.fail(
+                "ng-major",
+                "cannot read schema_version or the jobs of the ledger copy",
+            ));
+        };
+        let Some(cur) = v
+            .split_once('.')
+            .and_then(|(m, n)| n.parse::<u32>().ok().and(m.parse::<u32>().ok()))
+        else {
+            return Err(self.fail(
+                "ng-major",
+                &format!("schema_version of the ledger copy is not M.N: {v}"),
+            ));
+        };
+        let new = crate::ledger::SCHEMA_MAJOR;
+        if new <= cur || left.is_empty() {
+            return Ok(());
+        }
+        let n = left.len();
+        self.record(
+            "ng-major",
+            &format!("ledger major {cur} to {new}, jobs not done: {n}"),
+        )?;
+        Err(Fail::new(
+            exit_code(INSTALL_EXIT_MAJOR),
+            format!(
+                "the ledger major goes up ({cur} to {new}), but {n} jobs other than {job} are not done: {}. Not \
+                 switched (current version: {}). Wrote ng-major to history",
+                left.join(", "),
+                self.cur_or("none")
+            ),
+            "run the same command again after those jobs end",
+        ))
+    }
+
+    /// The environment of bnt when it runs the agent (HOME, PATH, LANG, the agent override and its config folder).
+    fn agent_env(&self, prog: &Path) -> Command {
+        let mut c = Command::new(prog);
+        c.env_clear()
+            .env("HOME", &self.p.home)
+            .env("PATH", self.env.get("PATH").unwrap_or("/usr/bin:/bin"));
+        for k in [
+            "LANG".to_string(),
+            env_var("CLAUDE_BIN"),
+            CONFIG_DIR_VAR.to_string(),
+        ] {
+            if let Some(v) = self.env.get(&k) {
+                c.env(&k, v);
+            }
+        }
+        c
+    }
+
+    /// Step 5': Put the plugin at ~/PLUGIN_DIR_REL and install it in the user scope with the new version (the plugin before
+    /// is moved aside and comes back on failure). Returns whether its hooks.json changed.
+    fn place_plugin(&self, guard: &mut Cleanup) -> Res<bool> {
+        let staged = self.stage.join("plugin");
+        let hooks = PLUGIN_HOOKS_JSON;
+        let changed =
+            fs::read(self.p.plugin_dir.join(hooks)).ok() != fs::read(staged.join(hooks)).ok();
+        let _ = fs::remove_dir_all(&guard.plugin_new);
+        write_bundle(bundle::PLUGIN_DIR, &guard.plugin_new, &self.p.home)?;
+        if self.p.plugin_dir.exists() {
+            let old = PathBuf::from(format!(
+                "{}.old.{}",
+                self.p.plugin_dir.display(),
+                std::process::id()
+            ));
+            fs::rename(&self.p.plugin_dir, &old)?;
+            guard.plugin_old = Some(old);
+        }
+        fs::rename(&guard.plugin_new, &self.p.plugin_dir)?;
+        let ok = self
+            .agent_env(&self.stage.join(BIN))
+            .args(["hook", names::HOOK_INSTALL_PLUGIN])
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            let _ = fs::remove_dir_all(&self.p.plugin_dir);
+            if let Some(old) = guard.plugin_old.take() {
+                fs::rename(old, &self.p.plugin_dir)?;
+            }
+            return Err(self.fail(
+                "ng-plugin",
+                &format!(
+                    "cannot install the {BIN} plugin at user scope ({} hook {})",
+                    self.stage.join(BIN).display(),
+                    names::HOOK_INSTALL_PLUGIN
+                ),
+            ));
+        }
+        if let Some(old) = guard.plugin_old.take() {
+            fs::remove_dir_all(old)?;
+        }
+        Ok(changed)
+    }
+
+    /// Step 6: Move the version into releases/<hash>/, switch the symlinks, the guides, bnt-rollback and the sdk-host
+    /// entry, then remove the bnt hooks from settings.json with the new version. Returns the failed check, if any.
+    fn switch(&self) -> Res<Option<String>> {
+        let to = self.p.rel.join(self.hash);
+        fs::create_dir_all(&to)?;
+        for part in [BIN, names::STATS_BIN] {
+            fs::rename(self.stage.join(part), to.join(part))?;
+        }
+        for part in ["plugin", "docs", "sdk-host"] {
+            let _ = fs::remove_dir_all(to.join(part));
+            fs::rename(self.stage.join(part), to.join(part))?;
+        }
+        fs::File::open(&to)?.set_modified(std::time::SystemTime::now())?;
+        relink(&to.join(BIN), &self.p.link)?;
+        relink(&to.join(names::STATS_BIN), &self.p.stats_link)?;
+        // the guides come from the version's copy
+        let mine: Vec<String> = fs::read_dir(to.join("docs"))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        for n in &mine {
+            replace_file(
+                &self.p.docs.join(n),
+                &fs::read(to.join("docs").join(n))?,
+                false,
+            )?;
+        }
+        // only after they are in place, remove the guides this version does not have that some version shipped
+        for e in fs::read_dir(&self.p.rel)? {
+            let Ok(docs) = e.map(|e| e.path().join("docs")) else {
+                continue;
+            };
+            let Ok(list) = fs::read_dir(&docs) else {
+                continue;
+            };
+            for f in list.flatten() {
+                let n = f.file_name().to_string_lossy().into_owned();
+                if n.ends_with(".md") && !mine.contains(&n) && self.p.docs.join(&n).is_file() {
+                    fs::remove_file(self.p.docs.join(&n))?;
+                }
+            }
+        }
+        replace_file(&self.p.rollback, bundle::ROLLBACK.text.as_bytes(), true)?;
+        let launcher = to.join("sdk-host/launcher/bnt-sdk-host");
+        if let Some(d) = self.p.sdk_entry.parent() {
+            fs::create_dir_all(d)?;
+        }
+        replace_file(&self.p.sdk_entry, &fs::read(launcher)?, true)?;
+        let ok = self
+            .agent_env(&self.p.link)
+            .args(["hook", names::HOOK_SYNC_SETTINGS])
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            return Ok(None);
+        }
+        eprintln!(
+            "{BIN} {WORD} install: Warning: could not remove the {BIN} hooks from settings.json ({} hook {})",
+            self.p.link.display(),
+            names::HOOK_SYNC_SETTINGS
+        );
+        Ok(Some(names::HOOK_SYNC_SETTINGS.to_string()))
+    }
+
+    /// Step 7: Keep the 5 newest (mtime order), this version, the recent versions of history (the 5 last ok install and
+    /// seed lines) and those that a running process has in its command line (no pruning when ps cannot be read).
+    fn prune(&self) -> Res<()> {
+        let mut keep: Vec<String> = Vec::new();
+        let text = fs::read_to_string(&self.p.history).unwrap_or_default();
+        for l in text.lines().rev().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() >= 5
+                && (f[1] == "install" || f[1] == "seed")
+                && f[4] == "ok"
+                && !keep.iter().any(|k| k == f[2])
+            {
+                keep.push(f[2].to_string());
+                if keep.len() == 5 {
+                    break;
+                }
+            }
+        }
+        let procs = crate::sys::tool("ps")
+            .and_then(|mut c| c.args(["-axww", "-o", "command="]).output().ok())
+            .filter(|o| o.status.success() && !o.stdout.is_empty())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        if procs.is_none() {
+            eprintln!(
+                "{BIN} {WORD} install: Warning: cannot read processes with ps, so old versions are not pruned"
+            );
+        }
+        let mut dirs: Vec<(std::time::SystemTime, String)> = fs::read_dir(&self.p.rel)?
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| {
+                let n = e.file_name().into_string().ok()?;
+                (!n.starts_with('.')).then_some((e.metadata().ok()?.modified().ok()?, n))
+            })
+            .collect();
+        dirs.sort_by(|a, b| b.cmp(a));
+        for (_, d) in dirs.iter().skip(5) {
+            if d == self.hash || keep.contains(d) {
+                continue;
+            }
+            let Some(ps) = &procs else { continue };
+            if ps.contains(&format!("{}/{d}/", self.p.rel.display())) {
+                println!("Kept (in use): {d}");
+                continue;
+            }
+            fs::remove_dir_all(self.p.rel.join(d))?;
+        }
+        Ok(())
+    }
+
+    /// Step 8: version, doctor and status --brief of the installed version and bnt-stats --json, in the real HOME on the
+    /// ledger copy (the real one is not opened) with the fakes. A nonzero one does not undo the switch: exit 5.
+    fn post_checks(&self, post: &Path, sync_ng: Option<String>) -> Res<()> {
+        let mut ng: Vec<String> = sync_ng.into_iter().collect();
+        let checks: [(&Path, &[&str]); 4] = [
+            (&self.p.link, &["version"]),
+            (&self.p.link, &["doctor"]),
+            (&self.p.link, &["status", "--brief"]),
+            (&self.p.stats_link, &["--json"]),
+        ];
+        for (prog, args) in checks {
+            let shown = format!("{} {}", prog.display(), args.join(" "));
+            println!("== check: {shown}");
+            let mut c = self.agent_env(prog);
+            c.args(args)
+                .env(env_var(names::ROOT), post.join("root"))
+                .env(env_var(names::HC_BIN), post.join("hc"))
+                .env(env_var("GH_BIN"), post.join("no-gh"))
+                .env(env_var("HERDR_APP_BIN"), post.join("no-herdr-app"));
+            let (o, e) = if prog == self.p.stats_link {
+                (Stdio::null(), Stdio::null())
+            } else {
+                to_stdout()?
+            };
+            if !run_until(&mut c, None, o, e, Instant::now() + LIMIT)? {
+                ng.push(if prog == self.p.stats_link {
+                    format!("{} {}", names::STATS_BIN, args.join(" "))
+                } else {
+                    args.join(" ")
+                });
+            }
+        }
+        if ng.is_empty() {
+            return Ok(());
+        }
+        Err(Fail::new(
+            exit_code(INSTALL_EXIT_CHECK),
+            format!(
+                "Warning: a post-install check exited non-zero: {}. The switch was not undone (current version: {})",
+                ng.join(", "),
+                self.hash
+            ),
+            format!(
+                "read the output above and decide whether to fix it or go back to the previous version with {}",
+                self.p.rollback.display()
+            ),
+        ))
+    }
+}
+
+/// Points the symlink `link` at `to` (a new link renamed over the old one).
+fn relink(to: &Path, link: &Path) -> Res<()> {
+    let tmp = PathBuf::from(format!("{}.tmp.{}", link.display(), std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(to, &tmp)?;
+    fs::rename(&tmp, link)?;
+    Ok(())
+}
+
+/// Copies the real ledger (banto.db and banto.db-wal if present) to `dst` with plain reads, twice, until both copies
+/// are the same (a writer between them would make them differ). The real one is never opened by sqlite: as the last
+/// connection it would checkpoint the WAL when it closes. `scratch` is a throwaway folder.
+fn copy_ledger(db: &Path, dst: &Path, scratch: &Path) -> Result<(), String> {
+    let wal = |p: &Path| PathBuf::from(format!("{}-wal", p.display()));
+    let io = |e: std::io::Error| e.to_string();
+    for _ in 0..5 {
+        let _ = fs::remove_dir_all(scratch);
+        let (a, b) = (scratch.join("a"), scratch.join("b"));
+        for s in [&a, &b] {
+            fs::create_dir_all(s).map_err(io)?;
+            fs::copy(db, s.join(names::DB_FILE)).map_err(io)?;
+            if wal(db).is_file() {
+                fs::copy(wal(db), wal(&s.join(names::DB_FILE))).map_err(io)?;
+            }
+        }
+        let same = |x: &Path, y: &Path| fs::read(x).ok() == fs::read(y).ok();
+        let (ad, bd) = (a.join(names::DB_FILE), b.join(names::DB_FILE));
+        if !same(&ad, &bd) || !same(&wal(&ad), &wal(&bd)) {
+            continue;
+        }
+        if let Some(d) = dst.parent() {
+            fs::create_dir_all(d).map_err(io)?;
+        }
+        if wal(&ad).is_file() {
+            fs::rename(wal(&ad), wal(dst)).map_err(io)?;
+        }
+        fs::rename(&ad, dst).map_err(io)?;
+        let _ = fs::remove_dir_all(scratch);
+        return Ok(());
+    }
+    Err("writes kept coming, so 5 copies did not match".into())
+}
+
+/// The approval gate on the ledger copy: message `id` is an answer, not withdrawn, of job `job`, has install in
+/// approve, and is not older than the job's merge approval. Otherwise the reason.
+fn gate_check(db: &Path, id: i64, job: &str) -> Result<(), String> {
+    let c =
+        rusqlite::Connection::open(db).map_err(|e| format!("cannot open the ledger copy: {e}"))?;
+    let row = c.query_row(
+        "SELECT kind, superseded, job, coalesce(approve, '') FROM messages WHERE id=?1",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        },
+    );
+    let (kind, superseded, of_job, approve) = match row {
+        Ok(r) => r,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            return Err(format!("message {id} is not in the ledger"));
+        }
+        Err(e) => return Err(format!("cannot read the message in the ledger copy: {e}")),
+    };
+    if kind != "answer" {
+        return Err(format!("message {id} is not an answer ({kind})"));
+    }
+    if superseded != 0 {
+        return Err(format!("message {id} is withdrawn"));
+    }
+    if of_job != job {
+        return Err(format!(
+            "message {id} is an answer for job {of_job} (installing {job})"
+        ));
+    }
+    if !approve.split(',').any(|a| a == "install") {
+        let shown = if approve.is_empty() { "none" } else { &approve };
+        return Err(format!(
+            "message {id} is not install approval (approve={shown}; a text answer is not read as approval)"
+        ));
+    }
+    // as bnt next does, an install approval older than the job's merge approval does not count
+    let merge: i64 = c
+        .query_row(
+            "SELECT coalesce(max(id), 0) FROM messages WHERE job=?1 AND kind='answer'
+             AND instr(',' || coalesce(approve, '') || ',', ',merge,') > 0",
+            [job],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("cannot read the merge approval in the ledger copy: {e}"))?;
+    if merge > id {
+        return Err(format!(
+            "message {id} is install approval older than the merge approval {merge} of job {job}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_reads_the_three_numbers() {
+        assert_eq!(semver("0.10.2"), Some((0, 10, 2)));
+        assert_eq!(semver("1.2.3-rc.1"), Some((1, 2, 3)));
+        assert_eq!(semver("1.2"), None);
+        assert_eq!(semver("x.2.3"), None);
+        assert!(semver("0.10.0") > semver("0.9.9"));
+    }
+}
