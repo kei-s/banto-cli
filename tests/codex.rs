@@ -357,6 +357,10 @@ fn doctor_reads_the_gate_of_codex() {
     let ng: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("NG: ")).collect();
     assert!(ng.iter().any(|l| l.contains("codex login")), "{ng:?}");
     assert!(ng.iter().any(|l| l.contains("--enable hooks")), "{ng:?}");
+    // a plugin that is installed but disabled is NG too
+    let o = doctor(&s, &[("FAKE_CODEX_PLUGIN_ENABLED", "false")]);
+    let ng: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("NG: ")).collect();
+    assert!(ng.iter().any(|l| l.contains("plugin list")), "{ng:?}");
     fs::write(codex_config(&s), "").unwrap();
     fs::remove_file(s.dir.join("codex-plugins")).unwrap();
     let o = doctor(&s, &[]);

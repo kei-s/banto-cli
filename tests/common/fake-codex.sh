@@ -4,12 +4,13 @@
 # fake-gh.sh. The answers come from the environment:
 #   FAKE_CODEX_LOGIN_EXIT  exit of `login status` (default 0; it prints an account line, which bnt must not show)
 #   FAKE_CODEX_HOOKS       the effective state of the hooks line of `features list` (default true)
+#   FAKE_CODEX_PLUGIN_ENABLED  the `enabled` of the installed plugins in `plugin list` (default true)
 #   FAKE_CODEX_BNT         at a session start, play the SessionStart hook with this bnt (`bnt hook session-start`, as
 #                          the trusted plugin hook would); without it the hook does not run (an untrusted hook)
-# `plugin list --marketplace banto --json` prints the plugin ids in codex-plugins (one per line) as installed and
-# enabled; a list of all marketplaces is not faked (the real one fetches the remote catalog first). `plugin add <id>`
-# adds one there after a `plugin marketplace add <root>` of a root with .agents/plugins/marketplace.json (a second add
-# leaves one line, like the real one). Any other call is a session start:
+# `plugin list --marketplace banto --json` prints the plugin ids in codex-plugins (one per line) as installed (and
+# enabled unless FAKE_CODEX_PLUGIN_ENABLED says false); a list of all marketplaces is not faked (the real one fetches
+# the remote catalog first). `plugin add <id>` adds one there after a `plugin marketplace add <root>` of a root with
+# .agents/plugins/marketplace.json (a second add leaves one line, like the real one). Any other call is a session start:
 # it writes its arguments one per line to codex-run.args and its environment to codex-run.env, then exits 0.
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
@@ -27,7 +28,9 @@ case "$1 $2" in
     sep=
     printf '{"installed":['
     [ -f "$D/codex-plugins" ] && while read -r id; do
-      printf '%s{"pluginId":"%s","name":"%s","installed":true,"enabled":true}' "${sep}" "${id}" "${id%@*}"; sep=,
+      printf '%s{"pluginId":"%s","name":"%s","installed":true,"enabled":%s}' "${sep}" "${id}" "${id%@*}" \
+        "${FAKE_CODEX_PLUGIN_ENABLED:-true}"
+      sep=,
     done <"$D/codex-plugins"
     printf '],"available":[]}\n' ;;
   "plugin marketplace")
