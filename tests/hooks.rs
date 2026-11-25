@@ -2372,3 +2372,14 @@ fn sync_settings_follows_claude_config_dir() {
     assert_eq!(v, serde_json::json!({"hooks": {}}));
     assert!(!s.dir.join(".claude/settings.json").exists());
 }
+
+/// The banto's help ask-rules (no `BANTO_ROLE`) names no lead-only `post info --decided` for a removed item.
+#[test]
+fn banto_not_asked_list_has_no_lead_only_command() {
+    let s = Sandbox::new();
+    s.write_config(REMOVE_TWO);
+    let o = run(s.banto().args(["help", names::HELP_ASK_RULES]), None);
+    o.ok();
+    assert!(!removed_lines(&o.stdout).is_empty(), "{}", o.stdout);
+    assert!(!o.stdout.contains("post info --decided"), "{}", o.stdout);
+}

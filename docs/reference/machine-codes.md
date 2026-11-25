@@ -118,7 +118,7 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `declare-needs-answer` | 5 | `bnt done` (stderr only, no JSON) | a declaration info has no answer yet |
 | `no-ask` | 15 | `ask answer`, `ask withdraw`, `show a<N>` | no question with that id |
 | `ask-open` | 7 | `ask --ref` | the same message already has an open question with different content |
-| `no-approval-path` | 15 | `post answer --approve` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask with buttons |
+| `no-approval-path` | 15 | `post answer --approve` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask the user (the fix follows `[ask] channel`: the ledger ask or the ask tool) |
 | `outside-delegation` | 15 | `post answer --approve … --via delegated` | outside the delegation (`[[delegate]]` keys, the decision's approval, after a conflict, no repo, unreadable diff, approval-core paths) |
 | `ui-grant` | 15 | `post answer` (role ui) | `--approve` or `--wait-ok` given; only the banto gives them |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |

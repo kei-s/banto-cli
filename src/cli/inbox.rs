@@ -200,7 +200,7 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         let cfg = Config::load(env);
         let judge = res.shown.iter().any(|s| s.message.kind.needs_answer());
         if judge {
-            print!("{}", cfg.ask_block());
+            print!("{}", cfg.ask_block_for(Some(Role::Banto.kind().as_str())));
             let sdk = l.read(|tx| crate::ask::banto_is_sdk(tx))?;
             println!("{}", cfg.ask_style_line(env, sdk));
         } else {

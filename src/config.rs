@@ -104,8 +104,10 @@ pub struct AskItem {
     pub id: &'static str,
     /// what is asked
     pub what: &'static str,
-    /// the behavior when removed (not asked)
+    /// the behavior when removed (not asked), for the lead
     pub when_removed: &'static str,
+    /// the line the banto gets when removed: what the banto does (it names no command only the lead can run)
+    pub when_removed_banto: &'static str,
     /// doctor warns when it is in remove (operations that are hard to undo)
     pub warn_on_remove: bool,
 }
@@ -116,54 +118,63 @@ pub const ASK_ITEMS: &[AskItem] = &[
         id: "external-publish",
         what: "Publishing or sending outside (including making a repository or page public, and running an external request)",
         when_removed: "Go ahead without asking and report it in an info",
+        when_removed_banto: "Do not ask the user; the lead goes ahead without asking and reports it in an info (you do not do it yourself)",
         warn_on_remove: true,
     },
     AskItem {
         id: "data-delete",
         what: "Deleting data (including a migration that removes the original data, force push, and deleting a remote branch or PR)",
         when_removed: "Go ahead without asking and report it in an info",
+        when_removed_banto: "Do not ask the user; the lead goes ahead without asking and reports it in an info (you do not do it yourself)",
         warn_on_remove: true,
     },
     AskItem {
         id: "main-merge",
         what: "Merging into main (approval is only an answer with `--approve merge`; a text answer is not read as approval)",
         when_removed: "Merge without asking and report it in an info",
+        when_removed_banto: "Do not ask the user; the lead merges without asking and reports it in an info (you do not merge)",
         warn_on_remove: true,
     },
     AskItem {
         id: "claude-home-deploy",
         what: "Deploying Claude Code settings (`~/.claude`) to production (including merging, bnt install, and changing settings.json; approval of bnt install is only an answer with `--approve install`; a text answer is not read as approval)",
         when_removed: "Deploy without asking and report it in an info",
+        when_removed_banto: "Do not ask the user; the lead deploys without asking and reports it in an info (you do not run the install)",
         warn_on_remove: false,
     },
     AskItem {
         id: "billing",
         what: "Operations that incur charges",
         when_removed: "Go ahead without asking and report it in an info",
+        when_removed_banto: "Do not ask the user; the lead goes ahead without asking and reports it in an info (you do not do it yourself)",
         warn_on_remove: false,
     },
     AskItem {
         id: "secrets-perms",
         what: "Changing GitHub secrets or Actions permissions",
         when_removed: "Change them without asking and report it in an info",
+        when_removed_banto: "Do not ask the user; the lead changes them without asking and reports it in an info (you do not change them)",
         warn_on_remove: false,
     },
     AskItem {
         id: "repo-settings",
         what: "Changing repository settings (such as auto-deleting branches after merge, protecting main, and allowing auto-merge)",
         when_removed: "Change them without asking and write the current and new settings in an info",
+        when_removed_banto: "Do not ask the user; the lead changes them without asking and reports the current and new settings in an info (you do not change them)",
         warn_on_remove: false,
     },
     AskItem {
         id: "pr-create",
         what: "Creating a PR (including pushing its work branch; force push is data-delete)",
         when_removed: "Create it without asking and write the URL in an info",
+        when_removed_banto: "Do not ask the user; the lead creates it without asking and reports the URL in an info (you do not push or create a PR)",
         warn_on_remove: false,
     },
     AskItem {
         id: "other-decisions",
         what: "Decisions that match none of the above",
         when_removed: "Decide by the recommendation, go on, and report it with `post info --decided` (body in the User language: first line the title, then the chosen option, the reason, and how to undo it)",
+        when_removed_banto: "Do not ask the user; when a lead asks about such a decision, answer that it may decide by the recommendation (the lead reports what it decided in an info)",
         warn_on_remove: false,
     },
 ];
@@ -172,20 +183,15 @@ pub const ASK_ITEMS: &[AskItem] = &[
 /// not stop; it decides, goes on and writes it under ASSUMED in its report. Shown instead of each item's when_removed.
 pub const WHEN_REMOVED_WORKER: &str = "Do not stop; decide by the recommendation, go on, and write it under ASSUMED in the report (do not do operations that are not for workers and reviewers, such as push, creating a PR, or merging)";
 
-/// Whether the role (`BANTO_ROLE`) is a worker or reviewer (then the "not asked" lines become the ASSUMED text).
-pub fn reports_by_assumed(role: Option<&str>) -> bool {
-    role.is_some_and(|r| {
-        r == crate::context::RoleKind::Worker.as_str()
-            || r == crate::context::RoleKind::Reviewer.as_str()
-    })
-}
-
-/// Picks the behavior for "not asked" by the role.
+/// Picks the behavior for "not asked" by the role (`BANTO_ROLE`): a worker or reviewer gets the ASSUMED text; no role
+/// (the banto, which has no `BANTO_ROLE`: SessionStart and help ask-rules) and the banto get what the banto does; the
+/// lead, the UI and an unknown role get the lead's text.
 fn when_removed_for(a: &AskItem, role: Option<&str>) -> &'static str {
-    if reports_by_assumed(role) {
-        WHEN_REMOVED_WORKER
-    } else {
-        a.when_removed
+    use crate::context::RoleKind;
+    match role.map(RoleKind::parse) {
+        None | Some(Some(RoleKind::Banto)) => a.when_removed_banto,
+        Some(Some(RoleKind::Worker | RoleKind::Reviewer)) => WHEN_REMOVED_WORKER,
+        Some(Some(RoleKind::Lead | RoleKind::Ui) | None) => a.when_removed,
     }
 }
 
@@ -1063,6 +1069,22 @@ impl Config {
             .unwrap_or(ASK_CHANNEL_DEFAULT)
     }
 
+    /// The fix of a refusal that tells the banto how to ask the user (`id` is the message being answered). It follows
+    /// `[ask] channel`: ledger gives `bnt ask --ref <id>`, dialog gives the ask tool with buttons.
+    pub fn ask_user_fix(&self, env: &Env, id: i64) -> String {
+        if self.ask_channel(env) == names::ASK_CHANNEL_LEDGER {
+            format!(
+                "put an ask in the ledger with {BIN} {} --ref {id} and end the turn; when the user answers, run the {BIN} post answer line inbox shows, without --via",
+                names::ASK_CMD
+            )
+        } else {
+            format!(
+                "ask the user with buttons ({}; put the job name or #PR in the question); when they press approve, answer with {BIN} post answer {id} --approve X, without --via",
+                crate::agent::ask_tool(crate::agent::BANTO)
+            )
+        }
+    }
+
     /// The one line on how the banto asks about a question or final (the banto's inbox shows it). `sdk_banto` says whether
     /// the registered banto in the ledger is an SDK conversation (`ask::banto_is_sdk`). An SDK banto with
     /// `[ask] channel = ledger` gets ledger asks (`bnt ask --ref`); others (a terminal banto, dialog) get the AskUserQuestion
@@ -1432,13 +1454,8 @@ impl Config {
         }
     }
 
-    /// The merged always-ask list (the banto's inbox shows it; the text does not change by role).
-    pub fn ask_block(&self) -> String {
-        self.ask_block_for(None)
-    }
-
-    /// The merged always-ask list (the SessionStart hook and help ask-rules show it). When the role (`BANTO_ROLE`) is a
-    /// worker or reviewer, the "not asked" lines become the ASSUMED text. The always-ask lines do not change by role.
+    /// The merged always-ask list (the SessionStart hook, help ask-rules and the banto's inbox show it). The "not asked"
+    /// lines change by the role (`BANTO_ROLE`; [`when_removed_for`]). The always-ask lines do not change by role.
     pub fn ask_block_for(&self, role: Option<&str>) -> String {
         let mut s = self.broken_warning();
         s.push_str(&format!(
@@ -1468,8 +1485,7 @@ impl Config {
 }
 
 /// The body of `bnt help ask-rules` (the list of IDs with their descriptions, and the list merged with the current
-/// config). When the role (`BANTO_ROLE`) is a worker or reviewer, the "when removed" and "not asked" lines become the
-/// ASSUMED text.
+/// config). The "when removed" and "not asked" lines change by the role (`BANTO_ROLE`; [`when_removed_for`]).
 pub fn help_ask_rules(cfg: &Config, role: Option<&str>) -> String {
     let mut s = format!(
         "\
@@ -1507,6 +1523,8 @@ pub fn ask_rules_json(
     role: Option<&str>,
 ) -> serde_json::Map<String, serde_json::Value> {
     use serde_json::json;
+    // the screen's JSON: no role is read as the UI, not as the banto (the default of no role for the text)
+    let role = role.or(Some(crate::context::UI));
     let item = |a: &AskItem| {
         json!({
             "id": a.id,

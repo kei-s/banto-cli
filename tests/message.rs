@@ -2434,3 +2434,23 @@ fn post_warns_when_body_lacks_user_lang() {
     assert!(!o.stderr.contains("Warning:"), "{}", o.stderr);
     assert_eq!(slips(&s), 1);
 }
+
+/// With `[ask] channel = ledger`, the fix of a `--via` refusal names the ledger ask (`bnt ask`), not the ask tool.
+#[test]
+fn via_refusal_fix_follows_ledger_channel() {
+    let c = ViaCase::new();
+    c.s.write_config("schema = 1\n[ask]\nchannel = \"ledger\"\n");
+    let q = c.ask();
+    let o = c.answer(q, &["--via", "text"]);
+    o.fails(2);
+    assert!(
+        o.stderr.contains(&format!("{BIN} {}", names::ASK_CMD)),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        !o.stderr.contains(banto_cli::agent::claude::ASK_TOOL),
+        "{}",
+        o.stderr
+    );
+}

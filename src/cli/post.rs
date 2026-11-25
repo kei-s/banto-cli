@@ -366,7 +366,9 @@ fn post_answer_do(
     let choice = a.val("choice").map(message::parse_choice).transpose()?;
     let approve = message::parse_approve(a.vals("approve"))?;
     let approve = approve.as_deref();
-    let via = message::parse_via(a.val("via"), a.val("said"), approve.is_some())?;
+    let cfg = Config::load(env);
+    let ask_fix = cfg.ask_user_fix(env, id);
+    let via = message::parse_via(a.val("via"), a.val("said"), approve.is_some(), &ask_fix)?;
     let (l, ctx) = open_ctx(env)?;
     let l = led.insert(l);
     // message::answerer is the one place that checks the role; it is called here first too, to refuse before the body and
@@ -387,12 +389,11 @@ fn post_answer_do(
     // message)
     let delegate_in = match (approve, &job_full) {
         (Some(kinds), Some(r)) if via == Some(message::VIA_DELEGATED) => {
-            let cfg = Config::load(env);
             let repo = r.repo.as_deref().map(Path::new);
             let ks: Vec<&str> = kinds.split(',').collect();
             let name =
                 crate::delegate::matches(&cfg, &r.name, repo, &ks, &crate::delegate::today())
-                    .map_err(|e| crate::delegate::no_match_fail(&r.name, kinds, &e))?;
+                    .map_err(|e| crate::delegate::no_match_fail(&r.name, kinds, &e, &ask_fix))?;
             Some(crate::delegate::gather(&cfg, r, name))
         }
         _ => None,
@@ -404,6 +405,7 @@ fn post_answer_do(
         head: head.as_deref(),
         session: crate::agent::session_id(crate::agent::running(env), env),
         delegate: delegate_in.as_ref(),
+        ask_fix: &ask_fix,
     });
     let body = read_body()?;
     let (r, warns, via) = l.write(|tx| {

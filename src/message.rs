@@ -971,17 +971,23 @@ pub struct Grant<'a> {
     pub session: Option<&'a str>,
     /// what delegation (`--via delegated`) needs, after check 1 (the config) passed ([`crate::delegate::Input`])
     pub delegate: Option<&'a crate::delegate::Input>,
+    /// how to ask the user, for the fix of a refusal ([`crate::config::Config::ask_user_fix`]; follows `[ask] channel`)
+    pub ask_fix: &'a str,
 }
 
 /// Checks the form of `--via` and `--said` and returns the declared route (None without `--via`). `--via` needs
 /// `--approve`, and `--said` is needed only with `--via text`. All are exit 2 (matching the ledger is [`decide_via`];
-/// delegated is [`crate::delegate`]).
+/// delegated is [`crate::delegate`]). `ask_fix` is how to ask the user ([`crate::config::Config::ask_user_fix`]).
 pub fn parse_via(
     via: Option<&str>,
     said: Option<&str>,
     approve: bool,
+    ask_fix: &str,
 ) -> Res<Option<&'static str>> {
-    let fix = "ask with buttons (put the job name or #PR in the AskUserQuestion question; do not write --via), or, for an instruction the user wrote on their own, --via text --said '<a copy of those words>'";
+    let fix = format!(
+        "{ask_fix}; or, for an instruction the user wrote on their own, --via text --said '<a copy of those words>'"
+    );
+    let fix = fix.as_str();
     let Some(v) = via else {
         if said.is_some() {
             return Err(Fail::usage("--said goes only with --via text", fix));
@@ -1016,17 +1022,6 @@ pub fn parse_via(
 /// The refusal when no approval route is found (exit 15, reason no-approval-path).
 fn no_path(msg: String, fix: String) -> Fail {
     Fail::new(Code::Unanswerable, msg, fix).with_reason(crate::error::Reason::NoApprovalPath)
-}
-
-/// The fix when the approval route cannot be decided (`id` is the message being answered).
-pub fn fix_ask_button(id: i64) -> String {
-    format!(
-        "ask with buttons (put the job name or #PR in the {} question. For the SDK banto with [ask] {} = {}, place the question with {BIN} {} --ref {id}). When it is pressed or answered, run it again without --via",
-        crate::agent::ask_tool(crate::agent::BANTO),
-        names::ASK_KEY_CHANNEL,
-        names::ASK_CHANNEL_LEDGER,
-        names::ASK_CMD
-    )
 }
 
 /// The identifiers of the job being answered (a guard against slips): the PR number `#n` (plain digits would match dates
@@ -1118,7 +1113,7 @@ fn decide_via(
                 ),
                 "copy the user's typed words as is into --said. If you reworded them, copy again; if there are none, "
                     .to_string()
-                    + &fix_ask_button(id),
+                    + g.ask_fix,
             ));
         };
         if !ids.named_in(said) {
@@ -1127,7 +1122,7 @@ fn decide_via(
                     "the --said words do not name the job ({}). A reply like \"ok\" is not read as approval",
                     ids.list().join(", ")
                 ),
-                fix_ask_button(id),
+                g.ask_fix.to_string(),
             ));
         }
         return Ok((VIA_TEXT, Some(p.seq)));
@@ -1153,7 +1148,7 @@ fn decide_via(
                 ids.list().join(", "),
                 names::ASK_ANSWER_EVENT
             ),
-            fix_ask_button(id),
+            g.ask_fix.to_string(),
         )),
     }
 }
@@ -1328,11 +1323,11 @@ pub fn post_answer(
             Fail::new(
                 Code::Internal,
                 "no delegation inputs",
-                "a bnt bug. Ask with buttons and answer",
+                "a bnt bug. Ask the user and answer",
             )
         })?;
         let kinds: Vec<&str> = g.kinds.split(',').collect();
-        crate::delegate::check_answer(conn, &job.name, orig_id, &pts, &kinds, input)?;
+        crate::delegate::check_answer(conn, &job.name, orig_id, &pts, &kinds, input, g.ask_fix)?;
     }
     if let Some(c) = choice {
         for (n, k) in c {

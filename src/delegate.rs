@@ -317,23 +317,21 @@ pub struct Input {
     pub changed: Result<Vec<String>, String>,
 }
 
-fn refuse(msg: String) -> Fail {
-    Fail::new(
-        Code::Unanswerable,
-        msg,
-        format!(
-            "ask the user with buttons (AskUserQuestion); when they press approve, answer with {BIN} post answer <ID> --approve X (put the job name or #PR in the question)"
-        ),
-    )
-    .with_reason(crate::error::Reason::OutsideDelegation)
+/// A refusal of delegation. `ask_fix` is how to ask the user ([`crate::config::Config::ask_user_fix`]; follows
+/// `[ask] channel`).
+fn refuse(msg: String, ask_fix: &str) -> Fail {
+    Fail::new(Code::Unanswerable, msg, ask_fix).with_reason(crate::error::Reason::OutsideDelegation)
 }
 
 /// The refusal when the config check ([`matches`]) misses (exit 15, reason outside-delegation).
-pub fn no_match_fail(job: &str, kinds: &str, e: &NoMatch) -> Fail {
-    refuse(format!(
-        "--approve {kinds} for job {job} is outside the delegation (missed keys: {}). Ask with buttons",
-        e.describe()
-    ))
+pub fn no_match_fail(job: &str, kinds: &str, e: &NoMatch, ask_fix: &str) -> Fail {
+    refuse(
+        format!(
+            "--approve {kinds} for job {job} is outside the delegation (missed keys: {}). Ask the user",
+            e.describe()
+        ),
+        ask_fix,
+    )
 }
 
 /// Checks 2 to 4 (the needed approval, after a conflict, the approval core). [`crate::message::post_answer`] calls it
@@ -345,6 +343,7 @@ pub fn check_answer(
     pts: &[Decision],
     kinds: &[&str],
     input: &Input,
+    ask_fix: &str,
 ) -> Res<()> {
     let wanted: Vec<&str> = pts
         .iter()
@@ -356,32 +355,42 @@ pub fn check_answer(
         .filter(|k| !wanted.contains(k))
         .collect();
     if !lack.is_empty() {
-        return Err(refuse(format!(
-            "--approve {} is not in the \"Approval\" of the decisions of the message (missed key: approval). Not passed by delegation. Ask with buttons",
-            lack.join(",")
-        )));
+        return Err(refuse(
+            format!(
+                "--approve {} is not in the \"Approval\" of the decisions of the message (missed key: approval). Not passed by delegation. Ask the user",
+                lack.join(",")
+            ),
+            ask_fix,
+        ));
     }
     if refused_after_approval(conn, job, message)? {
-        return Err(refuse(format!(
-            "job {job}: head changed after the last approval and auto-merge was refused (missed key: after conflict). Not passed by delegation. Ask with buttons"
-        )));
+        return Err(refuse(
+            format!(
+                "job {job}: head changed after the last approval and auto-merge was refused (missed key: after conflict). Not passed by delegation. Ask the user"
+            ),
+            ask_fix,
+        ));
     }
     let Some(repo) = input.repo.as_deref() else {
-        return Err(refuse(format!(
-            "job {job} has no repo (missed key: repo). Ask with buttons"
-        )));
+        return Err(refuse(
+            format!("job {job} has no repo (missed key: repo). Ask the user"),
+            ask_fix,
+        ));
     };
     let files = input.changed.as_ref().map_err(|why| {
         refuse(format!(
-            "cannot read the integration diff ({why}), so cannot check the delegation. Ask with buttons"
-        ))
+            "cannot read the integration diff ({why}), so cannot check the delegation. Ask the user"
+        ), ask_fix)
     })?;
     let hits = core_hits(repo, files, &input.core);
     if !hits.is_empty() {
-        return Err(refuse(format!(
-            "paths not passed by delegation: {}. Ask with buttons",
-            hits.join(", ")
-        )));
+        return Err(refuse(
+            format!(
+                "paths not passed by delegation: {}. Ask the user",
+                hits.join(", ")
+            ),
+            ask_fix,
+        ));
     }
     Ok(())
 }
@@ -568,7 +577,8 @@ pub fn offer_line(l: &mut Ledger, cfg: &Config, m: &MessageRow, today: &str) -> 
         .until
         .clone();
     let input = gather(cfg, &r, name);
-    l.read(|tx| check_answer(tx, &r.name, m.id, &pts, &kinds, &input))
+    // only whether it passes (the fix of a refusal is not shown)
+    l.read(|tx| check_answer(tx, &r.name, m.id, &pts, &kinds, &input, ""))
         .ok()?;
     Some(format!(
         "{}{} (until {until}): {BIN} post answer {} --approve {} --via delegated",
