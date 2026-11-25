@@ -666,7 +666,7 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
 /// a ref and any of these holds: a message of kind answer refers to the ref message (`bnt post answer <ref>`), the ref
 /// message is done or superseded, its job is done, or a newer ask is on the same ref. An ask without a ref is never
 /// relayed by this rule (no answer message can be matched to it; it is shown until `seen_at`). Used by
-/// [`answered_unseen`] (inbox, handoff), [`to_wake`] (the wake notice) and `askrelay::unrelayed` (the Stop check and the
+/// [`answered_open`] (inbox, handoff), [`to_wake`] (the wake notice) and `askrelay::unrelayed` (the Stop check and the
 /// SDK rewake), so they all agree
 pub(crate) fn relayed_sql(a: &str) -> String {
     format!(
@@ -678,11 +678,15 @@ pub(crate) fn relayed_sql(a: &str) -> String {
     )
 }
 
-/// Answered asks that the banto has not read or relayed yet (not [`relayed_sql`]), oldest first. With `mark`, sets
-/// seen_at (the same write as the read mark of inbox).
-pub fn answered_unseen(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
+/// The answered asks the banto has not handled yet, oldest first: not relayed ([`relayed_sql`]), and either not read
+/// yet (`seen_at` NULL) or on a ref message. An ask with a ref stays until it is relayed, even after an inbox printed
+/// it (the Stop check waits for the same); a refless ask has nothing to relay, so it stays only until read. `bnt inbox`
+/// lists these at its head and the wake notice ([`to_wake`]) names all of them. With `mark`, sets `seen_at` on the
+/// ones not read yet (the same write as the read mark of inbox).
+pub fn answered_open(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks a WHERE state='{answered}' AND asker=?1 AND seen_at IS NULL
+        "SELECT {COLS} FROM asks a WHERE state='{answered}' AND asker=?1
+           AND (seen_at IS NULL OR ref IS NOT NULL)
            AND NOT {} ORDER BY id",
         relayed_sql("a"),
         answered = AskState::Answered
@@ -690,29 +694,35 @@ pub fn answered_unseen(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
     let rows = st
         .query_map(params![ASKER], row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if mark && !rows.is_empty() {
+    if mark {
         let now = timefmt::now_ms();
         for a in &rows {
-            conn.execute("UPDATE asks SET seen_at=?2 WHERE id=?1", params![a.id, now])?;
+            conn.execute(
+                "UPDATE asks SET seen_at=?2 WHERE id=?1 AND seen_at IS NULL",
+                params![a.id, now],
+            )?;
         }
     }
     Ok(rows)
 }
 
-/// The asks to wake for (answered, not yet read or relayed by the banto, not [`relayed_sql`], and not yet woken in
-/// conversation `sid`; oldest first). With `only`, just that ask. Until it is read (`seen_at`), it wakes once per
-/// conversation ([`crate::deliver::wake_ask`], `sdk::after_idle`).
+/// The asks of the wake notice. Whether to wake is decided by an ask that is answered, not yet read or relayed by the
+/// banto (not [`relayed_sql`]) and not yet woken in conversation `sid` (with `only`, just that ask); when there is one,
+/// the notice names all of [`answered_open`] (also the ones woken or read before but not relayed: `only` narrows the
+/// trigger, not the list). Until it is read (`seen_at`), an ask wakes once per conversation
+/// ([`crate::deliver::wake_ask`], `sdk::after_idle`).
 pub fn to_wake(conn: &Connection, sid: &str, only: Option<i64>) -> Res<Vec<Ask>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks a WHERE state='{answered}' AND asker=?1 AND seen_at IS NULL
+        "SELECT 1 FROM asks a WHERE state='{answered}' AND asker=?1 AND seen_at IS NULL
            AND (woke_session IS NULL OR woke_session<>?2) AND (?3 IS NULL OR id=?3)
-           AND NOT {} ORDER BY id",
+           AND NOT {} LIMIT 1",
         relayed_sql("a"),
         answered = AskState::Answered
     ))?;
-    Ok(st
-        .query_map(params![ASKER, sid, only], row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    if !st.exists(params![ASKER, sid, only])? {
+        return Ok(Vec::new());
+    }
+    answered_open(conn, false)
 }
 
 /// Sets the wake mark (`woke_at`, `woke_session`). Not for asks already read.

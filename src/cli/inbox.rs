@@ -79,7 +79,7 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
     let (res, asks) = match l.write(|tx| {
         let r = message::inbox_claim(tx, &ctx)?;
         let a = if banto {
-            crate::ask::answered_unseen(tx, true)?
+            crate::ask::answered_open(tx, true)?
         } else {
             Vec::new()
         };
@@ -89,7 +89,7 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         Err(f) if f.code == Code::Full => l.read(|tx| {
             let r = message::inbox_peek(tx, &ctx)?;
             let a = if banto {
-                crate::ask::answered_unseen(tx, false)?
+                crate::ask::answered_open(tx, false)?
             } else {
                 Vec::new()
             };

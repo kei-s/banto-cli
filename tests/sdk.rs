@@ -1568,6 +1568,61 @@ fn sdk_tick_gives_stale_notice_once() {
 
 // ---- Relayed asks are not shown again ----------------------------------------
 
+/// Three asks on three lead questions are answered on the UI one after another: a1 wakes the banto and the banto
+/// reads it with inbox without relaying it, a2 wakes it again, then a3. The last wake notice and the head of `bnt
+/// inbox` name a1, a2 and a3, not only the last answer.
+#[test]
+fn wake_and_inbox_name_every_unrelayed_answered_ask() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    for n in 1..=3 {
+        let q = run(
+            s.lead().args(["post", "question"]),
+            Some(&decisions_body(n, false)),
+        );
+        q.ok();
+        s.db()
+            .execute(
+                r#"INSERT INTO asks(at, job, ref, asker, questions, state) VALUES (1, ?1, ?2, 'banto',
+                   '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+                   'open')"#,
+                rusqlite::params![JOB, q.message_id()],
+            )
+            .unwrap();
+    }
+    let answer = |s: &Sandbox, id: &str| {
+        let mut ui = s.cmd();
+        ui.env(names::env_var("ROLE"), "ui")
+            .args(["ask", "answer", id, "--choice", "1=1"]);
+        run(&mut ui, None).ok();
+    };
+    let inbox = |s: &Sandbox| {
+        let o = run(
+            s.cmd()
+                .env("HC_TERMINAL_ID", TERM)
+                .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+                .env(names::env_var(names::SURFACE), "sdk")
+                .arg("inbox"),
+            None,
+        );
+        o.ok();
+        o.stdout.clone()
+    };
+    answer(&s, "a1");
+    inbox(&s);
+    answer(&s, "a2");
+    answer(&s, "a3");
+    let inputs = h.inputs();
+    let last = inputs.last().unwrap()["text"].as_str().unwrap().to_string();
+    let out = inbox(&s);
+    for id in ["a1", "a2", "a3"] {
+        assert!(last.contains(id), "{id} not in the wake: {inputs:?}");
+        assert!(out.contains(id), "{id} not in inbox: {out}");
+    }
+}
+
 /// The user answers an ask on the UI, the banto relays it with `post answer`, and the next conversation of the
 /// banto is neither woken for the ask nor shown it by `inbox` (its seen_at is still NULL)
 #[test]

@@ -509,7 +509,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
         let s = crate::report::summary_scoped(tx, None, 0, None)?;
         let unread = message::unread_count(tx, ACTOR, None)?;
         // answered ledger asks that are unread (the answers are in the ledger; the note need not copy them)
-        let asks = crate::ask::answered_unseen(tx, false)?.len();
+        let asks = crate::ask::answered_open(tx, false)?.len();
         Ok((s, (unread, asks)))
     })?;
     let (unread, asks) = unread;
