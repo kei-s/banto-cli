@@ -28,9 +28,6 @@ the agent). It prints:
 Registered as the banto: terminal <name>. Unanswered: 0
 ```
 
-To talk to the banto on the UI app instead, run `~/.local/share/banto/bin/bnt banto start --sdk` from a shell. `bnt` works
-without the UI app.
-
 ## 3. Give it a job
 
 Tell the banto what you want in a sentence or two, and which repository: for example, "In my example repository, fix

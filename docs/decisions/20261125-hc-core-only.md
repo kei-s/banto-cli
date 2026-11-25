@@ -38,6 +38,10 @@ approval ledger read Claude Code's conversation log, and two steps for the user 
   that `bnt self install` passes to the agent, the plugin manifests of the bundle, the reading of the conversation
   log (`bnt mcp check` and the button answers of the approval ledger), the run-by-hand hint of `bnt ask-delete` and
   the restart line of an install.
+- The README and the docs describe one way to start the banto: start the agent in an `hc` terminal and run
+  `bnt banto register` in it (the owner's decision). The ways that start it on the Agent SDK host (`bnt banto start
+  --sdk`, `--take-over`) are not written as start steps there; the code, `bnt help` and the reference entries keep
+  them.
 - `scripts/check-layers.sh` also fails when a file under `src/` outside `src/agent/` names `agent::claude` (on a line
   that is not a comment). Tests may name it: they hold the fakes of the agent.
 
