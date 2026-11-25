@@ -207,7 +207,9 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         return Err(Fail::new(Code::Guard, msg, fix));
     }
     l.read(|tx| wave_gate(tx, &root, &r, task, b.wave))?;
-    let model = cfg.worker_model(env, b.model.as_deref());
+    let model = crate::agent::role_model(cfg.agent_kind(env)?, env, || {
+        cfg.worker_model(env, b.model.as_deref())
+    });
     model_ok(
         &model,
         "the brief MODEL line, BANTO_WORKER_MODEL or [models] worker in the config",
@@ -436,7 +438,8 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
         },
     )?;
     l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} reviewer {task}")))?;
-    let model = cfg.reviewer_model(env, None);
+    let model =
+        crate::agent::role_model(cfg.agent_kind(env)?, env, || cfg.reviewer_model(env, None));
     model_ok(
         &model,
         "BANTO_REVIEWER_MODEL or [models] reviewer in the config",

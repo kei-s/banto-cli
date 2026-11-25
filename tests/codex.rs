@@ -134,7 +134,10 @@ fn has_pair(args: &[String], a: &str, b: &str) -> bool {
 #[test]
 fn worker_on_codex_starts_codex_with_the_gate_flags() {
     let s = lab("scratch", "");
-    start_worker(&s).ok();
+    let o = start_worker(&s);
+    o.ok();
+    // the start line shows codex's own default, not the Claude Code model of [models] worker
+    assert!(o.stdout.contains("(model default)"), "{}", o.stdout);
     let a = codex_args(&s).expect("codex did not start");
     for (k, v) in [
         ("--enable", "hooks"),
@@ -181,6 +184,54 @@ fn worker_on_codex_without_the_start_mark_is_stopped() {
         "{:?}",
         s.hc_calls()
     );
+}
+
+/// At a blocked screen that bnt does not answer (codex's hook review, for one), a worker on codex without the
+/// SessionStart mark is not taken as started either: its terminal is stopped and it is exit 13
+#[test]
+fn worker_on_codex_at_an_unknown_blocked_screen_without_the_mark_is_stopped() {
+    let s = lab("scratch", "");
+    fs::write(s.dir.join("hc-run-status"), "blocked").unwrap();
+    fs::write(
+        s.dir.join("hc-run-screen"),
+        "Hooks need review\n  banto: PreToolUse\n> Review hooks\n",
+    )
+    .unwrap();
+    write_brief(&s, T);
+    let mut c = herd(&s);
+    c.env_remove("FAKE_CODEX_BNT")
+        .env(names::env_var("TRUST_WAIT_MS"), "300")
+        .args(["worker", T]);
+    run(&mut c, None).fails(13);
+    let term = format!("{SHORT}-{T}");
+    assert!(
+        s.hc_calls()
+            .iter()
+            .any(|c| c.starts_with("kill") && c.contains(&term)),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
+/// A worker on codex with `[agent] codex_model` starts codex with it and shows it in the start line and the ledger
+#[test]
+fn worker_on_codex_uses_the_codex_model() {
+    let s = lab("scratch", "codex_model = \"gpt-test\"\n");
+    let o = start_worker(&s);
+    o.ok();
+    assert!(o.stdout.contains("(model gpt-test)"), "{}", o.stdout);
+    assert!(has_pair(&codex_args(&s).unwrap(), "--model", "gpt-test"));
+    // the worker event of the ledger keeps the model
+    let m: String = s
+        .db()
+        .query_row(
+            "SELECT json_extract(data, '$.model') FROM events
+             WHERE job=?1 AND json_extract(data, '$.op')='worker' AND json_extract(data, '$.task')=?2",
+            [JOB, T],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(m, "gpt-test");
 }
 
 /// A lead on codex gets `[agent] codex_model` as --model; `[models] lead` is Claude Code's and does not go to codex.

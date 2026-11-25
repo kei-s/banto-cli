@@ -627,7 +627,10 @@ pub fn wait_started(
                 let trust = st.is_trust_dialog(&scr);
                 match dialog_of(&scr, trust) {
                     Some(d) => (scr, Some(d)),
-                    None => return Ok(answered),
+                    // a screen bnt does not answer: started, unless the agent needs the SessionStart mark (its hook review
+                    // or another prompt can be blocked too); then wait for the mark, and stop it at the limit
+                    None if !boot.needs_mark || bound(l) => return Ok(answered),
+                    None => (scr, None),
                 }
             }
             Some(Err(())) => return Err(ended()),

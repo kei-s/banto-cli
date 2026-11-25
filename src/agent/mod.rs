@@ -296,6 +296,16 @@ pub fn tool_vars() -> Vec<String> {
         .collect()
 }
 
+/// The model of a role started on the kind, shown in the start line and kept in the ledger: Claude Code's from
+/// `claude` (the brief's MODEL, `[models]` and the like), codex's from `[agent] codex_model`, else
+/// [`codex::DEFAULT_MODEL`] (no `--model`: codex's own default).
+pub fn role_model(kind: AgentKind, env: &Env, claude: impl FnOnce() -> String) -> String {
+    match kind {
+        AgentKind::Claude => claude(),
+        AgentKind::Codex => codex::model(env),
+    }
+}
+
 /// The env suffix (after `BANTO_`) that names the agent's executable (an absolute path; tests put a fake there).
 pub fn bin_var(kind: AgentKind) -> &'static str {
     match kind {
@@ -356,7 +366,7 @@ pub fn host_env(kind: AgentKind, env: &Env) -> Vec<String> {
 pub fn role_args(kind: AgentKind, env: &Env, l: &Launch) -> Res<Vec<String>> {
     match kind {
         AgentKind::Claude => claude::role_args(env, l),
-        AgentKind::Codex => codex::role_args(env, l),
+        AgentKind::Codex => codex::role_args(l),
     }
 }
 
@@ -526,13 +536,14 @@ pub fn mcp_log_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     }
 }
 
-/// The scratchpad roots of every kind (roots the banto and the workers of a scratch job may write).
+/// The scratchpad roots of every kind (roots the banto and the workers of a scratch job may write). codex has no
+/// scratchpad: its scratch roles write only under the job's reports/ and their own work folder.
 pub fn scratch_roots() -> Vec<PathBuf> {
     KINDS
         .iter()
-        .map(|k| match k {
-            AgentKind::Claude => claude::scratch_root(),
-            AgentKind::Codex => codex::scratch_root(),
+        .filter_map(|k| match k {
+            AgentKind::Claude => Some(claude::scratch_root()),
+            AgentKind::Codex => None,
         })
         .collect()
 }

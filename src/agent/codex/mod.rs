@@ -108,6 +108,16 @@ pub const PLACE_MOVED_LINE: &str = "Next: bnt moved from ~/.claude/banto to ~/.l
 /// How a user runs a block of shell lines from the agent's prompt.
 pub const RUN_BY_HAND_HINT: &str = "In codex, add ! at the head of each line";
 
+/// The model word of a codex role without `[agent] codex_model`: no `--model`, codex's own default.
+pub const DEFAULT_MODEL: &str = "default";
+
+/// The model of a codex role: `[agent] codex_model` (`BANTO_CODEX_MODEL`), else [`DEFAULT_MODEL`].
+pub fn model(env: &Env) -> String {
+    Config::load(env)
+        .codex_model(env)
+        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+}
+
 /// The absolute path of codex (`BANTO_CODEX_BIN`, else codex on PATH, else `$HOME/.local/bin/codex`); exit 13 when there
 /// is none.
 pub fn bin(env: &Env) -> Res<PathBuf> {
@@ -134,10 +144,10 @@ pub fn role_env(env: &Env) -> Vec<String> {
 /// The codex arguments after the start text: model, sandbox and approvals, hooks, the tools the hook does not see, the
 /// trust of the work folder and extra folders. Never the flag that bypasses the hook trust: the hooks run only when the
 /// user trusted them, and [`gate::ready`] checks that before the start.
-pub fn role_args(env: &Env, l: &Launch) -> Res<Vec<String>> {
+pub fn role_args(l: &Launch) -> Res<Vec<String>> {
     let mut a: Vec<String> = Vec::new();
-    if let Some(m) = Config::load(env).codex_model(env) {
-        a.extend(["--model".into(), m]);
+    if l.model != DEFAULT_MODEL {
+        a.extend(["--model".into(), l.model.clone()]);
     }
     a.extend([
         "--sandbox".into(),
@@ -251,14 +261,6 @@ fn meta_cwd(p: &Path) -> Option<PathBuf> {
     std::io::BufReader::new(f).read_line(&mut line).ok()?;
     let v: serde_json::Value = serde_json::from_str(&line).ok()?;
     v.get("payload")?.get("cwd")?.as_str().map(PathBuf::from)
-}
-
-/// The root a scratch job's workers may write besides reports/ and their own folder. codex has no scratchpad of its own;
-/// this is a folder under the temporary root that only bnt names.
-pub fn scratch_root() -> PathBuf {
-    // SAFETY: getuid never fails
-    let uid = unsafe { libc::getuid() };
-    PathBuf::from(format!("/private/tmp/codex-{uid}"))
 }
 
 /// The memory folder of codex (a root the banto may write; the banto does not run on codex).

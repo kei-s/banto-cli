@@ -180,7 +180,8 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     let model = match model {
         Some(m) => m,
         None => {
-            let m = Config::load(env).lead_model(env);
+            let cfg = Config::load(env);
+            let m = crate::agent::role_model(cfg.agent_kind(env)?, env, || cfg.lead_model(env));
             if !valid_word(&m, 32, &['-', '.']) {
                 return Err(Fail::usage(
                     format!("bad lead model: {m}"),

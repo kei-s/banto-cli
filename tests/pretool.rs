@@ -460,6 +460,11 @@ fn scratch_worker_writes_only_under_the_writable_roots() {
     kind("scratch");
     assert!(write(&outside));
     assert!(write(&escape));
+    // codex has no scratchpad, and no root is opened for it
+    let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&f.s.dir).unwrap());
+    assert!(write(&PathBuf::from(format!(
+        "/private/tmp/codex-{uid}/x.md"
+    ))));
     assert!(!write(&reports.join("t1.md")));
     assert!(!write(&f.wt.join("src").join("b.md")));
     kind("repo");
