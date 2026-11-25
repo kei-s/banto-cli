@@ -102,6 +102,30 @@ impl Worker {
     }
 }
 
+/// What the pre-tool hook answers for a tool it does not let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// the tool does not run; the reason goes back to the agent
+    Deny,
+    /// the agent asks the person at the screen (the banto's merges, publishing and always-ask actions)
+    Ask,
+}
+
+/// The PreToolUse answer: every answer of the hook is built here.
+fn gate_json(decision: Decision, reason: impl Into<String>) -> Value {
+    let decision = match decision {
+        Decision::Deny => "deny",
+        Decision::Ask => "ask",
+    };
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason.into(),
+        }
+    })
+}
+
 /// Builds the deny JSON from the hook input (None to let it through).
 pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     let Some(tool) = input.get("tool_name").and_then(Value::as_str) else {
@@ -123,13 +147,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         && matches!(find_leader(env)?, Some(Leader::Banto(_)))
         && let Some(reason) = banto_refuse(env, tool, input)
     {
-        return Ok(Some(json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        })));
+        return Ok(Some(gate_json(Decision::Deny, reason)));
     }
     if tool.starts_with("mcp__") {
         let Some(w) = find_worker(env)? else {
@@ -278,13 +296,7 @@ fn scratch_allowlist(
         Kind::Worker => "worker",
         Kind::Reviewer => "reviewer",
     };
-    Ok(Some(json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": r.reason(who),
-        }
-    })))
+    Ok(Some(gate_json(Decision::Deny, r.reason(who))))
 }
 
 /// Why the banto is stopped (None to let it through): a tool not in the list, and Edit or Write outside the roots it may
@@ -331,17 +343,14 @@ fn worker_refuse_write(w: &Worker, input: &Value) -> Option<Value> {
         Kind::Worker => "worker",
         Kind::Reviewer => "reviewer",
     };
-    Some(json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": format!(
-                "In a scratch job the {who} may write only under the job's {rep}/, its own work folder or the scratchpad ({path}); \
+    Some(gate_json(
+        Decision::Deny,
+        format!(
+            "In a scratch job the {who} may write only under the job's {rep}/, its own work folder or the scratchpad ({path}); \
                  fix: write the result to {rep}/ or the scratchpad instead.",
-                rep = names::REPORTS_DIR,
-            ),
-        }
-    }))
+            rep = names::REPORTS_DIR,
+        ),
+    ))
 }
 
 /// The target (`file_path`) made absolute with cwd and resolved to its real path with `..` and symlinks resolved (None
@@ -455,20 +464,17 @@ fn deny_heavy_json(kind: Kind, h: &Hit) -> Value {
         names::BIN_LINK_REL,
         &crate::slot::slot_cmd(&h.what)[names::BIN.len()..]
     );
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": format!(
-                "The {who} cannot run a heavy check ({what}) without wrapping it in {bin} slot -- ({why}). \
+    gate_json(
+        Decision::Deny,
+        format!(
+            "The {who} cannot run a heavy check ({what}) without wrapping it in {bin} slot -- ({why}). \
                  Fix: run it as {wrapped} (a trailing 2>&1 | tail and the like may stay as it is). \
                  If the slot is taken, it waits in the queue for its turn; if the turn does not come, exit 16 (run the same form again to wait from the same place)",
-                what = h.what,
-                why = h.why,
-                bin = names::BIN,
-            ),
-        }
-    })
+            what = h.what,
+            why = h.why,
+            bin = names::BIN,
+        ),
+    )
 }
 
 /// The JSON with the reason it stopped (the fix when there is one, else to ask the lead).
@@ -481,28 +487,19 @@ fn deny_json(kind: Kind, h: &Hit) -> Value {
             "The {who} cannot run {what} ({why}). If it is needed, ask the lead in the QUESTION of the report"
         ),
     };
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    })
+    gate_json(Decision::Deny, reason)
 }
 
 /// The deny of a lead's `bnt wait … &` (the fix shows the form without & and run_in_background).
 fn deny_bg_wait_json(wait: &str) -> Value {
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": format!(
-                "The lead cannot run {bin} wait in the background with & (the shell returns exit 0 at once and the wait result is lost). \
+    gate_json(
+        Decision::Deny,
+        format!(
+            "The lead cannot run {bin} wait in the background with & (the shell returns exit 0 at once and the wait result is lost). \
                  Fix: run `{wait}` without & using run_in_background of Bash",
-                bin = names::BIN,
-            ),
-        }
-    })
+            bin = names::BIN,
+        ),
+    )
 }
 
 /// Whether the agent that called the hook is a worker or reviewer in the ledger (matched by `CLAUDE_PID`, then the
@@ -614,13 +611,7 @@ fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
             bin = names::BIN
         )
     };
-    Ok(Some(json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    })))
+    Ok(Some(gate_json(Decision::Deny, reason)))
 }
 
 /// When there is a `bnt wait …` ending with a background `&` (the basename of the first word is bnt and the first
@@ -732,24 +723,13 @@ fn guard_gate(
         t = names::GUARD_TABLE,
         pat = hit.pat,
     );
-    let deny = |reason: String| {
-        json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        })
-    };
+    let deny = |reason: String| gate_json(Decision::Deny, reason);
     let job = match &who {
         BillWho::Banto => {
-            return Ok(Some(json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "ask",
-                    "permissionDecisionReason": format!("{what}. The permission is for this one time only"),
-                }
-            })));
+            return Ok(Some(gate_json(
+                Decision::Ask,
+                format!("{what}. The permission is for this one time only"),
+            )));
         }
         BillWho::Worker(r, _) | BillWho::Lead(r) => r.clone(),
     };
@@ -1058,7 +1038,7 @@ pub fn find_leader(env: &Env) -> Res<Option<Leader>> {
 fn leader_json(leader: &Leader, h: &Hit) -> Value {
     let (decision, reason) = match leader {
         Leader::Lead(_) => (
-            "deny",
+            Decision::Deny,
             format!(
                 "The lead cannot run {what} ({why}). {fix}",
                 what = h.what,
@@ -1066,15 +1046,12 @@ fn leader_json(leader: &Leader, h: &Hit) -> Value {
                 fix = h.fix.as_deref().unwrap_or_default(),
             ),
         ),
-        Leader::Banto(_) => ("ask", format!("{why} ({what})", what = h.what, why = h.why)),
+        Leader::Banto(_) => (
+            Decision::Ask,
+            format!("{why} ({what})", what = h.what, why = h.why),
+        ),
     };
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": decision,
-            "permissionDecisionReason": reason,
-        }
-    })
+    gate_json(decision, reason)
 }
 
 /// Looks for merges and pushes to main or the base, force pushes and publishing (repo edit, secret, release create, gh
@@ -1749,17 +1726,14 @@ fn is_banto_agent(env: &Env) -> Res<bool> {
 }
 
 fn deny_role_assign_json(var: &str) -> Value {
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": format!(
-                "cannot run a command with {var}= (the role is decided by {bin} from the ledger; ui answers are written by the user on the UI). \
+    gate_json(
+        Decision::Deny,
+        format!(
+            "cannot run a command with {var}= (the role is decided by {bin} from the ledger; ui answers are written by the user on the UI). \
                  To ask the user, put an ask and wait (follow the `How to ask (config [ask]): ` line of {bin} inbox)",
-                bin = names::BIN,
-            ),
-        }
-    })
+            bin = names::BIN,
+        ),
+    )
 }
 
 /// The words workers and reviewers may not run in command position (ways of stopping that take other people's processes
@@ -1783,19 +1757,16 @@ pub fn check_procs(cmd: &str) -> Option<Hit> {
 /// The deny of pkill, killall and yes (shows other ways of stopping and of making delays).
 fn deny_procs_json(kind: Kind, h: &Hit) -> Value {
     let who = kind_label(kind);
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": format!(
-                "The {who} cannot run {what} ({why}). Instead: launch what you start in a process group and \
+    gate_json(
+        Decision::Deny,
+        format!(
+            "The {who} cannot run {what} ({why}). Instead: launch what you start in a process group and \
                  stop it with kill -TERM -- -<pgid> (look only at your own group with ps -ax -o pid,pgid,command). \
                  Reproduce a delay not with load but with the doors that replace waits and thresholds",
-                what = h.what,
-                why = h.why,
-            ),
-        }
-    })
+            what = h.what,
+            why = h.why,
+        ),
+    )
 }
 
 /// The position of the first word after assignments (NAME=val), control words and wrappers (env, nohup, timeout, …);
