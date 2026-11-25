@@ -8,92 +8,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/repo.rs"]
+mod repo;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use banto_cli::names;
 use common::*;
-
-const THEME: &str = "demo-x";
-const INT: &str = "banto/demo-x";
-
-/// The fake gh (returns the JSON under `<dir>/gh/`; the arguments of each call go to `gh-calls.log`)
-/// - `repo view` → gh/repo-view.json
-/// - `api <path>` → gh/api_<path with / as _>.json (HTTP 404 when missing)
-/// - `pr view` → gh/pr.json (fails when missing). `pr create` writes gh/pr.json and prints the URL
-/// - `pr merge` → fails when gh/merge-fail exists
-/// - `pr list` → gh/pr-list.json (fails when missing)
-const FAKE_GH: &str = include_str!("common/fake-gh.sh");
+use repo::*;
 
 /// The wrapper of the fake hc. A run with `--no-parent` remembers a get with parent=null and die_with_parent=false (with a
 /// parent when hc-parent-bad exists), and gets while it is live return that. Everything else goes to the fake hc
 const HC_WRAP: &str = include_str!("common/hc-wrap.sh");
 
-struct Repo {
-    s: Sandbox,
-}
-
 impl Repo {
-    /// A job (kind repo, integration branch banto/demo-x), a bound lead, the banto, the repo and a bare origin.
-    /// Copies what [`Repo::build`] makes once per run, and fixes the absolute paths that the copy moves (origin's URL, the job's repo)
+    /// The repo sandbox with the hc wrapper `hc-flow` (cache flow-repo).
     fn new() -> Repo {
-        let (s, old) = cached_sandbox("flow-repo", || Repo::build().s);
-        let r = Repo { s };
-        let new = r.dir().display().to_string();
-        let cfg = r.repo().join(".git/config");
-        let t = std::fs::read_to_string(&cfg).unwrap();
-        assert!(t.contains(&old), "{t}");
-        std::fs::write(&cfg, t.replace(&old, &new)).unwrap();
-        let n =
-            r.s.db()
-                .execute(
-                    "UPDATE jobs SET repo=?2 WHERE name=?1",
-                    rusqlite::params![JOB, r.repo().display().to_string()],
-                )
-                .unwrap();
-        assert_eq!(n, 1);
-        r
-    }
-
-    fn build() -> Repo {
-        let s = Sandbox::seeded();
-        s.hc();
-        std::fs::write(s.dir.join("hc-flow"), HC_WRAP).unwrap();
-        make_executable(&s.dir.join("hc-flow"));
-        std::fs::create_dir_all(s.dir.join("gh")).unwrap();
-        std::fs::write(s.dir.join("fake-gh"), FAKE_GH).unwrap();
-        make_executable(&s.dir.join("fake-gh"));
-        let r = Repo { s };
-        r.git(
-            &r.dir(),
-            &["init", "-q", "--bare", "-b", "main", "origin.git"],
-        );
-        r.git(&r.dir(), &["init", "-q", "-b", "main", "repo"]);
-        let repo = r.repo();
-        // bnt merge commits need it (CI's ubuntu cannot guess and refuses with empty ident)
-        set_git_ident(&r.s.dir, &path_with_git(), &repo);
-        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        r.git(&repo, &["add", "."]);
-        r.git(&repo, &["commit", "-q", "-m", "init"]);
-        r.git(
-            &repo,
-            &[
-                "remote",
-                "add",
-                "origin",
-                &r.dir().join("origin.git").display().to_string(),
-            ],
-        );
-        r.git(&repo, &["push", "-q", "origin", "main"]);
-        r.git(&repo, &["branch", INT, "main"]);
-        r.s.db()
-            .execute(
-                "UPDATE jobs SET kind='repo', repo=?2, branch=?3, base='main' WHERE name=?1",
-                rusqlite::params![JOB, repo.display().to_string(), INT],
-            )
-            .unwrap();
-        r
+        Repo::cached("flow-repo", |s| {
+            std::fs::write(s.dir.join("hc-flow"), HC_WRAP).unwrap();
+            make_executable(&s.dir.join("hc-flow"));
+        })
     }
 
     /// A job in a repo without a remote (for example ~/.claude). The base main is open in the main checkout (repo)
@@ -145,84 +80,6 @@ impl Repo {
             .unwrap()
             .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
             .collect()
-    }
-
-    fn dir(&self) -> PathBuf {
-        self.s.dir.clone()
-    }
-
-    fn repo(&self) -> PathBuf {
-        self.s.dir.join("repo")
-    }
-
-    fn wt(&self, task: &str) -> PathBuf {
-        self.s
-            .root()
-            .join(names::JOBS_DIR)
-            .join(JOB)
-            .join("wt")
-            .join(task)
-    }
-
-    fn int_wt(&self) -> PathBuf {
-        self.wt("_integration")
-    }
-
-    fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let o = git_cmd(&self.s.dir, &path_with_git())
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
-    }
-
-    fn git_ok(&self, cwd: &Path, args: &[&str]) -> bool {
-        git_cmd(&self.s.dir, &path_with_git())
-            .args(args)
-            .current_dir(cwd)
-            .status()
-            .unwrap()
-            .success()
-    }
-
-    /// Make the task's worktree and branch, write text to file and commit. Writes the tasks row (no verify yet,
-    /// REVIEW: no; tests of the reviewer gate set yes with [`Repo::review`])
-    fn task(&self, task: &str, file: &str, text: &str) -> String {
-        let wt = self.wt(task);
-        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-        let b = format!("{}{THEME}--{task}", names::BRANCH_PREFIX);
-        self.git(
-            &self.repo(),
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                &b,
-                &wt.display().to_string(),
-                INT,
-            ],
-        );
-        std::fs::write(wt.join(file), text).unwrap();
-        self.git(&wt, &["add", "."]);
-        self.git(&wt, &["commit", "-q", "-m", &format!("change of {task}")]);
-        let head = self.git(&wt, &["rev-parse", "HEAD"]);
-        let term = format!("demox-{task}");
-        self.s
-            .db()
-            .execute(
-                "INSERT INTO tasks(job, task, verify, review, worker, wt, branch) VALUES (?1, ?2, 'true', 0, ?3, ?4, ?5)",
-                rusqlite::params![JOB, task, term, wt.display().to_string(), b],
-            )
-            .unwrap();
-        self.s.set_status(&term, "idle");
-        head
     }
 
     /// Set REVIEW: yes
@@ -278,24 +135,6 @@ impl Repo {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 
-    fn verified(&self, task: &str, rc: i64, head: &str) {
-        self.s
-            .db()
-            .execute(
-                "UPDATE tasks SET verify_rc=?3, verify_head=?4 WHERE job=?1 AND task=?2",
-                rusqlite::params![JOB, task, rc, head],
-            )
-            .unwrap();
-    }
-
-    /// The head of the fake gh's PR
-    fn pr_json(&self, head: &str) {
-        self.gh_file(
-            "pr.json",
-            &format!(r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"OPEN","headRefOid":"{head}"}}"#),
-        );
-    }
-
     fn approve(&self, kind: &str) -> i64 {
         // Not the same millisecond as the events of the bnt before (the head at the approval is decided by the posting time)
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -346,22 +185,6 @@ impl Repo {
             .unwrap()
     }
 
-    fn gh_calls(&self) -> Vec<String> {
-        std::fs::read_to_string(self.s.dir.join("gh-calls.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// A file the fake gh reads. Written under another name and renamed into place (a waiting bnt's gh never reads half of it)
-    fn gh_file(&self, name: &str, body: &str) {
-        let dir = self.s.dir.join("gh");
-        let tmp = dir.join(format!(".{name}.tmp"));
-        std::fs::write(&tmp, body).unwrap();
-        std::fs::rename(&tmp, dir.join(name)).unwrap();
-    }
-
     fn branch_exists(&self, b: &str) -> bool {
         self.git_ok(
             &self.repo(),
@@ -388,19 +211,6 @@ impl Repo {
         let body = self.s.dir.join("pr-body.md");
         std::fs::write(&body, "## Summary\ntest\n").unwrap();
         body
-    }
-
-    /// gh answers that pass the auto-merge precheck (squash is the only method)
-    fn gh_ready(&self) {
-        self.gh_file("repo-view.json", r#"{"nameWithOwner":"o/r"}"#);
-        self.gh_file(
-            "api_repos_o_r.json",
-            r#"{"allow_auto_merge":true,"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":false}"#,
-        );
-        self.gh_file(
-            "api_repos_o_r_rules_branches_main.json",
-            r#"[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]"#,
-        );
     }
 
     fn with_pr(&self) {
