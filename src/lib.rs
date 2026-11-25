@@ -29,6 +29,7 @@ pub mod guard;
 pub mod guide;
 pub mod handoff;
 pub mod hc;
+pub mod heldpr;
 pub mod hint;
 pub mod hook;
 pub mod jsonout;

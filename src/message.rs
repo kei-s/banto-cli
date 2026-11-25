@@ -583,7 +583,7 @@ pub fn transition_note(
         conn,
         Some(job),
         actor,
-        "transition",
+        names::EV_TRANSITION,
         &json!({"from": r.state, "to": to, "rule": rule}),
     )?;
     Ok(())

@@ -37,7 +37,8 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 /// How long to watch for "does not wake" after the watcher subscribed to hc events. On the first events line the
 /// watcher reads the ledger again and, if it wakes, waits the settle time (100 ms in tests) and exits 2; this is long
 /// enough for that one round.
-const QUIET_AFTER_LISTEN_MS: u64 = 600;
+#[allow(dead_code)]
+pub const QUIET_AFTER_LISTEN_MS: u64 = 600;
 
 /// The external tools that tests replace with fakes. [`Tool::var`] is the one place that names the environment
 /// variable through which `bnt` finds each of them.
@@ -382,6 +383,45 @@ impl Sandbox {
         std::fs::write(&path, FAKE_CODEX).unwrap();
         make_executable(&path);
         path
+    }
+
+    /// The fake gh (`fake-gh.sh`) at `<dir>/fake-gh` with its answers dir `<dir>/gh/` (`gh/pr-<n>.json` is what
+    /// `gh pr view <n>` prints; calls go to `gh-calls.log`). Returns the path to pass as `BANTO_GH_BIN`.
+    pub fn fake_gh(&self) -> PathBuf {
+        let path = self.dir.join("fake-gh");
+        std::fs::create_dir_all(self.dir.join("gh")).unwrap();
+        std::fs::write(&path, include_str!("fake-gh.sh")).unwrap();
+        make_executable(&path);
+        path
+    }
+
+    /// The number of `gh pr view <n>` calls the fake gh got so far.
+    pub fn gh_pr_views(&self, n: u64) -> usize {
+        let want = format!("pr view {n} ");
+        std::fs::read_to_string(self.dir.join("gh-calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with(&want))
+            .count()
+    }
+
+    /// Puts `job` in the state auto-merge waits in: held, with a PR (`…/pull/<n>`) and the head auto-merge was enabled
+    /// at (pr_head), with the transition to held in events as `finish hold` writes it.
+    pub fn hold_with_pr(&self, job: &str, n: u64, head: &str) {
+        let db = self.db();
+        let changed = db
+            .execute(
+                "UPDATE jobs SET state='held', pr_url=?2, pr_head=?3 WHERE name=?1",
+                rusqlite::params![job, format!("https://github.com/o/r/pull/{n}"), head],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        db.execute(
+            r#"INSERT INTO events(at, job, actor, ev, data)
+               VALUES (?2, ?1, 'lead', 'transition', '{"from":"closing","to":"held","rule":"T7"}')"#,
+            rusqlite::params![job, banto_cli::timefmt::now_ms()],
+        )
+        .unwrap();
     }
 
     /// Puts the fake herdr-app ([`FAKE_HERDR_APP`]) and returns its path.

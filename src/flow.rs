@@ -2260,6 +2260,9 @@ pub struct Probe {
     pub way: Way,
     /// the required checks of the base (empty when none; the serial path then waits for all the PR's checks)
     pub required: Vec<String>,
+    /// Whether the base requires the branch to be up to date (strict) for those checks. None when it cannot be told
+    /// (no required checks, or not read). The held-PR wake wakes for BEHIND only when Some(true).
+    pub strict: Option<bool>,
     /// one line with what it saw and the path it chose
     pub line: String,
 }
@@ -2290,9 +2293,9 @@ pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Pro
         "api repos",
     )?;
     let allow = rv.get("allow_auto_merge").and_then(Value::as_bool) == Some(true);
-    let (required, unread) = match required_checks(gh, cwd, &repo, base) {
-        Ok(c) => (c, None),
-        Err(f) => (Vec::new(), Some(f.msg)),
+    let (required, strict, unread) = match required_checks(gh, cwd, &repo, base) {
+        Ok((c, strict)) => (c, strict, None),
+        Err(f) => (Vec::new(), None, Some(f.msg)),
     };
     let allowed: Vec<&str> = METHODS
         .iter()
@@ -2355,6 +2358,7 @@ pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Pro
         },
         way,
         required,
+        strict,
         line,
     })
 }
@@ -2370,8 +2374,16 @@ pub fn precheck(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<
 }
 
 /// The names of the required checks of the base (rulesets, else branch protection). exit 5 when they cannot be checked.
-fn required_checks(gh: &Path, cwd: &Path, repo: &str, base: &str) -> Res<Vec<String>> {
+/// With the names, whether they must be up to date with the base (rulesets `strict_required_status_checks_policy`,
+/// protection `required_status_checks.strict`; None when not stated).
+fn required_checks(
+    gh: &Path,
+    cwd: &Path,
+    repo: &str,
+    base: &str,
+) -> Res<(Vec<String>, Option<bool>)> {
     let mut out = Vec::new();
+    let mut strict: Option<bool> = None;
     let rules = run_ext(
         gh,
         &["api", &format!("repos/{repo}/rules/branches/{base}")],
@@ -2382,6 +2394,12 @@ fn required_checks(gh: &Path, cwd: &Path, repo: &str, base: &str) -> Res<Vec<Str
         let v = gh_json(&rules, "api rules")?;
         for rule in v.as_array().into_iter().flatten() {
             if rule.get("type").and_then(Value::as_str) == Some("required_status_checks") {
+                if let Some(b) = rule
+                    .pointer("/parameters/strict_required_status_checks_policy")
+                    .and_then(Value::as_bool)
+                {
+                    strict = Some(strict.unwrap_or(false) || b);
+                }
                 for c in rule
                     .pointer("/parameters/required_status_checks")
                     .and_then(Value::as_array)
@@ -2401,8 +2419,9 @@ fn required_checks(gh: &Path, cwd: &Path, repo: &str, base: &str) -> Res<Vec<Str
         )));
     }
     if !out.is_empty() {
-        return Ok(out);
+        return Ok((out, strict));
     }
+    strict = None;
     let prot = run_ext(
         gh,
         &["api", &format!("repos/{repo}/branches/{base}/protection")],
@@ -2412,6 +2431,7 @@ fn required_checks(gh: &Path, cwd: &Path, repo: &str, base: &str) -> Res<Vec<Str
     if prot.ok() {
         let v = gh_json(&prot, "api protection")?;
         if let Some(rs) = v.get("required_status_checks") {
+            strict = rs.get("strict").and_then(Value::as_bool);
             for c in rs
                 .get("contexts")
                 .and_then(Value::as_array)
@@ -2441,7 +2461,7 @@ fn required_checks(gh: &Path, cwd: &Path, repo: &str, base: &str) -> Res<Vec<Str
             prot.why()
         )));
     }
-    Ok(out)
+    Ok((out, strict))
 }
 
 fn is_404(r: &Ran) -> bool {
@@ -3003,7 +3023,10 @@ pub fn automerge_enable(
             Some(&job),
             "lead",
             EV_AUTOMERGE,
+            // `required`: the base's required checks, so the held-PR wake counts only their failures; `strict`: whether
+            // they must be up to date, so it wakes for BEHIND only then (`heldpr`)
             &json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
+                   "required": pb.required, "strict": pb.strict,
                    "carried": carried.as_ref().map(crate::sync::Carry::json)}),
         )?;
         Ok(())

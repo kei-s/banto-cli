@@ -745,6 +745,24 @@ pub const WATCH_MINUTE_MS_VAR: &str = "WATCH_MINUTE_MS";
 /// The meta key of the messages the stale notice ("undelivered 30 min", "terminal gone 5 min") already woke the banto
 /// for (a JSON list of message IDs; `deliver::mark_stale_woken`). Shared by the terminal watcher and `bnt sdk tick`.
 pub const STALE_WOKEN_META: &str = "watch_stale_woken";
+/// The meta key of what bnt last read of the PRs of held jobs waiting on auto-merge (a JSON object by job: the read
+/// times, the reason found and the reason the banto was woken for; `heldpr`). Shared by the terminal watcher and
+/// `bnt sdk tick`.
+pub const HELD_PR_META: &str = "held_pr_seen";
+/// The op of the events note written when the banto is woken for a held job's PR (`heldpr::mark_woken`).
+pub const OP_HELD_PR_WAKE: &str = "held-pr-wake";
+/// The op of the events note written once when the wakes for one hold reach `limits::HELD_PR_WAKES_MAX`
+/// (`heldpr::mark_woken`; no more wakes until the job is held again).
+pub const OP_HELD_PR_CAPPED: &str = "held-pr-capped";
+/// The `ev` of a state change in events (`message::transition_note`). `heldpr` reads the last one to held as the hold
+/// round its wakes belong to.
+pub const EV_TRANSITION: &str = "transition";
+/// The internal hook the terminal watcher and `bnt sdk tick` spawn to read the PRs of held jobs with gh
+/// (`bnt hook held-pr`), so a slow gh does not hold back the watcher's message wakes or the host's tick.
+pub const HOOK_HELD_PR: &str = "held-pr";
+/// The lock file under [`LOCKS_DIR`] the held-PR reader holds while it reads (`heldpr::read_locked`; one reader at a
+/// time, whoever spawned it).
+pub const HELD_PR_LOCK: &str = "held-pr";
 /// The host's hold endpoint (`POST`; the body `{"reason", "ttl_ms"}` holds, `{"release": true}` releases).
 pub const SDK_HOLD_PATH: &str = "/hold";
 /// The ops of [`BANTO_HANDOFF_EVENT`]: held, hold failed, released, release failed, ledger hold cleared.

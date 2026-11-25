@@ -129,6 +129,10 @@ pub const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// The default gh time limit (`BANTO_GH_TIMEOUT_S` → `[limits] gh_timeout_s` → this).
 pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The most times the banto is woken for one held job's PR during one hold (`heldpr::wake`). Holding it again starts a
+/// new count; this bounds gh flapping between readable and not, which swaps the reason woken for.
+pub const HELD_PR_WAKES_MAX: u32 = 3;
+
 /// The default total size limit of the backups: the ledger size × this (or the config default, if smaller).
 pub const BACKUP_MAX_LEDGER_FACTOR: u64 = 20;
 

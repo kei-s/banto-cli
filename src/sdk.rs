@@ -1336,12 +1336,16 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     }
     // One input per tick: the rewake for an answer the user is waiting on comes first; the free-slot wake
     // waits for the next tick.
-    // The stale notice (undelivered 30 min, terminal gone 5 min) sits between them, like in the watcher's text
+    // The stale notice (undelivered 30 min, terminal gone 5 min) sits between them, like in the watcher's text.
+    // The held jobs' PRs come after the stale notice
     let d = match ask_rewake(&mut l, env, term)? {
         Some(d) => Some(d),
         None => match stale_wake(&mut l, env, term)? {
             Some(d) => Some(d),
-            None => queue_wake(&mut l, env, term)?,
+            None => match held_pr_wake(&mut l, env, term)? {
+                Some(d) => Some(d),
+                None => queue_wake(&mut l, env, term)?,
+            },
         },
     };
     match d {
@@ -1415,6 +1419,44 @@ pub(crate) fn stale_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
     let d = pass_text(l, env, &c, &st.lines.join("\n"), &input_id, false)?;
     if matches!(d, Delivery::Posted { .. }) {
         l.write_quiet(|tx| deliver::mark_stale_woken(tx, &ids))?;
+    }
+    Ok(Some(d))
+}
+
+/// The wake for held jobs' PRs for the idle SDK banto (the terminal watcher's same wake, `heldpr::wake`). It spawns the
+/// reader `bnt hook held-pr` (`heldpr::spawn_read`) and judges only what the ledger already has. None when `term` is
+/// not the registered SDK banto or nothing is due. It holds the banto's delivery lock and writes the shared mark
+/// (`heldpr::mark_woken`) only when the text is posted.
+pub(crate) fn held_pr_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
+    let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
+        return Ok(None);
+    };
+    if c.term != term {
+        return Ok(None);
+    }
+    // read in a child (gh can take up to its timeout per PR, and the host runs its bnt calls in one chain); the result
+    // reaches the ledger and a later tick wakes for it
+    let _ = l.read(|tx| crate::heldpr::spawn_read(tx, env));
+    let minute = deliver::minute_ms(env);
+    let now = timefmt::now_ms();
+    if l.read(|tx| crate::heldpr::wake(tx, now, minute))?.is_none() {
+        return Ok(None);
+    }
+    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
+        return Ok(Some(Delivery::Busy { term: c.term }));
+    };
+    if let Some(d) = prompt_first(l, &c)? {
+        return Ok(Some(d));
+    }
+    // read again inside the lock (another tick may have just marked them)
+    let Some(h) = l.read(|tx| crate::heldpr::wake(tx, now, minute))? else {
+        return Ok(None);
+    };
+    let jobs: Vec<&str> = h.items.iter().map(|(j, _)| j.as_str()).collect();
+    let input_id = format!("{BIN}-held-pr-{}-{now}", jobs.join("-"));
+    let d = pass_text(l, env, &c, &h.lines.join("\n"), &input_id, false)?;
+    if matches!(d, Delivery::Posted { .. }) {
+        l.write_quiet(|tx| crate::heldpr::mark_woken(tx, &h.items, ACTOR_HOST))?;
     }
     Ok(Some(d))
 }

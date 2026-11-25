@@ -316,7 +316,7 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
                 );
             }
             println!(
-                "{NEXT_MARK}do not push. {BIN} finish hold --result success (first line of the body: waiting for auto-merge)"
+                "{NEXT_MARK}do not push. {BIN} finish hold --result success (first line of the body: waiting for auto-merge). Do not wait with {BIN} wait --pr: while held, bnt watches the PR and wakes the banto on merged, closed without merge, a failed required check or auto-merge off; the banto's {BIN} reopen brings you back to {BIN} next"
             );
             Ok(())
         }

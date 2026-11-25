@@ -2415,3 +2415,55 @@ fn banto_not_asked_list_has_no_lead_only_command() {
     assert!(!removed_lines(&o.stdout).is_empty(), "{}", o.stdout);
     assert!(!o.stdout.contains("post info --decided"), "{}", o.stdout);
 }
+
+// ---- held jobs waiting on auto-merge --------------------------------------------------------------------------
+
+const HELD_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A held job whose PR auto-merge waits on: while gh cannot read the PR and while it is OPEN with nothing changed, the
+/// watcher stays quiet and the job stays held; once the PR is MERGED, the watcher wakes the banto with `reopen <job>`.
+#[test]
+fn watch_wakes_for_a_held_job_once_its_pr_is_merged() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.env(names::env_var("WATCH_TICK_MS"), "100")
+        .env(names::env_var("GH_BIN"), &gh);
+    let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
+    let pr = s.dir.join("gh/pr-7.json");
+    let quiet = |s: &Sandbox, w: &mut Bg, why: &str| {
+        let seen = s.gh_pr_views(7);
+        assert!(
+            s.wait_until(Duration::from_secs(10), || s.gh_pr_views(7) >= seen + 2),
+            "{why}: the watcher reads the PR on its ticks"
+        );
+        if let Some(o) = w.wait_for(Duration::from_millis(QUIET_AFTER_LISTEN_MS)) {
+            panic!("{why}: the watcher ended (exit {}): {}", o.code, o.stderr);
+        }
+        assert_eq!(s.state(JOB), "held", "{why}");
+    };
+    quiet(&s, &mut w, "gh cannot read the PR");
+    std::fs::write(
+        &pr,
+        json!({"state": "OPEN", "mergeStateStatus": "BLOCKED", "autoMergeRequest": {},
+               "headRefOid": HELD_HEAD, "statusCheckRollup": []})
+        .to_string(),
+    )
+    .unwrap();
+    quiet(&s, &mut w, "the PR is open and unchanged");
+    std::fs::write(
+        &pr,
+        json!({"state": "MERGED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
+               "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+               "headRefOid": HELD_HEAD, "statusCheckRollup": []})
+        .to_string(),
+    )
+    .unwrap();
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .expect("the watcher wakes once the PR is merged");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&format!("reopen {JOB}")), "{}", o.stderr);
+}

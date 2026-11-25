@@ -144,6 +144,7 @@ fn dispatch(name: &str, rest: &[String], env: &Env) -> Res<HookOut> {
         }
         names::HOOK_USER_PROMPT => user_prompt(env, &read_input()),
         "redeliver" => redeliver(env, rest),
+        names::HOOK_HELD_PR => held_pr(env),
         other => Err(Fail::usage(
             format!("unknown hook: {other}"),
             format!(
@@ -891,6 +892,15 @@ fn redeliver(env: &Env, rest: &[String]) -> Res<HookOut> {
     Ok(HookOut::silent())
 }
 
+/// `bnt hook held-pr`: the child of the watcher and of `bnt sdk tick` that reads the PRs of held jobs with gh
+/// (`heldpr::refresh`).
+fn held_pr(env: &Env) -> Res<HookOut> {
+    if let Some(mut l) = Ledger::open_existing(&env.state_root()?)? {
+        crate::heldpr::read_locked(&mut l, env, tick_ms(env))?;
+    }
+    Ok(HookOut::silent())
+}
+
 // ---- watch --------------------------------------------------------------------------------
 
 fn env_ms(env: &Env, suffix: &str, default: u64) -> u64 {
@@ -996,6 +1006,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         idle_terms: HashSet::new(),
         root: root.clone(),
         hc_path: hc_path.clone(),
+        held_child: None,
     };
     let out = w.run(hc_path.as_deref(), settle, poll, max, tick);
     w.stop_events();
@@ -1051,6 +1062,8 @@ struct Watch {
     root: PathBuf,
     /// hc (before waking for a free slot, the concurrency is checked the same way as start; without hc, no wake)
     hc_path: Option<PathBuf>,
+    /// The child reading the PRs of held jobs (`bnt hook held-pr`; at most one at a time)
+    held_child: Option<Child>,
 }
 
 /// The unread messages to the banto, and those among them that trigger a wake (`message::banto_wakers`).
@@ -1075,6 +1088,8 @@ struct WakeWhy {
     rewake: bool,
     /// the mark for waking up again after /clear (meta [`names::BANTO_KICK_META`]) holds this conversation's session_id
     kick: bool,
+    /// The wake due for held jobs' PRs (`heldpr::wake`; the child `bnt hook held-pr` writes what it read)
+    held: Option<crate::heldpr::HeldWake>,
 }
 
 impl WakeWhy {
@@ -1084,6 +1099,7 @@ impl WakeWhy {
             || self.queue.is_some()
             || self.rewake
             || self.kick
+            || self.held.is_some()
     }
 }
 
@@ -1118,6 +1134,9 @@ impl Watch {
                 last_tick = Instant::now();
                 need = true;
                 timed = true;
+                // gh can take up to its timeout, so a child reads the PRs and writes the ledger; the change of
+                // data_version brings the result to `check`
+                self.spawn_held_read();
             }
             if need {
                 need = false;
@@ -1234,6 +1253,23 @@ impl Watch {
             .l
             .read(|tx| deliver::stale_due(tx, now, minute))?
             .is_empty())
+    }
+
+    /// Spawn `bnt hook held-pr` when a held job waits on auto-merge and the last child has ended. No target, no child
+    /// (and so no gh).
+    fn spawn_held_read(&mut self) {
+        if let Some(c) = self.held_child.as_mut() {
+            if matches!(c.try_wait(), Ok(None)) {
+                return;
+            }
+            self.held_child = None;
+        }
+        let env = self.env.clone();
+        self.held_child = self
+            .l
+            .read(|tx| crate::heldpr::spawn_read(tx, &env))
+            .ok()
+            .flatten();
     }
 
     fn stop_events(&mut self) {
@@ -1389,6 +1425,12 @@ impl Watch {
             lines.push(line);
             count("queue", 1);
         }
+        if let Some(h) = &why.held {
+            self.l
+                .write_quiet(|tx| crate::heldpr::mark_woken(tx, &h.items, "hook:watch"))?;
+            lines.extend(h.lines.iter().cloned());
+            count("held-pr", h.items.len());
+        }
         // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does not wake)
         if why.kick && self.take_kick() {
             lines.insert(0, kick_reason());
@@ -1478,12 +1520,20 @@ impl Watch {
             Ok(ledger::meta_get(tx, names::BANTO_KICK_META)?.as_deref()
                 == Some(self.session.as_str()))
         })?;
+        // The same judgment and mark as `bnt sdk tick`; only while the banto is not an SDK conversation
+        let held = self.l.read(|tx| {
+            if crate::ask::banto_is_sdk(tx)? {
+                return Ok(None);
+            }
+            crate::heldpr::wake(tx, now, minute)
+        })?;
         Ok(WakeWhy {
             unread,
             stale,
             queue,
             rewake,
             kick,
+            held,
         })
     }
 
