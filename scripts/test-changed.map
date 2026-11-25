@@ -73,8 +73,10 @@ src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks
 src/events.rs guide message
 src/sha.rs worker
-# settings_hooks: bnt-install calls it, doctor shows the difference
-src/settings_hooks.rs ledger release config
+# the Claude Code settings and plugin: bnt-install calls it, doctor shows the difference
+src/agent/claude/settings.rs ledger release config
+# the agent boundary: launch, hooks, the gate, delivery and the config read it
+src/agent/* cli lifecycle hooks worker sdk surface pretool deliver config
 src/askdel.rs message cli
 src/hint.rs message lifecycle
 src/briefcheck.rs worker guide lifecycle

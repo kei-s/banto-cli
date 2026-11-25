@@ -15,6 +15,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use banto_cli::agent::claude;
 use banto_cli::names;
 use common::fakehost::*;
 use common::*;
@@ -115,7 +116,7 @@ fn start_surface_sdk_launches_lead_host() {
         has_pair(
             h,
             "--plugin-dir",
-            &s.dir.join(names::PLUGIN_DIR_REL).display().to_string()
+            &s.dir.join(claude::PLUGIN_DIR_REL).display().to_string()
         ),
         "{a:?}"
     );

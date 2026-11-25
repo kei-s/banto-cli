@@ -57,11 +57,17 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
         ),
     }
     doctor_config(env, &mut ng);
-    crate::settings_hooks::doctor(env, &mut ng);
+    crate::agent::doctor(crate::agent::DEFAULT, env, &mut ng);
     hook::doctor_tools(&mut ng);
     {
         let cfg = Config::load(env);
-        crate::settings_hooks::guard_doctor(env, cfg.guards(), cfg.guards_dropped(), &mut ng);
+        crate::agent::guard_doctor(
+            crate::agent::DEFAULT,
+            env,
+            cfg.guards(),
+            cfg.guards_dropped(),
+            &mut ng,
+        );
     }
     let root = env.state_root()?;
     println!("Root: {}", root.display());

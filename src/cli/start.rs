@@ -221,7 +221,8 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     // how many run at once: hc's live lead terminals (bnt's labels only)
     let probe = lifecycle::probe_leads(l, &hc_path)?;
     let final_live = probe.final_live;
-    launch::claude_bin(env)?;
+    let agent = crate::agent::DEFAULT;
+    crate::agent::bin(agent, env)?;
     let date: String = timefmt::local_compact(timefmt::now_ms())
         .chars()
         .take(8)
@@ -276,6 +277,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     let home = env.home()?;
     let banto = l.read(|tx| context::banto_term(tx))?;
     let la = Launch {
+        agent,
         term: short.clone(),
         role: Role::Lead,
         job: name.clone(),
@@ -354,7 +356,8 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         .unwrap_or_else(|| r.short.clone());
     let hc_path = hc::check(&mut l, env)?.path;
     let live = hc::is_live(&hc_path, &term);
-    launch::claude_bin(env)?;
+    let agent = crate::agent::DEFAULT;
+    crate::agent::bin(agent, env)?;
     let bind = launch::new_bind()?;
     let out =
         l.write(|tx| lifecycle::reopen_tx(tx, &ctx, &r.name, live, body.as_deref(), &bind))?;
@@ -371,6 +374,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     let web = l.read(|tx| records::web_allowed(tx, &out.job.name))?;
     let artifact = l.read(|tx| records::artifact_allowed(tx, &out.job.name))?;
     let la = Launch {
+        agent,
         term: term.clone(),
         role: Role::Lead,
         job: out.job.name.clone(),

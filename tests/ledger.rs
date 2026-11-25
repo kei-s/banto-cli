@@ -5,6 +5,7 @@
 
 mod common;
 
+use banto_cli::agent::claude;
 use banto_cli::names;
 use common::*;
 
@@ -253,7 +254,7 @@ fn doctor_ng_when_banto_hooks_left_in_settings() {
     let settings = format!(
         r#"{{"hooks": {{"PreToolUse": [{{"matcher": "Bash", "hooks": [{{"type": "command", "command": "{home}/.claude/banto/bin/bnt hook pre-tool"}}]}}]}}}}"#
     );
-    std::fs::write(s.dir.join(names::CLAUDE_SETTINGS_JSON_REL), settings).unwrap();
+    std::fs::write(s.dir.join(claude::SETTINGS_JSON_REL), settings).unwrap();
     let mut c = s.cmd();
     s.with_hc(&mut c);
     // the plugin is enabled (the Sandbox's default fake claude), so the only NG is the settings.json line
@@ -262,10 +263,9 @@ fn doctor_ng_when_banto_hooks_left_in_settings() {
     let ng: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("NG: ")).collect();
     assert_eq!(ng.len(), 1, "{}", o.stdout);
     assert!(
-        ng.iter()
-            .any(|l| l.contains(names::CLAUDE_SETTINGS_JSON_REL)
-                && l.contains("hook pre-tool")
-                && l.contains(&format!("{} install", names::BIN))),
+        ng.iter().any(|l| l.contains(claude::SETTINGS_JSON_REL)
+            && l.contains("hook pre-tool")
+            && l.contains(&format!("{} install", names::BIN))),
         "{}",
         o.stdout
     );

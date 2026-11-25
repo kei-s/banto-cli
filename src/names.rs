@@ -91,23 +91,6 @@ pub const CONFIG_KEY_HC_BIN: &str = "hc_bin";
 /// Where the role guides go, relative to `$HOME`.
 pub const DOCS_DIR_REL: &str = ".claude/banto";
 
-/// The name of the Claude Code plugin that carries the hooks of `bnt` (`name` in
-/// share/plugin/.claude-plugin/plugin.json).
-pub const PLUGIN_NAME: &str = "banto";
-/// The name of the local marketplace that carries the plugin (`name` in share/plugin/.claude-plugin/marketplace.json).
-pub const PLUGIN_MARKETPLACE: &str = "banto";
-/// The plugin root, relative to `$HOME`. Passed with `--plugin-dir` to the claude of each role. It has no bin/,
-/// because a plugin's bin/ goes on the PATH of every claude.
-pub const PLUGIN_DIR_REL: &str = ".claude/banto/plugin";
-/// The claude argument that passes the plugin root (the SDK host copies it into the Agent SDK `plugins`).
-pub const CLAUDE_PLUGIN_DIR_ARG: &str = "--plugin-dir";
-/// The hooks config inside the plugin root (share/plugin/ in the repository).
-pub const PLUGIN_HOOKS_JSON: &str = "hooks/hooks.json";
-/// The marketplace manifest inside the plugin root. `bnt hook install-plugin` reads it to check the root.
-pub const PLUGIN_MARKETPLACE_JSON: &str = ".claude-plugin/marketplace.json";
-/// The scope the plugin is installed and checked in (`claude plugin install --scope <this>`, `scope` of
-/// `claude plugin list --json`).
-pub const PLUGIN_SCOPE: &str = "user";
 /// The internal command that installs the plugin in the user scope (`bnt hook <this>`). bnt-install and bnt-rollback
 /// call it; people do not.
 pub const HOOK_INSTALL_PLUGIN: &str = "install-plugin";
@@ -134,29 +117,8 @@ pub const BRANCH_PREFIX: &str = "banto/";
 /// The work area of each job, relative to the state root (`jobs/<job>/briefs`, `reports`, `wt`).
 pub const JOBS_DIR: &str = "jobs";
 
-/// The default place of claude, relative to `$HOME` (`BANTO_CLAUDE_BIN` → PATH → this).
-pub const CLAUDE_BIN_REL: &str = ".local/bin/claude";
-
-/// The claude permission mode argument and the value every claude that `bnt` starts gets (lead, worker, reviewer and
-/// the banto on the SDK). The hooks compare the input's `permission_mode` with the same value.
-pub const CLAUDE_PERMISSION_MODE_ARG: &str = "--permission-mode";
-pub const CLAUDE_PERMISSION_MODE_AUTO: &str = "auto";
 /// The retired config table `[autopilot]`. If it is still there it is not read; only a warning is shown.
 pub const RETIRED_TABLE_AUTOPILOT: &str = "autopilot";
-
-/// The env (`K=V`) that turns off the input suggestion (the grey text in the input box) of each claude `bnt` starts.
-/// Claude Code reads it before the setting `promptSuggestionEnabled`.
-pub const CLAUDE_NO_PROMPT_SUGGESTION: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false";
-
-/// The env (`K=V`) that makes the prompt cache writes of the worker's and reviewer's claude last 5 minutes. The
-/// default of 1 hour costs twice as much per write, and these short conversations do not need it.
-pub const CLAUDE_PROMPT_CACHE_TTL_5M: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m";
-
-/// The env that turns off the Claude Code nudge after silent turns ("The user hasn't heard from you…"), and the value
-/// `bnt` gives each claude it starts. It is not documented (0, false, no and off mean off). A value the caller already
-/// has is passed as it is.
-pub const CLAUDE_SILENT_TURN_REMINDER_VAR: &str = "CLAUDE_CODE_SILENT_TURN_REMINDER";
-pub const CLAUDE_SILENT_TURN_REMINDER_OFF: &str = "0";
 
 /// The banto's guide (a file under `DOCS_DIR_REL`).
 pub const BANTO_DOC: &str = "banto.md";
@@ -367,8 +329,6 @@ pub const TURN_END_META: &str = "hook_turn_end";
 pub const HC_OSC_META: &str = "hook_hc_osc";
 /// The OSC number Claude Code uses to report its status to the terminal (Herdr reads it).
 pub const OSC_STATUS_CODE: &str = "7501";
-/// The `app=` value of the status OSC (the same as Claude Code writes).
-pub const OSC_STATUS_APP: &str = "claude-code";
 /// The config table of the Herdr status write.
 pub const HERDR_TABLE: &str = "herdr";
 /// Whether the hooks of `bnt` write the status OSC for a claude that does not report itself (`[herdr]`; boolean;
@@ -440,19 +400,8 @@ pub const MCP_KEY_WAIT_S: &str = "wait_s";
 pub const MCP_REQUIRED: &str = "MCP_REQUIRED";
 /// The env suffix of `[mcp] wait_s`.
 pub const MCP_WAIT_S: &str = "MCP_WAIT_S";
-/// The root of the Claude Code conversation records (under HOME; `BANTO_CLAUDE_PROJECTS_DIR` replaces it; tests use
-/// the sandbox HOME).
-pub const CLAUDE_PROJECTS_REL: &str = ".claude/projects";
-pub const CLAUDE_PROJECTS_DIR: &str = "CLAUDE_PROJECTS_DIR";
-/// The Claude Code auto memory folder (`<project>/<this>/` under [`CLAUDE_PROJECTS_REL`]; a root the banto may write).
-pub const CLAUDE_MEMORY_DIR: &str = "memory";
-/// The head of the Claude Code scratchpad root (`<this><uid>/`; a root the banto may write).
-pub const CLAUDE_SCRATCH_PREFIX: &str = "/private/tmp/claude-";
 /// The root of temporary files (a root the banto may write; on macOS a symlink to /private/tmp).
 pub const TMP_ROOT: &str = "/tmp";
-/// The root of the Claude Code MCP logs (under HOME; `BANTO_MCP_LOG_DIR` replaces it).
-pub const MCP_LOG_REL: &str = "Library/Caches/claude-cli-nodejs";
-pub const MCP_LOG_DIR: &str = "MCP_LOG_DIR";
 /// The config array of tables of CLIs that stand in for MCP servers (`[[mcp_fallback]]`; keys `server` and `match`).
 pub const MCP_FALLBACK_TABLE: &str = "mcp_fallback";
 pub const MCP_FALLBACK_KEY_SERVER: &str = "server";
@@ -644,39 +593,23 @@ pub const SURFACE: &str = "SURFACE";
 /// `BANTO_SDK_HOST_BIN`).
 pub const SDK_HOST_REL: &str = ".claude/banto/sdk-host/bin/bnt-sdk-host";
 
-/// The personal Claude Code settings, relative to `$HOME`. The user-scope plugin carries the hooks of `bnt`, so
-/// bnt-install removes them from here with `bnt hook sync-settings`, and doctor checks none are left.
-pub const CLAUDE_SETTINGS_JSON_REL: &str = ".claude/settings.json";
-/// The env that moves the Claude Code settings folder. Only when it is absolute, [`CLAUDE_SETTINGS_FILE`] under it is
-/// used instead of [`CLAUDE_SETTINGS_JSON_REL`]. The place of `bnt` itself (`~/.claude/banto`) does not move.
-pub const CLAUDE_CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
-/// The name of settings.json inside the Claude Code settings folder.
-pub const CLAUDE_SETTINGS_FILE: &str = "settings.json";
-
 /// The internal command that removes the hooks of `bnt` from settings.json (`bnt hook <this>`; bnt-install and
 /// bnt-rollback call it; people do not).
 pub const HOOK_SYNC_SETTINGS: &str = "sync-settings";
 
 /// The hook that keeps the banto's button answers (AskUserQuestion) in the ledger (`bnt hook <this>`; PostToolUse,
-/// matcher [`ASK_TOOL`]; people do not run it).
+/// matcher the agent's ask tool, [`crate::agent::ask_tool`]; people do not run it).
 pub const HOOK_ASK_ANSWER: &str = "ask-answer";
 
 /// The hook that keeps what the user says to the banto in the ledger (`bnt hook <this>`; UserPromptSubmit; people do
 /// not run it).
 pub const HOOK_USER_PROMPT: &str = "user-prompt";
 
-/// The name of the Claude Code tool that asks with buttons (`tool_name` and matcher of PostToolUse).
-pub const ASK_TOOL: &str = "AskUserQuestion";
-
 /// The events `ev` of a button answer of the banto (data `{"session","tool_use_id","answers":[{"question","answer"}]}`).
 pub const ASK_ANSWER_EVENT: &str = "ask-answer";
 
 /// The events `ev` of what the user said to the banto (data `{"session","prompt"}`; the whole prompt).
 pub const USER_PROMPT_EVENT: &str = "user-prompt";
-
-/// The tags at the head of system notices that Claude Code puts into the UserPromptSubmit `prompt`. A body that starts
-/// with one (after trimming) is neither recorded nor matched as the user's words (`apprledger::is_system_notice`).
-pub const SYSTEM_NOTICE_TAGS: &[&str] = &["<task-notification>", "<system-reminder>"];
 
 /// Where sync-settings copies settings.json before it writes (relative to the state root; apart from the ledger
 /// backups).

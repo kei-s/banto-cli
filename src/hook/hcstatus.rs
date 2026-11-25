@@ -52,7 +52,7 @@ pub fn sequence(state: State) -> Vec<u8> {
         "\x1b]{};state={}:app={}\x07",
         names::OSC_STATUS_CODE,
         state.word(),
-        names::OSC_STATUS_APP
+        crate::agent::osc_app(crate::agent::RUNNING)
     )
     .into_bytes()
 }
@@ -75,15 +75,14 @@ fn door(env: &Env) -> Option<PathBuf> {
         .flatten()
 }
 
-/// The pid of the claude that called the hook: `CLAUDE_PID` (Claude Code puts it in the hook's env; no ps), else
-/// [`super::claude_pid`]. The dev door `BANTO_DEV_CLAUDE_PID` comes first
+/// The pid of the agent that called the hook: the one the agent put in the hook's env (`CLAUDE_PID`; no ps), else
+/// [`crate::agent::caller_pid`]. The dev door `BANTO_DEV_CLAUDE_PID` comes first
 fn own_pid(env: &Env) -> Option<u32> {
     if env.dev_enabled() && env.banto("DEV_CLAUDE_PID").is_some() {
-        return super::claude_pid(env);
+        return crate::agent::caller_pid(crate::agent::RUNNING, env);
     }
-    env.get(crate::pretool::CLAUDE_PID_VAR)
-        .and_then(|v| v.parse().ok())
-        .or_else(|| super::claude_pid(env))
+    crate::agent::env_pid(crate::agent::RUNNING, env)
+        .or_else(|| crate::agent::caller_pid(crate::agent::RUNNING, env))
 }
 
 /// Whether `p` is a character device directly under /dev (a pty such as /dev/ttys003)
@@ -98,7 +97,7 @@ fn pty_of(env: &Env, pid: u32) -> Option<PathBuf> {
     if let Some(p) = door(env) {
         return Some(p);
     }
-    let o = super::tool("ps")?
+    let o = crate::sys::tool("ps")?
         .args(["-o", "tty=", "-p", &pid.to_string()])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -218,8 +217,7 @@ pub fn turn_end(env: &Env, l: &mut Ledger, bind: &str) {
         env.banto("DEV_CLAUDE_PID")
             .and_then(|v| v.parse::<u32>().ok())
     } else {
-        env.get(crate::pretool::CLAUDE_PID_VAR)
-            .and_then(|v| v.parse().ok())
+        crate::agent::env_pid(crate::agent::RUNNING, env)
     };
     if own.is_some_and(|o| o != pid) || !enabled(env) {
         return;

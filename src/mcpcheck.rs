@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::ctx::{Args, open_ctx};
 use crate::deliver;
-use crate::env::{Env, SESSION_ID_VAR};
+use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::ledger::Ledger;
 use crate::message::{self, Posted};
@@ -559,7 +559,10 @@ fn cmd_check(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let (sid_t, since) = l.read(|tx| lead_session(tx, &job))?;
     let src = Source {
         cwd,
-        sid: sid_t.or_else(|| env.get(SESSION_ID_VAR).map(str::to_string)),
+        sid: sid_t.or_else(|| {
+            env.get(crate::agent::session_id_var(crate::agent::RUNNING))
+                .map(str::to_string)
+        }),
         since: Some(since),
         actor: "lead",
         whose: "the lead's session",
@@ -635,15 +638,8 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
     let cfg = Config::load(env);
     let required = cfg.mcp_required(env);
     let wait = Duration::from_secs(cfg.mcp_wait_s(env));
-    let home = env.home()?;
-    let projects = env
-        .banto(names::CLAUDE_PROJECTS_DIR)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(names::CLAUDE_PROJECTS_REL));
-    let logs = env
-        .banto(names::MCP_LOG_DIR)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(names::MCP_LOG_REL));
+    let projects = crate::agent::projects_dir(crate::agent::RUNNING, env)?;
+    let logs = crate::agent::mcp_log_dir(crate::agent::RUNNING, env)?;
     let cwd = &src.cwd;
     let sid = src.sid.clone();
     // waiting: reread only when the log file changed (otherwise wait a while and look only at the modification time)

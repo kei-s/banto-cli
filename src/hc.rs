@@ -555,7 +555,7 @@ pub enum SendOutcome {
     Failed(String),
 }
 
-/// `hc send --if idle <t> <text> --json` (never `--force`). A Claude that ended its turn is `done` in hc, and
+/// `hc send --if idle <t> <text> --json` (never `--force`). An agent that ended its turn is `done` in hc, and
 /// `--if idle` then exits 10 (status_mismatch) and types nothing. Use [`send_plain`] for a recipient that is done.
 pub fn send_if_idle(path: &Path, term: &str, text: &str) -> SendOutcome {
     send_with(path, &["send", "--if", "idle", "--json", term, text])
@@ -563,7 +563,7 @@ pub fn send_if_idle(path: &Path, term: &str, text: &str) -> SendOutcome {
 
 /// `hc send <t> <text> --json` (neither `--if` nor `--force`). hc refuses when it waits for a permission (blocked), and
 /// with a person's draft it waits up to 60 seconds from the last key. It pastes after any text left in the input box and
-/// presses Enter, so check the input box before calling ([`input_box_state`]).
+/// presses Enter, so check the input box before calling ([`crate::agent::input_box`]).
 pub fn send_plain(path: &Path, term: &str, text: &str) -> SendOutcome {
     send_with(path, &["send", "--json", term, text])
 }
@@ -595,55 +595,10 @@ pub fn read_screen(path: &Path, term: &str) -> Option<String> {
     (c.code == Some(0)).then_some(c.stdout)
 }
 
-/// `hc keys <t> ctrl+u` (clears Claude Code's input box to the start of the line; the hc state does not change). True when
-/// pressed.
-pub fn clear_input(path: &Path, term: &str) -> bool {
-    call(path, &["keys", "--json", term, "ctrl+u"], KEYS_TIMEOUT).is_ok_and(|c| c.code == Some(0))
-}
-
-/// A line of only box-drawing characters (above and below Claude Code's input box).
-fn is_rule(line: &str) -> bool {
-    let t = line.trim();
-    t.chars().count() >= 3 && t.chars().all(|c| c == '─')
-}
-
-/// What the input box on the screen holds ([`input_box_state`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InputBox {
-    /// no two rules (not Claude Code's input screen: the trust prompt, a plain shell, …)
-    Missing,
-    /// the content of the input box (empty for an empty box; the faint example `Try "…"` right after start is empty too)
-    Text(String),
-    /// the text between the two rules does not start with `❯` (the `!` of bash mode, …) or is empty; it holds the text
-    /// between the rules
-    Unreadable(String),
-}
-
-/// Reads the input box from Claude Code's screen (between the last two rules, its first line starting with `❯`). Wrapped
-/// lines are joined with their spaces squeezed.
-pub fn input_box_state(screen: &str) -> InputBox {
-    let lines: Vec<&str> = screen.lines().collect();
-    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
-    let [.., a, b] = rules.as_slice() else {
-        return InputBox::Missing;
-    };
-    let body = &lines[a + 1..*b];
-    let raw = body.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
-    let Some(first) = body.first().and_then(|l| l.trim_start().strip_prefix('❯')) else {
-        return InputBox::Unreadable(raw);
-    };
-    let mut text = first.trim().to_string();
-    for l in &body[1..] {
-        text.push_str(l.trim());
-    }
-    let example = text
-        .strip_prefix("Try \"")
-        .and_then(|r| r.strip_suffix('"'))
-        .is_some_and(|inner| !inner.is_empty() && !inner.contains('"'));
-    if example {
-        return InputBox::Text(String::new());
-    }
-    InputBox::Text(text)
+/// `hc keys <t> <key>` (with the agent's key that clears its input box to the start of the line,
+/// [`crate::agent::clear_input_key`]; the hc state does not change). True when pressed.
+pub fn press(path: &Path, term: &str, key: &str) -> bool {
+    call(path, &["keys", "--json", term, key], KEYS_TIMEOUT).is_ok_and(|c| c.code == Some(0))
 }
 
 /// Whether the terminal is live (None when hc does not answer).
@@ -863,58 +818,6 @@ mod tests {
         );
         assert_eq!(get_peer_within(&p, "x", WAIT), Some(Peer::Gone));
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
-    }
-
-    /// The screen of a real Claude Code 2.1.325 (`hc read` of hc 0.1.21).
-    const SCREEN_EMPTY: &str = "\n ▐▛███▛█   Claude Code v2.1.325\n❯ <hc from=\"t1b9 x\">reply with just: ok1</hc>\n\n⏺ ok1\n\n✻ Churned for 2s · done 15:04\n\n────────────────────\n❯ \n────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
-
-    #[test]
-    fn input_box_reads_between_the_last_two_rules() {
-        assert_eq!(input_box_state(SCREEN_EMPTY), InputBox::Text(String::new()));
-        let draft = SCREEN_EMPTY.replace("❯ \n─", "❯ hello\n─");
-        assert_eq!(input_box_state(&draft), InputBox::Text("hello".into()));
-        // wrapped
-        let wrapped = SCREEN_EMPTY.replace(
-            "❯ \n─",
-            "❯ bnt messages: answer 1, request 2\n  . read with bnt inbox\n─",
-        );
-        assert_eq!(
-            input_box_state(&wrapped),
-            InputBox::Text("bnt messages: answer 1, request 2. read with bnt inbox".into())
-        );
-        // the faint example right after start is empty
-        let fresh = SCREEN_EMPTY.replace("❯ \n─", "❯ Try \"fix lint errors\"\n─");
-        assert_eq!(input_box_state(&fresh), InputBox::Text(String::new()));
-        // no input box (the trust prompt, a plain shell)
-        assert_eq!(
-            input_box_state(" ❯ No, exit\n   Yes, I trust this folder\n"),
-            InputBox::Missing
-        );
-        assert_eq!(input_box_state("$ ls\n"), InputBox::Missing);
-        assert!(matches!(
-            input_box_state("──────\nfoo\n──────\n"),
-            InputBox::Unreadable(_)
-        ));
-    }
-
-    #[test]
-    fn input_box_try_quote_alone_does_not_panic() {
-        // `Try "` is 5 bytes; cutting it out as the example form (`Try "…"`) would give a reversed range
-        for t in ["Try \"", "Try \"\"", "Try \"x"] {
-            let screen = SCREEN_EMPTY.replace("❯ \n─", &format!("❯ {t}\n─"));
-            assert_eq!(input_box_state(&screen), InputBox::Text(t.into()), "{t}");
-        }
-    }
-
-    #[test]
-    fn input_box_without_prompt_mark_is_unreadable() {
-        // a line between the two rules that does not start with ❯ (the `!` of bash mode, …) cannot be read (do not send)
-        let bang = SCREEN_EMPTY.replace("❯ \n─", "! ls\n─");
-        assert!(matches!(input_box_state(&bang), InputBox::Unreadable(_)));
-        let empty = SCREEN_EMPTY.replace("❯ \n", "");
-        assert!(matches!(input_box_state(&empty), InputBox::Unreadable(_)));
-        // a screen without rules has no input box (send as before)
-        assert_eq!(input_box_state("$ ls\n"), InputBox::Missing);
     }
 
     #[test]

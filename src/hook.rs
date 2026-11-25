@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Seek as _, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::context::{self, Binding, Role};
 use crate::deliver;
-use crate::env::{Env, HC_TERMINAL_VAR, SESSION_ID_VAR};
+use crate::env::{Env, HC_TERMINAL_VAR};
 use crate::error::{Fail, Res};
 use crate::hc::{self, Peer};
 use crate::ledger::{self, Ledger};
@@ -201,29 +201,8 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 
 // ---- session-start -------------------------------------------------------------------------
 
-/// SessionStart binds the input session_id in terms (startup binds only unbound ones; clear, compact and resume bind
-/// again only from the same terminal). It also checks that ~/.claude/banto/bin/bnt is the real bnt and tells through
-/// additionalContext when not, and adds a line when the version of the first bnt on PATH differs from production
-/// ([`path_bnt`]). Leads, workers and reviewers also get the merged always-ask list. A claude without a role (the banto)
-/// only looks at waking up again ([`crate::handoff::wake`]).
-/// When the claude of the banto (no role) is not in auto mode, one sentence with the current mode and how to switch.
-/// None when the hook input has no `permission_mode` (one of the Common input fields of the official hooks; some events
-/// lack it) or it is auto. Measured with Claude Code 2.1.329: SessionStart does not get it, UserPromptSubmit does.
-fn banto_mode_warning(input: &Value) -> Option<String> {
-    let mode = input_str(input, "permission_mode")?;
-    if mode == names::CLAUDE_PERMISSION_MODE_AUTO {
-        return None;
-    }
-    let auto = names::CLAUDE_PERMISSION_MODE_AUTO;
-    Some(format!(
-        "Note: the banto's claude is in permission mode {mode}, not {auto} (it asks for permission on most actions). The banto always runs in {auto}. \
-         Ask the user to switch to {auto} with Shift+Tab, or relaunch with claude {} {auto} and run {BIN} banto register",
-        names::CLAUDE_PERMISSION_MODE_ARG
-    ))
-}
-
 /// UserPromptSubmit: keeps the banto's words in the approval records (`apprledger::user_prompt`) and, when the banto (no
-/// role) is not in auto mode, returns [`banto_mode_warning`] as additionalContext. The SessionStart input does not get
+/// role) is not in auto mode, returns [`crate::agent::banto_mode_warning`] as additionalContext. The SessionStart input does not get
 /// `permission_mode` (measured with Claude Code 2.1.329) and UserPromptSubmit does, so the mode warning is only here.
 fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
     // A lead's, worker's or reviewer's claude that does not report its status to Herdr: write working
@@ -234,7 +213,10 @@ fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
     }
     let texts: Vec<String> = taken_notice(env, input)
         .into_iter()
-        .chain(banto_mode_warning(input))
+        .chain(crate::agent::banto_mode_warning(
+            crate::agent::RUNNING,
+            input,
+        ))
         .collect();
     Ok(match (!texts.is_empty()).then(|| texts.join("\n\n")) {
         None => HookOut::silent(),
@@ -280,13 +262,18 @@ fn claim_pending_banto(env: &Env, input: &Value) -> Option<(String, PathBuf)> {
     let root = env.state_root().ok()?;
     let mut l = Ledger::open_existing(&root).ok()??;
     let sid = input_str(input, "session_id");
-    let pid = claude_pid(env);
+    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
     match l.read(|tx| context::live_other_banto(tx, pid, sid)).ok()? {
         Some((t, None)) => Some((t, crate::handoff::memo_dir(&root).join(names::HANDOFF_FILE))),
         _ => None,
     }
 }
 
+/// SessionStart binds the input session_id in terms (startup binds only unbound ones; clear, compact and resume bind
+/// again only from the same terminal). It also checks that ~/.claude/banto/bin/bnt is the real bnt and tells through
+/// additionalContext when not, and adds a line when the version of the first bnt on PATH differs from production
+/// ([`path_bnt`]). Leads, workers and reviewers also get the merged always-ask list. A claude without a role (the banto)
+/// only looks at waking up again ([`crate::handoff::wake`]).
 fn session_start(env: &Env, input: &Value) -> HookOut {
     if env.banto("ROLE").is_none() {
         // the mode is not checked here: the SessionStart input has no permission_mode (the warning is in user_prompt)
@@ -338,7 +325,7 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
             let root = env.state_root()?;
             match Ledger::open_existing(&root)? {
                 Some(mut l) => {
-                    let pid = claude_pid(env);
+                    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
                     l.write_quiet(|tx| {
                         // A new or resumed session: the turn goes on
                         clear_turn_end(tx, bind)?;
@@ -415,75 +402,14 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
     }))
 }
 
-/// Where outside tools (ps) are looked for first, in this order, then PATH. Not a config key (no way to swap the tools'
-/// place by config).
-const TOOL_DIRS: &[&str] = &["/bin", "/usr/bin"];
-
-/// Where the outside tool `name` is: `/bin/<name>`, `/usr/bin/<name>`, then `<name>` on PATH (absolute entries only). None
-/// when none has it (the caller treats it as "no tool", and doctor shows NG).
-pub(crate) fn tool_path(name: &str) -> Option<PathBuf> {
-    let cands: Vec<PathBuf> = TOOL_DIRS.iter().map(|d| Path::new(d).join(name)).collect();
-    find_tool(name, &cands, std::env::var_os("PATH").as_deref())
-}
-
-/// The body of [`tool_path`] (gets the candidates and PATH as arguments).
-fn find_tool(name: &str, cands: &[PathBuf], path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let on_path = path
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(name));
-    cands
-        .iter()
-        .cloned()
-        .chain(on_path)
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-}
-
-/// The Command that starts the outside tool `name` (None when not found).
-pub(crate) fn tool(name: &str) -> Option<Command> {
-    tool_path(name).map(Command::new)
-}
-
 /// The "outside tools" line of doctor: NG without ps (roles cannot be told apart and the approval gate does not work).
 pub fn doctor_tools(ng: &mut Vec<String>) {
-    if tool_path("ps").is_none() {
+    if crate::sys::tool_path("ps").is_none() {
         ng.push(
             "ps is not in /bin, /usr/bin or PATH. Roles cannot be told apart, so the approval gate (stopping merges into main, [[guard]]) does not work (fix: install ps, for example with procps, and put it in /bin, /usr/bin or PATH)"
                 .into(),
         );
     }
-}
-
-/// The pid of the claude that called the hook: up from the parent, the first process that is not a shell. Tests can
-/// replace it with `BANTO_DEV_CLAUDE_PID`, only with `BANTO_DEV=1`.
-pub fn claude_pid(env: &Env) -> Option<u32> {
-    if env.dev_enabled()
-        && let Some(p) = env.banto("DEV_CLAUDE_PID").and_then(|v| v.parse().ok())
-    {
-        return Some(p);
-    }
-    let mut pid = std::os::unix::process::parent_id();
-    for _ in 0..8 {
-        let o = tool("ps")?
-            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let line = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        let (ppid, comm) = line.split_once(char::is_whitespace)?;
-        let comm = comm.trim();
-        let base = Path::new(comm)
-            .file_name()
-            .map(|n| n.to_string_lossy().trim_start_matches('-').to_string())
-            .unwrap_or_default();
-        if !crate::shell::NAMES.contains(&base.as_str()) {
-            return Some(pid);
-        }
-        pid = ppid.trim().parse().ok()?;
-    }
-    None
 }
 
 /// Whether `~/.claude/banto/bin/bnt`, which the guides call, is the real bnt (name, bin and the schema major of
@@ -731,7 +657,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
         return Ok(HookOut::silent());
     };
     let env = match input_str(input, "session_id") {
-        Some(sid) => env.with(SESSION_ID_VAR, sid),
+        Some(sid) => env.with(crate::agent::session_id_var(crate::agent::RUNNING), sid),
         None => env.clone(),
     };
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
@@ -995,7 +921,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
     // only the banto's claude (a child claude in the same terminal inherits HC_TERMINAL_ID, so the terminal alone does not
     // tell). The claude pid remembered at register must equal the pid of the claude that called the hook (when it cannot be
     // read, the watcher does not run)
-    let pid = claude_pid(env);
+    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
     let fpid = l.read(|tx| context::banto_pid(tx))?;
     if fpid.is_none() || pid != fpid {
         // when the remembered claude has ended (the banto restarted claude), there is no watcher until register runs again;
@@ -1702,7 +1628,7 @@ fn lock_pid(path: &Path) -> Option<u32> {
 
 /// Whether the pid is a bnt watcher (a reused pid must not be stopped; the same check as bnt-rollback).
 fn is_watch_pid(pid: u32) -> bool {
-    let Some(mut ps) = tool("ps") else {
+    let Some(mut ps) = crate::sys::tool("ps") else {
         return false;
     };
     let Ok(o) = ps
@@ -1767,26 +1693,4 @@ fn take_watch_lock(root: &Path) -> Res<Option<File>> {
 fn release_watch_lock(f: File) {
     let _ = f.set_len(0);
     drop(f);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    #[test]
-    fn find_tool_falls_back_to_path_then_none() {
-        let tmp = std::env::temp_dir().join(format!("bnt-find-tool-{}", std::process::id()));
-        let bin = tmp.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        let ps = bin.join("ps");
-        fs::write(&ps, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
-        let cands = [PathBuf::from("/no/such/ps")];
-        let got = find_tool("ps", &cands, Some(bin.as_os_str()));
-        let none = find_tool("ps", &cands, None);
-        let _ = fs::remove_dir_all(&tmp);
-        assert_eq!(got, Some(ps));
-        assert_eq!(none, None);
-    }
 }

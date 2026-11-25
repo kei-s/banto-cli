@@ -9,8 +9,6 @@ use std::str::FromStr;
 use crate::error::{Fail, Res};
 use crate::names;
 
-/// The session ID that Claude Code puts in the env of Bash.
-pub const SESSION_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
 /// The terminal ID that Herdr puts in the env of a terminal.
 pub const HC_TERMINAL_VAR: &str = "HC_TERMINAL_ID";
 

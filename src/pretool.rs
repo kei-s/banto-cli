@@ -28,7 +28,7 @@
 //!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a force push,
 //!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
 //!   Other commands of the lead and the banto pass
-//! - The banto's tools are an allowlist ([`crate::launch::banto_may_use`]). Tools not in it (Artifact, Skill, Workflow,
+//! - The banto's tools are an allowlist ([`crate::agent::banto_may_use`]). Tools not in it (Artifact, Skill, Workflow,
 //!   Claude Docs writes, run_script of AWS MCP, unknown MCP, …) and Edit or Write outside the roots it may write
 //!   ([`banto_may_write`]) are denied
 //! - Edit and Write of the workers and reviewers of a kind scratch job are denied outside the roots they may write
@@ -55,8 +55,6 @@ use crate::error::Res;
 use crate::ledger::Ledger;
 use crate::names;
 
-/// The claude pid that Claude Code puts in the hook's environment.
-pub const CLAUDE_PID_VAR: &str = "CLAUDE_PID";
 /// The most ancestors to walk (measured: the parent claude is 6 levels up from the hook of a child claude).
 pub const ANCESTOR_MAX: usize = 10;
 /// How long to wait for the ledger lock (it runs on every Bash, so short).
@@ -120,8 +118,8 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         let _ = mcp_cli_mark(env, &cfg, input);
     }
     // the banto's tools are an allowlist. A listed tool whose target is not checked goes on without opening the ledger
-    if !(crate::launch::BANTO_TOOLS.contains(&tool)
-        && !crate::launch::BANTO_WRITE_TOOLS.contains(&tool))
+    if !(crate::agent::banto_tools(crate::agent::RUNNING).contains(&tool)
+        && !crate::agent::banto_write_tools(crate::agent::RUNNING).contains(&tool))
         && matches!(find_leader(env)?, Some(Leader::Banto(_)))
         && let Some(reason) = banto_refuse(env, tool, input)
     {
@@ -291,13 +289,13 @@ fn scratch_allowlist(
 /// Why the banto is stopped (None to let it through): a tool not in the list, and Edit or Write outside the roots it may
 /// write.
 fn banto_refuse(env: &Env, tool: &str, input: &Value) -> Option<String> {
-    if !crate::launch::banto_may_use(tool) {
+    if !crate::agent::banto_may_use(crate::agent::RUNNING, tool) {
         return Some(format!(
             "not one of the banto's tools ({tool}). Work that builds, implements or sends outside goes to a lead as a job ({} start)",
             names::BIN
         ));
     }
-    if !crate::launch::BANTO_WRITE_TOOLS.contains(&tool) {
+    if !crate::agent::banto_write_tools(crate::agent::RUNNING).contains(&tool) {
         return None;
     }
     let path = input
@@ -373,11 +371,9 @@ pub(crate) fn under_root(p: &Path, root: &Path, pat: &[&str]) -> bool {
             .all(|(want, got)| *want == "*" || std::ffi::OsStr::new(want) == *got)
 }
 
-/// The root of Claude Code's scratchpad (`/private/tmp/claude-<uid>`).
+/// The root of the agent's scratchpad ([`crate::agent::scratch_root`]).
 pub(crate) fn scratch_root() -> PathBuf {
-    // SAFETY: getuid never fails
-    let uid = unsafe { libc::getuid() };
-    PathBuf::from(format!("{}{uid}", names::CLAUDE_SCRATCH_PREFIX))
+    crate::agent::scratch_root(crate::agent::RUNNING)
 }
 
 /// Whether a worker or reviewer of a scratch job may write the path with Edit or Write. The roots it may write: under the
@@ -439,10 +435,8 @@ fn banto_may_write(env: &Env, path: &str, cwd: Option<&Path>) -> bool {
         }
     }
     if let Ok(home) = env.home()
-        && under(
-            &home.join(names::CLAUDE_PROJECTS_REL),
-            &["*", names::CLAUDE_MEMORY_DIR],
-        )
+        && let (root, pat) = crate::agent::memory_root(crate::agent::RUNNING, &home)
+        && under(&root, pat)
     {
         return true;
     }
@@ -564,7 +558,7 @@ pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
 
 /// Looks for an entry of the ledger's pid table by `CLAUDE_PID`, then the ancestors.
 fn match_pid<T: Clone>(env: &Env, pids: &HashMap<u32, T>) -> Option<T> {
-    let own = env.get(CLAUDE_PID_VAR).and_then(|v| v.parse::<u32>().ok());
+    let own = crate::agent::env_pid(crate::agent::RUNNING, env);
     match own.and_then(|p| pids.get(&p)) {
         Some(r) => Some(r.clone()),
         None => ancestors(ANCESTOR_MAX)
@@ -605,7 +599,7 @@ fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
         return Ok(None);
     }
     let artifact = l.read(|tx| crate::records::artifact_allowed(tx, &job))?;
-    if artifact && tool.starts_with(crate::launch::CLAUDE_DOCS_TOOL_PREFIX) {
+    if artifact && crate::agent::artifact_mcp_tool(crate::agent::RUNNING, tool) {
         return Ok(None);
     }
     let reason = if artifact {
@@ -667,7 +661,7 @@ fn live_verifies(env: &Env) -> Res<Vec<String>> {
 /// The pids of up to `max` levels above the hook's parent (empty when ps is not found or cannot be read; its place is
 /// [`crate::hook::tool_path`]).
 fn ancestors(max: usize) -> Vec<u32> {
-    let Some(mut ps) = crate::hook::tool("ps") else {
+    let Some(mut ps) = crate::sys::tool("ps") else {
         return Vec::new();
     };
     let Ok(o) = ps
@@ -1411,11 +1405,7 @@ impl Checker<'_> {
             "git" => self.git(args, cwd.as_deref()),
             "gh" => gh(args),
             "hc" => hc(args),
-            "claude" => Some(hit("claude (launching a child claude)", WHY_AGENT)),
-            _ if words[i..]
-                .iter()
-                .any(|w| w.starts_with("@anthropic-ai/claude-code")) =>
-            {
+            _ if crate::agent::launches_child(crate::agent::RUNNING, &head, &words[i..]) => {
                 Some(hit("claude (launching a child claude)", WHY_AGENT))
             }
             _ => None,

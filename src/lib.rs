@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod alarm;
 pub mod apprledger;
 pub mod apprnotice;
@@ -54,7 +55,6 @@ pub mod report;
 pub mod reportdoc;
 pub mod roallow;
 pub mod sdk;
-pub mod settings_hooks;
 pub mod sha;
 pub mod shell;
 pub mod slot;

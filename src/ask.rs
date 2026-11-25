@@ -941,7 +941,7 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
             "the banto is not an Agent SDK conversation (Herdr terminals show no cards, so no ask is put in the ledger)",
             format!(
                 "the Herdr banto asks with {} (put the job name or #PR in the question)",
-                names::ASK_TOOL
+                crate::agent::ask_tool(crate::agent::RUNNING)
             ),
         ));
     }
@@ -956,7 +956,7 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
             ),
             format!(
                 "ask with {} (put the job name or #PR in the question)",
-                names::ASK_TOOL
+                crate::agent::ask_tool(crate::agent::RUNNING)
             ),
         ));
     }
@@ -1163,7 +1163,7 @@ fn put_do(
     let l = led.insert(l);
     ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
     require_ledger_channel(l, env)?;
-    let session = env.get(crate::env::SESSION_ID_VAR);
+    let session = env.get(crate::agent::session_id_var(crate::agent::RUNNING));
     let (ask, rerun) = l.write(|tx| put(tx, &ctx, session, &spec))?;
     let n = ask.questions.len();
     Ok((ask, rerun, n))

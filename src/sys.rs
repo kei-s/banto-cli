@@ -1,8 +1,9 @@
-//! Thin OS helpers shared by several modules: whether a pid or a process group is
-//! alive, a file's mtime, and the flock files under `locks/` (open, try, retry, and remove when nobody holds it).
+//! Thin OS helpers shared by several modules: whether a pid or a process group is alive, a file's mtime, where an
+//! outside tool (ps) is, and the flock files under `locks/` (open, try, retry, and remove when nobody holds it).
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::error::Res;
@@ -101,5 +102,58 @@ pub fn remove_lock_if_free(p: &Path) -> Res<bool> {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Where outside tools (ps) are looked for first, in this order, then PATH. Not a config key (no way to swap the tools'
+/// place by config).
+const TOOL_DIRS: &[&str] = &["/bin", "/usr/bin"];
+
+/// Where the outside tool `name` is: `/bin/<name>`, `/usr/bin/<name>`, then `<name>` on PATH (absolute entries only). None
+/// when none has it (the caller treats it as "no tool", and doctor shows NG).
+pub fn tool_path(name: &str) -> Option<PathBuf> {
+    let cands: Vec<PathBuf> = TOOL_DIRS.iter().map(|d| Path::new(d).join(name)).collect();
+    find_tool(name, &cands, std::env::var_os("PATH").as_deref())
+}
+
+/// The body of [`tool_path`] (gets the candidates and PATH as arguments).
+fn find_tool(name: &str, cands: &[PathBuf], path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let on_path = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name));
+    cands
+        .iter()
+        .cloned()
+        .chain(on_path)
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+/// The Command that starts the outside tool `name` (None when not found).
+pub fn tool(name: &str) -> Option<Command> {
+    tool_path(name).map(Command::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn find_tool_falls_back_to_path_then_none() {
+        let tmp = std::env::temp_dir().join(format!("bnt-find-tool-{}", std::process::id()));
+        let bin = tmp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let ps = bin.join("ps");
+        fs::write(&ps, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+        let cands = [PathBuf::from("/no/such/ps")];
+        let got = find_tool("ps", &cands, Some(bin.as_os_str()));
+        let none = find_tool("ps", &cands, None);
+        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(got, Some(ps));
+        assert_eq!(none, None);
     }
 }

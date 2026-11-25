@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use banto_cli::agent::claude;
 use banto_cli::names;
 
 #[allow(dead_code)]
@@ -557,7 +558,7 @@ impl Sandbox {
     pub fn record_ask(&self, question: &str, answer: &str) {
         let input = serde_json::json!({
             "session_id": BANTO_SID, "hook_event_name": "PostToolUse",
-            "tool_name": names::ASK_TOOL, "tool_use_id": "toolu_test",
+            "tool_name": claude::ASK_TOOL, "tool_use_id": "toolu_test",
             "tool_response": {"answers": {question: answer}},
         });
         run(
@@ -806,7 +807,7 @@ fn fake_claude_plugin_as(dir: &Path, name: &str, installed: bool) -> PathBuf {
         std::fs::write(dir.join("claude-marketplace"), "/x\n").unwrap();
         std::fs::write(
             dir.join("claude-plugin-installed"),
-            format!("{}@{}\n", names::PLUGIN_NAME, names::PLUGIN_MARKETPLACE),
+            format!("{}@{}\n", claude::PLUGIN_NAME, claude::PLUGIN_MARKETPLACE),
         )
         .unwrap();
     }
@@ -829,7 +830,7 @@ pub fn set_term_pid(s: &Sandbox, term: &str, pid: u32) {
 /// (a `start --mcp` job) there is no `--strict-mcp-config` and `mcp__*` is not dropped; without it, both are there.
 #[allow(dead_code)]
 pub fn assert_slim_tools_mcp(args: &[String], mcp: bool) {
-    use banto_cli::launch::{DISALLOWED_TOOLS, DISALLOWED_TOOLS_OPT, STRICT_MCP_OPT};
+    use banto_cli::agent::claude::tools::{DISALLOWED_TOOLS, DISALLOWED_TOOLS_OPT, STRICT_MCP_OPT};
     assert_eq!(
         args.iter().any(|a| a == STRICT_MCP_OPT),
         !mcp,

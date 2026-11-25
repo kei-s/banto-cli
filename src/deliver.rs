@@ -602,17 +602,17 @@ fn input_of(path: &Path, term: &str) -> Input {
     let Some(screen) = hc::read_screen(path, term) else {
         return Input::Clear;
     };
-    match hc::input_box_state(&screen) {
-        hc::InputBox::Text(t) if t.is_empty() => Input::Clear,
-        hc::InputBox::Text(t) if is_own_wake(&t) => Input::OwnWake,
+    match crate::agent::input_box(crate::agent::RUNNING, &screen) {
+        crate::agent::InputBox::Text(t) if t.is_empty() => Input::Clear,
+        crate::agent::InputBox::Text(t) if is_own_wake(&t) => Input::OwnWake,
         // a person's draft and a Claude Code suggestion (faint text) cannot be told apart in hc read's text, so send without
         // clearing: while a person types, hc waits up to 60 seconds from the last key and pastes after the draft (the person's
         // text stays); a suggestion is replaced by the pasted text
-        hc::InputBox::Text(_) => Input::Clear,
+        crate::agent::InputBox::Text(_) => Input::Clear,
         // the `!` of bash mode and the like: do not send, so that it cannot run together with a half-typed command
-        hc::InputBox::Unreadable(_) => Input::Draft,
+        crate::agent::InputBox::Unreadable(_) => Input::Draft,
         // not Claude Code's input screen (send as before)
-        hc::InputBox::Missing => Input::Clear,
+        crate::agent::InputBox::Missing => Input::Clear,
     }
 }
 
@@ -630,7 +630,11 @@ fn send(
         Input::Draft => return Delivery::Draft { term },
         Input::OwnWake => {
             // send even when the keys cannot be pressed (it is only pasted after the leftover signal; no person's text mixes in)
-            let _ = hc::clear_input(path, &term);
+            let _ = hc::press(
+                path,
+                &term,
+                crate::agent::clear_input_key(crate::agent::RUNNING),
+            );
         }
         Input::Clear => {}
     }

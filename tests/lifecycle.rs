@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use banto_cli::agent::claude;
 use banto_cli::names;
 use common::*;
 
@@ -213,11 +214,11 @@ fn start_launches_lead_with_env_settings_and_labels() {
         format!("{}={name}", names::env_var("JOB")),
         format!("{}=", names::env_var("TASK")),
         format!("{}={bind}", names::env_var("BIND")),
-        names::CLAUDE_NO_PROMPT_SUGGESTION.to_string(),
+        claude::NO_PROMPT_SUGGESTION.to_string(),
     ] {
         assert!(a.contains(&want), "no {want}: {a:?}");
     }
-    let plugin = s.dir.join(names::PLUGIN_DIR_REL);
+    let plugin = s.dir.join(claude::PLUGIN_DIR_REL);
     assert!(
         has_pair(&a, "--plugin-dir", &plugin.display().to_string()),
         "{a:?}"
@@ -1306,7 +1307,7 @@ fn reopen_held_t9_launches_with_unread() {
     assert_ne!(nb, BIND);
     assert!(a.contains(&format!("{}={nb}", names::env_var("BIND"))));
     assert!(
-        a.contains(&names::CLAUDE_NO_PROMPT_SUGGESTION.to_string()),
+        a.contains(&claude::NO_PROMPT_SUGGESTION.to_string()),
         "{a:?}"
     );
     let sid: Option<String> = s

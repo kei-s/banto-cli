@@ -167,7 +167,7 @@ stats_name=bnt-stats
 stats_link="$HOME/.claude/banto/bin/${stats_name}"
 rollback="$HOME/.claude/banto/bin/bnt-rollback"
 install="$HOME/.claude/banto/bin/bnt-install"
-# The root of the plugin (names::PLUGIN_DIR_REL; hooks/hooks.json in it is names::PLUGIN_HOOKS_JSON)
+# The root of the plugin (agent::claude::PLUGIN_DIR_REL; hooks/hooks.json in it is agent::claude::PLUGIN_HOOKS_JSON)
 plugin_dir="$HOME/.claude/banto/plugin"
 docs="$HOME/.claude/banto"
 db="$HOME/.local/state/banto/banto.db"

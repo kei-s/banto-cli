@@ -164,7 +164,7 @@ fn bad(msg: String) -> Fail {
         msg,
         format!(
             "fix {} as JSON, then run {BIN} install again",
-            names::CLAUDE_SETTINGS_FILE
+            super::SETTINGS_FILE
         ),
     )
 }
@@ -252,7 +252,7 @@ fn label(k: &Key, prefix: &str) -> String {
 /// The form of settings.json (None when there is none) with bnt's hooks taken out. Fails when it cannot be read.
 pub fn plan(settings: Option<&str>, home: &Path) -> Res<Plan> {
     let prefix = banto_prefix(home);
-    let rel = names::CLAUDE_SETTINGS_FILE;
+    let rel = super::SETTINGS_FILE;
     let none = Plan {
         write: None,
         diffs: Vec::new(),
@@ -370,19 +370,16 @@ pub fn apply(settings: &Path, home: &Path, backup_dir: &Path) -> Res<bool> {
 /// absolute), else `$HOME/.claude/settings.json`.
 fn claude_settings(env: &Env) -> Res<(PathBuf, String)> {
     if let Some(d) = env
-        .get(names::CLAUDE_CONFIG_DIR_VAR)
+        .get(super::CONFIG_DIR_VAR)
         .map(Path::new)
         .filter(|d| d.is_absolute())
     {
-        let p = d.join(names::CLAUDE_SETTINGS_FILE);
-        let from = format!("{} (from {})", p.display(), names::CLAUDE_CONFIG_DIR_VAR);
+        let p = d.join(super::SETTINGS_FILE);
+        let from = format!("{} (from {})", p.display(), super::CONFIG_DIR_VAR);
         return Ok((p, from));
     }
-    let p = env.home()?.join(names::CLAUDE_SETTINGS_JSON_REL);
-    Ok((
-        p,
-        format!("~/{} (from HOME)", names::CLAUDE_SETTINGS_JSON_REL),
-    ))
+    let p = env.home()?.join(super::SETTINGS_JSON_REL);
+    Ok((p, format!("~/{} (from HOME)", super::SETTINGS_JSON_REL)))
 }
 
 // ---- the plugin (the claude plugin commands) ---------------------------------------------------------------------
@@ -393,7 +390,7 @@ const CLAUDE_PLUGIN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The id of bnt's plugin (`<plugin>@<marketplace>`).
 pub fn plugin_id() -> String {
-    format!("{}@{}", names::PLUGIN_NAME, names::PLUGIN_MARKETPLACE)
+    format!("{}@{}", super::PLUGIN_NAME, super::PLUGIN_MARKETPLACE)
 }
 
 /// The state of bnt's plugin at user scope (id, scope and enabled of `claude plugin list --json`).
@@ -490,7 +487,7 @@ fn parse_plugin_list(text: &str) -> Res<PluginState> {
     let id = plugin_id();
     let mine = a.iter().find(|p| {
         p.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())
-            && p.get("scope").and_then(serde_json::Value::as_str) == Some(names::PLUGIN_SCOPE)
+            && p.get("scope").and_then(serde_json::Value::as_str) == Some(super::PLUGIN_SCOPE)
     });
     Ok(match mine {
         None => PluginState::Missing,
@@ -503,7 +500,7 @@ fn parse_plugin_list(text: &str) -> Res<PluginState> {
 
 /// The state of bnt's plugin at user scope (claude is `BANTO_CLAUDE_BIN` → PATH → `~/.local/bin/claude`).
 fn plugin_state(env: &Env) -> Res<PluginState> {
-    let c = crate::launch::claude_bin(env)?;
+    let c = super::bin(env)?;
     parse_plugin_list(&claude(&c, &["plugin", "list", "--json"])?)
 }
 
@@ -513,20 +510,20 @@ fn plugin_state(env: &Env) -> Res<PluginState> {
 /// user`; when it is installed but disabled, `claude plugin enable`. Fails when it is still not enabled after that.
 pub fn cmd_install_plugin(rest: &[String], env: &Env) -> Res<()> {
     no_args(rest, &format!("{BIN} hook {}", names::HOOK_INSTALL_PLUGIN))?;
-    let root = env.home()?.join(names::PLUGIN_DIR_REL);
-    if !root.join(names::PLUGIN_MARKETPLACE_JSON).is_file() {
+    let root = env.home()?.join(super::PLUGIN_DIR_REL);
+    if !root.join(super::PLUGIN_MARKETPLACE_JSON).is_file() {
         return Err(Fail::context(
             format!(
                 "no {} under {}",
-                names::PLUGIN_MARKETPLACE_JSON,
+                super::PLUGIN_MARKETPLACE_JSON,
                 root.display()
             ),
             format!("run {BIN} install again (it places the plugin)"),
         ));
     }
-    let c = crate::launch::claude_bin(env)?;
+    let c = super::bin(env)?;
     let id = plugin_id();
-    let scope = names::PLUGIN_SCOPE;
+    let scope = super::PLUGIN_SCOPE;
     match parse_plugin_list(&claude(&c, &["plugin", "list", "--json"])?)? {
         PluginState::Enabled => {
             println!("The {BIN} plugin {id} is enabled at {scope} scope (nothing run)");
@@ -571,7 +568,7 @@ pub fn cmd_sync(rest: &[String], env: &Env) -> Res<()> {
             format!(
                 "the {BIN} plugin {} is not enabled at {} scope ({state:?}); the {BIN} hooks in {shown} were not removed",
                 plugin_id(),
-                names::PLUGIN_SCOPE
+                super::PLUGIN_SCOPE
             ),
             format!("run {BIN} install again (it installs the plugin first)"),
         ));
@@ -606,7 +603,7 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
         }
     }
     let id = plugin_id();
-    let scope = names::PLUGIN_SCOPE;
+    let scope = super::PLUGIN_SCOPE;
     match plugin_state(env) {
         Ok(PluginState::Enabled) => println!("{BIN} plugin: {id} enabled at {scope} scope"),
         Ok(s) => ng.push(format!(
@@ -724,7 +721,7 @@ pub fn guard_doctor(env: &Env, rules: &[crate::guard::Rule], dropped: usize, ng:
                 .any(|r| crate::guard::tool_matches(t, &r.tools))
         })
         .collect();
-    let plugin = Path::new(names::PLUGIN_DIR_REL).join(names::PLUGIN_HOOKS_JSON);
+    let plugin = Path::new(super::PLUGIN_DIR_REL).join(super::PLUGIN_HOOKS_JSON);
     let p = home.join(&plugin);
     let p = fs::canonicalize(&p).unwrap_or(p);
     let rel = format!("~/{}", plugin.display());
@@ -747,7 +744,7 @@ pub fn guard_doctor(env: &Env, rules: &[crate::guard::Rule], dropped: usize, ng:
             "Approval gate does not reach: no {BIN} hook {} in {} (fix: run {BIN} install again; install places ~/{})",
             names::HOOK_PRE_TOOL,
             lack.join(", "),
-            names::PLUGIN_DIR_REL
+            super::PLUGIN_DIR_REL
         ));
     }
 }
@@ -759,7 +756,7 @@ mod tests {
     const HOME: &str = "/h";
 
     fn plugin_hooks() -> String {
-        include_str!("../share/plugin/hooks/hooks.json").replace("@HOME@", HOME)
+        include_str!("../../../share/plugin/hooks/hooks.json").replace("@HOME@", HOME)
     }
 
     /// The bnt handlers of the plugin's hooks.json are the seven that bnt runs: session-start, watch, pre-tool, ask-answer,

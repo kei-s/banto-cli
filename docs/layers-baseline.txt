@@ -1,13 +1,10 @@
 # The baseline of scripts/check-layers.sh: one "file target count" per line, the most times a file of the lower layer
 # may use crate::<target> (cli, hook, guide). Byte order. Lower a count in the same PR that lowers the use; remove the
 # line at 0.
-src/context.rs hook 4
+src/context.rs hook 3
 src/deliver.rs hook 1
 src/flow.rs guide 3
-src/handoff.rs hook 1
 src/jsonout.rs guide 1
-src/pretool.rs hook 1
 src/sdk.rs hook 1
-src/stray.rs hook 1
 src/workercmd.rs guide 5
 src/workers.rs guide 1

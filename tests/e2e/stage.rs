@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::common::*;
+use banto_cli::agent::claude;
 use banto_cli::names;
 
 const CONFIG: &str = include_str!("config.toml");
@@ -166,7 +167,7 @@ impl World {
 
     /// The root of the conversation records (under the test HOME).
     fn projects_dir(&self) -> PathBuf {
-        self.s.dir.join(names::CLAUDE_PROJECTS_REL)
+        self.s.dir.join(claude::PROJECTS_REL)
     }
 
     /// Puts a fake conversation record of `who` where Claude Code keeps it:
@@ -210,10 +211,7 @@ impl World {
             // SETUP and VERIFY run in bash (the default /bin/zsh is not on every machine)
             .env(names::env_var("SHELL"), "/bin/bash")
             // the fake conversation records are under the test HOME (`write_transcript`)
-            .env(
-                names::env_var(names::CLAUDE_PROJECTS_DIR),
-                self.projects_dir(),
-            );
+            .env(names::env_var(claude::PROJECTS_DIR), self.projects_dir());
         use_tool(&mut c, Tool::Hc, self.s.dir.join("hc"));
         use_tool(&mut c, Tool::Gh, self.s.dir.join("fake-gh"));
         use_tool(&mut c, Tool::Claude, self.s.dir.join("claude"));

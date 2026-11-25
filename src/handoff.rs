@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::context;
 use crate::ctx::{Args, no_args, open_ctx};
-use crate::env::{Env, SESSION_ID_VAR};
+use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::ledger::Ledger;
 use crate::limits;
@@ -392,7 +392,7 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
             )
         })?;
     check_memo(&text)?;
-    let sid = env.get(SESSION_ID_VAR);
+    let sid = env.get(crate::agent::session_id_var(crate::agent::RUNNING));
     let root = env.state_root()?;
     let path = place(&root, &text, sid)?;
     let sdk = env.banto(names::SURFACE) == Some(limits::SURFACE_SDK)
@@ -476,7 +476,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
         return Ok(None);
     };
     l.space_guard = false;
-    let pid = crate::hook::claude_pid(env);
+    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
     let sdk = env.banto(names::SURFACE) == Some(limits::SURFACE_SDK);
     let term = l.read(|tx| banto_term_for(tx, env, sid, source, pid, sdk))?;
     let Some(term) = term else {

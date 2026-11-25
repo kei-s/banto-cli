@@ -7,7 +7,6 @@ use crate::deliver;
 use crate::env::{Env, HC_TERMINAL_VAR};
 use crate::error::{Fail, Res};
 use crate::hint;
-use crate::hook;
 use crate::ledger::Ledger;
 use crate::message::{self};
 use crate::names::{self, BIN};
@@ -435,8 +434,8 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     // register even when free space is short, or the banto could not set up its watcher again after claude restarts. It
     // writes only a few lines of terms and meta; the backup is skipped when space is short
     l.space_guard = false;
-    let env_sid = env.get(crate::env::SESSION_ID_VAR);
-    let pid = hook::claude_pid(env);
+    let env_sid = env.get(crate::agent::session_id_var(crate::agent::RUNNING));
+    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
     // an SDK banto registers under the terminal name of its conversation: claude's HC_TERMINAL_ID is the hc address, and
     // delivery cannot find the conversation by the address. A conversation already registered is not overwritten
     let (term, prev) = l.write(|tx| {
@@ -476,7 +475,7 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     if sid.is_none() || pid.is_none() {
         println!(
             "Note: no {} or claude pid, so the watcher ({BIN} hook watch) does not run. Run it again from claude's Bash",
-            crate::env::SESSION_ID_VAR
+            crate::agent::session_id_var(crate::agent::RUNNING)
         );
     }
     if let Some(p) = prev {

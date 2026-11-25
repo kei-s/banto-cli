@@ -118,7 +118,7 @@ pub fn tree_state(dir: &Path) -> Option<(String, bool)> {
 /// not write as the lead or a worker.
 pub fn is_context_var(k: &str) -> bool {
     k.starts_with(names::ENV_PREFIX)
-        || k == crate::env::SESSION_ID_VAR
+        || k == crate::agent::session_id_var(crate::agent::RUNNING)
         || k == crate::env::HC_TERMINAL_VAR
 }
 

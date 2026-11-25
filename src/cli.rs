@@ -384,9 +384,11 @@ fn finish(out: Res<()>, cmd: Option<Cmd>, rest: &[String], env: &Env) -> u8 {
 /// and do not touch the ledger; every other hook exits 0 on a failure or a panic (2 only to wake).
 fn hook_entry(rest: &[String], env: &Env) -> u8 {
     let internal: fn(&[String], &Env) -> Res<()> = match rest.split_first() {
-        Some((h, _)) if h == names::HOOK_SYNC_SETTINGS => crate::settings_hooks::cmd_sync,
+        Some((h, _)) if h == names::HOOK_SYNC_SETTINGS => {
+            |r, e| crate::agent::sync_settings(crate::agent::DEFAULT, r, e)
+        }
         Some((h, _)) if h == names::HOOK_INSTALL_PLUGIN => {
-            crate::settings_hooks::cmd_install_plugin
+            |r, e| crate::agent::install_plugin(crate::agent::DEFAULT, r, e)
         }
         _ => return hook::main(rest, env),
     };

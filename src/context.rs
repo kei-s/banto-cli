@@ -13,7 +13,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::env::{Env, HC_TERMINAL_VAR, SESSION_ID_VAR};
+use crate::env::{Env, HC_TERMINAL_VAR};
 use crate::error::{Code, Fail, Res};
 use crate::ledger;
 use crate::names::{self, BIN};
@@ -426,9 +426,10 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 "check that you are not calling from another job's terminal",
             ));
         }
-        let binding = match (&t.session_id, env.get(SESSION_ID_VAR)) {
+        let sid_var = crate::agent::session_id_var(crate::agent::RUNNING);
+        let binding = match (&t.session_id, env.get(sid_var)) {
             (None, _) => Binding::Unbound("not bound by SessionStart".into()),
-            (Some(_), None) => Binding::Unbound(format!("no {SESSION_ID_VAR}")),
+            (Some(_), None) => Binding::Unbound(format!("no {sid_var}")),
             (Some(bound), Some(now)) if bound != now => {
                 Binding::Unbound("called from another session (a child claude)".into())
             }
@@ -452,7 +453,11 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                     "the banto registration has no claude pid (old registration). {fix}"
                 )));
             };
-            if !is_banto(conn, None, crate::hook::claude_pid(env))? {
+            if !is_banto(
+                conn,
+                None,
+                crate::agent::caller_pid(crate::agent::RUNNING, env),
+            )? {
                 return Ok(Ctx::none(format!(
                     "terminal {term} is the banto, but this is not the claude that registered (pid {registered}). {fix}"
                 )));

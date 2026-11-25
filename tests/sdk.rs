@@ -6,6 +6,7 @@
 
 mod common;
 
+use banto_cli::agent::claude;
 use banto_cli::names;
 use common::fakehost::*;
 use common::*;
@@ -379,8 +380,8 @@ fn banto_start_sdk_launches_host_with_session_id() {
         args.iter().any(|a| a
             == &format!(
                 "{}={}",
-                names::CLAUDE_SILENT_TURN_REMINDER_VAR,
-                names::CLAUDE_SILENT_TURN_REMINDER_OFF
+                claude::SILENT_TURN_REMINDER_VAR,
+                claude::SILENT_TURN_REMINDER_OFF
             )),
         "{args:?}"
     );

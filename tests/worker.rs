@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use banto_cli::agent::claude;
 use banto_cli::names;
 use common::*;
 
@@ -287,11 +288,11 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
         format!("{}={JOB}", names::env_var("JOB")),
         format!("{}={T}", names::env_var("TASK")),
         format!("{}={bind}", names::env_var("BIND")),
-        names::CLAUDE_NO_PROMPT_SUGGESTION.to_string(),
+        claude::NO_PROMPT_SUGGESTION.to_string(),
         format!(
             "{}={}",
-            names::CLAUDE_SILENT_TURN_REMINDER_VAR,
-            names::CLAUDE_SILENT_TURN_REMINDER_OFF
+            claude::SILENT_TURN_REMINDER_VAR,
+            claude::SILENT_TURN_REMINDER_OFF
         ),
     ] {
         assert!(a.contains(&want), "no {want}: {a:?}");
@@ -300,7 +301,7 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     assert!(has_pair(
         &a,
         "--plugin-dir",
-        &s.dir.join(names::PLUGIN_DIR_REL).display().to_string()
+        &s.dir.join(claude::PLUGIN_DIR_REL).display().to_string()
     ));
     // the start text has several lines (it holds the brief); the fake hc writes one argument per line, so the lines are
     // joined
@@ -1284,7 +1285,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     ));
     assert!(a.contains(&format!("{}=reviewer", names::env_var("ROLE"))));
     assert!(
-        a.contains(&names::CLAUDE_NO_PROMPT_SUGGESTION.to_string()),
+        a.contains(&claude::NO_PROMPT_SUGGESTION.to_string()),
         "{a:?}"
     );
     let prompt = a.join("\n");

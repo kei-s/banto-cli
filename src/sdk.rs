@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::agent::AgentKind;
 use crate::config::Config;
 use crate::context;
 use crate::ctx::{Args, open};
@@ -603,7 +604,8 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 
 fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
     let hc_path = hc::check(l, env)?.path;
-    let claude = launch::claude_bin(env)?;
+    let agent = crate::agent::DEFAULT;
+    let agent_bin = crate::agent::bin(agent, env)?;
     let host = host_bin(env)?;
     // the tab's place comes from the old terminal's labels (read before stopping it)
     let herdr = launch::banto_herdr(env, &hc_path, Some(&c.term), &c.term);
@@ -619,7 +621,7 @@ fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
         c.epoch,
         herdr.as_ref(),
         &host,
-        &claude,
+        (agent, &agent_bin),
         hold.as_ref(),
     )?;
     restart_host(&hc_path, &c.term, &args)?;
@@ -1922,7 +1924,7 @@ fn host_run_args(
     epoch: i64,
     herdr: Option<&launch::HerdrTab>,
     host: &Path,
-    claude: &Path,
+    (agent, agent_bin): (AgentKind, &Path),
     hold: Option<&(String, i64)>,
 ) -> Res<Vec<String>> {
     let home = env.home()?;
@@ -1957,7 +1959,7 @@ fn host_run_args(
     ));
     // stop the built-in nudge (the host's buildEnv adds it too, but the start environment also gets it; the same value as
     // for role terminals)
-    a.push(launch::silent_turn_reminder_env(env));
+    a.push(crate::agent::host_env(agent, env));
     a.extend([
         host.display().to_string(),
         "--term".into(),
@@ -1991,26 +1993,13 @@ fn host_run_args(
             ms.to_string(),
         ]);
     }
-    a.extend([
-        "--".into(),
-        claude.display().to_string(),
-        // the banto's hooks also come with the plugin, as for the roles
-        names::CLAUDE_PLUGIN_DIR_ARG.into(),
-        home.join(names::PLUGIN_DIR_REL).display().to_string(),
-        // the banto is always auto (the same value as for starting leads; default would ask permission for most operations)
-        names::CLAUDE_PERMISSION_MODE_ARG.into(),
-        names::CLAUDE_PERMISSION_MODE_AUTO.into(),
-        // the banto makes no artifacts (the Artifact and Claude Docs writes are removed; the hook stops them too)
-        launch::banto_disallowed_tools_arg(),
-        // the banto's tools are an allowlist (limits the built-in tools; it does not work on MCP, so --disallowedTools above
-        // and the hook guard that)
-        launch::banto_tools_arg(),
-    ]);
+    a.extend(["--".into(), agent_bin.display().to_string()]);
+    a.extend(crate::agent::banto_args(agent, env)?);
     Ok(a)
 }
 
 /// The `hc run` arguments that start a lead's host (the host goes between [`launch::hc_run_head`] and
-/// [`launch::claude_opts`], the same as a terminal lead). With resume, `--resume <session_id>` (reopen continues the
+/// [`crate::agent::role_args`], the same as a terminal lead). With resume, `--resume <session_id>` (reopen continues the
 /// conversation); otherwise `--session-id`.
 fn lead_host_args(
     env: &Env,
@@ -2020,7 +2009,7 @@ fn lead_host_args(
     epoch: i64,
     resume: bool,
 ) -> Res<Vec<String>> {
-    let claude = launch::claude_bin(env)?;
+    let agent_bin = crate::agent::bin(la.agent, env)?;
     let host = host_bin(env)?;
     let mut a = launch::hc_run_head(env, la);
     let home = env.home()?;
@@ -2048,18 +2037,18 @@ fn lead_host_args(
     if !subs.is_empty() {
         a.extend([names::SDK_HOST_SUBSCRIPTIONS_ARG.into(), subs.join(",")]);
     }
-    a.extend(["--".into(), claude.display().to_string()]);
-    a.extend(launch::claude_opts(env, la)?);
+    a.extend(["--".into(), agent_bin.display().to_string()]);
+    a.extend(crate::agent::role_args(la.agent, env, la)?);
     Ok(a)
 }
 
 /// Starts the lead of a surface sdk job in an Agent SDK host (`bnt start --surface sdk`). The same name, labels, role
 /// variables (with the bind) and claude arguments (hooks, tool limits, MCP, extra folders) as a terminal lead come from
-/// [`launch::hc_run_head`] and [`launch::claude_opts`], with the host put before claude. It makes a convs row with role
+/// [`launch::hc_run_head`] and [`crate::agent::role_args`], with the host put before claude. It makes a convs row with role
 /// lead and the job, and puts the start text in meta, to be passed at the idle after the claim ([`pass_first_prompt`]).
 pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::Launch) -> Res<()> {
     // before writing the ledger, check that it can start (claude and the host exist)
-    launch::claude_bin(env)?;
+    crate::agent::bin(la.agent, env)?;
     host_bin(env)?;
     let sid = new_uuid()?;
     let mut conv = Conv {
@@ -2174,7 +2163,7 @@ pub fn reopen_lead_host(
     let Some(prev) = l.read(|tx| lead_conv(tx, &la.term, &la.job))? else {
         return launch_lead_host(l, env, hc_path, la);
     };
-    launch::claude_bin(env)?;
+    crate::agent::bin(la.agent, env)?;
     host_bin(env)?;
     let epoch = l.read(|tx| next_epoch(tx, &la.term))?;
     let conv = Conv {
@@ -2287,7 +2276,8 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
         ));
     }
     let hc_path = hc::check(&mut l, env)?.path;
-    let claude = launch::claude_bin(env)?;
+    let agent = crate::agent::DEFAULT;
+    let agent_bin = crate::agent::bin(agent, env)?;
     let host = host_bin(env)?;
     let cwd = l.read(|tx| banto_cwd(tx, env, &cfg))?;
     if !cwd.is_absolute() || !cwd.is_dir() {
@@ -2371,7 +2361,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
         FIRST_EPOCH,
         herdr.as_ref(),
         &host,
-        &claude,
+        (agent, &agent_bin),
         None,
     )?;
     if let Err(f) = hc::run_bg(&hc_path, &args) {
@@ -2400,7 +2390,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     println!(
         "Launched: the banto host (terminal {term}, conversation {sid}, cwd {}, permission mode {})",
         cwd.display(),
-        names::CLAUDE_PERMISSION_MODE_AUTO
+        crate::agent::auto_mode(agent)
     );
     println!(
         "Note: do not run a bare claude -c in the same folder (another claude would continue this conversation and disagree with the host)"

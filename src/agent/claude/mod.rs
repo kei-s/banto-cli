@@ -1,0 +1,416 @@
+//! The Claude Code adapter: how `bnt` finds and starts claude, the arguments and environment it gives it, what Claude Code
+//! puts in the environment of its hooks and Bash, the names of its files and tools, and how its screen is read. Only
+//! [`crate::agent`] calls into here; the rest of the crate goes through it.
+//!
+//! The start command gets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` (workers and reviewers also
+//! `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`), `--plugin-dir <the root of bnt's plugin>` and the `--tools=…` of the role. claude
+//! is called by its absolute path.
+
+pub mod settings;
+pub mod tools;
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde_json::Value;
+
+use crate::context::Role;
+use crate::env::Env;
+use crate::error::{Code, Fail, Res};
+use crate::launch::Launch;
+use crate::names;
+
+use super::InputBox;
+
+/// The default place of claude, relative to `$HOME` (`BANTO_CLAUDE_BIN` → PATH → this).
+pub const BIN_REL: &str = ".local/bin/claude";
+/// The name of the claude executable on PATH.
+const EXE: &str = "claude";
+
+/// The claude permission mode argument and the value every claude that `bnt` starts gets (lead, worker, reviewer and
+/// the banto on the SDK). The hooks compare the input's `permission_mode` with the same value.
+pub const PERMISSION_MODE_ARG: &str = "--permission-mode";
+pub const PERMISSION_MODE_AUTO: &str = "auto";
+
+/// The env (`K=V`) that turns off the input suggestion (the grey text in the input box) of each claude `bnt` starts.
+/// Claude Code reads it before the setting `promptSuggestionEnabled`.
+pub const NO_PROMPT_SUGGESTION: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false";
+
+/// The env (`K=V`) that makes the prompt cache writes of the worker's and reviewer's claude last 5 minutes. The
+/// default of 1 hour costs twice as much per write, and these short conversations do not need it.
+pub const PROMPT_CACHE_TTL_5M: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m";
+
+/// The env that turns off the Claude Code nudge after silent turns ("The user hasn't heard from you…"), and the value
+/// `bnt` gives each claude it starts. It is not documented (0, false, no and off mean off). A value the caller already
+/// has is passed as it is.
+pub const SILENT_TURN_REMINDER_VAR: &str = "CLAUDE_CODE_SILENT_TURN_REMINDER";
+pub const SILENT_TURN_REMINDER_OFF: &str = "0";
+
+/// The name of the Claude Code plugin that carries the hooks of `bnt` (`name` in
+/// share/plugin/.claude-plugin/plugin.json).
+pub const PLUGIN_NAME: &str = "banto";
+/// The name of the local marketplace that carries the plugin (`name` in share/plugin/.claude-plugin/marketplace.json).
+pub const PLUGIN_MARKETPLACE: &str = "banto";
+/// The plugin root, relative to `$HOME`. Passed with `--plugin-dir` to the claude of each role. It has no bin/,
+/// because a plugin's bin/ goes on the PATH of every claude.
+pub const PLUGIN_DIR_REL: &str = ".claude/banto/plugin";
+/// The claude argument that passes the plugin root (the SDK host copies it into the Agent SDK `plugins`).
+pub const PLUGIN_DIR_ARG: &str = "--plugin-dir";
+/// The hooks config inside the plugin root (share/plugin/ in the repository).
+pub const PLUGIN_HOOKS_JSON: &str = "hooks/hooks.json";
+/// The marketplace manifest inside the plugin root. `bnt hook install-plugin` reads it to check the root.
+pub const PLUGIN_MARKETPLACE_JSON: &str = ".claude-plugin/marketplace.json";
+/// The scope the plugin is installed and checked in (`claude plugin install --scope <this>`, `scope` of
+/// `claude plugin list --json`).
+pub const PLUGIN_SCOPE: &str = "user";
+
+/// The personal Claude Code settings, relative to `$HOME`. The user-scope plugin carries the hooks of `bnt`, so
+/// bnt-install removes them from here with `bnt hook sync-settings`, and doctor checks none are left.
+pub const SETTINGS_JSON_REL: &str = ".claude/settings.json";
+/// The env that moves the Claude Code settings folder. Only when it is absolute, [`SETTINGS_FILE`] under it is used
+/// instead of [`SETTINGS_JSON_REL`]. The place of `bnt` itself (`~/.claude/banto`) does not move.
+pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+/// The name of settings.json inside the Claude Code settings folder.
+pub const SETTINGS_FILE: &str = "settings.json";
+
+/// The session ID that Claude Code puts in the env of Bash.
+pub const SESSION_ID_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+/// The claude pid that Claude Code puts in the hook's environment.
+pub const PID_VAR: &str = "CLAUDE_PID";
+/// The test door that replaces the pid of the claude that called the hook (`BANTO_DEV_CLAUDE_PID`, only with
+/// `BANTO_DEV=1`).
+pub const DEV_PID: &str = "DEV_CLAUDE_PID";
+
+/// The `app=` value of the status OSC (the same as Claude Code writes).
+pub const OSC_STATUS_APP: &str = "claude-code";
+
+/// The root of the Claude Code conversation records (under HOME; `BANTO_CLAUDE_PROJECTS_DIR` replaces it; tests use
+/// the sandbox HOME).
+pub const PROJECTS_REL: &str = ".claude/projects";
+pub const PROJECTS_DIR: &str = "CLAUDE_PROJECTS_DIR";
+/// The Claude Code auto memory folder (`<project>/<this>/` under [`PROJECTS_REL`]; a root the banto may write).
+pub const MEMORY_DIR: &str = "memory";
+/// The head of the Claude Code scratchpad root (`<this><uid>/`; a root the banto may write).
+pub const SCRATCH_PREFIX: &str = "/private/tmp/claude-";
+/// The root of the Claude Code MCP logs (under HOME; `BANTO_MCP_LOG_DIR` replaces it).
+pub const MCP_LOG_REL: &str = "Library/Caches/claude-cli-nodejs";
+pub const MCP_LOG_DIR: &str = "MCP_LOG_DIR";
+
+/// The name of the Claude Code tool that asks with buttons (`tool_name` and matcher of PostToolUse).
+pub const ASK_TOOL: &str = "AskUserQuestion";
+
+/// The tags at the head of system notices that Claude Code puts into the UserPromptSubmit `prompt`. A body that starts
+/// with one (after trimming) is neither recorded nor matched as the user's words (`apprledger::is_system_notice`).
+pub const SYSTEM_NOTICE_TAGS: &[&str] = &["<task-notification>", "<system-reminder>"];
+
+/// The `hc keys` key that clears Claude Code's input box to the start of the line.
+pub const CLEAR_INPUT_KEY: &str = "ctrl+u";
+
+/// The npm package of Claude Code (a child claude started with npx and the like).
+const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
+
+/// The absolute path of claude (`BANTO_CLAUDE_BIN`, else claude on PATH, else `$HOME/.local/bin/claude`); exit 13 when
+/// there is none.
+pub fn bin(env: &Env) -> Res<PathBuf> {
+    if let Some(p) = env.banto("CLAUDE_BIN") {
+        let p = PathBuf::from(p);
+        if !p.is_absolute() {
+            return Err(Fail::usage(
+                format!("{} is not an absolute path", names::env_var("CLAUDE_BIN")),
+                format!("put an absolute path in {}", names::env_var("CLAUDE_BIN")),
+            ));
+        }
+        if p.is_file() {
+            return Ok(p);
+        }
+    } else {
+        if let Some(path) = env.get("PATH")
+            && let Some(p) = std::env::split_paths(path)
+                .map(|d| d.join(EXE))
+                .find(|p| p.is_absolute() && p.is_file())
+        {
+            return Ok(p);
+        }
+        let p = env.home()?.join(BIN_REL);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    Err(Fail::new(
+        Code::External,
+        "claude not found",
+        format!(
+            "install claude (on PATH or at $HOME/{}). For tests, put a fake in {}",
+            BIN_REL,
+            names::env_var("CLAUDE_BIN")
+        ),
+    ))
+}
+
+/// Whether the role has short conversations (workers, reviewers): the cache is written for 5 minutes and the dynamic
+/// sections are left out (a lead has long conversations, so it stays at 1 hour).
+fn short_lived(role: &Role) -> bool {
+    matches!(role, Role::Worker(_) | Role::Reviewer(_))
+}
+
+/// The `K=V` items for the `env` of a role terminal's claude, after the role's variables.
+pub fn role_env(env: &Env, role: &Role) -> Vec<String> {
+    // stop the faint suggestions in the input box: hc read cannot tell them from a person's text, and they would mix with
+    // the delivery signal. Passed by an environment variable, so that neither the user's settings.json nor the plugin's
+    // hooks.json changes
+    let mut a = vec![NO_PROMPT_SUGGESTION.to_string()];
+    // stop the built-in nudge (silent_turn_reminder): it conflicts with the [output] rule of not writing narration
+    a.push(silent_turn_reminder_env(env));
+    // roles with short conversations write the cache for 5 minutes (a 1-hour write costs twice as much)
+    if short_lived(role) {
+        a.push(PROMPT_CACHE_TTL_5M.into());
+    }
+    a
+}
+
+/// The `K=V` for the `env` of every claude that bnt starts (role terminals, SDK hosts) that stops the built-in nudge
+/// (silent_turn_reminder). An hc terminal does not inherit the parent's environment, so a value the caller gives is
+/// passed (the user's explicit value wins); otherwise the value that stops it.
+pub fn silent_turn_reminder_env(env: &Env) -> String {
+    let v = env
+        .get(SILENT_TURN_REMINDER_VAR)
+        .unwrap_or(SILENT_TURN_REMINDER_OFF);
+    format!("{SILENT_TURN_REMINDER_VAR}={v}")
+}
+
+/// The claude arguments after the start text: model, permissions, hooks, the tool limits, MCP, extra folders. A lead
+/// started in an SDK host passes the same to the claude after the host's `--`.
+pub fn role_args(env: &Env, l: &Launch) -> Res<Vec<String>> {
+    let home = env.home()?;
+    let mut a: Vec<String> = Vec::new();
+    a.extend([
+        "--model".into(),
+        l.model.clone(),
+        PERMISSION_MODE_ARG.into(),
+        PERMISSION_MODE_AUTO.into(),
+        // bnt's hooks come with the plugin (a plugin with the same name installed in user scope is hidden, so the hooks do not
+        // run twice)
+        PLUGIN_DIR_ARG.into(),
+        home.join(PLUGIN_DIR_REL).display().to_string(),
+    ]);
+    // Limit the tools per role and remove the unused tools and MCP. The list is one argument with `=`, so that variadic
+    // reading does not take the following --add-dir; the first prompt goes before it. The user's settings and the default
+    // system prompt are read (no --setting-sources or --system-prompt). The lead of an `--artifact` job gets Artifact, and
+    // `--strict-mcp-config` and `mcp__*` are left out so that Claude Docs (the claude.ai connector) is visible (strict would
+    // not read the claude.ai connector either; the pre-tool hook stops MCP other than Docs).
+    let artifact = tools::lead_artifact(l);
+    if let Some(mut t) = tools::role_tools(&l.role, l.web) {
+        if artifact {
+            t.extend(tools::LEAD_ARTIFACT_TOOLS);
+        }
+        a.push(format!("{}={}", tools::TOOLS_OPT, t.join(",")));
+    }
+    a.push(tools::disallowed_tools_arg(l.mcp, artifact));
+    if short_lived(&l.role) {
+        a.push(tools::EXCLUDE_DYNAMIC_OPT.into());
+    }
+    // remove MCP unless the job allows it (only a `start --mcp` job keeps the user's MCP config)
+    if !l.mcp && !artifact {
+        a.push(tools::STRICT_MCP_OPT.into());
+    }
+    for d in &l.add_dirs {
+        a.push("--add-dir".into());
+        a.push(d.display().to_string());
+    }
+    Ok(a)
+}
+
+/// The arguments of the SDK banto's claude (after the host's `--` and the path of claude).
+pub fn banto_args(env: &Env) -> Res<Vec<String>> {
+    let home = env.home()?;
+    Ok(vec![
+        // the banto's hooks also come with the plugin, as for the roles
+        PLUGIN_DIR_ARG.into(),
+        home.join(PLUGIN_DIR_REL).display().to_string(),
+        // the banto is always auto (the same value as for starting leads; default would ask permission for most operations)
+        PERMISSION_MODE_ARG.into(),
+        PERMISSION_MODE_AUTO.into(),
+        // the banto makes no artifacts (the Artifact and Claude Docs writes are removed; the hook stops them too)
+        tools::banto_disallowed_tools_arg(),
+        // the banto's tools are an allowlist (limits the built-in tools; it does not work on MCP, so --disallowedTools above
+        // and the hook guard that)
+        tools::banto_tools_arg(),
+    ])
+}
+
+/// When the claude of the banto (no role) is not in auto mode, one sentence with the current mode and how to switch.
+/// None when the hook input has no `permission_mode` (one of the Common input fields of the official hooks; some events
+/// lack it) or it is auto. Measured with Claude Code 2.1.329: SessionStart does not get it, UserPromptSubmit does.
+pub fn banto_mode_warning(input: &Value) -> Option<String> {
+    let mode = input
+        .get("permission_mode")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    if mode == PERMISSION_MODE_AUTO {
+        return None;
+    }
+    let auto = PERMISSION_MODE_AUTO;
+    let bin = names::BIN;
+    Some(format!(
+        "Note: the banto's claude is in permission mode {mode}, not {auto} (it asks for permission on most actions). The banto always runs in {auto}. \
+         Ask the user to switch to {auto} with Shift+Tab, or relaunch with claude {PERMISSION_MODE_ARG} {auto} and run {bin} banto register"
+    ))
+}
+
+/// The pid of the claude that called the hook: up from the parent, the first process that is not a shell. Tests can
+/// replace it with `BANTO_DEV_CLAUDE_PID`, only with `BANTO_DEV=1`.
+pub fn caller_pid(env: &Env) -> Option<u32> {
+    if env.dev_enabled()
+        && let Some(p) = env.banto(DEV_PID).and_then(|v| v.parse().ok())
+    {
+        return Some(p);
+    }
+    let mut pid = std::os::unix::process::parent_id();
+    for _ in 0..8 {
+        let o = crate::sys::tool("ps")?
+            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let line = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let (ppid, comm) = line.split_once(char::is_whitespace)?;
+        let comm = comm.trim();
+        let base = Path::new(comm)
+            .file_name()
+            .map(|n| n.to_string_lossy().trim_start_matches('-').to_string())
+            .unwrap_or_default();
+        if !crate::shell::NAMES.contains(&base.as_str()) {
+            return Some(pid);
+        }
+        pid = ppid.trim().parse().ok()?;
+    }
+    None
+}
+
+/// The pid in `CLAUDE_PID` (Claude Code puts it in the hook's env; no ps).
+pub fn env_pid(env: &Env) -> Option<u32> {
+    env.get(PID_VAR).and_then(|v| v.parse().ok())
+}
+
+/// The root of the conversation records (`BANTO_CLAUDE_PROJECTS_DIR`, else `~/.claude/projects`).
+pub fn projects_dir(env: &Env) -> Res<PathBuf> {
+    Ok(match env.banto(PROJECTS_DIR) {
+        Some(p) => PathBuf::from(p),
+        None => env.home()?.join(PROJECTS_REL),
+    })
+}
+
+/// The root of the MCP logs (`BANTO_MCP_LOG_DIR`, else `~/Library/Caches/claude-cli-nodejs`).
+pub fn mcp_log_dir(env: &Env) -> Res<PathBuf> {
+    Ok(match env.banto(MCP_LOG_DIR) {
+        Some(p) => PathBuf::from(p),
+        None => env.home()?.join(MCP_LOG_REL),
+    })
+}
+
+/// The root of Claude Code's scratchpad (`/private/tmp/claude-<uid>`).
+pub fn scratch_root() -> PathBuf {
+    // SAFETY: getuid never fails
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("{SCRATCH_PREFIX}{uid}"))
+}
+
+/// The auto memory folders: the root under HOME and the pattern of the parts below it (`~/.claude/projects/*/memory/`).
+pub fn memory_root(home: &Path) -> (PathBuf, &'static [&'static str]) {
+    (home.join(PROJECTS_REL), &["*", MEMORY_DIR])
+}
+
+/// The words that launch a child claude: the command `claude`, or a word naming the Claude Code npm package.
+pub fn launches_child(head: &str, words: &[String]) -> bool {
+    head == EXE || words.iter().any(|w| w.starts_with(NPM_PACKAGE))
+}
+
+/// A line of only box-drawing characters (above and below Claude Code's input box).
+fn is_rule(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 3 && t.chars().all(|c| c == '─')
+}
+
+/// Reads the input box from Claude Code's screen (between the last two rules, its first line starting with `❯`). Wrapped
+/// lines are joined with their spaces squeezed.
+pub fn input_box_state(screen: &str) -> InputBox {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
+    let [.., a, b] = rules.as_slice() else {
+        return InputBox::Missing;
+    };
+    let body = &lines[a + 1..*b];
+    let raw = body.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    let Some(first) = body.first().and_then(|l| l.trim_start().strip_prefix('❯')) else {
+        return InputBox::Unreadable(raw);
+    };
+    let mut text = first.trim().to_string();
+    for l in &body[1..] {
+        text.push_str(l.trim());
+    }
+    let example = text
+        .strip_prefix("Try \"")
+        .and_then(|r| r.strip_suffix('"'))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains('"'));
+    if example {
+        return InputBox::Text(String::new());
+    }
+    InputBox::Text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The screen of a real Claude Code 2.1.325 (`hc read` of hc 0.1.21).
+    const SCREEN_EMPTY: &str = "\n ▐▛███▛█   Claude Code v2.1.325\n❯ <hc from=\"t1b9 x\">reply with just: ok1</hc>\n\n⏺ ok1\n\n✻ Churned for 2s · done 15:04\n\n────────────────────\n❯ \n────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+
+    #[test]
+    fn input_box_reads_between_the_last_two_rules() {
+        assert_eq!(input_box_state(SCREEN_EMPTY), InputBox::Text(String::new()));
+        let draft = SCREEN_EMPTY.replace("❯ \n─", "❯ hello\n─");
+        assert_eq!(input_box_state(&draft), InputBox::Text("hello".into()));
+        // wrapped
+        let wrapped = SCREEN_EMPTY.replace(
+            "❯ \n─",
+            "❯ bnt messages: answer 1, request 2\n  . read with bnt inbox\n─",
+        );
+        assert_eq!(
+            input_box_state(&wrapped),
+            InputBox::Text("bnt messages: answer 1, request 2. read with bnt inbox".into())
+        );
+        // the faint example right after start is empty
+        let fresh = SCREEN_EMPTY.replace("❯ \n─", "❯ Try \"fix lint errors\"\n─");
+        assert_eq!(input_box_state(&fresh), InputBox::Text(String::new()));
+        // no input box (the trust prompt, a plain shell)
+        assert_eq!(
+            input_box_state(" ❯ No, exit\n   Yes, I trust this folder\n"),
+            InputBox::Missing
+        );
+        assert_eq!(input_box_state("$ ls\n"), InputBox::Missing);
+        assert!(matches!(
+            input_box_state("──────\nfoo\n──────\n"),
+            InputBox::Unreadable(_)
+        ));
+    }
+
+    #[test]
+    fn input_box_try_quote_alone_does_not_panic() {
+        // `Try "` is 5 bytes; cutting it out as the example form (`Try "…"`) would give a reversed range
+        for t in ["Try \"", "Try \"\"", "Try \"x"] {
+            let screen = SCREEN_EMPTY.replace("❯ \n─", &format!("❯ {t}\n─"));
+            assert_eq!(input_box_state(&screen), InputBox::Text(t.into()), "{t}");
+        }
+    }
+
+    #[test]
+    fn input_box_without_prompt_mark_is_unreadable() {
+        // a line between the two rules that does not start with ❯ (the `!` of bash mode, …) cannot be read (do not send)
+        let bang = SCREEN_EMPTY.replace("❯ \n─", "! ls\n─");
+        assert!(matches!(input_box_state(&bang), InputBox::Unreadable(_)));
+        let empty = SCREEN_EMPTY.replace("❯ \n", "");
+        assert!(matches!(input_box_state(&empty), InputBox::Unreadable(_)));
+        // a screen without rules has no input box (send as before)
+        assert_eq!(input_box_state("$ ls\n"), InputBox::Missing);
+    }
+}

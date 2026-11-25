@@ -14,7 +14,7 @@ use std::process::Stdio;
 
 use crate::context::Role;
 use crate::env::Env;
-use crate::pretool::{ANCESTOR_MAX, CLAUDE_PID_VAR};
+use crate::pretool::ANCESTOR_MAX;
 
 /// How many to show in the warning and events (more only adds the count).
 pub const SHOW_MAX: usize = 10;
@@ -54,7 +54,7 @@ fn parse_ps(out: &str) -> Vec<Proc> {
 }
 
 fn ps() -> Option<Vec<Proc>> {
-    let o = crate::hook::tool("ps")?
+    let o = crate::sys::tool("ps")?
         .args(["-A", "-o", "pid=,ppid=,pgid=,etime=,command="])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -125,10 +125,8 @@ pub fn strays(procs: &[Proc], claude: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
 /// The pid of the reporter's claude: of the pids of the own role in the ledger, the one in `CLAUDE_PID`, else the one
 /// among the ancestors of report (following the parents in `procs`).
 fn reporter_claude(candidates: &HashSet<u32>, env: &Env, procs: &[Proc], me: u32) -> Option<u32> {
-    if let Some(p) = env
-        .get(CLAUDE_PID_VAR)
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|p| candidates.contains(p))
+    if let Some(p) =
+        crate::agent::env_pid(crate::agent::RUNNING, env).filter(|p| candidates.contains(p))
     {
         return Some(p);
     }
