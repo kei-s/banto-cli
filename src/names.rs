@@ -1,7 +1,7 @@
 //! Every string that depends on a name lives here.
 //! To rename the product, change these constants, the `name` and `[[bin]] name` in Cargo.toml, and
 //! `env!("CARGO_BIN_EXE_<bin>")` in the tests. Do not write these strings anywhere else.
-//! The words follow `docs/i18n-glossary.md`.
+//! The words follow `docs/contributing/i18n-glossary.md`.
 
 /// The binary name (the same as `[[bin]] name` in Cargo.toml).
 pub const BIN: &str = "bnt";
@@ -638,7 +638,7 @@ pub const WAKE_INFO_EVENT: &str = "wake-info";
 
 /// The events `ev` of the machine code of a message (data `{"message", "code"}`). Nothing writes it now;
 /// `message::code_of` still reads it next to the routine kinds. The `code` of the message JSON (Message codes in
-/// docs/machine-codes.md).
+/// docs/reference/machine-codes.md).
 pub const MESSAGE_CODE_EVENT: &str = "message-code";
 
 /// The `data.op` of the events row when the watcher woke the banto (actor `hook:watch`, ev `note`; counts per reason,

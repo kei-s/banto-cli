@@ -1680,7 +1680,7 @@ fn status_alarms_ui_stale() {
     assert_eq!(a["since"], old, "{a}");
 }
 
-/// The tables of docs/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and
+/// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and
 /// ROUTINE_MCP_LOAD of src/names.rs). A code missing from the doc fails, and so does a word only in the doc
 #[test]
 fn machine_codes_doc_matches_constants() {
@@ -1688,7 +1688,7 @@ fn machine_codes_doc_matches_constants() {
     let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
     let error = read("src/error.rs");
     let names_rs = read("src/names.rs");
-    let doc = read("docs/machine-codes.md");
+    let doc = read("docs/reference/machine-codes.md");
 
     // the exit codes that bnt names (Code::from_exit gives any other number back as Passed)
     let code: BTreeSet<String> = (0..=u8::MAX)
@@ -1717,12 +1717,12 @@ fn machine_codes_doc_matches_constants() {
     assert_eq!(doc_words(&doc, "## Message codes"), message_code);
 }
 
-/// The `schema` of the JSON examples in docs/machine-codes.md is the ledger version this bnt writes, and every code name
+/// The `schema` of the JSON examples in docs/reference/machine-codes.md is the ledger version this bnt writes, and every code name
 /// the doc points at (`` `module::name` `` and `` `src/<file>.rs` `name` ``) is defined in that file
 #[test]
 fn machine_codes_doc_examples_and_names_match_src() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let doc = std::fs::read_to_string(dir.join("docs/machine-codes.md")).unwrap();
+    let doc = std::fs::read_to_string(dir.join("docs/reference/machine-codes.md")).unwrap();
     let want = format!("\"schema\":\"{}\"", banto_cli::ledger::schema_version());
     let examples: Vec<&str> = doc
         .lines()
@@ -1764,7 +1764,7 @@ fn machine_codes_doc_examples_and_names_match_src() {
         });
         assert!(
             defined,
-            "docs/machine-codes.md names `{name}` in {file}, which has no such definition"
+            "docs/reference/machine-codes.md names `{name}` in {file}, which has no such definition"
         );
     }
 }

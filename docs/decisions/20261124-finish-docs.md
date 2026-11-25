@@ -7,7 +7,7 @@ Date: 2026-11-24. PR: none (stage 7 of the staged build, committed to main)
 Stage 7 adds the last parts to banto: `scripts/test-changed` with its map, `tests/reach_marks.rs`, the user docs and
 the README. Docs that keep the history of each change (decision numbers, work logs) or repeat most of `bnt help` in
 long table cells drift from the code. A doc that names a removed function or command had already happened once in
-this build (stage 5a), and only `docs/machine-codes.md` had a check for it.
+this build (stage 5a), and only `docs/reference/machine-codes.md` had a check for it.
 
 ## Decision
 
@@ -21,7 +21,7 @@ this build (stage 5a), and only `docs/machine-codes.md` had a check for it.
   subcommands from `bnt help`, so a command that is not in the help is not documented either; `bnt sdk close`, which
   the lead guide tells a lead to run, is now in the help. Decision records are not read.
 - Docs written: `README.md` (what an install changes, what you need, getting started, install and
-  rollback), `docs/README.md` (the list), `docs/overview.md`, `docs/shell.md`, and `docs/commands.md` as a map from each
+  rollback), `docs/README.md` (the list), `docs/explanation/overview.md`, `docs/contributing/shell.md`, and `docs/reference/commands.md` as a map from each
   command to its code (how to use a command stays in `bnt help` and `share/docs/`; the install and rollback details
   stay at the top of the two scripts).
 - No conventions doc (the rules are in `AGENTS.md`) and no work logs.
@@ -31,7 +31,7 @@ this build (stage 5a), and only `docs/machine-codes.md` had a check for it.
 ## Options not chosen
 
 - Check the `bnt` commands by running each one: some commands block or write the ledger; `bnt help` is the public list.
-- A full command reference in `docs/commands.md`: most of it would repeat `bnt help`, and a second copy drifts.
+- A full command reference in `docs/reference/commands.md`: most of it would repeat `bnt help`, and a second copy drifts.
 - Keep work logs in `docs/`: nothing in banto uses them, and git history already records the work.
 
 ## Unverified

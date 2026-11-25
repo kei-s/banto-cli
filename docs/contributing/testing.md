@@ -100,8 +100,9 @@ or when the marked test sets the feature's override variable.
 
 ## Docs that name the code
 
-`tests/docs.rs` reads `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/*.md` and the shipped guides
-`share/docs/*.md` (not the decision records, which keep the names of their time). In backticks and code blocks, it
+`tests/docs.rs` reads `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, every `*.md` under `docs/` and its subfolders, and
+the shipped guides `share/docs/*.md` (not the decision records in `docs/decisions/`, which keep the names of their
+time). In backticks and code blocks, it
 fails on a code name (a module, `::` and an item, or `src/<file>.rs` followed by an item) that has no definition in
 that file, on a repository path that does not exist, on a `bnt <command>` that `bnt help` does not list, on a
 subcommand word that the usage lines of that command in `bnt help` do not give (`post` followed by a word that is not one of its kinds), and on a

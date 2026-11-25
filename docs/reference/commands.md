@@ -44,7 +44,7 @@ The checks that `mise run lint` runs besides clippy and shellcheck:
 - `scripts/check-guide-decision.sh` (in the CI of a pull request only): lines added to `share/docs/` need a decision
   record added in the same diff with a `### Guide changes` heading.
 - `scripts/check-guide-reasons.sh`: the bullets without a reason in the "Don't" sections of `share/docs/*.md`, per
-  guide, must not exceed `docs/guide-reasons-baseline.txt`.
+  guide, must not exceed `docs/contributing/guide-reasons-baseline.txt`.
 - `scripts/check-layers.sh`: the uses of the entry layer (`cli`, `hook`, `guide`) from the rest of `src/` must not
-  exceed `docs/layers-baseline.txt`.
+  exceed `docs/contributing/layers-baseline.txt`.
 - `scripts/test-changed --check-map` (in `lint-sh`): the map of `mise run test-changed` covers every file in `src/`.

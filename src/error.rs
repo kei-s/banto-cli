@@ -111,7 +111,7 @@ impl From<Code> for u8 {
 }
 
 /// The machine reason word of a failure or a delivery (`reason` of `--json`; the list for readers is
-/// docs/machine-codes.md).
+/// docs/reference/machine-codes.md).
 ///
 /// In `post answer --json`, when posted is true the reason is the delivery result; when false, why nothing was posted.
 /// Other `--json` failures take [`Fail::reason`].
@@ -144,7 +144,7 @@ impl From<Code> for u8 {
 /// | declare-needs-answer | 5 | — | — | a `bnt done` failure (not in the post answer JSON): a declare info has no answer (a held job's may be done without one) |
 /// | usage, context, guard, too-large, full, lock, later, internal, error | 2, 3, 5, 8, 11, 14, 16, 1, other | false | false | none of the above (from the exit code) |
 ///
-/// Also no-message of `show <message ID> --json` (exit 2) and no-ask, ask-open of `ask` (docs/machine-codes.md).
+/// Also no-message of `show <message ID> --json` (exit 2) and no-ask, ask-open of `ask` (docs/reference/machine-codes.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     Delivered,

@@ -6,7 +6,7 @@ Date: 2026-11-24. PR: none (stage 1 of the staged build, committed to main)
 
 Stage 1 adds the leaf modules (names, error, env, limits, timefmt, sha, sys, guard, brief, briefcheck, langcheck) to
 banto. They need the first dependencies, and they fix the words that every later stage uses: the names in
-`src/names.rs` and the table in `docs/i18n-glossary.md`.
+`src/names.rs` and the table in `docs/contributing/i18n-glossary.md`.
 
 ## Decision
 

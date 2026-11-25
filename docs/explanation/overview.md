@@ -1,6 +1,6 @@
 # banto at a glance
 
-What `bnt` is, its roles and words, and the flow of one job. How to install it is in the [README](../README.md). The
+What `bnt` is, its roles and words, and the flow of one job. How to install it is in the [README](../../README.md). The
 source of truth for how to use it is `bnt help` and the guides it ships (`share/docs/*.md`; after an install they are
 in `~/.claude/banto/`).
 
@@ -13,7 +13,7 @@ integration, PR, merge and install. Only judgments that are hard to undo (merge,
 publishing, deletion, billing and the like) go to the user.
 
 Every exchange goes through the ledger (SQLite). A step that would break if an agent forgot it is a `bnt` command, a
-hook or a check, not prose (see "Deterministic first" in [AGENTS.md](../AGENTS.md)).
+hook or a check, not prose (see "Deterministic first" in [AGENTS.md](../../AGENTS.md)).
 
 ## Roles
 
@@ -28,7 +28,7 @@ hook or a check, not prose (see "Deterministic first" in [AGENTS.md](../AGENTS.m
 
 ## Words
 
-The form of each word in code, the ledger, JSON and file names is in [i18n-glossary.md](i18n-glossary.md).
+The form of each word in code, the ledger, JSON and file names is in [i18n-glossary.md](../contributing/i18n-glossary.md).
 
 | word | meaning |
 |---|---|

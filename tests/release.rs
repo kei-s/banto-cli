@@ -2381,7 +2381,7 @@ fn guide_check_ignores_additions_on_advanced_base() {
 // ---------------------------------------------------------------- The Don't reasons check (scripts/check-guide-reasons.sh)
 
 const REASON_CHECK: &str = "scripts/check-guide-reasons.sh";
-const REASON_BASELINE: &str = "docs/guide-reasons-baseline.txt";
+const REASON_BASELINE: &str = "docs/contributing/guide-reasons-baseline.txt";
 
 /// The test root: share/docs/*.md and the baseline file, with the script run in the root (no git)
 struct ReasonDir {
@@ -2394,7 +2394,7 @@ impl ReasonDir {
             sb: common::Sandbox::new(),
         };
         fs::create_dir_all(r.root().join("share/docs")).unwrap();
-        fs::create_dir_all(r.root().join("docs")).unwrap();
+        fs::create_dir_all(r.root().join(REASON_BASELINE).parent().unwrap()).unwrap();
         r
     }
 

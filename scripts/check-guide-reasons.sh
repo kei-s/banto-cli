@@ -10,7 +10,7 @@ set -eu
 
 name="Don't reasons check"
 guide_dir="share/docs"
-baseline="docs/guide-reasons-baseline.txt"
+baseline="docs/contributing/guide-reasons-baseline.txt"
 # The reason words, separated by |, compared with the lower-cased line
 reasons="because|otherwise|so that|since|breaks|broken|lost|lose|mixed|stuck|stops|fails|hides|overwrites|docs/decisions/|bnt help"
 # The section title words, compared with the lower-cased title

@@ -1,6 +1,6 @@
 //! The docs still match the code: every code name, repository path and `bnt` command that `README.md`, `AGENTS.md`,
-//! `CONTRIBUTING.md`, `docs/*.md` and the shipped guides `share/docs/*.md` write in backticks or code blocks exists.
-//! Decision records are not read; they keep the names of their time.
+//! `CONTRIBUTING.md`, the `*.md` under `docs/` (subfolders too) and the shipped guides `share/docs/*.md` write in
+//! backticks or code blocks exists. Decision records (`docs/decisions/`) are not read; they keep the names of their time.
 
 // clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -22,12 +22,10 @@ fn docs() -> Vec<(String, String)> {
         .iter()
         .map(|f| root().join(f))
         .collect();
-    let mut in_docs: Vec<PathBuf> = ["docs", "share/docs"]
-        .iter()
-        .flat_map(|d| std::fs::read_dir(root().join(d)).unwrap())
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md"))
-        .collect();
+    let mut in_docs = Vec::new();
+    for d in ["docs", "share/docs"] {
+        markdown_under(&root().join(d), &mut in_docs);
+    }
     in_docs.sort();
     files.extend(in_docs);
     files
@@ -37,6 +35,20 @@ fn docs() -> Vec<(String, String)> {
             (rel, std::fs::read_to_string(&p).unwrap())
         })
         .collect()
+}
+
+/// The `*.md` files under `dir` and its subfolders, except the decision records (`docs/decisions/`).
+fn markdown_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            if p != root().join("docs/decisions") {
+                markdown_under(&p, out);
+            }
+        } else if p.extension().is_some_and(|x| x == "md") {
+            out.push(p);
+        }
+    }
 }
 
 /// The pieces of code in a doc: the backtick spans of prose lines and the lines of fenced code blocks.
@@ -319,4 +331,22 @@ fn a_doc_that_names_what_is_gone_fails() {
     ] {
         assert!(!problems("x.md", gone, &help).is_empty(), "passed: {gone}");
     }
+}
+
+/// The docs in the subfolders of `docs/` are read (a doc moved into a folder is not dropped from the check), and the
+/// decision records are not.
+#[test]
+fn docs_reads_the_subfolders_of_docs_but_not_the_decisions() {
+    let names: Vec<String> = docs().into_iter().map(|d| d.0).collect();
+    for f in [
+        "docs/README.md",
+        "docs/explanation/overview.md",
+        "docs/contributing/testing.md",
+    ] {
+        assert!(names.iter().any(|n| n == f), "{f} not read: {names:?}");
+    }
+    assert!(
+        !names.iter().any(|n| n.starts_with("docs/decisions/")),
+        "{names:?}"
+    );
 }

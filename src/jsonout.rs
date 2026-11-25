@@ -7,7 +7,7 @@
 //!   `generated_at`
 //! - The shape's version goes up when a key is removed or changes meaning, not when keys are only added
 //! - `alarms` at the top of `status --json` (`[{kind, job, task, since, text}]`, `[]` when none) is the result of
-//!   [`crate::alarm::collect`], added by `cmd_status` (the kinds and rules are in the status item of docs/commands.md)
+//!   [`crate::alarm::collect`], added by `cmd_status` (the kinds are under "Alarm kinds" in docs/reference/machine-codes.md)
 //! - `gate_waits` at the top of `status --json` (steps refused by a gate and not run again yet, oldest first,
 //!   `[{job, task, cmd, why, since}]`, `[]` when none) is the result of [`crate::loadgate::pending_refusals`], added by
 //!   `cmd_status`
@@ -78,7 +78,7 @@ pub(crate) fn mark_printed() {
     PRINTED.store(true, Ordering::Relaxed);
 }
 
-/// The failure shape of `--json` (docs/machine-codes.md): the head without the ledger ([`head_without_ledger`]), ok
+/// The failure shape of `--json` (docs/reference/machine-codes.md): the head without the ledger ([`head_without_ledger`]), ok
 /// (false), exit (the exit code) and reason ([`Fail::reason`], decided the same way as for `post answer --json`).
 pub fn fail_json(f: &Fail) -> Value {
     let mut m = head_without_ledger();

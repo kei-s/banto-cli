@@ -154,7 +154,7 @@ fn every_feature_has_a_default_config_test() {
             )
         };
         bad.push(format!(
-            "feature {} (id {}) has no default-config test{used}. Fix: write a test of the behavior through the command line without the override variables and without \"{}\" in config.toml, and put `{MARK} {}` above the function (docs/testing.md)",
+            "feature {} (id {}) has no default-config test{used}. Fix: write a test of the behavior through the command line without the override variables and without \"{}\" in config.toml, and put `{MARK} {}` above the function (docs/contributing/testing.md)",
             f.label(),
             f.id,
             f.need,

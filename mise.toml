@@ -49,9 +49,9 @@ run = [
   # only in the CI of a pull request: lines added to share/docs/ need a "### Guide changes" heading in a decision record
   # added in the same diff (skipped elsewhere)
   "sh scripts/check-guide-decision.sh",
-  # the bullets without a reason in the Don't sections of share/docs/*.md, per guide, against docs/guide-reasons-baseline.txt
+  # the bullets without a reason in the Don't sections of share/docs/*.md, per guide, against docs/contributing/guide-reasons-baseline.txt
   "sh scripts/check-guide-reasons.sh",
-  # the uses of the entry layer (cli, hook, guide) from the rest of src/, against docs/layers-baseline.txt
+  # the uses of the entry layer (cli, hook, guide) from the rest of src/, against docs/contributing/layers-baseline.txt
   "sh scripts/check-layers.sh",
 ]
 

@@ -16,7 +16,7 @@
 set -eu
 
 name="layers check"
-baseline="docs/layers-baseline.txt"
+baseline="docs/contributing/layers-baseline.txt"
 
 # The files of the lower layer, in byte order
 files=$(find src -type f -name '*.rs' | LC_ALL=C sort | awk '

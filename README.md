@@ -4,7 +4,7 @@
 Supported agents: Claude Code (others planned).
 The user talks only to one agent session, the banto. The banto hands each job to a lead; the lead splits it into
 tasks for workers (and reviewers) and asks the user, through the banto, only for judgments that are hard to undo, such
-as a merge or an install. The roles and words are in [docs/overview.md](docs/overview.md); the list of docs is
+as a merge or an install. The roles and words are in [docs/explanation/overview.md](docs/explanation/overview.md); the list of docs is
 [docs/README.md](docs/README.md).
 
 It has been checked on macOS only. The screen for answering questions is a separate app (the UI app);

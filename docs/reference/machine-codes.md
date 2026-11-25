@@ -152,7 +152,7 @@ The one exception is `show a<N>` (a ledger question): it reads only but exits `1
 Source: `src/lifecycle.rs` `enum Outcome`. The ledger value `jobs.result` is the same word.
 
 - The JSON `result` is the same word as `outcome` (`src/jsonout.rs` `result_word`; a value bnt cannot read is passed through as is). Read `outcome`
-- `state_label` (jobs and tasks) is English human text (`active`, `awaiting final`, `not started`, ...; `docs/i18n-glossary.md`). Match on `state`, not on the label
+- `state_label` (jobs and tasks) is English human text (`active`, `awaiting final`, `not started`, ...; `docs/contributing/i18n-glossary.md`). Match on `state`, not on the label
 
 ## Message objects
 

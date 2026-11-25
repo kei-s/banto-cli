@@ -13,7 +13,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run fmt` | `cargo fmt` |
 | `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets --features e2e -- -D warnings` |
 | `mise run lint-sh` | `shellcheck` on `scripts/`, `tests/common/` and the sdk-host entry scripts, a check for `$name` right before a non-ASCII character, `scripts/test-changed --check-map`, and that no `package-lock.json` is tracked in `sdk-host/` |
-| `mise run lint-guide` | `scripts/check-guide-decision.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/` |
+| `mise run lint-guide` | `scripts/check-guide-decision.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/contributing/` |
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide`, `typos` (spelling; coined words in `_typos.toml`), `scripts/check-banned-words.sh` (no banned words in tracked files or paths) and `actionlint` (the workflows) |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
 | `mise run test-e2e` | `cargo nextest run --features e2e --test e2e`: the scenario tests in `tests/e2e/` |
@@ -21,7 +21,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) |
 | `mise run ci` | `lint`, `test`, `sdk-test`, `scan` and `deny`, then `test-e2e`; run it before every commit |
-| `mise run test-changed [<base>]` | `scripts/test-changed`: only the tests and checks that touch the change, from `scripts/test-changed.map` (`docs/testing.md`) |
+| `mise run test-changed [<base>]` | `scripts/test-changed`: only the tests and checks that touch the change, from `scripts/test-changed.map` (`docs/contributing/testing.md`) |
 | `mise run release-check` | `dist build` (the release archive and shell installer, `dist-workspace.toml`), then `scripts/release-smoke`: the installer and `bnt self install` in a throwaway HOME (needs the network for npm) |
 | `mise run install` | `scripts/install.sh`: installs `bnt` into `$HOME` (`bnt help install`); not part of development |
 
@@ -73,12 +73,12 @@ Based on the pstack principles (https://github.com/cursor/plugins, pstack/skills
 - Do not wait with a fixed sleep: wait for a signal file or a ready mark. Do not add artificial load to check flakiness.
 - A test that starts a long-running process puts it in its own process group, stops it on exit, and checks nothing is left. Never use `pkill` or `killall`.
 
-Details: `docs/testing.md`.
+Details: `docs/contributing/testing.md`.
 
 ## Docs
 
 - Everything in this repository is in English: code, comments, docs, commit messages, PRs and issues. Write simple English; many readers are not native speakers.
-- Words: use the glossary in `docs/i18n-glossary.md`: it gives each word's form in code, stored values, ledger tables and columns, JSON keys, screen text and file names. Write `bnt`, banto, lead, worker, reviewer, autopilot, judge, job, message(s), decision, ledger, digest. Do not write the words of the "Do not use" rows of the glossary: foreman, herder, dog, vet, conductor, mail, or the Japanese role names. Where such a word must stay (a Japanese form that a lead may type), keep it in a constant and say why next to it.
+- Words: use the glossary in `docs/contributing/i18n-glossary.md`: it gives each word's form in code, stored values, ledger tables and columns, JSON keys, screen text and file names. Write `bnt`, banto, lead, worker, reviewer, autopilot, judge, job, message(s), decision, ledger, digest. Do not write the words of the "Do not use" rows of the glossary: foreman, herder, dog, vet, conductor, mail, or the Japanese role names. Where such a word must stay (a Japanese form that a lead may type), keep it in a constant and say why next to it.
 
 ## Decision records
 

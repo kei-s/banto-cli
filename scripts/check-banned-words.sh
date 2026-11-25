@@ -18,7 +18,7 @@ if git ls-files | grep -i -E "$pattern" >&2; then
   bad=1
 fi
 if [ "$bad" -ne 0 ]; then
-  echo "${name}: the lines and paths above hold a banned word; write it another way (docs/i18n-glossary.md)" >&2
+  echo "${name}: the lines and paths above hold a banned word; write it another way (docs/contributing/i18n-glossary.md)" >&2
   exit 1
 fi
 echo "${name}: passed"
