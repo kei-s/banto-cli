@@ -1647,9 +1647,7 @@ fn task_view(
     let reviewer = reviewer_message.map(|(id, at, body)| {
         // without VERDICT in the body, look at the report file (reports/<task>.reviewer.md)
         let v = verdict(&body).or_else(|| {
-            let p = launch::job_dir(root, job)
-                .join(names::REPORTS_DIR)
-                .join(format!("{}.reviewer.md", row.task));
+            let p = crate::workers::reviewer_report_path(root, job, &row.task);
             std::fs::read_to_string(p).ok().and_then(|s| verdict(&s))
         });
         (id, at, v)
@@ -2615,7 +2613,7 @@ fn lead_step(
             finished_why("verified", &format!("kind {kind}; no integration")),
             format!(
                 "check the output in {}/, then cat final.md | {BIN} post final (ask what to do with the output)",
-                launch::job_dir(root, job).join(names::REPORTS_DIR).display()
+                crate::workers::reports_dir(root, job).display()
             ),
         )
         .help("finish"));
@@ -2814,9 +2812,7 @@ fn worker_rules(r: &JobFull, t: Option<&TaskRow>, root: &Path) -> Vec<String> {
         v.push(format!(
             "No worktree (kind {}): commit to no branch and write the output to {}/",
             r.kind,
-            launch::job_dir(root, &r.name)
-                .join(names::REPORTS_DIR)
-                .display()
+            crate::workers::reports_dir(root, &r.name).display()
         ));
     } else if let Some(t) = t {
         v.push(format!(
@@ -2845,9 +2841,8 @@ fn worker_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<Nex
     }
     let addr = format!("worker:{task}");
     let t = records::get_task(conn, job, task)?;
-    let dir = launch::job_dir(root, job);
     let brief = crate::workers::brief_path(root, job, task);
-    let report_file = dir.join(names::REPORTS_DIR).join(format!("{task}.md"));
+    let report_file = crate::workers::worker_report_path(root, job, task);
     let unread = message::unread_count(conn, &addr, Some(job))?;
     let mut n = if unread > 0 {
         Next::new(
@@ -2899,7 +2894,7 @@ fn worker_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<Nex
         crate::reportdoc::PLACEHOLDER
     ));
     if let Some(t) = &t {
-        let log = crate::reportdoc::verify_log_path(&dir.join(names::REPORTS_DIR), task);
+        let log = crate::reportdoc::verify_log_path(&crate::workers::reports_dir(root, job), task);
         n.lines.push(format!(
             "VERIFY: {} (runs in a VERIFY slot. If taken, it waits its turn in the slot queue; on exit 16, run the same again. Do not run it directly outside the slot)",
             crate::slot::slot_cmd(&t.verify)
@@ -2921,7 +2916,6 @@ fn reviewer_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<N
     let addr = format!("reviewer:{task}");
     let worker = format!("worker:{task}");
     let t = records::get_task(conn, job, task)?;
-    let dir = launch::job_dir(root, job);
     let mine = last_message_at(
         conn,
         job,
@@ -2947,9 +2941,7 @@ fn reviewer_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<N
             "check the worker's work (read-only)",
             format!(
                 "write the result to {} (first line VERDICT: OK or {}), then {BIN} report",
-                dir.join(names::REPORTS_DIR)
-                    .join(format!("{task}.reviewer.md"))
-                    .display(),
+                crate::workers::reviewer_report_path(root, job, task).display(),
                 names::VERDICT_NEEDS_FIX_LINE
             ),
         ),
@@ -2961,9 +2953,7 @@ fn reviewer_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<N
     ));
     n.lines.push(format!(
         "Worker report: {}",
-        dir.join(names::REPORTS_DIR)
-            .join(format!("{task}.md"))
-            .display()
+        crate::workers::worker_report_path(root, job, task).display()
     ));
     if flow::is_nogit_machine(&r) {
         n.lines.push(format!(

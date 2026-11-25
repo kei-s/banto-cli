@@ -973,13 +973,6 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
     Ok(())
 }
 
-fn print_json(l: Option<&mut crate::ledger::Ledger>, extra: serde_json::Map<String, Value>) {
-    let head = l.and_then(|l| l.read(|tx| crate::jsonout::head(tx)).ok());
-    let mut m = head.unwrap_or_else(crate::jsonout::head_without_ledger);
-    m.extend(extra);
-    println!("{}", Value::Object(m));
-}
-
 pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
     let usage = usage();
     match rest.first().map(String::as_str) {
@@ -1051,11 +1044,14 @@ fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                     .as_mut()
                     .map(|l| l.read(|tx| ask_json(tx, &ask)))
                     .transpose()?;
-                let mut m = serde_json::Map::new();
-                m.insert("posted".into(), json!(true));
-                m.insert("rerun".into(), json!(rerun));
-                m.insert("ask".into(), json!(v));
-                print_json(led.as_mut(), m);
+                crate::jsonout::print_with_head(
+                    led.as_mut(),
+                    [
+                        ("posted", json!(true)),
+                        ("rerun", json!(rerun)),
+                        ("ask", json!(v)),
+                    ],
+                );
             } else {
                 let what = match (ask.ref_, n_decisions) {
                     (Some(r), n) => format!(" ({n} decisions of message {r})"),
@@ -1075,11 +1071,14 @@ fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         }
         Err(f) => {
             if as_json {
-                let mut m = serde_json::Map::new();
-                m.insert("posted".into(), json!(false));
-                m.insert("reason".into(), json!(f.reason().as_str()));
-                m.insert("ask".into(), Value::Null);
-                print_json(led.as_mut(), m);
+                crate::jsonout::print_with_head(
+                    led.as_mut(),
+                    [
+                        ("posted", json!(false)),
+                        ("reason", json!(f.reason().as_str())),
+                        ("ask", Value::Null),
+                    ],
+                );
             }
             Err(f)
         }
@@ -1203,13 +1202,16 @@ fn cmd_answer(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                     .as_mut()
                     .map(|l| l.read(|tx| ask_json(tx, &ask)))
                     .transpose()?;
-                let mut m = serde_json::Map::new();
-                m.insert("posted".into(), json!(true));
-                m.insert("notified".into(), json!(notified));
-                m.insert("reason".into(), json!(reason));
-                m.insert("rerun".into(), json!(rerun));
-                m.insert("ask".into(), json!(v));
-                print_json(led.as_mut(), m);
+                crate::jsonout::print_with_head(
+                    led.as_mut(),
+                    [
+                        ("posted", json!(true)),
+                        ("notified", json!(notified)),
+                        ("reason", json!(reason)),
+                        ("rerun", json!(rerun)),
+                        ("ask", json!(v)),
+                    ],
+                );
             } else {
                 if rerun {
                     println!(
@@ -1237,12 +1239,15 @@ fn cmd_answer(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                         .flatten(),
                     _ => None,
                 };
-                let mut m = serde_json::Map::new();
-                m.insert("posted".into(), json!(false));
-                m.insert("notified".into(), json!(false));
-                m.insert("reason".into(), json!(f.reason().as_str()));
-                m.insert("ask".into(), json!(v));
-                print_json(led.as_mut(), m);
+                crate::jsonout::print_with_head(
+                    led.as_mut(),
+                    [
+                        ("posted", json!(false)),
+                        ("notified", json!(false)),
+                        ("reason", json!(f.reason().as_str())),
+                        ("ask", json!(v)),
+                    ],
+                );
             }
             Err(f)
         }

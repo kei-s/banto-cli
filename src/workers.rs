@@ -39,12 +39,8 @@ pub const REWORK_MAX: i64 = 2;
 
 const MB: u64 = 1024 * 1024;
 
-pub fn job_dir(root: &Path, job: &str) -> PathBuf {
-    crate::launch::job_dir(root, job)
-}
-
 pub fn briefs_dir(root: &Path, job: &str) -> PathBuf {
-    job_dir(root, job).join(names::BRIEFS_DIR)
+    crate::launch::job_dir(root, job).join(names::BRIEFS_DIR)
 }
 
 pub fn brief_path(root: &Path, job: &str, task: &str) -> PathBuf {
@@ -52,7 +48,7 @@ pub fn brief_path(root: &Path, job: &str, task: &str) -> PathBuf {
 }
 
 pub fn reports_dir(root: &Path, job: &str) -> PathBuf {
-    job_dir(root, job).join(names::REPORTS_DIR)
+    crate::launch::job_dir(root, job).join(names::REPORTS_DIR)
 }
 
 /// The worker's report (`reports/<task>.md`).
@@ -66,7 +62,7 @@ pub fn reviewer_report_path(root: &Path, job: &str, task: &str) -> PathBuf {
 }
 
 pub fn wt_dir(root: &Path, job: &str) -> PathBuf {
-    job_dir(root, job).join("wt")
+    crate::launch::job_dir(root, job).join("wt")
 }
 
 pub fn wt_path(root: &Path, job: &str, task: &str) -> PathBuf {

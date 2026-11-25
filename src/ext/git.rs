@@ -36,16 +36,21 @@ pub fn is_git(dir: &Path) -> bool {
 }
 
 pub fn branch_head(repo: &Path, branch: &str) -> Res<Option<String>> {
-    let r = git(
-        repo,
+    rev(repo, &format!("refs/heads/{branch}"))
+}
+
+/// The commit that `r` names in `dir` (None when it names none).
+pub fn rev(dir: &Path, r: &str) -> Res<Option<String>> {
+    let x = git(
+        dir,
         &[
             "rev-parse",
             "--verify",
             "--quiet",
-            &format!("refs/heads/{branch}^{{commit}}"),
+            &format!("{r}^{{commit}}"),
         ],
     )?;
-    Ok(r.ok().then(|| r.stdout.trim().to_string()))
+    Ok(x.ok().then(|| x.stdout.trim().to_string()))
 }
 
 pub fn is_ancestor(dir: &Path, a: &str, b: &str) -> Res<bool> {

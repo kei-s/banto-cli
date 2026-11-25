@@ -46,21 +46,33 @@ fn schema(conn: &Connection) -> Res<String> {
 
 /// The head every JSON gets (schema, json, generated_at).
 pub(crate) fn head(conn: &Connection) -> Res<serde_json::Map<String, Value>> {
-    let mut m = serde_json::Map::new();
-    m.insert("schema".into(), json!(schema(conn)?));
-    m.insert("json".into(), json!(JSON_VERSION));
-    m.insert("generated_at".into(), json!(timefmt::now_ms()));
-    Ok(m)
+    Ok(head_with(schema(conn)?))
 }
 
 /// The head without opening the ledger (schema is the ledger version of this build): `help ask-rules --json`,
 /// `help config --json`, and `post answer --json` when the ledger could not be opened.
 pub(crate) fn head_without_ledger() -> serde_json::Map<String, Value> {
+    head_with(crate::ledger::schema_version())
+}
+
+fn head_with(schema: impl Into<Value>) -> serde_json::Map<String, Value> {
     let mut m = serde_json::Map::new();
-    m.insert("schema".into(), json!(crate::ledger::schema_version()));
+    m.insert("schema".into(), schema.into());
     m.insert("json".into(), json!(JSON_VERSION));
     m.insert("generated_at".into(), json!(timefmt::now_ms()));
     m
+}
+
+/// Prints one JSON: the head (from the ledger when `led` is open and readable, else [`head_without_ledger`]) and the
+/// `extra` keys.
+pub(crate) fn print_with_head<'k>(
+    led: Option<&mut crate::ledger::Ledger>,
+    extra: impl IntoIterator<Item = (&'k str, Value)>,
+) {
+    let head = led.and_then(|l| l.read(|tx| head(tx)).ok());
+    let mut m = head.unwrap_or_else(head_without_ledger);
+    m.extend(extra.into_iter().map(|(k, v)| (k.to_string(), v)));
+    println!("{}", Value::Object(m));
 }
 
 /// `--json` was given to a command that takes it ([`crate::ctx::Args::parse`] sets it).
@@ -459,7 +471,7 @@ pub fn show_job(conn: &Connection, root: &Path, name: &str, all_events: bool) ->
     v.insert(
         "dirs".into(),
         json!({
-            "job": workers::job_dir(root, name).display().to_string(),
+            "job": crate::launch::job_dir(root, name).display().to_string(),
             "briefs": workers::briefs_dir(root, name).display().to_string(),
             "reports": workers::reports_dir(root, name).display().to_string(),
             "wt": workers::wt_dir(root, name).display().to_string(),

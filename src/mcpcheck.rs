@@ -371,7 +371,7 @@ fn cmd_check(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         .repo
         .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::workers::job_dir(&l.root, &job));
+        .unwrap_or_else(|| crate::launch::job_dir(&l.root, &job));
     let (sid_t, since) = l.read(|tx| lead_session(tx, &job))?;
     let src = Source {
         cwd,

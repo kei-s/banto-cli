@@ -228,7 +228,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     let mut refused = None;
     let gated = crate::loadgate::enter_noted(
         env,
-        &workers::job_dir(&root, &r.name),
+        &crate::launch::job_dir(&root, &r.name),
         &format!("{BIN} {gate_cmd}"),
         force,
         |g, why| refused = Some((g.clone(), why)),
@@ -358,7 +358,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         },
         add_dirs: {
             let mut v = vec![
-                workers::job_dir(&root, &r.name),
+                crate::launch::job_dir(&root, &r.name),
                 home.join(names::DOCS_DIR_REL),
             ];
             if nogit && let Some(repo) = &r.repo {
@@ -499,7 +499,7 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
             workers::reviewer_prompt(env, &root, &r, &t, &steps)?
         },
         add_dirs: vec![
-            workers::job_dir(&root, &r.name),
+            crate::launch::job_dir(&root, &r.name),
             home.join(names::DOCS_DIR_REL),
         ],
         herdr: launch::worker_herdr(&hc_path, &lead_term),
@@ -955,7 +955,7 @@ fn verify_in(
         let iwt = match crate::flow::integration_wt(&root, &job, false) {
             Ok(p) => p,
             Err(f) if f.code == Code::Guard && job.branch.is_some() => {
-                workers::check_worktree_space(env, &workers::job_dir(&root, &job.name))?;
+                workers::check_worktree_space(env, &crate::launch::job_dir(&root, &job.name))?;
                 crate::flow::integration_wt(&root, &job, true)?
             }
             Err(f) => return Err(f),
@@ -1350,7 +1350,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         gate: match &job {
             Some(r) if any && lead => Some(wait::GateWatch {
                 env: env.clone(),
-                at: workers::job_dir(&l.root, r),
+                at: crate::launch::job_dir(&l.root, r),
                 rerun: long,
                 turn_ms: crate::loadgate::GATE_TURN_MS,
             }),

@@ -30,7 +30,7 @@ use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
-use crate::ext::git::{git, git_ok, is_ancestor, same_sha};
+use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
 use crate::ext::proc::{gh_timeout, run_ext};
 use crate::flow::{self, short};
 use crate::ledger::Ledger;
@@ -368,19 +368,6 @@ fn reenable(
         method,
         lines,
     })
-}
-
-fn rev(dir: &Path, r: &str) -> Res<Option<String>> {
-    let x = git(
-        dir,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{r}^{{commit}}"),
-        ],
-    )?;
-    Ok(x.ok().then(|| x.stdout.trim().to_string()))
 }
 
 fn head_of(dir: &Path) -> Res<String> {

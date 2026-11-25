@@ -83,11 +83,6 @@ pub fn nogit_backup_dir(root: &Path, job: &str, task: &str) -> PathBuf {
         .join(task)
 }
 
-/// Where the job's worktrees go (`jobs/<job>/wt`).
-pub fn wt_root(root: &Path, job: &str) -> PathBuf {
-    launch::job_dir(root, job).join("wt")
-}
-
 /// The worktree that has the integration branch open (None when none).
 fn worktree_of_branch(repo: &Path, branch: &str) -> Res<Option<PathBuf>> {
     let list = git_ok(repo, &["worktree", "list", "--porcelain"], "worktree list")?;
@@ -216,7 +211,7 @@ pub fn integration_wt(root: &Path, r: &JobFull, create: bool) -> Res<PathBuf> {
     if let Some(p) = worktree_of_branch(&repo, &int)? {
         return Ok(p);
     }
-    let path = wt_root(root, &r.name).join(INTEGRATION_DIR);
+    let path = crate::workers::wt_dir(root, &r.name).join(INTEGRATION_DIR);
     if !create {
         return Err(Fail::new(
             Code::Guard,
@@ -225,7 +220,7 @@ pub fn integration_wt(root: &Path, r: &JobFull, create: bool) -> Res<PathBuf> {
         ));
     }
     ensure_integration_branch(&repo, r)?;
-    std::fs::create_dir_all(wt_root(root, &r.name))?;
+    std::fs::create_dir_all(crate::workers::wt_dir(root, &r.name))?;
     git_ok(
         &repo,
         &["worktree", "add", "-q", &path.display().to_string(), &int],
@@ -477,7 +472,7 @@ fn merge_sweep(root: &Path, job: &str, task: &str) -> Option<Swept> {
     if !cfg.sweep_on_merge(&env) || task == INTEGRATION_DIR {
         return None;
     }
-    let base = wt_root(root, job);
+    let base = crate::workers::wt_dir(root, job);
     let wt = crate::workers::wt_path(root, job, task);
     if !std::fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir())
         || !std::fs::symlink_metadata(&wt).is_ok_and(|m| m.is_dir())
@@ -1028,7 +1023,7 @@ fn cleanup_rows(
         Some((repo, int)) => worktree_of_branch(repo, int)?,
         None => None,
     };
-    let wt_base = wt_root(&l.root, &job);
+    let wt_base = crate::workers::wt_dir(&l.root, &job);
     // check everything first, then remove (no refusal halfway that leaves it half removed)
     let mut targets = Vec::new();
     let mut skipped = Vec::new();
@@ -1398,7 +1393,7 @@ pub fn finish_sweep(l: &mut Ledger, env: &Env, job: &str) -> Res<Sweep> {
             f.msg
         ));
     }
-    let base = wt_root(&l.root, job);
+    let base = crate::workers::wt_dir(&l.root, job);
     let Ok(meta) = std::fs::symlink_metadata(&base) else {
         return Ok(out);
     };
@@ -1675,7 +1670,7 @@ fn closed_jobs(l: &mut Ledger) -> Res<Vec<String>> {
 /// The normalized root of the job's workspace (`jobs/<job>/wt`) and each folder right under it (in name order). None when
 /// the workspace is missing or not a folder (links included).
 fn workspace_dirs(root: &Path, job: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let base = wt_root(root, job);
+    let base = crate::workers::wt_dir(root, job);
     if !std::fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir()) {
         return None;
     }
