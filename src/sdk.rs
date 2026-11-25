@@ -511,17 +511,9 @@ fn spawn_relaunch(env: &Env, term: &str, epoch: i64) -> std::io::Result<()> {
 
 /// Hands off `bnt sdk <args…>` detached (a new session; stdin and stdout are dropped).
 fn spawn_sdk(env: &Env, args: &[&str]) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut c = std::process::Command::new(exe);
-    c.env_clear()
-        .envs(env.iter())
-        .arg(names::SDK_CMD)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    crate::verify::new_session(&mut c);
-    c.spawn()?;
+    let mut c = sys::bnt_cmd(env)?;
+    c.arg(names::SDK_CMD).args(args);
+    sys::spawn_detached(&mut c, sys::Detach::Session)?;
     Ok(())
 }
 

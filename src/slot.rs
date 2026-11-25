@@ -477,7 +477,7 @@ fn run_cmd(env: &Env, cmd: &str, timeout: Duration, vars: &[(String, String)]) -
     }
     // as for VERIFY: with `set +m` and a new session, grandchildren stay in the shell's group (a timeout or a signal stops
     // the whole group)
-    verify::new_session(&mut c);
+    crate::sys::new_session(&mut c);
     let mut child = c
         .args(["-lic", &format!("set +m\n{cmd}")])
         .stdin(Stdio::null())
@@ -495,11 +495,11 @@ fn run_cmd(env: &Env, cmd: &str, timeout: Duration, vars: &[(String, String)]) -
             break st;
         }
         if let Some(sig) = got_signal() {
-            verify::stop_tree(&mut child);
+            crate::sys::stop_tree(&mut child);
             return Err(signal_fail(sig, true));
         }
         if started.elapsed() > timeout {
-            verify::stop_tree(&mut child);
+            crate::sys::stop_tree(&mut child);
             eprintln!("{}", exit_line(i32::from(verify::RC_TIMEOUT), cmd));
             return Err(timeout_fail(timeout.as_secs()));
         }

@@ -34,7 +34,6 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -958,21 +957,13 @@ pub fn redeliver(l: &mut Ledger, env: &Env, ids: &[i64]) -> Res<Vec<Delivery>> {
 /// Hands the redelivery to a child process and does not wait (`bnt hook redeliver`). Its stdin and stdout are closed and
 /// it gets its own process group (it does not hold on to the hook's output pipe).
 pub fn spawn_redeliver(env: &Env, ids: &[i64], delay_ms: u64) -> Res<()> {
-    use std::os::unix::process::CommandExt as _;
     if ids.is_empty() {
         return Ok(());
     }
-    let exe = std::env::current_exe()?;
-    let mut c = Command::new(exe);
-    c.env_clear()
-        .envs(env.iter())
-        .args(["hook", "redeliver", "--delay-ms", &delay_ms.to_string()])
-        .args(ids.iter().map(i64::to_string))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let child = c.spawn()?;
+    let mut c = crate::sys::bnt_cmd(env)?;
+    c.args(["hook", "redeliver", "--delay-ms", &delay_ms.to_string()])
+        .args(ids.iter().map(i64::to_string));
+    let child = crate::sys::spawn_detached(&mut c, crate::sys::Detach::Group)?;
     trace_redeliver(env, &format!("spawn {}", child.id()));
     Ok(())
 }

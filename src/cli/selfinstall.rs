@@ -578,7 +578,7 @@ fn run_until(
     err: Stdio,
     deadline: Instant,
 ) -> Res<bool> {
-    crate::verify::new_session(c);
+    crate::sys::new_session(c);
     c.stdin(match input {
         Some(p) => Stdio::from(fs::File::open(p)?),
         None => Stdio::null(),
@@ -597,11 +597,11 @@ fn run_until(
             return Ok(st.success());
         }
         if let Some(sig) = crate::slot::got_signal() {
-            crate::verify::stop_tree(&mut child);
+            crate::sys::stop_tree(&mut child);
             return Err(stopped_by(sig));
         }
         if Instant::now() >= deadline {
-            crate::verify::stop_tree(&mut child);
+            crate::sys::stop_tree(&mut child);
             eprintln!("{:?} did not end in time; stopped", c.get_program());
             return Ok(false);
         }
@@ -1238,7 +1238,7 @@ impl Run<'_> {
         let (o, e) = to_log(&sdk_log)?;
         let mut c = Command::new(host.join("bin/bnt-sdk-host"));
         c.env(env_var("NODE_BIN"), "");
-        crate::verify::new_session(&mut c);
+        crate::sys::new_session(&mut c);
         let st = c.stdin(Stdio::null()).stdout(o).stderr(e).status()?;
         let usage_shown = fs::read_to_string(&sdk_log)
             .unwrap_or_default()

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -311,19 +311,15 @@ pub fn read_locked(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
 /// timeout per PR). None when there is no target (no child, no gh). The terminal watcher and `bnt sdk tick` both call
 /// this; the result reaches the ledger and the next judgment ([`wake`]) picks it up.
 pub fn spawn_read(conn: &Connection, env: &Env) -> Res<Option<Child>> {
-    use std::os::unix::process::CommandExt as _;
     if targets(conn)?.is_empty() {
         return Ok(None);
     }
-    let mut c = Command::new(std::env::current_exe()?);
-    c.env_clear()
-        .envs(env.iter())
-        .args(["hook", names::HOOK_HELD_PR])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    Ok(Some(c.spawn()?))
+    let mut c = crate::sys::bnt_cmd(env)?;
+    c.args(["hook", names::HOOK_HELD_PR]);
+    Ok(Some(crate::sys::spawn_detached(
+        &mut c,
+        crate::sys::Detach::Group,
+    )?))
 }
 
 /// A wake due for held jobs' PRs: the (job, reason word) pairs and the lines for the banto.

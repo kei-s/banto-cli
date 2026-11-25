@@ -1682,8 +1682,8 @@ fn push_lead_next(out: &mut Vec<String>, l: &mut Ledger, env: &Env, ctx: &Ctx) {
 /// (like a foreground bnt verify, it returns when it ends or while it keeps running). Returns the exit code and stdout
 /// and stderr joined.
 fn rerun_verify(env: &Env, task: &str, timeout_s: u64) -> Res<(i32, String)> {
-    let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.env_clear().envs(env.iter()).arg("verify");
+    let mut c = crate::sys::bnt_cmd(env)?;
+    c.arg("verify");
     if task == INTEGRATION {
         c.arg("--integration");
     } else {
@@ -1692,20 +1692,17 @@ fn rerun_verify(env: &Env, task: &str, timeout_s: u64) -> Res<(i32, String)> {
     if timeout_s != verify::TIMEOUT_S {
         c.args(["--timeout", &timeout_s.to_string()]);
     }
-    let o = c.stdin(std::process::Stdio::null()).output()?;
-    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&o.stderr));
-    Ok((
-        o.status.code().unwrap_or(i32::from(Code::Internal.exit())),
-        text,
-    ))
+    run_joined(&mut c)
 }
 
 /// Runs a bnt worker that was refused at a gate again, from inside the lead's wait with the same arguments. Returns the
 /// exit code and stdout and stderr joined.
 fn rerun_worker(env: &Env, task: &str) -> Res<(i32, String)> {
-    let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.env_clear().envs(env.iter()).args(["worker", task]);
+    run_joined(crate::sys::bnt_cmd(env)?.args(["worker", task]))
+}
+
+/// Runs `c` with no stdin to its end and returns the exit code and stdout and stderr joined.
+fn run_joined(c: &mut std::process::Command) -> Res<(i32, String)> {
     let o = c.stdin(std::process::Stdio::null()).output()?;
     let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&o.stderr));

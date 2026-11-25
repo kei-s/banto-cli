@@ -74,7 +74,7 @@ pub fn run_ext_without(
         }
     }
     // a new session, so that on a timeout the whole group, grandchildren too, can be stopped (as verify does)
-    crate::verify::new_session(&mut cmd);
+    crate::sys::new_session(&mut cmd);
     let mut child = cmd
         .args(args)
         .current_dir(cwd)
@@ -137,7 +137,7 @@ pub fn run_ext_without(
             break st;
         }
         if start.elapsed() > timeout {
-            crate::verify::stop_tree(&mut child);
+            crate::sys::stop_tree(&mut child);
             return Err(timed_out());
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -151,7 +151,7 @@ pub fn run_ext_without(
             Ok((false, s)) => stderr = s,
             Err(_) => {
                 // a grandchild still holds the output: stop the whole group
-                crate::verify::stop_group(child.id());
+                crate::sys::stop_group(child.id());
                 return Err(timed_out());
             }
         }

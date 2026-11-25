@@ -1,11 +1,14 @@
 //! Thin OS helpers shared by several modules: whether a pid or a process group is alive, a file's mtime, where an
-//! outside tool (ps) is, and the flock files under `locks/` (open, try, retry, and remove when nobody holds it).
+//! outside tool (ps) is, the flock files under `locks/` (open, try, retry, and remove when nobody holds it), starting
+//! bnt itself as a detached child, and starting and stopping a child in its own session.
 
 use std::fs::{self, File};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use crate::env::Env;
 use crate::error::Res;
 
 /// Whether `kill(target, 0)` reaches someone. EPERM means "there but not ours to signal", so it counts as alive.
@@ -134,6 +137,79 @@ fn find_tool(name: &str, cands: &[PathBuf], path: Option<&std::ffi::OsStr>) -> O
 /// The Command that starts the outside tool `name` (None when not found).
 pub fn tool(name: &str) -> Option<Command> {
     tool_path(name).map(Command::new)
+}
+
+/// The Command that runs this bnt binary again with exactly `env` (nothing else of the caller's environment).
+pub fn bnt_cmd(env: &Env) -> std::io::Result<Command> {
+    let mut c = Command::new(std::env::current_exe()?);
+    c.env_clear().envs(env.iter());
+    Ok(c)
+}
+
+/// How a detached child ([`spawn_detached`]) leaves its parent.
+#[derive(Debug, Clone, Copy)]
+pub enum Detach {
+    /// its own process group (it does not hold on to the caller's group or output pipe)
+    Group,
+    /// its own session and group ([`new_session`]), so stopping the caller's terminal does not take it along
+    Session,
+}
+
+/// Starts `c` with stdin, stdout and stderr dropped, in its own group or session, and does not wait for it.
+pub fn spawn_detached(c: &mut Command, how: Detach) -> std::io::Result<Child> {
+    c.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match how {
+        Detach::Group => {
+            c.process_group(0);
+        }
+        Detach::Session => new_session(c),
+    }
+    c.spawn()
+}
+
+fn kill_group(pid: u32, sig: i32) {
+    // SAFETY: it only sends a signal to the process group of its own child (the same number as the pid)
+    unsafe {
+        libc::kill(-pid.cast_signed(), sig);
+    }
+}
+
+/// How a timeout stops a child started with [`new_session`] (VERIFY, `bnt slot`, [`crate::ext::proc::run_ext`]). An interactive shell (-i) ignores TERM, so
+/// the shell is killed first and cannot go on to the next line. The children are in the shell's group ([`new_session`];
+/// VERIFY also has `set +m`), so [`stop_group`] sends TERM to the group, waits 3 seconds and kills the rest.
+pub fn stop_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    let _ = child.kill();
+    let _ = child.wait();
+    stop_group(pid);
+}
+
+/// Sends TERM to the group of a child started with [`new_session`] (the number is the child's pid), waits 3 seconds and
+/// kills the rest. Even after the child was reaped, the number is not reused while anyone is left in the group.
+pub fn stop_group(pid: u32) {
+    kill_group(pid, libc::SIGTERM);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) && group_alive(pid) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    kill_group(pid, libc::SIGKILL);
+}
+
+/// Starts the child in a new session (and group; the number is the child's pid). Away from the controlling terminal, an
+/// interactive shell does not take the terminal, and without job control the grandchildren join the shell's group (so
+/// [`stop_group`] can stop them).
+pub fn new_session(c: &mut Command) {
+    // SAFETY: it only calls setsid between fork and exec (async-signal-safe)
+    unsafe {
+        c.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(test)]

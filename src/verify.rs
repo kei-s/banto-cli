@@ -14,7 +14,6 @@
 //!   SIGKILL
 
 use std::fs::{self, File};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -374,16 +373,9 @@ pub fn refuse_if_busy(
 /// Hands it to a child process (no wait) and returns the child's handle, so that [`wait_spawned`] can see whether it
 /// started.
 pub fn spawn(env: &Env, run: i64) -> Res<std::process::Child> {
-    let exe = std::env::current_exe()?;
-    let mut c = Command::new(exe);
-    c.env_clear()
-        .envs(env.iter())
-        .args(["__verify-run", &run.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    Ok(c.spawn()?)
+    let mut c = sys::bnt_cmd(env)?;
+    c.args(["__verify-run", &run.to_string()]);
+    Ok(sys::spawn_detached(&mut c, sys::Detach::Group)?)
 }
 
 /// How long to wait for the child to start (against a child that lives but never takes the lock; normally the child's
@@ -434,7 +426,7 @@ pub fn wait_spawned(
             )));
         }
         if start.elapsed() >= SPAWN_MAX {
-            stop_tree(child);
+            sys::stop_tree(child);
             return Err(Fail::internal(format!(
                 "the verify child process did not start running in {} seconds (run {run}; stopped)",
                 SPAWN_MAX.as_secs()
@@ -470,49 +462,6 @@ pub fn wait_done(
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-fn kill_group(pid: u32, sig: i32) {
-    // SAFETY: it only sends a signal to the process group of its own child (the same number as the pid)
-    unsafe {
-        libc::kill(-pid.cast_signed(), sig);
-    }
-}
-
-/// How a timeout stops it (shared by VERIFY and [`crate::ext::proc::run_ext`]). An interactive shell (-i) ignores TERM, so
-/// the shell is killed first and cannot go on to the next line. The children are in the shell's group ([`new_session`];
-/// VERIFY also has `set +m`), so [`stop_group`] sends TERM to the group, waits 3 seconds and kills the rest.
-pub fn stop_tree(child: &mut std::process::Child) {
-    let pid = child.id();
-    let _ = child.kill();
-    let _ = child.wait();
-    stop_group(pid);
-}
-
-/// Sends TERM to the group of a child started with [`new_session`] (the number is the child's pid), waits 3 seconds and
-/// kills the rest. Even after the child was reaped, the number is not reused while anyone is left in the group.
-pub fn stop_group(pid: u32) {
-    kill_group(pid, libc::SIGTERM);
-    let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(3) && sys::group_alive(pid) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    kill_group(pid, libc::SIGKILL);
-}
-
-/// Starts the child in a new session (and group; the number is the child's pid). Away from the controlling terminal, an
-/// interactive shell does not take the terminal, and without job control the grandchildren join the shell's group (so
-/// [`stop_group`] can stop them).
-pub fn new_session(c: &mut Command) {
-    // SAFETY: it only calls setsid between fork and exec (async-signal-safe)
-    unsafe {
-        c.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
     }
 }
 
@@ -711,7 +660,7 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
     // an interactive shell may put children in another group by job control (bash 3.2 of macOS). `set +m` turns it off and
     // setsid leaves the controlling terminal (the terminal is not taken, and children always join the shell's group)
     let script = format!("set +m\n{cmd}");
-    new_session(&mut vc);
+    sys::new_session(&mut vc);
     let spawned = vc
         .args(["-lic", &script])
         .current_dir(&cwd)
@@ -729,12 +678,12 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
                 break (st.code().map(i64::from), false);
             }
             if let Some(sig) = stop() {
-                stop_tree(&mut child);
+                sys::stop_tree(&mut child);
                 let _ = writeln!(log, "\n# got signal {sig}: stopped");
                 break (Some(128 + i64::from(sig)), false);
             }
             if started.elapsed() > timeout {
-                stop_tree(&mut child);
+                sys::stop_tree(&mut child);
                 let _ = writeln!(
                     log,
                     "\n# timed out ({} seconds): stopped",
