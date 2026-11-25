@@ -62,5 +62,6 @@ No rule is added: the guides only follow the new names of a command that already
 
 - The production install by a real lead after a real merge (the tests run install.sh with a prebuilt binary,
   `--bin`).
-- A real `cargo build --release` through install.sh and the build lock under two installs at once.
+- The build lock under two installs at once. A real `cargo build --release` through install.sh was run once by hand,
+  in a throwaway HOME with a fake claude and node (a first install, then `--skip-contained` of the same commit).
 - KILL still leaves the install lock (only TERM, INT and HUP are caught).
