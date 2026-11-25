@@ -93,6 +93,35 @@ fn empty_body_is_exit_2() {
     post_lead(&s, "info", "").fails(2);
 }
 
+/// A socket on stdin that never closes (Claude Code's Bash) returns as usage without waiting for a body.
+#[test]
+fn post_with_open_socket_stdin_is_usage_not_hang() {
+    let s = Sandbox::seeded();
+    let (a, _keep) = std::os::unix::net::UnixStream::pair().unwrap();
+    let o = run_stdin(
+        s.lead().args(["post", "info"]),
+        std::process::Stdio::from(std::os::fd::OwnedFd::from(a)),
+        std::time::Duration::from_secs(30),
+    );
+    o.fails(2);
+}
+
+/// The body of `< body.md` (a regular file) goes in as it is.
+#[test]
+fn post_body_from_regular_file() {
+    let s = Sandbox::seeded();
+    let f = s.dir.join("body.md");
+    std::fs::write(&f, "the body from a file\n").unwrap();
+    let o = run_stdin(
+        s.lead().args(["post", "info"]),
+        std::process::Stdio::from(std::fs::File::open(&f).unwrap()),
+        std::time::Duration::from_secs(30),
+    );
+    o.ok();
+    let body: String = message_col(&s, o.message_id(), "body");
+    assert_eq!(body, "the body from a file\n");
+}
+
 #[test]
 fn dedup_same_body_unread_within_60s() {
     let s = Sandbox::seeded();

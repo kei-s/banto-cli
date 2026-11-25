@@ -2,7 +2,7 @@
 //! body from stdin. Used by cli and by the subcommands below it (ask, queue, worker, …).
 
 use std::collections::HashMap;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 
 use crate::context::{self, Binding, Ctx, Role};
 use crate::env::Env;
@@ -113,17 +113,37 @@ pub(crate) fn no_args(rest: &[String], usage: &str) -> Res<()> {
     Ok(())
 }
 
-/// Reads the body from stdin (not from a terminal).
+/// Whether stdin can give a body: a pipe (FIFO), a regular file or /dev/null (they reach EOF; /dev/null is empty,
+/// so no body). A terminal, a socket or another device may never reach EOF: Claude Code's Bash passes a socket
+/// that it never closes, so reading it would wait forever.
+fn stdin_readable() -> bool {
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    let Ok(meta) = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(std::fs::File::from)
+        .and_then(|f| f.metadata())
+    else {
+        return false;
+    };
+    let t = meta.file_type();
+    t.is_fifo()
+        || t.is_file()
+        || (t.is_char_device()
+            && std::fs::metadata("/dev/null").is_ok_and(|n| n.rdev() == meta.rdev()))
+}
+
+/// Reads the body from stdin (only from a pipe or a file; else usage without reading).
 pub(crate) fn read_body() -> Res<String> {
-    let stdin = std::io::stdin();
-    if stdin.is_terminal() {
+    if !stdin_readable() {
         return Err(Fail::usage(
-            "no body (stdin is a terminal)",
-            "pipe the body in (e.g. cat body.md | ...)",
+            "no body (stdin is not a pipe or a file)",
+            "pipe the body in or redirect a file (e.g. cat body.md | ... or ... < body.md)",
         ));
     }
     let mut buf = Vec::new();
-    stdin
+    std::io::stdin()
         .lock()
         .take(BODY_MAX as u64 + 1)
         .read_to_end(&mut buf)?;
@@ -137,9 +157,9 @@ pub(crate) fn read_body() -> Res<String> {
     String::from_utf8(buf).map_err(|_| Fail::usage("the body is not UTF-8", "pass a UTF-8 body"))
 }
 
-/// Reads the body from stdin (None for a terminal or an empty body).
+/// Reads the body from stdin (None when stdin is not a pipe or a file, or the body is empty).
 pub(crate) fn read_body_opt() -> Res<Option<String>> {
-    if std::io::stdin().is_terminal() {
+    if !stdin_readable() {
         return Ok(None);
     }
     let b = read_body()?;

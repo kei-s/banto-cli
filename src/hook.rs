@@ -156,6 +156,9 @@ fn dispatch(name: &str, rest: &[String], env: &Env) -> Res<HookOut> {
 }
 
 /// The hook JSON from stdin (Null when it cannot be read).
+///
+/// Unlike the body (`ctx::read_body`), it reads a socket too: Claude Code passes the hook input on a socketpair and
+/// closes it after writing, and refusing a socket would leave every hook without its input.
 fn read_input() -> Value {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {

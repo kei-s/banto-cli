@@ -1323,6 +1323,30 @@ fn reopen_held_t9_launches_with_unread() {
     run(herd(&s).args(["note", "x"]), None).fails(3);
 }
 
+/// A socket on stdin that never closes (Claude Code's Bash) is read as no body; reopen returns.
+#[test]
+fn reopen_with_open_socket_stdin_returns_as_no_body() {
+    let s = seeded_lc("none");
+    s.set_status(SHORT, "finished");
+    let (a, _keep) = std::os::unix::net::UnixStream::pair().unwrap();
+    let o = run_stdin(
+        fore(&s).args(["reopen", JOB]),
+        std::process::Stdio::from(std::os::fd::OwnedFd::from(a)),
+        std::time::Duration::from_secs(30),
+    );
+    o.ok();
+    assert_eq!(s.state(JOB), "active");
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE job=?1 AND kind='request'",
+            [JOB],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
 #[test]
 fn reopen_needs_terminal_not_live_t9_t10() {
     let s = seeded_lc("none");

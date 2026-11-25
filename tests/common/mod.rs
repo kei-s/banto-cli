@@ -758,6 +758,19 @@ pub fn make_executable(p: &Path) {
     std::fs::set_permissions(p, perm).unwrap();
 }
 
+/// Runs the command with the given stdin (a socket, a file, …). When it has not ended after `max`, the child is
+/// stopped and the test fails, so a command that waits on stdin does not stop the suite (a passing run returns as
+/// soon as it ends).
+#[allow(dead_code)]
+pub fn run_stdin(c: &mut Command, stdin: Stdio, max: std::time::Duration) -> Out {
+    c.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(stdin);
+    let mut bg = Bg {
+        child: Some(c.spawn().expect("the command starts")),
+    };
+    bg.wait_for(max)
+        .unwrap_or_else(|| panic!("not ended after {max:?} (it waits on stdin)"))
+}
+
 /// Runs the command; stdin is null when `stdin` is None (a command that takes no body).
 #[allow(dead_code)]
 pub fn run(c: &mut Command, stdin: Option<&str>) -> Out {
