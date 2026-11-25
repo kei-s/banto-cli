@@ -1,4 +1,5 @@
-//! install.sh, bnt-install and bnt-rollback.
+//! scripts/install.sh (which builds a commit and runs `bnt self install` of it; here the binary is given with --bin)
+//! and bnt-rollback.
 //! Always with a throwaway HOME and a throwaway git repository; the real ~/.claude and ~/.local are never touched.
 //! Children start from Command::env_clear() and get only HOME, PATH, TMPDIR and the git names.
 //! The binary to install is the real bnt (CARGO_BIN_EXE_bnt, so the smoke test passes) or a sh that wraps it and fails
@@ -29,10 +30,11 @@ use banto_cli::names::{
 const SQLITE3: &str = "/usr/bin/sqlite3";
 const REAL_BNT: &str = env!("CARGO_BIN_EXE_bnt");
 
-/// Where the production install script goes (relative to `$HOME`): built under the bin/ of the symlink, with no new constant in src/
-fn install_rel() -> String {
+/// Where earlier versions put their source install script (relative to `$HOME`, next to the symlink); an install
+/// removes it
+fn retired_install_rel() -> String {
     let dir = Path::new(BIN_LINK_REL).parent().unwrap();
-    format!("{}/bnt-install", dir.display())
+    format!("{}/{BIN}-install", dir.display())
 }
 
 /// The throwaway root (removed on drop), with home/, repo/ and tmp/ in it
@@ -181,7 +183,7 @@ impl Sandbox {
         fs::create_dir_all(sb.home()).unwrap();
         fs::create_dir_all(sb.repo().join("scripts")).unwrap();
         fs::create_dir_all(sb.repo().join("tests/common")).unwrap();
-        for f in ["install.sh", "bnt-install", "bnt-rollback"] {
+        for f in ["install.sh", "bnt-rollback"] {
             fs::copy(
                 src_dir().join("scripts").join(f),
                 sb.repo().join("scripts").join(f),
@@ -226,6 +228,12 @@ impl Sandbox {
         let rest = target.strip_prefix(&old).unwrap();
         fs::remove_file(sb.link()).unwrap();
         std::os::unix::fs::symlink(sb.home().join(rest), sb.link()).unwrap();
+        let stats = sb.link().with_file_name(STATS_BIN);
+        if let Ok(t) = fs::read_link(&stats) {
+            fs::remove_file(&stats).unwrap();
+            let rest = t.strip_prefix(&old).unwrap();
+            std::os::unix::fs::symlink(sb.home().join(rest), &stats).unwrap();
+        }
         let mut hooks = vec![sb.home().join(plugin_hooks_rel())];
         for e in fs::read_dir(sb.rel()).unwrap() {
             let p = e.unwrap().path().join("plugin").join(PLUGIN_HOOKS_JSON);
@@ -391,22 +399,39 @@ impl Sandbox {
         self.cmd("sh")
             .arg(self.repo().join("scripts/install.sh"))
             .arg("--bin")
-            .arg(bin)
+            .arg(self.placed(bin))
             .args(extra)
             .output()
             .unwrap()
     }
 
-    /// bnt-install <repo> <SHA> --bin <bin> (the one in the repository's scripts/)
+    /// install.sh <SHA> --bin <bin> (the one in the repository's scripts/)
     fn bnt_install(&self, sha: &str, bin: &Path) -> Output {
         self.cmd("sh")
-            .arg(self.repo().join("scripts/bnt-install"))
-            .arg(self.repo())
+            .arg(self.repo().join("scripts/install.sh"))
             .arg(sha)
             .arg("--bin")
-            .arg(bin)
+            .arg(self.placed(bin))
             .output()
             .unwrap()
+    }
+
+    /// `bin` in a folder of its own with the real bnt-stats next to it (install.sh takes bnt-stats from next to the
+    /// binary). The real bnt is used where it is
+    fn placed(&self, bin: &Path) -> PathBuf {
+        if bin == Path::new(REAL_BNT) {
+            return bin.to_path_buf();
+        }
+        let dir = self.root.join("bins").join(bin.file_name().unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(bin, dir.join(BIN)).unwrap();
+        common::make_executable(&dir.join(BIN));
+        let stats = dir.join(STATS_BIN);
+        if fs::symlink_metadata(&stats).is_err() {
+            std::os::unix::fs::symlink(Path::new(REAL_BNT).with_file_name(STATS_BIN), &stats)
+                .unwrap();
+        }
+        dir.join(BIN)
     }
 
     fn rollback(&self, args: &[&str]) -> Output {
@@ -490,7 +515,7 @@ impl Sandbox {
         let mut files: Vec<PathBuf> = DOC_FILES.iter().map(|f| self.docs().join(f)).collect();
         files.push(self.home().join(plugin_hooks_rel()));
         files.push(self.home().join(ROLLBACK_REL));
-        files.push(self.home().join(install_rel()));
+        files.push(self.home().join(retired_install_rel()));
         for f in files {
             v.push((f.display().to_string(), fs::read(&f).unwrap_or_default()));
         }
@@ -509,7 +534,7 @@ fn install_twice_then_rollback_and_reinstall() {
     let h1 = v[0].clone();
     assert_eq!(sb.current(), h1);
     assert!(sb.home().join(ROLLBACK_REL).is_file());
-    assert!(sb.home().join(install_rel()).is_file());
+    assert!(!sb.home().join(retired_install_rel()).exists());
     // Nothing to go back to after the first install (refuses and keeps the symlink)
     assert!(!sb.rollback(&[]).status.success());
     assert_eq!(sb.current(), h1);
@@ -565,6 +590,15 @@ fn passing_install_appends_one_history_line() {
             last.sha.as_str()
         ),
         ("install", h2.as_str(), h1.as_str(), "ok", full.as_str())
+    );
+    // bnt next reads the same line: this commit is installed, and it is the current version
+    let text = fs::read_to_string(sb.rel().join("history")).unwrap();
+    let ok = banto_cli::guide::install_history(&text, &full).and_then(|h| h.ok);
+    assert_eq!(ok.map(|(_, ver)| ver), Some(h2.clone()), "{text}");
+    let cur = banto_cli::guide::current_version(&text).unwrap();
+    assert_eq!(
+        (cur.ver.as_str(), cur.sha.as_deref()),
+        (h2.as_str(), Some(full.as_str()))
     );
     // The time (first column) is ISO 8601
     let text = fs::read_to_string(sb.rel().join("history")).unwrap();
@@ -1338,7 +1372,7 @@ fn ja_sh(sb: &Sandbox, script: &Path, args: &[&OsStr]) -> Output {
         .unwrap()
 }
 
-/// Under that locale the variables in the messages (bnt-install: hash, cur, note; rollback: rel, to, cur, saved, pid) are not empty
+/// Under that locale the variables in the messages (install.sh: name, sha; rollback: rel, to, cur, saved, pid) are not empty
 #[test]
 fn scripts_under_bin_sh_and_ja_locale_keep_variables() {
     let sb = Sandbox::new();
@@ -1374,6 +1408,7 @@ fn scripts_under_bin_sh_and_ja_locale_keep_variables() {
     // A version that fails the smoke test (the message with cur)
     let bad = sb.failing_bin("status");
     sb.commit();
+    let bad = sb.placed(&bad);
     let out = ja_sh(&sb, &install, &["--bin".as_ref(), bad.as_os_str()]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1441,56 +1476,28 @@ fn restore_rejects_missing_or_path_like_backup() {
     );
 }
 
-/// The paths and variable names written in the scripts match names.rs
+/// The paths and variable names written in bnt-rollback match names.rs, and install.sh hands over to bnt self install
 #[test]
 fn script_paths_match_names_rs() {
-    let install = fs::read_to_string(src_dir().join("scripts/bnt-install")).unwrap();
     let rollback = fs::read_to_string(src_dir().join("scripts/bnt-rollback")).unwrap();
-    for (name, script) in [("bnt-install", &install), ("bnt-rollback", &rollback)] {
-        for line in [
-            format!("rel=\"$HOME/{RELEASES_REL}\""),
-            format!("link=\"$HOME/{BIN_LINK_REL}\""),
-            format!("plugin_dir=\"$HOME/{PLUGIN_DIR_REL}\""),
-            format!("docs=\"$HOME/{DOCS_DIR_REL}\""),
-        ] {
-            assert!(script.contains(&line), "{name} lacks {line}");
-        }
-    }
-    assert!(install.contains(&format!("rollback=\"$HOME/{ROLLBACK_REL}\"")));
-    assert!(install.contains(&format!("install=\"$HOME/{}\"", install_rel())));
-    assert!(install.contains(&format!("db=\"$HOME/{STATE_ROOT_REL}/{DB_FILE}\"")));
-    assert!(install.contains(&format!("\"$rel/$hash/{BIN}\"")));
-    assert!(install.contains(&format!("release/{BIN}\"")));
-    assert!(rollback.contains(&format!("state=\"$HOME/{STATE_ROOT_REL}\"")));
-    assert!(rollback.contains(&format!("\"$rel/$to/{BIN}\"")));
-    // The fakes of the smoke test (the names of names::env_var)
-    for k in [
-        "ROOT",
-        "CONFIG",
-        "HC_BIN",
-        "CLAUDE_BIN",
-        "GH_BIN",
-        "HERDR_APP_BIN",
-        "SHELL",
+    for line in [
+        format!("rel=\"$HOME/{RELEASES_REL}\""),
+        format!("link=\"$HOME/{BIN_LINK_REL}\""),
+        format!("plugin_dir=\"$HOME/{PLUGIN_DIR_REL}\""),
+        format!("docs=\"$HOME/{DOCS_DIR_REL}\""),
+        format!("state=\"$HOME/{STATE_ROOT_REL}\""),
+        format!("\"$rel/$to/{BIN}\""),
     ] {
-        assert!(
-            install.contains(&format!("{}=", env_var(k))),
-            "bnt-install lacks {k}"
-        );
+        assert!(rollback.contains(&line), "bnt-rollback lacks {line}");
     }
-    // The lock wait settings of install
-    assert!(install.contains(&format!("${{{}:-", env_var("INSTALL_LOCK_WAIT_MS"))));
-    assert!(install.contains(&format!("${{{}:-1000}}", env_var("INSTALL_LOCK_POLL_MS"))));
     // The wait of rollback after TERM (default 5000 ms)
-    let rb = fs::read_to_string(src_dir().join("scripts/bnt-rollback")).unwrap();
-    assert!(rb.contains(&format!("${{{}:-5000}}", env_var("ROLLBACK_TERM_WAIT_MS"))));
-    // install.sh hands over to bnt-install
+    assert!(rollback.contains(&format!("${{{}:-5000}}", env_var("ROLLBACK_TERM_WAIT_MS"))));
+    // install.sh hands over to bnt self install of the built bnt
     let sh = fs::read_to_string(src_dir().join("scripts/install.sh")).unwrap();
-    assert!(sh.contains("scripts/bnt-install"));
+    assert!(sh.contains("self install --bin"));
     // The script file names
     assert!(ROLLBACK_REL.ends_with("/bnt-rollback"));
     assert!(src_dir().join("scripts/bnt-rollback").is_file());
-    assert!(src_dir().join("scripts/bnt-install").is_file());
 }
 
 /// install puts the plugin at ~/.claude/banto/plugin with @HOME@ in hooks.json replaced by the absolute $HOME
@@ -1631,20 +1638,21 @@ fn second_install_does_not_reinstall_plugin() {
     assert!(calls.iter().all(|c| c == "plugin list --json"), "{calls:?}");
 }
 
-/// A version whose tree has src/bin/bnt-stats.rs places bnt-stats next to bnt and links bin/bnt-stats to it;
-/// going back to a version without it removes the link
+/// An install places bnt-stats next to bnt and links bin/bnt-stats to it; going back to a version without it (an
+/// older install) removes the link
 #[test]
 fn install_places_stats_bin_and_rollback_drops_it() {
     let (sb, v) = Sandbox::installed(1);
     let h1 = v[0].clone();
     let stats_link = sb.link().parent().unwrap().join(STATS_BIN);
-    assert!(fs::symlink_metadata(&stats_link).is_err());
-    let src = format!("src/bin/{STATS_BIN}.rs");
-    fs::create_dir_all(sb.repo().join("src/bin")).unwrap();
-    fs::copy(src_dir().join(&src), sb.repo().join(&src)).unwrap();
-    sb.ok(sb.git(&["add", "-A"]));
-    sb.ok(sb.git(&["commit", "-q", "-m", "stats bin"]));
-    let h2 = sb.head_short();
+    assert!(
+        fs::read_link(&stats_link)
+            .unwrap()
+            .ends_with(Path::new(RELEASES_REL).join(&h1).join(STATS_BIN))
+    );
+    // h1 as an older version without bnt-stats
+    fs::remove_file(sb.rel().join(&h1).join(STATS_BIN)).unwrap();
+    let h2 = sb.commit();
     sb.ok(sb.install(&[]));
     assert_eq!(sb.current(), h2);
     let placed = sb.rel().join(&h2).join(STATS_BIN);
@@ -1675,8 +1683,6 @@ fn install_places_docs_listed_in_names_rs() {
             "{f}"
         );
     }
-    let install = fs::read_to_string(src_dir().join("scripts/bnt-install")).unwrap();
-    assert!(install.contains(&format!("docs=\"$HOME/{DOCS_DIR_REL}\"")));
 }
 
 /// The shipped guides have no personal values (this user's home, tools of the earlier setup)
@@ -1774,17 +1780,11 @@ fn docs_set_follows_version_and_keeps_user_md() {
     assert_eq!(fs::read_to_string(&mine).unwrap(), "the user put this\n");
 }
 
-/// bnt-install <repo> <SHA> --bin <the real bnt> [more arguments], run with /bin/sh and ja_JP.UTF-8
+/// install.sh <SHA> --bin <the real bnt> [more arguments], run with /bin/sh and ja_JP.UTF-8
 fn bnt_install_ja(sb: &Sandbox, sha: &str, extra: &[&str]) -> Output {
-    let repo = sb.repo();
-    let mut args: Vec<&OsStr> = vec![
-        repo.as_os_str(),
-        sha.as_ref(),
-        "--bin".as_ref(),
-        REAL_BNT.as_ref(),
-    ];
+    let mut args: Vec<&OsStr> = vec![sha.as_ref(), "--bin".as_ref(), REAL_BNT.as_ref()];
     args.extend(extra.iter().map(|a| OsStr::new(*a)));
-    ja_sh(sb, &sb.repo().join("scripts/bnt-install"), &args)
+    ja_sh(sb, &sb.repo().join("scripts/install.sh"), &args)
 }
 
 fn full_sha(sb: &Sandbox, rev: &str) -> String {
@@ -1820,15 +1820,14 @@ fn install_ancestor_gate() {
     );
     assert!(
         err.contains(&format!(
-            "the SHA to install, {h1} ({}),",
+            "the commit to install, {h1} ({}),",
             full_sha(&sb, &h1)
         )),
         "{err}"
     );
     assert!(
-        err.contains(
-            "That overwrites a newer version with an older one. If you mean it, use --force"
-        ),
+        err.contains("That overwrites a newer version with an older one")
+            && err.contains("use --force"),
         "{err}"
     );
     assert!(
@@ -1902,32 +1901,31 @@ fn install_after_rollback_judges_against_rolled_back_version() {
     assert_eq!(sb.current(), h3);
 }
 
-/// --tree (install.sh --dirty) does not run the ancestor gate
+/// install.sh --dirty (a work tree with changes) does not run the ancestor gate, even at an ancestor of the current
+/// version
 #[test]
 fn tree_mode_skips_ancestor_check() {
     let (sb, v) = Sandbox::installed(2);
     let h1 = v[0].clone();
     sb.ok(sb.git(&["checkout", "-q", &h1]));
-    let out = sb.ok(sb
-        .cmd("sh")
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .args(["--tree".as_ref(), sb.repo().as_os_str()])
-        .args(["--name", "tree1", "--bin", REAL_BNT])
-        .output()
-        .unwrap());
-    assert!(out.contains("Installed: tree1"), "{out}");
-    assert_eq!(sb.current(), "tree1");
+    let worker = sb.repo().join("share/docs/worker.md");
+    let mut t = fs::read_to_string(&worker).unwrap();
+    t.push_str("\nan uncommitted line\n");
+    fs::write(&worker, &t).unwrap();
+    let out = sb.ok(sb.install(&["--dirty"]));
+    assert!(out.contains(&format!("Installed: {h1}-dirty")), "{out}");
+    assert_eq!(sb.current(), format!("{h1}-dirty"));
 }
 
 /// install.sh with a HEAD that is an ancestor of the current version: without --force exit 3 (nothing changes). --force
-/// is passed to bnt-install, which installs it and notes force (also together with --dirty and --bin)
+/// is passed to bnt self install, which installs it and notes force (also together with --dirty and --bin)
 #[test]
 fn install_sh_refuses_ancestor_head_unless_forced() {
     let (sb, v) = Sandbox::installed(3);
     let (h1, h0, h2) = (v[0].clone(), v[1].clone(), v[2].clone());
     assert_eq!(sb.current(), h2);
 
-    // Without --force, exit 3 as bnt-install (nothing changes)
+    // Without --force, exit 3 (nothing changes)
     sb.ok(sb.git(&["checkout", "-q", &h1]));
     let before = fs::read(sb.rel().join("history")).unwrap();
     let snap = sb.snapshot();
@@ -1935,9 +1933,8 @@ fn install_sh_refuses_ancestor_head_unless_forced() {
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains(
-            "That overwrites a newer version with an older one. If you mean it, use --force"
-        ),
+        err.contains("That overwrites a newer version with an older one")
+            && err.contains("use --force"),
         "{err}"
     );
     assert_eq!(fs::read(sb.rel().join("history")).unwrap(), before);
@@ -1954,7 +1951,7 @@ fn install_sh_refuses_ancestor_head_unless_forced() {
     );
     assert!(last.note.contains("force"), "{last:?}");
 
-    // --force reaches bnt-install together with --dirty (a clean tree installs by SHA), and also before --bin
+    // --force reaches bnt self install together with --dirty (a clean tree installs by SHA), and also before --bin
     sb.ok(sb.git(&["checkout", "-q", &h1]));
     let out = sb.ok(sb
         .cmd("sh")
@@ -1977,8 +1974,7 @@ fn bnt_install_ja_env(sb: &Sandbox, sha: &str, extra: &[&str], envs: &[(&str, &s
     let mut c = sb.cmd("/bin/sh");
     c.env("LANG", "ja_JP.UTF-8")
         .env("LC_ALL", "ja_JP.UTF-8")
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .arg(sb.repo())
+        .arg(sb.repo().join("scripts/install.sh"))
         .arg(sha)
         .args(["--bin", REAL_BNT])
         .args(extra);
@@ -2002,7 +1998,7 @@ fn skip_contained_skips_ancestor_and_same_sha_and_conflicts_with_force() {
     let out = bnt_install_ja(&sb, &h1, &[]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     assert!(!install_lock(&sb).exists(), "exit 3 left the lock");
-    // With --force or --tree it is a usage error (exit 2)
+    // With --force or --dirty it is a usage error (exit 2)
     for args in [
         ["--skip-contained", "--force"],
         ["--force", "--skip-contained"],
@@ -2010,14 +2006,12 @@ fn skip_contained_skips_ancestor_and_same_sha_and_conflicts_with_force() {
         let out = bnt_install_ja(&sb, &h1, &args);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
     }
-    let out = sb
-        .cmd("sh")
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .args(["--tree".as_ref(), sb.repo().as_os_str()])
-        .args(["--name", "tree1", "--bin", REAL_BNT, "--skip-contained"])
-        .output()
-        .unwrap();
+    let worker = sb.repo().join("share/docs/worker.md");
+    let clean = fs::read(&worker).unwrap();
+    fs::write(&worker, b"changed\n").unwrap();
+    let out = sb.install(&["--dirty", "--skip-contained"]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
+    fs::write(&worker, clean).unwrap();
     assert_eq!(fs::read(sb.rel().join("history")).unwrap(), hist);
     assert_eq!(sb.snapshot(), snap);
     assert_eq!(sb.current(), h2);
@@ -2028,7 +2022,7 @@ fn skip_contained_skips_ancestor_and_same_sha_and_conflicts_with_force() {
         assert_eq!(
             stdout.lines().collect::<Vec<_>>(),
             vec![format!(
-                "bnt-install: Skipped: {h} is contained in the current version {h2}"
+                "Skipped: {h} is contained in the current version {h2}"
             )],
             "{out:?}"
         );
@@ -2150,10 +2144,9 @@ fn install_lock_is_removed_on_failure_and_term() {
     let d = Daemon::spawn(
         &sb,
         &format!(
-            "sh '{}' '{}' {h2} --bin '{}'",
-            sb.repo().join("scripts/bnt-install").display(),
-            sb.repo().display(),
-            slow.display()
+            "sh '{}' {h2} --bin '{}'",
+            sb.repo().join("scripts/install.sh").display(),
+            sb.placed(&slow).display()
         ),
     );
     let start = Instant::now();
@@ -2165,10 +2158,9 @@ fn install_lock_is_removed_on_failure_and_term() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(lock.is_dir(), "no lock during the install");
-    assert_eq!(
-        fs::read_to_string(lock.join("pid")).unwrap().trim(),
-        d.pid.to_string()
-    );
+    // the lock holds the pid of bnt self install, a child of install.sh
+    let owner = fs::read_to_string(lock.join("pid")).unwrap();
+    assert_ne!(owner.trim(), d.pid.to_string());
     Command::new("kill")
         .env_clear()
         .args(["-TERM", &d.pid.to_string()])
@@ -2177,6 +2169,13 @@ fn install_lock_is_removed_on_failure_and_term() {
     assert!(d.wait_exit(Duration::from_secs(10)), "TERM did not end it");
     assert!(!lock.exists(), "TERM left the lock");
     assert_eq!(sb.current(), h1);
+    // install.sh waited for it: no worktree and no throwaway folder is left
+    let wts = sb.ok(sb.git(&["worktree", "list"]));
+    assert_eq!(wts.lines().count(), 1, "{wts}");
+    assert!(
+        fs::read_dir(sb.root.join("tmp")).unwrap().next().is_none(),
+        "tmp was left"
+    );
 }
 
 // ---- The guide changes check (scripts/check-guide-decision.sh) ----
@@ -2570,13 +2569,12 @@ fn reason_check_passes_on_this_repo() {
 const GATE_A: &str = "20261118-gate-a";
 const GATE_B: &str = "20261118-gate-b";
 
-/// bnt-install <repo> <SHA> --bin <the real bnt> [arguments] with no approval inputs (/bin/sh, ja_JP.UTF-8)
+/// install.sh <SHA> --bin <the real bnt> [arguments] with no approval inputs (/bin/sh, ja_JP.UTF-8)
 fn gate_install(sb: &Sandbox, sha: &str, extra: &[&str]) -> Output {
     sb.bare_cmd("/bin/sh")
         .env("LANG", "ja_JP.UTF-8")
         .env("LC_ALL", "ja_JP.UTF-8")
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .arg(sb.repo())
+        .arg(sb.repo().join("scripts/install.sh"))
         .arg(sha)
         .args(["--bin", REAL_BNT])
         .args(extra)
@@ -2642,7 +2640,6 @@ fn install_requires_install_answer_of_the_job() {
         &["--job", GATE_A][..],
         &["--approved", "x1", "--job", GATE_A][..],
         &["--approved", "01", "--job", GATE_A][..],
-        &["--approved", "1", "--job", "a'b"][..],
         &["--first-install", "--approved", "1", "--job", GATE_A][..],
     ] {
         let out = gate_install(&sb, &h1, args);
@@ -2905,17 +2902,8 @@ fn install_fetches_origin_when_sha_is_missing() {
 /// The default lock wait is guide::INSTALL_LOCK_WAIT_MS (60 minutes). When the lock frees up during the wait, it installs (no exit 14)
 #[test]
 fn install_lock_waits_long_and_proceeds_when_freed() {
-    let script = fs::read_to_string(src_dir().join("scripts/bnt-install")).unwrap();
     let want = banto_cli::guide::INSTALL_LOCK_WAIT_MS;
     assert!(want >= 3_600_000, "{want}");
-    assert!(
-        script.contains(&format!("\nlock_wait_default={want}\n")),
-        "the default differs from the constant"
-    );
-    assert!(script.contains(&format!(
-        "${{{}:-${{lock_wait_default}}}}",
-        env_var("INSTALL_LOCK_WAIT_MS")
-    )));
 
     let (sb, v) = Sandbox::installed(1);
     let h1 = v[0].clone();
@@ -2928,8 +2916,7 @@ fn install_lock_waits_long_and_proceeds_when_freed() {
     let mut c = sb.cmd("/bin/sh");
     c.env("LANG", "ja_JP.UTF-8")
         .env(env_var("INSTALL_LOCK_POLL_MS"), "50")
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .arg(sb.repo())
+        .arg(sb.repo().join("scripts/install.sh"))
         .arg(&h2)
         .args(["--bin", REAL_BNT]);
     c.stdin(std::process::Stdio::null())
@@ -3059,11 +3046,10 @@ fn major_install(others: &[(&str, &str)]) -> (Sandbox, String, String, PathBuf, 
         .bare_cmd("/bin/sh")
         .env("LANG", "ja_JP.UTF-8")
         .env("LC_ALL", "ja_JP.UTF-8")
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .arg(sb.repo())
+        .arg(sb.repo().join("scripts/install.sh"))
         .arg(&h2)
         .arg("--bin")
-        .arg(&bin)
+        .arg(sb.placed(&bin))
         .args(["--approved", &id.to_string(), "--job", GATE_A])
         .output()
         .unwrap();
@@ -3140,8 +3126,7 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
     let out = sb
         .cmd("/bin/sh")
         .env("PATH", format!("{}:/usr/bin:/bin", nodes.display()))
-        .arg(sb.repo().join("scripts/bnt-install"))
-        .arg(sb.repo())
+        .arg(sb.repo().join("scripts/install.sh"))
         .arg(&sha)
         .args(["--bin", REAL_BNT])
         .output()

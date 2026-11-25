@@ -162,7 +162,7 @@ extern "C" fn on_signal(sig: libc::c_int) {
 }
 
 /// On TERM, INT or HUP only set a mark, so that the child's group is stopped before the end.
-fn catch_signals() {
+pub(crate) fn catch_signals() {
     for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         // SAFETY: the handler only sets a mark, which is async-signal-safe
         unsafe {
@@ -171,7 +171,7 @@ fn catch_signals() {
     }
 }
 
-fn got_signal() -> Option<i32> {
+pub(crate) fn got_signal() -> Option<i32> {
     match GOT_SIGNAL.load(Ordering::SeqCst) {
         0 => None,
         s => Some(s),

@@ -68,7 +68,7 @@ The form of each word in code, the ledger, JSON and file names is in [i18n-gloss
 | always-ask | the kinds of judgment always asked of the user (external-publish, data-delete, main-merge, claude-home-deploy, billing, secrets-perms and more). By default every kind is asked: `bnt help ask-rules` and `[ask]` of the config |
 | approval | the user's yes to a merge, install, PR or discard. Only `bnt post answer <ID> --approve merge,install` is read as an approval; an answer in words is not |
 | brief and report | `briefs/<task>.md`, which the lead gives the worker (GOAL, SCOPE, ACCEPTANCE, VERIFY and more), and `reports/<task>.md`, which the worker returns (STATUS, the VERIFY result and more) |
-| install and version | replacing the installed `bnt`. `bnt-install` switches only after the build, the smoke test and the ledger copy check pass. A version is the short git hash (`bnt version`); versions stay in `~/.local/share/banto/releases/`, and `bnt-rollback` puts one back |
+| install and version | replacing the installed `bnt`. `bnt self install` (from a release, or after `scripts/install.sh` built a commit) switches only after the smoke test and the ledger copy check pass. A version is the short git hash (`bnt version`); versions stay in `~/.local/share/banto/releases/`, and `bnt-rollback` puts one back |
 
 ## The flow of one job
 

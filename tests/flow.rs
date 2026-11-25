@@ -2249,7 +2249,11 @@ fn next_after_merged_pr_asks_install_then_installs() {
         "{}",
         before.stdout
     );
-    assert!(!before.stdout.contains("bnt-install"), "{}", before.stdout);
+    assert!(
+        !before.stdout.contains(banto_cli::guide::INSTALL_TOOL),
+        "{}",
+        before.stdout
+    );
     // merge-wait points to the guide of the merge phases (not yet the install guide)
     assert!(
         before.stdout.contains(&doc_line(&r, names::LEAD_MERGE_DOC)),
@@ -2270,7 +2274,7 @@ fn next_after_merged_pr_asks_install_then_installs() {
     let cmd = banto_cli::guide::install_cmd(&repo, sha);
     assert_eq!(
         cmd,
-        format!("sh ~/.claude/banto/bin/bnt-install {repo} {sha} --skip-contained")
+        format!("sh {repo}/scripts/install.sh {sha} --skip-contained")
     );
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: install"), "{}", o.stdout);
@@ -2334,7 +2338,7 @@ fn doc_line(r: &Repo, file: &str) -> String {
     )
 }
 
-/// Add a line to the production releases/history (under the throwaway HOME; tab separated as the record of scripts/bnt-install)
+/// Add a line to the production releases/history (under the throwaway HOME; tab separated as `bnt self install` writes it)
 fn history_line(r: &Repo, result: &str, sha: &str) {
     let dir = r.s.dir.join(names::RELEASES_REL);
     std::fs::create_dir_all(&dir).unwrap();
@@ -2394,7 +2398,7 @@ fn next_after_merged_pr_skips_install_when_history_has_ok() {
         assert!(o.stdout.contains(&doc_line(&r, f)), "{f}: {}", o.stdout);
     }
     let next = o.stdout.lines().last().unwrap();
-    assert!(!next.contains("bnt-install"), "{next}");
+    assert!(!next.contains(banto_cli::guide::INSTALL_TOOL), "{next}");
     assert!(next.contains("post info"), "{next}");
     assert!(next.contains("finish"), "{next}");
 }
@@ -2409,19 +2413,18 @@ fn history_rollback(r: &Repo, ver: &str) {
     std::fs::write(&path, text).unwrap();
 }
 
-/// scripts/bnt-install <repo> <SHA> --skip-contained (throwaway HOME; skipped before the build when the current version contains it)
+/// bnt self install --repo <repo> --sha <SHA> --skip-contained, as scripts/install.sh runs it (throwaway HOME;
+/// skipped before anything is written when the current version contains it)
 fn banto_install_skip(r: &Repo, sha: &str) -> Out {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/bnt-install");
-    let mut c = Command::new("/bin/sh");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bnt"));
     c.env_clear()
         .env("HOME", &r.s.dir)
         .env("PATH", path_var())
         .env("LANG", "ja_JP.UTF-8")
         .env("TMPDIR", &r.s.dir)
-        .arg(script)
+        .args(["self", "install", "--first-install", "--repo"])
         .arg(r.repo())
-        .arg(sha)
-        .arg("--skip-contained");
+        .args(["--sha", sha, "--skip-contained"]);
     run(&mut c, None)
 }
 
@@ -2481,7 +2484,7 @@ fn next_after_merged_pr_skips_install_when_contained_in_current_version() {
     assert!(
         o.stderr
             .lines()
-            .any(|l| l.starts_with(banto_cli::guide::INSTALL_SKIP_LINE)),
+            .any(|l| l.starts_with(&banto_cli::guide::install_skip_line())),
         "{}\n{}",
         o.stdout,
         o.stderr
@@ -2497,7 +2500,7 @@ fn next_after_merged_pr_skips_install_when_contained_in_current_version() {
         o.stdout
     );
     let next = o.stdout.lines().last().unwrap();
-    assert!(!next.contains("bnt-install"), "{next}");
+    assert!(!next.contains(banto_cli::guide::INSTALL_TOOL), "{next}");
     assert!(next.contains("finish"), "{next}");
 
     // Rolled back to a version without A: the current version is other (a rollback line's SHA comes from the install ok line), so install
@@ -2510,7 +2513,7 @@ fn next_after_merged_pr_skips_install_when_contained_in_current_version() {
     assert!(o.stdout.starts_with("Phase: installed ("), "{}", o.stdout);
 }
 
-/// How the current version is read (as step 0 of scripts/bnt-install): the last install ok or rollback line. A rollback
+/// How the current version is read (as step 0 of `bnt self install`): the last install ok or rollback line. A rollback
 /// has no SHA, so the SHA of that version's install ok line is used. The same SHA counts as contained (is-ancestor is true)
 #[test]
 fn current_version_follows_last_ok_or_rollback() {
@@ -2561,7 +2564,11 @@ fn next_after_merged_pr_in_other_repo_goes_base_merged() {
         assert!(o.stdout.starts_with("Phase: base-merged"), "{}", o.stdout);
         assert!(o.stdout.contains("cleanup --merged"), "{}", o.stdout);
         assert!(!o.stdout.contains("--approve install"), "{}", o.stdout);
-        assert!(!o.stdout.contains("bnt-install"), "{}", o.stdout);
+        assert!(
+            !o.stdout.contains(banto_cli::guide::INSTALL_TOOL),
+            "{}",
+            o.stdout
+        );
     }
 }
 

@@ -34,7 +34,7 @@ pub fn decided_title(conn: &Connection, m: &MessageRow) -> Res<Option<String>> {
     Ok((!rest.is_empty()).then(|| rest.to_string()))
 }
 
-/// One install ok line of releases/history (the format of scripts/bnt-install).
+/// One install ok line of releases/history (the format of `bnt self install`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InstallOk {
     /// The installed version.
@@ -46,7 +46,7 @@ struct InstallOk {
 }
 
 /// The last install ok line of history installed with the approval of `job`: the line whose 8th column (the job name
-/// when bnt-install checked the approval, `-` otherwise) is the whole name.
+/// when bnt self install checked the approval, `-` otherwise) is the whole name.
 fn install_of_job(history: &str, job: &str) -> Option<InstallOk> {
     let mut last = None;
     for line in history.lines() {

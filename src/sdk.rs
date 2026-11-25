@@ -1886,7 +1886,7 @@ pub fn host_bin(env: &Env) -> Res<PathBuf> {
         Code::External,
         format!("no Agent SDK host: {}", p.display()),
         format!(
-            "install it with bnt-install (a version with sdk-host/); in tests, a fake in {var}"
+            "install it with bnt self install (a version with sdk-host/); in tests, a fake in {var}"
         ),
     ))
 }

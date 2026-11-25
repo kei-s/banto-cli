@@ -72,7 +72,7 @@ pub const PHASES: &[Phase] = &[
     },
     Phase {
         name: "install",
-        summary: "lead: install to production after a bnt repo merge (approval, bnt-install, result)",
+        summary: "lead: install to production after a bnt repo merge (approval, install.sh, result)",
     },
     Phase {
         name: "installed",
@@ -88,22 +88,20 @@ pub const PHASES: &[Phase] = &[
     },
 ];
 
-/// The production install tools (under `~/DOCS_DIR_REL/bin`; bnt never calls them).
-pub const INSTALL_TOOL: &str = "bnt-install";
+/// The production install from source: the script of the repository that builds a commit and runs `bnt self install`
+/// of the built bnt (bnt never calls it).
+pub const INSTALL_TOOL: &str = "scripts/install.sh";
 
 /// The production install command the lead runs after the PR is merged (this is the only place that builds the text).
 /// When PRs merged side by side and the merge commit of a later one goes in first, the earlier PR is contained in the
-/// current version, so `--skip-contained` skips it (exit 0; the machine line [`INSTALL_SKIP_LINE`] on stderr).
+/// current version, so `--skip-contained` skips it (exit 0; the machine line of [`install_skip_line`] on stderr).
 pub fn install_cmd(repo: &str, sha: &str) -> String {
-    format!(
-        "sh ~/{}/bin/{INSTALL_TOOL} {repo} {sha} {INSTALL_SKIP_CONTAINED}",
-        names::DOCS_DIR_REL
-    )
+    format!("sh {repo}/{INSTALL_TOOL} {sha} {INSTALL_SKIP_CONTAINED}")
 }
 
 /// The production install command with the approval message ID and the job filled in (the install phase of `bnt next`
-/// prints it). bnt-install checks on a copy of the ledger that the message is the `--approve install` answer of the
-/// `--job` job before it switches.
+/// prints it). `bnt self install` checks on a copy of the ledger that the message is the `--approve install` answer of
+/// the `--job` job before it switches.
 pub fn install_cmd_approved(repo: &str, sha: &str, job: &str, id: i64) -> String {
     format!(
         "{} {INSTALL_APPROVED} {id} {INSTALL_JOB} {job}",
@@ -111,10 +109,10 @@ pub fn install_cmd_approved(repo: &str, sha: &str, job: &str, id: i64) -> String
     )
 }
 
-/// An install argument: skip when contained in the current version (scripts/bnt-install).
+/// An install argument: skip when contained in the current version (`bnt self install`).
 pub const INSTALL_SKIP_CONTAINED: &str = "--skip-contained";
 
-/// An install argument: the message ID of the approval (the `--approve install` answer; scripts/bnt-install; required).
+/// An install argument: the message ID of the approval (the `--approve install` answer; `bnt self install`; required).
 pub const INSTALL_APPROVED: &str = "--approved";
 
 /// An install argument: the job to install (matched with the job of the `--approved` answer).
@@ -123,36 +121,40 @@ pub const INSTALL_JOB: &str = "--job";
 /// An install argument: the first install without a ledger (instead of `--approved`; refused when there is a ledger).
 pub const INSTALL_FIRST: &str = "--first-install";
 
-/// The head of the machine line when install --skip-contained skipped (scripts/bnt-install prints `<head> <hash>` on
+/// The head of the machine line when install --skip-contained skipped (`bnt self install` prints `<head><version>` on
 /// stderr; exit 0).
-pub const INSTALL_SKIP_LINE: &str = "bnt-install: skip ";
+pub fn install_skip_line() -> String {
+    format!("{BIN} {} install: skip ", names::SELF_CMD)
+}
 
-/// The install exit code for "another install holds the lock and the wait ran out" (scripts/bnt-install; the same as
+/// The install exit code for "another install holds the lock and the wait ran out" (`bnt self install`; the same as
 /// bnt's `Code::Lock`).
 pub const INSTALL_EXIT_LOCKED: i32 = 14;
 
 /// The install exit code for "installed, but one of the checks after it (version, doctor, status --brief) was nonzero"
-/// (scripts/bnt-install; the switch is not undone). bnt-rollback uses it too when the version of the restored build is
+/// (`bnt self install`; the switch is not undone). bnt-rollback uses it too when the version of the restored build is
 /// nonzero.
 pub const INSTALL_EXIT_CHECK: i32 = 5;
 
 /// The install exit code for "the major of the ledger version goes up while jobs other than --job have not ended"
-/// (the major gate of scripts/bnt-install; it does not switch).
+/// (the major gate of `bnt self install`; it does not switch).
 pub const INSTALL_EXIT_MAJOR: i32 = 6;
 
 /// The line install prints when the plugin's hooks.json changed (also on the first install): a running agent reads the
 /// plugin hooks only when it starts or on /reload-plugins (which Remote Control cannot run). The lead copies it into its
-/// info. scripts/bnt-install prints the same line.
+/// info.
 pub const INSTALL_RESTART_LINE: &str = "Next: the bnt plugin hooks changed. A running claude reads them only when it starts or on /reload-plugins: restart the running banto (on the Mac, end its claude and start it again, or run /reload-plugins in it)";
 
-/// The default ms bnt-install waits for the lock (`lock_wait_default` of scripts/bnt-install; `BANTO_INSTALL_LOCK_WAIT_MS`
-/// replaces it).
+/// The default ms `bnt self install` waits for the lock (`BANTO_INSTALL_LOCK_WAIT_MS` replaces it).
 pub const INSTALL_LOCK_WAIT_MS: u64 = 3_600_000;
 
-/// How to tell that it skipped (look at the machine line [`INSTALL_SKIP_LINE`] on stderr; the human lines on stdout are
+/// How to tell that it skipped (look at the machine line of [`install_skip_line`] on stderr; the human lines on stdout are
 /// not read).
 fn install_skip_hint() -> String {
-    format!("a stderr line starting with `{INSTALL_SKIP_LINE}<hash>` (exit 0)")
+    format!(
+        "a stderr line starting with `{}<hash>` (exit 0)",
+        install_skip_line()
+    )
 }
 
 /// What to do after running install (install_next and help pr print it).
@@ -734,10 +736,10 @@ pub struct LocalRepo {
     pub int_head: Option<String>,
 }
 
-/// The current production version (read the same way as "the current version" of scripts/bnt-install).
+/// The current production version (`bnt self install` reads it the same way for its ancestor check).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentVersion {
-    /// the version (a short hash or the name of --tree)
+    /// the version (a short hash or a name such as <hash>-dirty)
     pub ver: String,
     /// the SHA of that version (rollback lines have no SHA, so the SHA of the last install ok line of that version; None when
     /// none)
@@ -745,7 +747,7 @@ pub struct CurrentVersion {
 }
 
 /// Reads the current version from `history`: the version of the last "install with ok" or "rollback" line (the same as
-/// step 0 of scripts/bnt-install). None without such a line; sha is None when the SHA is "-" or empty.
+/// step 0 of `bnt self install`). None without such a line; sha is None when the SHA is "-" or empty.
 pub fn current_version(text: &str) -> Option<CurrentVersion> {
     let mut sha_of: BTreeMap<String, String> = BTreeMap::new();
     let mut cur: Option<CurrentVersion> = None;
@@ -835,7 +837,7 @@ pub struct InstallHistory {
     pub last_ng: Option<(String, String)>,
 }
 
-/// Reads from `history` (the format of scripts/bnt-install: tab-separated `time kind version earlier result SHA note`
+/// Reads from `history` (the format `bnt self install` writes: tab-separated `time kind version earlier result SHA note`
 /// and the job (only on install lines); lines starting with `#` are headings) the lines of kind install whose SHA is
 /// `sha`. None without such a line.
 pub fn install_history(text: &str, sha: &str) -> Option<InstallHistory> {
@@ -1128,7 +1130,7 @@ fn install_next(
     let repo = r.repo.as_deref().unwrap_or("<repo>");
     let merge_ok = flow::latest_approval(conn, &r.name, "merge")?.unwrap_or(0);
     // the same answer (--approve merge,install) has the same ID. An install approval from before the merge approval is not
-    // used (bnt-install checks the same on its copy of the ledger)
+    // used (bnt self install checks the same on its copy of the ledger)
     let approved = flow::latest_approval(conn, &r.name, "install")?.filter(|id| *id >= merge_ok);
     let why = format!("PR #{} is merged ({})", m.number, flow::short(&m.sha));
     let ask_text = format!(
@@ -1141,7 +1143,7 @@ fn install_next(
             format!("{why}. No production install approval"),
             ask_text,
         ),
-        // bnt-install needs the approval answer whatever the always-ask config says (a deterministic gate). Even when the config
+        // the install needs the approval answer whatever the always-ask config says (a deterministic gate). Even when the config
         // does not ask, it prints the command's form (with the ID empty) to make it ask
         (None, false) => Next::new(
             "install",
@@ -3125,7 +3127,7 @@ mod tests {
             (!touches_install_targets(&t.0.join("repo"), sha)).then_some(InstallSkip::Untouched);
         install_next(&t.1.conn, &r, &m, true, None, skip.as_ref()).unwrap()
     }
-    /// A diff only in docs/ asks no install and gives the installed phase (no bnt-install command).
+    /// A diff only in docs/ asks no install and gives the installed phase (no install command).
     #[test]
     fn merged_docs_only_needs_no_install() {
         let t = ledger("docs-only");
@@ -3169,8 +3171,7 @@ mod tests {
         let id = answer(l, Some("install"));
         let n = next(l, true);
         let want = format!(
-            "sh ~/{}/bin/{INSTALL_TOOL} /r {SHA} {INSTALL_SKIP_CONTAINED} {INSTALL_APPROVED} {id} {INSTALL_JOB} {JOB}",
-            names::DOCS_DIR_REL
+            "sh /r/{INSTALL_TOOL} {SHA} {INSTALL_SKIP_CONTAINED} {INSTALL_APPROVED} {id} {INSTALL_JOB} {JOB}"
         );
         assert_eq!(install_cmd_approved("/r", SHA, JOB, id), want);
         assert!(n.next.contains(&want), "{}", all(&n));
@@ -3191,7 +3192,7 @@ mod tests {
         );
     }
 
-    /// Even when the config does not ask about claude-home-deploy, bnt-install needs the approval answer. Without an answer it
+    /// Even when the config does not ask about claude-home-deploy, the install needs the approval answer. Without an answer it
     /// makes it ask, and the command is only the form with the ID empty (not a form that can run as is); with one it is
     /// filled in.
     #[test]

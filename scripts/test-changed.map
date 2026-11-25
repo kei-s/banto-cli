@@ -15,8 +15,9 @@ src/main.rs cli hooks worker
 # lib.rs: the module list and version_json (ledger and release read the version)
 src/lib.rs cli ledger release
 src/cli.rs cli lifecycle message json hooks
-# bnt self install: the install of a release (tests/self_install.rs) and the built-in files it writes
-src/cli/selfinstall.rs self_install
+# bnt self install: the install of a release (tests/self_install.rs), of a commit that scripts/install.sh built
+# (tests/release.rs) and its --skip-contained that bnt next relies on (tests/flow.rs), and the built-in files it writes
+src/cli/selfinstall.rs self_install release flow
 src/bundle.rs self_install
 src/cli/* cli lifecycle message json hooks
 src/ctx.rs cli lifecycle message json hooks
@@ -76,7 +77,7 @@ src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks
 src/events.rs guide message
 src/sha.rs worker
-# the Claude Code settings and plugin: bnt-install calls it, doctor shows the difference
+# the Claude Code settings and plugin: bnt self install calls it, doctor shows the difference
 src/agent/claude/settings.rs ledger release config
 # the agent boundary: launch, hooks, the gate, delivery and the config read it
 src/agent/* cli lifecycle hooks worker sdk surface pretool deliver config
@@ -120,7 +121,6 @@ tests/e2e/* none
 
 # Shipped scripts, guides and hooks
 scripts/install.sh release
-scripts/bnt-install release
 scripts/bnt-rollback release self_install
 # the release check (mise run release-check and the release workflow run it; it needs dist and the network)
 scripts/release-smoke none

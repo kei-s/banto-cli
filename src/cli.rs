@@ -390,7 +390,7 @@ fn finish(out: Res<()>, cmd: Option<Cmd>, rest: &[String], env: &Env) -> u8 {
     code
 }
 
-/// `bnt hook …`. The two internal commands that bnt-install and bnt-rollback call report failures by their exit code
+/// `bnt hook …`. The two internal commands that bnt self install and bnt-rollback call report failures by their exit code
 /// and do not touch the ledger; every other hook exits 0 on a failure or a panic (2 only to wake).
 fn hook_entry(rest: &[String], env: &Env) -> u8 {
     let internal: fn(&[String], &Env) -> Res<()> = match rest.split_first() {

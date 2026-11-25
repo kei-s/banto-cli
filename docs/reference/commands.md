@@ -31,11 +31,11 @@ The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and 
 
 ## Install and rollback
 
-`scripts/install.sh` (`mise run install`) picks the version and runs `scripts/bnt-install`, which builds in a throwaway
-worktree, runs a smoke test and opens a copy of the ledger with the new version, and switches only when every step
-passes. `scripts/bnt-rollback` puts a previous version or a ledger backup back. Both work without `bnt`. The steps,
-the approval gate, the lock and what is kept are written at the top of each script; `bnt help install` gives the steps
-for a lead.
+`scripts/install.sh` (`mise run install`, and the lead's install after a merge) picks the commit, builds it in a
+throwaway worktree and runs `bnt self install` of the built `bnt`, which runs a smoke test, opens a copy of the ledger
+with the new version, and switches only when every step passes (`src/cli/selfinstall.rs`). `scripts/bnt-rollback`
+puts a previous version or a ledger backup back without `bnt`. The steps, the approval gate, the lock and what is kept
+are in `bnt self install --help` and at the top of each script; `bnt help install` gives the steps for a lead.
 
 ## Checks of the repository
 

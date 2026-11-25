@@ -12,7 +12,7 @@
 # restored bnt. When the hook step fails the rollback is still done (a warning and exit 5).
 # The guides become the set of the restored version: names that some version shipped (releases/*/docs/) and the
 # restored one does not are removed; a *.md the user put there is kept.
-# The history format is at the top of bnt-install. A rollback line has pos=<line of the version it went back to> in its
+# The history format is in src/cli/selfinstall.rs (bnt self install). A rollback line has pos=<line of the version it went back to> in its
 # note, so that the next rollback with no argument goes on from there.
 set -eu
 rel="$HOME/.local/share/banto/releases"
@@ -20,7 +20,7 @@ link="$HOME/.claude/banto/bin/bnt"
 stats_link="$HOME/.claude/banto/bin/bnt-stats"
 state="$HOME/.local/state/banto"
 die() { echo "bnt-rollback: $*" >&2; exit 1; }
-# The same lookup as bnt-install: prints the path and returns 0, or prints the reason with a fix and returns 1
+# The lookup of sqlite3: prints the path and returns 0, or prints the reason with a fix and returns 1
 find_sqlite() {
   if [ -n "${BANTO_SQLITE3_BIN:-}" ]; then
     if [ -f "${BANTO_SQLITE3_BIN}" ] && [ -x "${BANTO_SQLITE3_BIN}" ]; then echo "${BANTO_SQLITE3_BIN}"; return 0; fi

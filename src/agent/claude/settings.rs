@@ -1,5 +1,5 @@
 //! Takes bnt's hooks out of the personal `~/.claude/settings.json` and leaves them to the user-scope Claude Code plugin
-//! (`~/.claude/banto/plugin`). bnt-install installs the plugin with `bnt hook install-plugin` ([`cmd_install_plugin`]),
+//! (`~/.claude/banto/plugin`). bnt self install installs the plugin with `bnt hook install-plugin` ([`cmd_install_plugin`]),
 //! then removes the hooks with `bnt hook sync-settings` ([`cmd_sync`]); `bnt doctor` checks that none are left and that
 //! the plugin is enabled. The same command in the plugin and in settings.json runs twice (the plugin's copy is not
 //! merged with it).
@@ -504,7 +504,7 @@ fn plugin_state(env: &Env) -> Res<PluginState> {
     parse_plugin_list(&claude(&c, &["plugin", "list", "--json"])?)
 }
 
-/// `bnt hook install-plugin`: bnt-install calls it before the switch, and bnt-rollback when it goes back to a version
+/// `bnt hook install-plugin`: bnt self install calls it before the switch, and bnt-rollback when it goes back to a version
 /// with the plugin; people do not run it. Does nothing when the plugin is enabled at user scope. When it is not
 /// installed, runs `claude plugin marketplace add <root> --scope user` and `claude plugin install banto@banto --scope
 /// user`; when it is installed but disabled, `claude plugin enable`. Fails when it is still not enabled after that.
@@ -556,7 +556,7 @@ pub fn cmd_install_plugin(rest: &[String], env: &Env) -> Res<()> {
     }
 }
 
-/// `bnt hook sync-settings`: step 6 of bnt-install calls it after the plugin is installed; people do not run it. Removes
+/// `bnt hook sync-settings`: step 6 of bnt self install calls it after the plugin is installed; people do not run it. Removes
 /// nothing unless bnt's plugin is enabled at user scope (otherwise there would be a time with bnt's hooks nowhere).
 pub fn cmd_sync(rest: &[String], env: &Env) -> Res<()> {
     no_args(rest, &format!("{BIN} hook {}", names::HOOK_SYNC_SETTINGS))?;

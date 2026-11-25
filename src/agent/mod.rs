@@ -228,14 +228,14 @@ pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
     }
 }
 
-/// `bnt hook install-plugin`: puts the hooks of bnt where the agent reads them (bnt-install and bnt-rollback call it).
+/// `bnt hook install-plugin`: puts the hooks of bnt where the agent reads them (bnt self install and bnt-rollback call it).
 pub fn install_plugin(kind: AgentKind, rest: &[String], env: &Env) -> Res<()> {
     match kind {
         AgentKind::Claude => claude::settings::cmd_install_plugin(rest, env),
     }
 }
 
-/// `bnt hook sync-settings`: removes the hooks of bnt from the agent's personal settings (bnt-install calls it).
+/// `bnt hook sync-settings`: removes the hooks of bnt from the agent's personal settings (bnt self install calls it).
 pub fn sync_settings(kind: AgentKind, rest: &[String], env: &Env) -> Res<()> {
     match kind {
         AgentKind::Claude => claude::settings::cmd_sync(rest, env),

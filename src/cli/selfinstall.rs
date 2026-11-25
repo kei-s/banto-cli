@@ -1,11 +1,15 @@
-//! `bnt self install`: the production install of the running `bnt` (a release that the dist installer put in a
-//! throwaway folder). It does what scripts/bnt-install does for a source build, with the guides, the plugin, the
-//! sdk-host sources, bnt-rollback and the fake hc built into the binary ([`crate::bundle`]), and the ledger copy read
-//! with rusqlite (no sqlite3). The places, the history format, the exit codes and the lines it prints are those of
-//! bnt-install, so bnt-rollback and `bnt next` read both the same way.
+//! `bnt self install`: the production install of the running `bnt`, either a release that the dist installer put in a
+//! throwaway folder, or a commit that scripts/install.sh built (a source install, with `--repo` and `--sha`). The
+//! guides, the plugin, the sdk-host sources, bnt-rollback and the fake hc are built into the binary
+//! ([`crate::bundle`]); a source install reads them from the built tree (`--tree`) instead. The ledger copy is read with
+//! rusqlite (no sqlite3). bnt-rollback and `bnt next` read the history it writes.
 //!
-//! The approval gate is that of bnt-install without "the job's repo is the same git": a release has no repo. To update,
-//! make the update one job and pass the `--approve install` answer of that job.
+//! The approval gate: an answer of `--job`, not withdrawn, with install in approve, not older than the job's merge
+//! approval, and, for a source install, the job's repo is the same git as `--repo`. To update a release, make the
+//! update one job and pass the `--approve install` answer of that job.
+//!
+//! The version check: a source install refuses a commit that is an ancestor of the current version's commit (git, in
+//! `--repo`; `--skip-contained` exits 0 instead); a release compares the versions of `bnt version --json`.
 //!
 //! It never opens the real ledger (only `cp`), so it does not end through [`super::finish`].
 
@@ -23,17 +27,18 @@ use crate::env::Env;
 use crate::error::{Code, Fail, Res, install_panic_fix, print_fail_as};
 use crate::guide::{
     INSTALL_APPROVED, INSTALL_EXIT_CHECK, INSTALL_EXIT_MAJOR, INSTALL_FIRST, INSTALL_JOB,
-    INSTALL_LOCK_WAIT_MS, INSTALL_RESTART_LINE,
+    INSTALL_LOCK_WAIT_MS, INSTALL_RESTART_LINE, INSTALL_SKIP_CONTAINED,
 };
 use crate::names::{self, BIN, env_var};
 use crate::{GIT_HASH, PKG_VERSION};
 
 /// The subcommand word (`bnt self install`).
-pub const WORD: &str = "self";
+pub const WORD: &str = names::SELF_CMD;
 
 fn usage() -> String {
     format!(
-        "{BIN} {WORD} install ({INSTALL_APPROVED} <message ID> {INSTALL_JOB} <job> | {INSTALL_FIRST}) [--force]"
+        "{BIN} {WORD} install ({INSTALL_APPROVED} <message ID> {INSTALL_JOB} <job> | {INSTALL_FIRST}) [--force] \
+         [--repo <dir> --sha <SHA> [{INSTALL_SKIP_CONTAINED} | --dirty]] [--tree <dir>] [--name <version name>] [--bin <path>]"
     )
 }
 
@@ -41,16 +46,23 @@ fn help() -> String {
     format!(
         "\
 Usage: {u}
-Installs this {BIN} (for example the one the release installer put in a throwaway folder) into $HOME, as
-scripts/bnt-install does for a source build: releases/<git>/, the {BIN} symlink, the guides, the plugin, the
-sdk-host (npm install with the npm next to node), bnt-rollback and history. It switches only after the smoke test,
-the ledger copy check and the approval gate.
+Installs this {BIN} (for example the one the release installer put in a throwaway folder) into $HOME:
+releases/<git>/, the {BIN} symlink, the guides, the plugin, the sdk-host (npm install with the npm next to node),
+bnt-rollback and history. It switches only after the smoke test, the ledger copy check and the approval gate.
+scripts/install.sh builds a commit and runs this with --repo, --sha, --tree and --name (a source install).
   {INSTALL_FIRST}                 the first install, when there is no ledger yet
   {INSTALL_APPROVED} <ID> {INSTALL_JOB} <job>  the banto's answer with --approve install for the job of this update
   --force                         install a version older than the current one
-Exit: 0 installed / 1 failed (written to history) / 2 usage / 3 older than the current version / {INSTALL_EXIT_CHECK} installed,
-but a check after it was nonzero / {INSTALL_EXIT_MAJOR} the ledger major goes up while other jobs are not done / 14 another
-install holds the lock
+  --repo <dir> --sha <SHA>        the repository and the commit built: the job's repo must be the same git, history
+                                  gets the SHA, and an ancestor of the current version's commit is refused
+  {INSTALL_SKIP_CONTAINED}                exit 0 without switching when the current version contains the commit
+  --dirty                         the tree has changes that are not in the commit (no ancestor check)
+  --tree <dir>                    read the guides, the plugin, the sdk-host and bnt-rollback from this tree
+  --name <version name>           the folder under releases/ (default: the git hash of this build)
+  --bin <path>                    the binary to place, with bnt-stats next to it (default: this {BIN})
+Exit: 0 installed or skipped / 1 failed (written to history) / 2 usage / 3 older than the current version /
+{INSTALL_EXIT_CHECK} installed, but a check after it was nonzero / {INSTALL_EXIT_MAJOR} the ledger major goes up while other jobs are not
+done / 14 another install holds the lock
 ",
         u = usage()
     )
@@ -88,9 +100,39 @@ enum Approval {
     Answer { id: i64, job: String },
 }
 
+/// Where the version comes from.
+enum Source {
+    /// A release: no repository; the version check compares `bnt version --json`.
+    Release,
+    /// A commit of a repository that scripts/install.sh built.
+    Commit {
+        repo: PathBuf,
+        sha: String,
+        /// The version check against the current version's commit.
+        check: AncestorCheck,
+    },
+}
+
+/// What a source install does with the current version's commit.
+enum AncestorCheck {
+    /// Refuse an ancestor (exit 3; `--force` installs it).
+    Refuse,
+    /// Exit 0 without switching when the current version contains it (`--skip-contained`).
+    Skip,
+    /// None: the tree has changes that are not in the commit (`--dirty`).
+    None,
+}
+
 struct Opts {
     approval: Approval,
     force: bool,
+    source: Source,
+    /// The tree to read the shipped files from (None: the built-in copies).
+    tree: Option<PathBuf>,
+    /// The version name (None: the git hash of this build).
+    name: Option<String>,
+    /// The binary to place, with bnt-stats next to it (None: this bnt).
+    bin: Option<PathBuf>,
 }
 
 /// A usage error of the approval arguments (exit 2; nothing is written).
@@ -108,8 +150,8 @@ impl Opts {
     fn parse(rest: &[String]) -> Res<Opts> {
         let a = Args::parse(
             rest,
-            &["approved", "job"],
-            &["first-install", "force"],
+            &["approved", "job", "repo", "sha", "tree", "name", "bin"],
+            &["first-install", "force", "skip-contained", "dirty"],
             &usage(),
         )?;
         crate::ctx::no_args(&a.pos, &usage())?;
@@ -146,14 +188,47 @@ impl Opts {
                 )));
             }
         };
+        let force = a.has("force");
+        let source = match (a.val("repo"), a.val("sha")) {
+            (None, None) if !a.has("skip-contained") && !a.has("dirty") => Source::Release,
+            (Some(repo), Some(sha)) => Source::Commit {
+                repo: PathBuf::from(repo),
+                sha: sha.to_string(),
+                check: match (a.has("skip-contained"), a.has("dirty"), force) {
+                    (false, false, _) => AncestorCheck::Refuse,
+                    (true, false, false) => AncestorCheck::Skip,
+                    (false, true, _) => AncestorCheck::None,
+                    (true, _, _) => {
+                        return Err(Fail::usage(
+                            format!(
+                                "{INSTALL_SKIP_CONTAINED} cannot be used with --force or --dirty"
+                            ),
+                            usage(),
+                        ));
+                    }
+                },
+            },
+            _ => {
+                return Err(Fail::usage(
+                    format!(
+                        "--repo and --sha go together, and {INSTALL_SKIP_CONTAINED} and --dirty need them"
+                    ),
+                    usage(),
+                ));
+            }
+        };
         Ok(Opts {
             approval,
-            force: a.has("force"),
+            force,
+            source,
+            tree: a.val("tree").map(PathBuf::from),
+            name: a.val("name").map(str::to_string),
+            bin: a.val("bin").map(PathBuf::from),
         })
     }
 }
 
-/// The places under `$HOME` (the same as scripts/bnt-install).
+/// The places under `$HOME` (the same for every install).
 struct Places {
     home: PathBuf,
     rel: PathBuf,
@@ -232,8 +307,10 @@ struct Run<'a> {
     p: Places,
     env: &'a Env,
     opts: &'a Opts,
-    /// The version name (releases/<this>): the short git hash of the build
-    hash: &'static str,
+    /// The version name (releases/<this>): `--name`, or the short git hash of the build
+    hash: String,
+    /// The guides, the plugin, the sdk-host, bnt-rollback and the fake hc to write out
+    files: Shipped,
     /// The current version (where the symlink points), if any
     cur: Option<String>,
     /// The job column of history (the job once the approval is checked)
@@ -304,7 +381,10 @@ impl Run<'_> {
             history_time(),
             self.hash,
             self.cur_or("-"),
-            self.hash,
+            match &self.opts.source {
+                Source::Commit { sha, .. } => sha.as_str(),
+                Source::Release => &self.hash,
+            },
             self.hist_job
         );
         fs::OpenOptions::new()
@@ -354,17 +434,133 @@ fn replace_file(dst: &Path, text: &[u8], exec: bool) -> Res<()> {
     Ok(())
 }
 
-/// Writes the built-in files under `dir` into `to`, with `@HOME@` in the plugin's hooks.json replaced by `home`.
-fn write_bundle(dir: &'static str, to: &Path, home: &Path) -> Res<()> {
-    for (rest, f) in bundle::under(dir) {
-        let text = if dir == bundle::PLUGIN_DIR && rest == PLUGIN_HOOKS_JSON {
-            f.text.replace("@HOME@", &home.display().to_string())
-        } else {
-            f.text.to_string()
-        };
-        write_file(&to.join(rest), text.as_bytes(), f.exec)?;
+/// One file that an install writes out: its path in the repository, its text and whether it is executable.
+struct ShippedFile {
+    path: String,
+    text: String,
+    exec: bool,
+}
+
+/// The files an install writes out: the built-in copies ([`crate::bundle`]), or those of the built tree (a source
+/// install, `--tree`).
+struct Shipped(Vec<ShippedFile>);
+
+impl Shipped {
+    fn built_in() -> Shipped {
+        Shipped(
+            bundle::FILES
+                .iter()
+                .map(|f| ShippedFile {
+                    path: f.path.to_string(),
+                    text: f.text.to_string(),
+                    exec: f.exec,
+                })
+                .collect(),
+        )
     }
-    Ok(())
+
+    /// The same parts as the bundle, read from `tree`: every `*.md` of the guides folder, everything under the plugin
+    /// folder, `package.json`, `bin/`, `src/` and `launcher/` of the sdk-host (only when the tree has its
+    /// `package.json`), bnt-rollback (when the tree has it) and the fake hc. A tree without the plugin's hooks.json,
+    /// a guide or the fake hc gives the reason.
+    fn from_tree(tree: &Path) -> Result<Shipped, String> {
+        let mut out = Vec::new();
+        let mut add = |rel: &str| -> Result<(), String> {
+            let p = tree.join(rel);
+            let text =
+                fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            out.push(ShippedFile {
+                path: rel.to_string(),
+                text,
+                exec: is_exec(&p),
+            });
+            Ok(())
+        };
+        let files = |dir: &str, deep: bool| -> Vec<String> {
+            let mut v = Vec::new();
+            list_files(tree, dir, deep, &mut v);
+            v.sort();
+            v
+        };
+        let docs: Vec<String> = files(bundle::DOCS_DIR, false)
+            .into_iter()
+            .filter(|f| f.ends_with(".md"))
+            .collect();
+        if docs.is_empty() {
+            return Err(format!(
+                "no guides: {}",
+                tree.join(bundle::DOCS_DIR).display()
+            ));
+        }
+        let hooks = format!("{}{PLUGIN_HOOKS_JSON}", bundle::PLUGIN_DIR);
+        if !tree.join(&hooks).is_file() {
+            return Err(format!("no plugin: {}", tree.join(&hooks).display()));
+        }
+        for f in docs.iter().chain(&files(bundle::PLUGIN_DIR, true)) {
+            add(f)?;
+        }
+        let package = format!("{}package.json", bundle::SDK_HOST_DIR);
+        if tree.join(&package).is_file() {
+            add(&package)?;
+            for d in ["bin/", "src/", "launcher/"] {
+                for f in files(&format!("{}{d}", bundle::SDK_HOST_DIR), true) {
+                    add(&f)?;
+                }
+            }
+        }
+        if tree.join(bundle::ROLLBACK.path).is_file() {
+            add(bundle::ROLLBACK.path)?;
+        }
+        add(bundle::FAKE_HC.path)?;
+        Ok(Shipped(out))
+    }
+
+    /// The files under `dir` (one of the folder constants of [`crate::bundle`]), with the path after `dir`.
+    fn under<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = (&'a str, &'a ShippedFile)> {
+        self.0
+            .iter()
+            .filter_map(move |f| f.path.strip_prefix(dir).map(|rest| (rest, f)))
+    }
+
+    fn get(&self, path: &str) -> Option<&ShippedFile> {
+        self.0.iter().find(|f| f.path == path)
+    }
+
+    fn has_sdk_host(&self) -> bool {
+        self.under(bundle::SDK_HOST_DIR).next().is_some()
+    }
+
+    /// Writes the files under `dir` into `to`, with `@HOME@` in the plugin's hooks.json replaced by `home`.
+    fn write(&self, dir: &str, to: &Path, home: &Path) -> Res<()> {
+        for (rest, f) in self.under(dir) {
+            let text = if dir == bundle::PLUGIN_DIR && rest == PLUGIN_HOOKS_JSON {
+                f.text.replace("@HOME@", &home.display().to_string())
+            } else {
+                f.text.clone()
+            };
+            write_file(&to.join(rest), text.as_bytes(), f.exec)?;
+        }
+        Ok(())
+    }
+}
+
+/// The files under `tree/dir` (relative to `tree`; with `deep`, in subfolders too).
+fn list_files(tree: &Path, dir: &str, deep: bool, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(tree.join(dir)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let rel = format!("{dir}{name}");
+        let p = e.path();
+        if p.is_dir() {
+            if deep {
+                list_files(tree, &format!("{rel}/"), deep, out);
+            }
+        } else if p.is_file() {
+            out.push(rel);
+        }
+    }
 }
 
 /// The time limit of the smoke test and of each check after the switch.
@@ -397,6 +593,10 @@ fn run_until(
         if let Some(st) = child.try_wait()? {
             return Ok(st.success());
         }
+        if let Some(sig) = crate::slot::got_signal() {
+            crate::verify::stop_tree(&mut child);
+            return Err(stopped_by(sig));
+        }
         if Instant::now() >= deadline {
             crate::verify::stop_tree(&mut child);
             eprintln!("{:?} did not end in time; stopped", c.get_program());
@@ -404,6 +604,21 @@ fn run_until(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The failure when TERM, INT or HUP came (exit 128 + the signal; nothing switched, and the lock and the throwaway
+/// places are removed on the way out).
+fn stopped_by(sig: i32) -> Fail {
+    Fail::new(
+        Code::from_status(128 + sig),
+        format!("got signal {sig}; stopped (nothing was switched)"),
+        "run the same command again",
+    )
+}
+
+/// Stops when TERM, INT or HUP came (checked between the steps).
+fn check_signal() -> Res<()> {
+    crate::slot::got_signal().map_or(Ok(()), |sig| Err(stopped_by(sig)))
 }
 
 /// Both streams appended to `log`.
@@ -466,15 +681,17 @@ fn fake_env(d: &Path, prog: &Path, shell: &SlotShell) -> Command {
 }
 
 /// The folder of the fakes: home/, root/, the fake hc (its Herdr labels match nothing) and a `true`.
-fn fake_dir(d: &Path) -> Res<()> {
+fn fake_dir(d: &Path, files: &Shipped) -> Res<()> {
     for s in ["home", "root", "hc-status"] {
         fs::create_dir_all(d.join(s))?;
     }
-    let hc = bundle::FAKE_HC
-        .text
+    let hc = files
+        .get(bundle::FAKE_HC.path)
+        .map(|f| f.text.as_str())
+        .unwrap_or(bundle::FAKE_HC.text)
         .replace("@DIR@", &d.display().to_string())
-        .replace("@HERDR_TAB@", "bnt-install-none")
-        .replace("@HERDR_SPACE@", "bnt-install-none");
+        .replace("@HERDR_TAB@", "bnt-self-install-none")
+        .replace("@HERDR_SPACE@", "bnt-self-install-none");
     write_file(&d.join("hc"), hc.as_bytes(), true)?;
     write_file(&d.join("true"), b"#!/bin/sh\nexit 0\n", true)?;
     Ok(())
@@ -533,7 +750,15 @@ fn semver(v: &str) -> Option<(u64, u64, u64)> {
 
 /// The `version` that `bnt version --json` of `bin` prints (None when it cannot be read).
 fn version_of(bin: &Path, tmp: &Path) -> Option<String> {
-    let out = tmp.join("current-version.json");
+    version_json(bin, tmp)?
+        .get("version")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// What `bnt version --json` of `bin` prints (None when it fails or cannot be read).
+fn version_json(bin: &Path, tmp: &Path) -> Option<serde_json::Value> {
+    let out = tmp.join("version-of.json");
     let f = fs::File::create(&out).ok()?;
     let mut c = Command::new(bin);
     c.env_clear().args(["version", "--json"]);
@@ -546,7 +771,7 @@ fn version_of(bin: &Path, tmp: &Path) -> Option<String> {
     )
     .ok()?;
     let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&out).ok()?).ok()?;
-    ok.then(|| v.get("version")?.as_str().map(str::to_string))?
+    ok.then_some(v)
 }
 
 fn install(opts: &Opts, env: &Env) -> Res<()> {
@@ -557,7 +782,7 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
             "set HOME to an absolute path",
         ));
     }
-    let hash = GIT_HASH;
+    let hash = opts.name.clone().unwrap_or_else(|| GIT_HASH.to_string());
     if hash.is_empty()
         || hash.starts_with('.')
         || hash.contains('/')
@@ -567,7 +792,18 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
             "cannot be used as a version name: {hash}"
         )));
     }
-    let exe = std::env::current_exe()?;
+    let files = match &opts.tree {
+        None => Shipped::built_in(),
+        Some(t) => Shipped::from_tree(t).map_err(|why| {
+            Fail::internal(format!(
+                "{why} (nothing was switched or written to history)"
+            ))
+        })?,
+    };
+    let exe = match &opts.bin {
+        Some(b) => b.clone(),
+        None => std::env::current_exe()?,
+    };
     let p = Places::new(&home);
     fs::create_dir_all(&p.rel)?;
     if let Some(d) = p.link.parent() {
@@ -583,6 +819,8 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         plugin_old: None,
         lock: None,
     };
+    // a signal only sets a mark, so that the lock and the throwaway places are removed on the way out
+    crate::slot::catch_signals();
     take_lock(&p.rel.join(".install.lock"), env, &mut guard)?;
 
     let cur = fs::read_link(&p.link).ok().and_then(|t| {
@@ -596,7 +834,10 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         .get("TMPDIR")
         .filter(|t| !t.is_empty())
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    let tmp = tmp_root.join(format!("bnt-install.{pid}.{}", crate::timefmt::now_ms()));
+    let tmp = tmp_root.join(format!(
+        "bnt-self-install.{pid}.{}",
+        crate::timefmt::now_ms()
+    ));
     fs::create_dir_all(&tmp)?;
     let tmp = fs::canonicalize(&tmp)?;
     guard.tmp = Some(tmp.clone());
@@ -606,29 +847,38 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         env,
         opts,
         hash,
+        files,
         cur,
         hist_job: "-".to_string(),
         tmp,
         stage,
     };
     // 0. Do not overwrite a newer version with an older one (before anything is written)
-    run.check_older()?;
+    if run.check_older()? {
+        return Ok(());
+    }
     // 3. Stage under releases (the same file system, so the switch is a rename)
     let sdk_note = run.stage_version(&exe)?;
     // 4. Smoke test
     run.smoke_test()?;
     // 5. The ledger copy and the approval and major gates
     let (note, post_dir) = run.ledger_gates()?;
+    check_signal()?;
     // 5'. The plugin
     let plugin_changed = run.place_plugin(&mut guard)?;
+    check_signal()?;
     // 6. Switch
     let sync_ng = run.switch()?;
-    let note = format!("release {PKG_VERSION}, {note}{sdk_note}");
+    let note = match &opts.source {
+        Source::Release => format!("release {PKG_VERSION}, {note}{sdk_note}"),
+        Source::Commit { .. } => format!("{note}{sdk_note}"),
+    };
     run.record("ok", &note)?;
     // 7. Prune
     run.prune()?;
     println!(
-        "Installed: {hash} (previous version: {}, smoke test OK, {note})",
+        "Installed: {} (previous version: {}, smoke test OK, {note})",
+        run.hash,
         run.cur_or("none")
     );
     if plugin_changed {
@@ -642,12 +892,17 @@ fn take_lock(lock: &Path, env: &Env, guard: &mut Cleanup) -> Res<()> {
     let num = |k: &str, default: u64, min: u64| -> Res<u64> {
         match env.banto(k) {
             None => Ok(default),
-            Some(v) => v.parse::<u64>().ok().filter(|n| *n >= min).ok_or_else(|| {
-                Fail::internal(format!(
-                    "{} is not an integer of {min} or more: {v}",
-                    env_var(k)
-                ))
-            }),
+            // digits only, no leading zero (as the ms are written)
+            Some(v) => (v.bytes().all(|b| b.is_ascii_digit()) && (v == "0" || !v.starts_with('0')))
+                .then(|| v.parse::<u64>().ok())
+                .flatten()
+                .filter(|n| *n >= min)
+                .ok_or_else(|| {
+                    Fail::internal(format!(
+                        "{} is not an integer of {min} or more: {v}",
+                        env_var(k)
+                    ))
+                }),
         }
     };
     let wait = num("INSTALL_LOCK_WAIT_MS", INSTALL_LOCK_WAIT_MS, 0)?;
@@ -682,6 +937,7 @@ fn take_lock(lock: &Path, env: &Env, guard: &mut Cleanup) -> Res<()> {
                 "{BIN} {WORD} install: another install holds the lock (pid {owner_shown}); waiting until it is free"
             );
         }
+        check_signal()?;
         std::thread::sleep(Duration::from_millis(poll));
         waited += poll;
     }
@@ -691,9 +947,76 @@ fn take_lock(lock: &Path, env: &Env, guard: &mut Cleanup) -> Res<()> {
 }
 
 impl Run<'_> {
-    /// Refuses a version older than the current one (by the version of `version --json`; exit 3, `--force` installs
-    /// it). When it cannot tell (no current version, a current one that does not answer), it goes on.
-    fn check_older(&self) -> Res<()> {
+    /// Step 0: true when `--skip-contained` skips (nothing written).
+    fn check_older(&self) -> Res<bool> {
+        match &self.opts.source {
+            Source::Release => self.check_older_release().map(|()| false),
+            Source::Commit { repo, sha, check } => self.check_ancestor(repo, sha, check),
+        }
+    }
+
+    /// A source install: the commit against the commit of the current version in history (the last install ok or
+    /// rollback line, [`crate::guide::current_version`]). An ancestor is refused (exit 3; `--force` installs it), or
+    /// skipped with `--skip-contained` (exit 0: one `Skipped` line on stdout and the machine line
+    /// [`crate::guide::install_skip_line`] on stderr; history, releases and the symlinks stay, since a line in history
+    /// would change what "one back" means for bnt-rollback). The same commit installs again; a diverged one only warns.
+    /// When it cannot tell (no history, no SHA, a commit not in the repo), it goes on.
+    fn check_ancestor(&self, repo: &Path, sha: &str, check: &AncestorCheck) -> Res<bool> {
+        if matches!(check, AncestorCheck::None) {
+            return Ok(false);
+        }
+        let Some(now) = fs::read_to_string(&self.p.history)
+            .ok()
+            .and_then(|t| crate::guide::current_version(&t))
+        else {
+            return Ok(false);
+        };
+        let Some(now_sha) = now.sha.as_deref() else {
+            return Ok(false);
+        };
+        let ancestor = |a: &str, b: &str| crate::ext::git::is_ancestor(repo, a, b).ok();
+        let (name, ver) = (&self.hash, &now.ver);
+        match ancestor(sha, now_sha) {
+            None => Ok(false),
+            Some(true) => match check {
+                AncestorCheck::Skip => {
+                    println!("Skipped: {name} is contained in the current version {ver}");
+                    eprintln!("{}{name}", crate::guide::install_skip_line());
+                    Ok(true)
+                }
+                _ if crate::ext::git::same_sha(sha, now_sha) => Ok(false),
+                _ if self.opts.force => {
+                    eprintln!(
+                        "{BIN} {WORD} install: installing {name} ({sha}), an ancestor of the current version {ver} \
+                         ({now_sha}), with --force"
+                    );
+                    Ok(false)
+                }
+                _ => Err(Fail::new(
+                    exit_code(3),
+                    format!(
+                        "the commit to install, {name} ({sha}), is an ancestor of the current version {ver} \
+                         ({now_sha}). That overwrites a newer version with an older one (nothing was switched or \
+                         written to history)"
+                    ),
+                    "if you mean it, use --force",
+                )),
+            },
+            Some(false) => {
+                if ancestor(now_sha, sha) == Some(false) {
+                    eprintln!(
+                        "{BIN} {WORD} install: Warning: {name} ({sha}) has diverged from the current version {ver} \
+                         ({now_sha}) (neither ancestor nor descendant); installing"
+                    );
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// A release: refuses a version older than the current one (by the version of `version --json`; exit 3, `--force`
+    /// installs it). When it cannot tell (no current version, a current one that does not answer), it goes on.
+    fn check_older_release(&self) -> Res<()> {
         let Some(cur) = self.cur.as_deref().filter(|c| *c != self.hash) else {
             return Ok(());
         };
@@ -746,8 +1069,14 @@ impl Run<'_> {
             self.stage.join(names::STATS_BIN),
             fs::Permissions::from_mode(0o755),
         )?;
-        write_bundle(bundle::PLUGIN_DIR, &self.stage.join("plugin"), &self.p.home)?;
-        write_bundle(bundle::DOCS_DIR, &self.stage.join("docs"), &self.p.home)?;
+        self.files
+            .write(bundle::PLUGIN_DIR, &self.stage.join("plugin"), &self.p.home)?;
+        self.files
+            .write(bundle::DOCS_DIR, &self.stage.join("docs"), &self.p.home)?;
+        // a tree from before the sdk-host has none
+        if !self.files.has_sdk_host() {
+            return Ok("");
+        }
         self.stage_sdk_host()?;
         Ok(", sdk-host")
     }
@@ -828,7 +1157,8 @@ impl Run<'_> {
             return Err(self.fail("ng-build", &format!("no npm: {}", npm.display())));
         }
         let host = self.stage.join("sdk-host");
-        write_bundle(bundle::SDK_HOST_DIR, &host, &self.p.home)?;
+        self.files
+            .write(bundle::SDK_HOST_DIR, &host, &self.p.home)?;
         fs::write(host.join("node-path"), format!("{}\n", node.display()))?;
         println!("sdk-host: npm install ({})", node.display());
         let path = format!(
@@ -873,7 +1203,7 @@ impl Run<'_> {
     /// version --json, status, bnt-stats --json, the plugin's hook commands and the slot shell. Not a whole job.
     fn smoke_test(&self) -> Res<()> {
         let d = self.tmp.join("smoke");
-        fake_dir(&d)?;
+        fake_dir(&d, &self.files)?;
         let log = self.tmp.join("smoke.log");
         println!("Smoke test: {} (the log is shown on failure)", d.display());
         match self.smoke(&d, &log, Instant::now() + LIMIT)? {
@@ -898,7 +1228,7 @@ impl Run<'_> {
                 self.hash
             ),
         )?;
-        let ver_dir = sm.rel.join(self.hash);
+        let ver_dir = sm.rel.join(&self.hash);
         fs::create_dir_all(&ver_dir)?;
         if let Some(b) = sm.link.parent() {
             fs::create_dir_all(b)?;
@@ -910,8 +1240,8 @@ impl Run<'_> {
             ver_dir.join(names::STATS_BIN),
         )?;
         std::os::unix::fs::symlink(ver_dir.join(names::STATS_BIN), &sm.stats_link)?;
-        write_bundle(bundle::DOCS_DIR, &sm.docs, &h)?;
-        write_bundle(bundle::PLUGIN_DIR, &sm.plugin_dir, &h)?;
+        self.files.write(bundle::DOCS_DIR, &sm.docs, &h)?;
+        self.files.write(bundle::PLUGIN_DIR, &sm.plugin_dir, &h)?;
         let step = |c: &mut Command, out: Option<&Path>, input: Option<&Path>| -> Res<bool> {
             let (o, e) = to_log(log)?;
             let o = match out {
@@ -1037,7 +1367,7 @@ impl Run<'_> {
                 ));
             }
             let post = self.tmp.join("post");
-            fake_dir(&post)?;
+            fake_dir(&post, &self.files)?;
             return Ok(("no ledger (skipped the copy check)".into(), post));
         }
         let (id, job) = match &self.opts.approval {
@@ -1053,13 +1383,17 @@ impl Run<'_> {
             Approval::Answer { id, job } => (*id, job.clone()),
         };
         let copy = self.tmp.join("copy");
-        fake_dir(&copy)?;
+        fake_dir(&copy, &self.files)?;
         let db = copy.join("root").join(names::DB_FILE);
         if let Err(why) = copy_ledger(&self.p.db, &db, &self.tmp.join("lc")) {
             eprintln!("{why}");
             return Err(self.fail("ng-ledger", "cannot make a copy of the ledger"));
         }
-        if let Err(why) = gate_check(&db, id, &job) {
+        let repo = match &self.opts.source {
+            Source::Commit { repo, .. } => Some(repo.as_path()),
+            Source::Release => None,
+        };
+        if let Err(why) = gate_check(&db, id, &job, repo) {
             return Err(self.fail(
                 "ng-approval",
                 &format!("cannot confirm install approval: {why}"),
@@ -1116,7 +1450,20 @@ impl Run<'_> {
                 &format!("schema_version of the ledger copy is not M.N: {v}"),
             ));
         };
-        let new = crate::ledger::SCHEMA_MAJOR;
+        // the ledger major of the version placed (the schema of its version --json)
+        let Some(new) = version_json(&self.stage.join(BIN), &self.tmp).and_then(|v| {
+            v.get("schema")?
+                .as_str()?
+                .split_once('.')?
+                .0
+                .parse::<u32>()
+                .ok()
+        }) else {
+            return Err(self.fail(
+                "ng-major",
+                "cannot read the ledger version (schema) of the new version",
+            ));
+        };
         if new <= cur || left.is_empty() {
             return Ok(());
         }
@@ -1163,7 +1510,8 @@ impl Run<'_> {
         let changed =
             fs::read(self.p.plugin_dir.join(hooks)).ok() != fs::read(staged.join(hooks)).ok();
         let _ = fs::remove_dir_all(&guard.plugin_new);
-        write_bundle(bundle::PLUGIN_DIR, &guard.plugin_new, &self.p.home)?;
+        self.files
+            .write(bundle::PLUGIN_DIR, &guard.plugin_new, &self.p.home)?;
         if self.p.plugin_dir.exists() {
             let old = PathBuf::from(format!(
                 "{}.old.{}",
@@ -1203,14 +1551,16 @@ impl Run<'_> {
     /// Step 6: Move the version into releases/<hash>/, switch the symlinks, the guides, bnt-rollback and the sdk-host
     /// entry, then remove the bnt hooks from settings.json with the new version. Returns the failed check, if any.
     fn switch(&self) -> Res<Option<String>> {
-        let to = self.p.rel.join(self.hash);
+        let to = self.p.rel.join(&self.hash);
         fs::create_dir_all(&to)?;
         for part in [BIN, names::STATS_BIN] {
             fs::rename(self.stage.join(part), to.join(part))?;
         }
         for part in ["plugin", "docs", "sdk-host"] {
             let _ = fs::remove_dir_all(to.join(part));
-            fs::rename(self.stage.join(part), to.join(part))?;
+            if self.stage.join(part).exists() {
+                fs::rename(self.stage.join(part), to.join(part))?;
+            }
         }
         fs::File::open(&to)?.set_modified(std::time::SystemTime::now())?;
         relink(&to.join(BIN), &self.p.link)?;
@@ -1241,12 +1591,23 @@ impl Run<'_> {
                 }
             }
         }
-        replace_file(&self.p.rollback, bundle::ROLLBACK.text.as_bytes(), true)?;
-        let launcher = to.join("sdk-host/launcher/bnt-sdk-host");
-        if let Some(d) = self.p.sdk_entry.parent() {
-            fs::create_dir_all(d)?;
+        // a tree without bnt-rollback (an old commit) leaves the one in place
+        if let Some(f) = self.files.get(bundle::ROLLBACK.path) {
+            replace_file(&self.p.rollback, f.text.as_bytes(), true)?;
         }
-        replace_file(&self.p.sdk_entry, &fs::read(launcher)?, true)?;
+        // the source install script that earlier versions placed next to bnt-rollback is gone: an old copy would
+        // install without the checks of this version
+        let retired = self.p.rollback.with_file_name(format!("{BIN}-install"));
+        if retired.is_file() {
+            fs::remove_file(&retired)?;
+        }
+        let launcher = to.join("sdk-host/launcher/bnt-sdk-host");
+        if launcher.is_file() {
+            if let Some(d) = self.p.sdk_entry.parent() {
+                fs::create_dir_all(d)?;
+            }
+            replace_file(&self.p.sdk_entry, &fs::read(launcher)?, true)?;
+        }
         let ok = self
             .agent_env(&self.p.link)
             .args(["hook", names::HOOK_SYNC_SETTINGS])
@@ -1301,7 +1662,7 @@ impl Run<'_> {
             .collect();
         dirs.sort_by(|a, b| b.cmp(a));
         for (_, d) in dirs.iter().skip(5) {
-            if d == self.hash || keep.contains(d) {
+            if *d == self.hash || keep.contains(d) {
                 continue;
             }
             let Some(ps) = &procs else { continue };
@@ -1408,8 +1769,9 @@ fn copy_ledger(db: &Path, dst: &Path, scratch: &Path) -> Result<(), String> {
 }
 
 /// The approval gate on the ledger copy: message `id` is an answer, not withdrawn, of job `job`, has install in
-/// approve, and is not older than the job's merge approval. Otherwise the reason.
-fn gate_check(db: &Path, id: i64, job: &str) -> Result<(), String> {
+/// approve, and is not older than the job's merge approval; for a source install, the job's repo is the same git as
+/// `repo`. Otherwise the reason.
+fn gate_check(db: &Path, id: i64, job: &str, repo: Option<&Path>) -> Result<(), String> {
     let c =
         rusqlite::Connection::open(db).map_err(|e| format!("cannot open the ledger copy: {e}"))?;
     let row = c.query_row(
@@ -1460,6 +1822,42 @@ fn gate_check(db: &Path, id: i64, job: &str) -> Result<(), String> {
     if merge > id {
         return Err(format!(
             "message {id} is install approval older than the merge approval {merge} of job {job}"
+        ));
+    }
+    let Some(want) = repo else {
+        return Ok(());
+    };
+    let have: String = c
+        .query_row(
+            "SELECT coalesce(repo, '') FROM jobs WHERE name=?1",
+            [job],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if have.is_empty() {
+        return Err(format!("the repo of job {job} is not in the ledger"));
+    }
+    let common = |dir: &Path| {
+        crate::ext::git::git(
+            dir,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .ok()
+        .filter(|r| r.ok())
+        .and_then(|r| fs::canonicalize(r.stdout.trim()).ok())
+    };
+    let w = common(want).ok_or_else(|| {
+        format!(
+            "cannot read the git of the repo to install: {}",
+            want.display()
+        )
+    })?;
+    let h = common(Path::new(&have))
+        .ok_or_else(|| format!("cannot read the git of the repo of job {job}: {have}"))?;
+    if w != h {
+        return Err(format!(
+            "the repo of job {job} ({have}) is a different git from the repo to install ({})",
+            want.display()
         ));
     }
     Ok(())

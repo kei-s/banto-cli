@@ -103,5 +103,5 @@ description = "Build the release as the release workflow does (dist build: the a
 run = ["dist build --artifacts=all", "sh scripts/release-smoke target/distrib"]
 
 [tasks.install]
-description = "Install bnt into $HOME (scripts/install.sh, then scripts/bnt-install: builds HEAD in a throwaway worktree and switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"
+description = "Install bnt into $HOME (scripts/install.sh: builds HEAD in a throwaway worktree, then bnt self install of the built bnt switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"
 run = "sh scripts/install.sh"

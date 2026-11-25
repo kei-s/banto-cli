@@ -21,8 +21,9 @@ The answer is checked on a copy of the ledger before anything switches.
 After the first install, a lead installs a merged change after you approve it (`--approve install`); the lead's steps
 are `bnt help install`. To install your local HEAD yourself: `mise run install` (`--dirty` for uncommitted changes).
 
-`scripts/bnt-install` builds in a throwaway worktree and switches only when the smoke test and the ledger copy check
-pass; otherwise nothing changes.
+`scripts/install.sh` builds the commit in a throwaway worktree and runs `bnt self install` of the built `bnt`, which
+switches only when the smoke test and the ledger copy check pass; otherwise nothing changes. It refuses a commit that
+is older than the current version (an ancestor of it; `--force` installs it anyway).
 
 ## Roll back
 
@@ -30,4 +31,4 @@ pass; otherwise nothing changes.
 - `sh ~/.claude/banto/bin/bnt-rollback` goes back one version; `bnt-rollback <hash>` goes to that version.
 - A ledger backup goes back with `bnt-rollback --restore <backup>`, never with `cp`.
 
-The details are in `bnt self install --help` and at the top of `scripts/bnt-install` and `scripts/bnt-rollback`.
+The details are in `bnt self install --help` and at the top of `scripts/install.sh` and `scripts/bnt-rollback`.

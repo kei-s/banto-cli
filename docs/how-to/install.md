@@ -13,7 +13,7 @@ version later, or to go back, see [update and roll back](update-and-rollback.md)
 | `git`, and a repository on GitHub with `origin` | worktrees and branches | jobs of that repository cannot start |
 | `node` 26.13.1 or later, with its `npm` next to it | `sdk-host` (the Agent SDK host; npm installs the SDK when you install `bnt`). Looked for at `BANTO_NODE_BIN`, then `mise which node`, then `node` on `PATH` | the install stops with `ng-build` |
 | [mise](https://mise.jdx.dev/) and Rust (only to build from source) | the pinned Rust and node (`mise.toml`) | the build fails |
-| `sqlite3` | the approval check of an install from source (`scripts/bnt-install`) and `bnt-rollback --restore` (or `BANTO_SQLITE3_BIN`) | they stop with a fix line (a first install and `bnt self install` need none) |
+| `sqlite3` | `bnt-rollback --restore` (or `BANTO_SQLITE3_BIN`) | it stops with a fix line (an install needs none) |
 
 Check them: `command -v hc`, `claude --version`, `gh auth status`, `node --version`. Each prints a path, a version or
 "Logged in".
@@ -46,7 +46,8 @@ mise trust && mise install
 mise run install -- --first-install
 ```
 
-The flags are in `bnt self install --help` and at the top of `scripts/bnt-install`.
+`scripts/install.sh` builds HEAD in a throwaway worktree and runs `bnt self install` of the built `bnt`. The flags are
+in `bnt self install --help` and at the top of `scripts/install.sh`.
 
 ## Check the install
 
@@ -66,7 +67,7 @@ mkdir -p ~/.config/banto && ~/.claude/banto/bin/bnt help config > ~/.config/bant
 
 | what | how it changes | how to undo |
 |---|---|---|
-| `~/.claude/banto/` | `bin/bnt` (a symlink to a version), `bin/bnt-stats`, `bin/bnt-install` (only from source), `bin/bnt-rollback`, the guides (`*.md`), the Claude Code plugin with the `bnt` hooks (`plugin/`) and `sdk-host/` | `sh ~/.claude/banto/bin/bnt-rollback` goes back one version. To stop using banto, remove this folder and the plugin |
+| `~/.claude/banto/` | `bin/bnt` (a symlink to a version), `bin/bnt-stats`, `bin/bnt-rollback`, the guides (`*.md`), the Claude Code plugin with the `bnt` hooks (`plugin/`) and `sdk-host/` | `sh ~/.claude/banto/bin/bnt-rollback` goes back one version. To stop using banto, remove this folder and the plugin |
 | Claude Code plugins (user scope) | installs and enables the `banto` plugin, which carries the hooks (the watcher, session start, stop, pre-tool) | `claude plugin` can disable or remove it |
 | `~/.claude/settings.json` | removes `bnt` hooks written there by hand, because the plugin already runs them. Other hooks and keys stay | — |
 | `~/.local/share/banto/releases/` | the binary, guides and plugin of each version, and `history` (the record of installs and rollbacks) | old versions are pruned by the next install |

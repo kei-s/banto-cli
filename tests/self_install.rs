@@ -300,11 +300,14 @@ fn ledger_state(sb: &Sandbox) -> Vec<Option<(Vec<u8>, SystemTime)>> {
 }
 
 /// A first install into an empty HOME places the version under releases/<git>, the symlink, the guides and plugin of
-/// the tree (@HOME@ replaced), bnt-rollback, the sdk-host with its entry and node-path, and one history line. It does not
-/// place bnt-install
+/// the tree (@HOME@ replaced), bnt-rollback, the sdk-host with its entry and node-path, and one history line. It
+/// removes the retired source install script that earlier versions placed next to bnt-rollback
 #[test]
 fn first_install_places_the_release() {
     let sb = Sandbox::new();
+    let retired = sb.link().with_file_name(format!("{BIN}-install"));
+    fs::create_dir_all(retired.parent().unwrap()).unwrap();
+    fs::write(&retired, "#!/bin/sh\nexit 0\n").unwrap();
     let out = ok(&sb.install(&["--first-install"]));
     let v = git_of_bnt();
     assert_eq!(sb.current(), v);
@@ -337,7 +340,7 @@ fn first_install_places_the_release() {
         sb.root.join("nodes/node").display().to_string()
     );
     assert!(sb.rel().join(&v).join("bnt-stats").is_file());
-    assert!(!sb.link().with_file_name("bnt-install").exists());
+    assert!(!retired.exists());
     assert_eq!(sb.last(), (v.clone(), "ok".into(), "-".into()));
     // the post-install checks ran the installed version
     assert!(

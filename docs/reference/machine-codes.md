@@ -39,7 +39,7 @@ The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON 
 - `3`:
   - list ids have one shape: `id` is a number and `label` is the display id. `backlog list --json` changed (`id` was the string `"B12"`, now `12` with `label` `"B12"`); `ask` objects already had this shape; `queue list --json` items gain `label` (the queue id as a string, the way the text shows it)
   - `version --json` and `show <message id> --answer-line … --json` carry the head
-  - exit codes: a new code for "run again later", approval failures share `15`, `close` on a done job is `7`, the `bnt-install` lock is `14`. See [Exit codes](#exit-codes)
+  - exit codes: a new code for "run again later", approval failures share `15`, `close` on a done job is `7`, the install lock is `14`. See [Exit codes](#exit-codes)
 
 ## Failure of a `--json` command
 
@@ -189,31 +189,31 @@ Source: `src/message.rs` `code_of`. Today the only source of a code is a routine
 |---|---|---|---|
 | `mcp-load` | question | banto | MCP tools are not available for an `--mcp` job (routine kind, from `bnt mcp check`) |
 
-## `bnt-install`
+## `bnt self install`
 
-`scripts/bnt-install` (installed as `~/.claude/banto/bin/bnt-install`). Read the exit code and the machine lines below, not the human lines (their wording may change).
+`bnt self install` installs a release, or a commit that `scripts/install.sh` built (the exit code of `install.sh` is that of `bnt self install`, except its own failures before it: `1` for a build or a missing commit, `2` for its usage). Read the exit code and the machine lines below, not the human lines (their wording may change).
 
 ### Exit codes
 
-The full table for `bnt-install` and `bnt-rollback` (`scripts/bnt-rollback`, installed as `~/.claude/banto/bin/bnt-rollback`). Where the meaning is the same as bnt's [Exit codes](#exit-codes), the number is the same (the lock is `14`); the others are this script's own numbers, not bnt's meanings.
+The full table for `bnt self install` and `bnt-rollback` (`scripts/bnt-rollback`, installed as `~/.claude/banto/bin/bnt-rollback`). Where the meaning is the same as bnt's [Exit codes](#exit-codes), the number is the same (the lock is `14`); the others are the install's own numbers, not bnt's meanings.
 
-| code | script | meaning |
+| code | command | meaning |
 |---|---|---|
 | `0` | both | installed, or skipped with `--skip-contained` (see the `skip` line); rolled back, `--list`, `--restore` done |
-| `1` | both | failed. `bnt-install`: nothing switched, history has an `ng-*` row (`ng-build`, `ng-smoke`, `ng-ledger`, `ng-approval`) or a precondition failed. `bnt-rollback`: nothing to roll back to, no history or backup, `--restore` failed |
-| `2` | `bnt-install` | usage error, including the approval arguments (nothing written) |
-| `3` | `bnt-install` | the SHA is an ancestor of the current version; refused without `--force` (nothing written) |
-| `5` | both | `bnt-install`: installed, but a post-install check (`version`, `doctor`, `status --brief`) was non-zero; not rolled back. `bnt-rollback`: rolled back, but `version` of the restored version was non-zero (`src/guide.rs` `INSTALL_EXIT_CHECK`) |
-| `6` | `bnt-install` | the ledger schema major goes up while other jobs are not done (`ng-major`; not switched. `INSTALL_EXIT_MAJOR`) |
-| `14` | `bnt-install` | another install holds the lock and the wait ran out; run the same command again later (`INSTALL_EXIT_LOCKED`; same as bnt's `Lock`) |
+| `1` | both | failed. `bnt self install`: nothing switched, history has an `ng-*` row (`ng-build`, `ng-smoke`, `ng-ledger`, `ng-approval`, `ng-plugin`) or a precondition failed. `bnt-rollback`: nothing to roll back to, no history or backup, `--restore` failed |
+| `2` | `bnt self install` | usage error, including the approval arguments (nothing written) |
+| `3` | `bnt self install` | older than the current version (from source: the commit is an ancestor of the current version's commit); refused without `--force` (nothing written) |
+| `5` | both | `bnt self install`: installed, but a post-install check (`version`, `doctor`, `status --brief`) was non-zero; not rolled back. `bnt-rollback`: rolled back, but `version` of the restored version was non-zero (`src/guide.rs` `INSTALL_EXIT_CHECK`) |
+| `6` | `bnt self install` | the ledger schema major goes up while other jobs are not done (`ng-major`; not switched. `INSTALL_EXIT_MAJOR`) |
+| `14` | `bnt self install` | another install holds the lock and the wait ran out; run the same command again later (`INSTALL_EXIT_LOCKED`; same as bnt's `Lock`) |
 | `127` | `bnt-rollback` | `--restore` without a backup file name (the shell's `${var:?}`; usage error) |
-| `130`, `143` | `bnt-install` | interrupted (INT; TERM or HUP); the lock is removed |
+| `130`, `143` | `bnt self install` | interrupted (INT; TERM or HUP); the lock is removed |
 
 ### Machine lines
 
 | line | stream | meaning |
 |---|---|---|
-| `bnt-install: skip <hash>` | stderr | `--skip-contained` and `<hash>` is already contained in the current version; nothing built, history not written, exit 0. Prefix: `src/guide.rs` `INSTALL_SKIP_LINE`. bnt reads only this line, never the human line |
+| `bnt self install: skip <hash>` | stderr | `--skip-contained` and `<hash>` is already contained in the current version; history not written, exit 0. Prefix: `src/guide.rs` `install_skip_line`. bnt reads only this line, never the human line |
 
 ### `releases/history` columns
 

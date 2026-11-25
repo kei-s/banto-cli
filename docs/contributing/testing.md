@@ -76,7 +76,7 @@ changes or the cache is deleted.
 
 The host reads `BANTO_BIN` (default `~/.claude/banto/bin/bnt`), `BANTO_ROOT`, `BANTO_SDK_LINGER_MS` (how long the
 socket stays open after the end; default 1000) and, in `bin/bnt-sdk-host`, `BANTO_NODE_BIN` (else the `node-path` that
-`bnt-install` writes, else node on `PATH`).
+`bnt self install` writes, else node on `PATH`).
 
 ## Waiting
 

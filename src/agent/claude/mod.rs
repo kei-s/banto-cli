@@ -65,7 +65,7 @@ pub const PLUGIN_MARKETPLACE_JSON: &str = ".claude-plugin/marketplace.json";
 pub const PLUGIN_SCOPE: &str = "user";
 
 /// The personal Claude Code settings, relative to `$HOME`. The user-scope plugin carries the hooks of `bnt`, so
-/// bnt-install removes them from here with `bnt hook sync-settings`, and doctor checks none are left.
+/// bnt self install removes them from here with `bnt hook sync-settings`, and doctor checks none are left.
 pub const SETTINGS_JSON_REL: &str = ".claude/settings.json";
 /// The env that moves the Claude Code settings folder. Only when it is absolute, [`SETTINGS_FILE`] under it is used
 /// instead of [`SETTINGS_JSON_REL`]. The place of `bnt` itself (`~/.claude/banto`) does not move.

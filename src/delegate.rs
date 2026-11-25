@@ -113,7 +113,7 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/store/**",
         "src/wake/**",
         "sdk-host/**",
-        "scripts/bnt-install",
+        "scripts/install.sh",
         "scripts/bnt-rollback",
         "share/docs/banto.md",
     ],

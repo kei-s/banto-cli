@@ -15,7 +15,7 @@ is not missed. It runs:
 macOS `/bin/sh` is bash 3.2. With a UTF-8 locale such as `ja_JP.UTF-8`, it reads the first byte of a non-ASCII
 character right after `$name` as part of the name, so the variable expands empty and the rest of the character comes
 out garbled. Linux `/bin/sh` is usually dash, which does not do this. `scripts_under_bin_sh_and_ja_locale_keep_variables`
-in `tests/release.rs` runs the shipped scripts (`install.sh`, `bnt-install`, `bnt-rollback`) with `/bin/sh` and
+in `tests/release.rs` runs the shipped scripts (`install.sh`, `bnt-rollback`) with `/bin/sh` and
 `LANG=ja_JP.UTF-8` and checks that the variables in their messages are not empty. It finds the fault only on macOS; on
 dash it just passes.
 
@@ -32,7 +32,7 @@ dash it just passes.
   group, forward signals with `trap`, or, when it must detach the child, do it with `setsid` so that it is clear.
 - Do not hard-code the absolute path of an external tool (node, npm, sqlite3 and the like). Look for it in this order:
   `BANTO_<TOOL>_BIN`, then a fixed way such as mise, then `PATH`; when it is missing, stop with a line that says how to
-  fix it (`find_sqlite` in `bnt-rollback`, the node of `sdk-host` in `bnt-install`).
+  fix it (`find_sqlite` in `bnt-rollback`).
 
 ## Shell kept in Rust strings
 

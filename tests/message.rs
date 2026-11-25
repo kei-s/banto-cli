@@ -1870,7 +1870,7 @@ fn hint_of(out: &str, id: i64) -> Option<String> {
 }
 
 /// Writes a PR URL and a carried approval (automerge carried) to the ledger, and an install ok line of this job to the
-/// releases history under HOME (the job is the 8th column, as bnt-install writes it).
+/// releases history under HOME (the job is the 8th column, as `bnt self install` writes it).
 fn record_pr_install_carry(s: &Sandbox) {
     let db = s.db();
     db.execute(

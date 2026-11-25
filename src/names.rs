@@ -91,7 +91,7 @@ pub const CONFIG_KEY_HC_BIN: &str = "hc_bin";
 /// Where the role guides go, relative to `$HOME`.
 pub const DOCS_DIR_REL: &str = ".claude/banto";
 
-/// The internal command that installs the plugin in the user scope (`bnt hook <this>`). bnt-install and bnt-rollback
+/// The internal command that installs the plugin in the user scope (`bnt hook <this>`). bnt self install and bnt-rollback
 /// call it; people do not.
 pub const HOOK_INSTALL_PLUGIN: &str = "install-plugin";
 
@@ -104,7 +104,7 @@ pub const ROLLBACK_REL: &str = ".claude/banto/bin/bnt-rollback";
 /// Where each release's binary goes, relative to `$HOME` (`<releases>/<hash>/bnt`).
 pub const RELEASES_REL: &str = ".local/share/banto/releases";
 
-/// The release history under the releases folder. bnt-install and bnt-rollback write it; `bnt next` reads it to
+/// The release history under the releases folder. bnt self install and bnt-rollback write it; `bnt next` reads it to
 /// see whether a job was installed.
 pub const RELEASES_HISTORY: &str = "history";
 
@@ -172,7 +172,7 @@ pub const HERDR_APP: &str = "herdr-app";
 /// The config folder name (`$XDG_CONFIG_HOME/<this>/` or `$HOME/<XDG_CONFIG_DEFAULT_REL>/<this>/`).
 pub const CONFIG_DIR: &str = "banto";
 
-/// The config file name (under `CONFIG_DIR`; install.sh never touches it).
+/// The config file name (under `CONFIG_DIR`; an install never touches it).
 pub const CONFIG_FILE: &str = "config.toml";
 
 /// The default when `XDG_CONFIG_HOME` is not set or is relative, relative to `$HOME` (also on macOS).
@@ -193,7 +193,7 @@ pub const ROOT: &str = "ROOT";
 /// The env suffix of the test doors (`BANTO_DEV=1` turns them on).
 pub const DEV: &str = "DEV";
 
-/// The guides that ship (install.sh copies `share/docs/` of the repository under `DOCS_DIR_REL`).
+/// The guides that ship (an install writes them under `DOCS_DIR_REL`).
 pub const DOC_FILES: &[&str] = &[
     BANTO_DOC,
     LEAD_DOC,
@@ -491,14 +491,17 @@ pub const OP_LANG_SLIP: &str = "lang-slip";
 /// jobs (one row per run; data `{"op", "jobs": [{"job", "dirs", "bytes"}], "dirs", "bytes"}`).
 pub const OP_SWEEP_DONE: &str = "sweep-done";
 
-/// The message ID of the bnt-install approval (the same as `--approved`; for callers that cannot pass arguments, such
-/// as install.sh).
+/// The message ID of the install approval that scripts/install.sh reads (the same as its `--approved`; for callers
+/// that cannot pass arguments, such as `mise run install`).
 pub const INSTALL_APPROVED_ENV: &str = "INSTALL_APPROVED";
 
-/// The job that bnt-install installs (the same as `--job`).
+/// The job that scripts/install.sh installs (the same as its `--job`).
 pub const INSTALL_JOB_ENV: &str = "INSTALL_JOB";
 
-/// The first bnt-install, with no ledger yet (the same as `--first-install`; value 1).
+/// The command word of the install (`bnt self install`).
+pub const SELF_CMD: &str = "self";
+
+/// The first install of scripts/install.sh, with no ledger yet (the same as its `--first-install`; value 1).
 pub const INSTALL_FIRST_ENV: &str = "INSTALL_FIRST";
 
 /// The env suffix of a mark file that the verify child (`__verify-run`) appends one line to each time it fails to take
@@ -595,11 +598,11 @@ pub const SDK_SOCK_EXT: &str = ".sock";
 /// ledger's convs (`ask::banto_is_sdk`).
 pub const SURFACE: &str = "SURFACE";
 
-/// The entry point of the Agent SDK host, relative to `$HOME` (bnt-install places it; tests replace it with
+/// The entry point of the Agent SDK host, relative to `$HOME` (bnt self install places it; tests replace it with
 /// `BANTO_SDK_HOST_BIN`).
 pub const SDK_HOST_REL: &str = ".claude/banto/sdk-host/bin/bnt-sdk-host";
 
-/// The internal command that removes the hooks of `bnt` from settings.json (`bnt hook <this>`; bnt-install and
+/// The internal command that removes the hooks of `bnt` from settings.json (`bnt hook <this>`; bnt self install and
 /// bnt-rollback call it; people do not).
 pub const HOOK_SYNC_SETTINGS: &str = "sync-settings";
 
@@ -647,7 +650,7 @@ pub const OP_WATCH_WAKE: &str = "wake";
 
 /// The read-only bin that prints the counts that watch decision quality from events
 /// (`bnt-stats [--since D] [--until D] [--json|--brief]`; anyone may run it).
-/// Keep it the same as the `[[bin]] name` in Cargo.toml. bnt-install places it next to [`BIN`].
+/// Keep it the same as the `[[bin]] name` in Cargo.toml. bnt self install places it next to [`BIN`].
 pub const STATS_BIN: &str = "bnt-stats";
 
 /// The head of the one line of `bnt-stats --brief`.
@@ -753,9 +756,9 @@ pub const ASK_REWAKE_META: &str = "ask_rewake:";
 pub const META_STATS_SHOWN: &str = "inbox_stats_shown";
 
 /// What install covers. When the diff of the merge commit touches no path that starts with one of these, no install is
-/// needed (`guide::touches_install_targets`). These are what scripts/bnt-install installs or builds with: the binary
-/// (src, Cargo.toml, Cargo.lock, build.rs), share (plugin and guides), bnt-install, bnt-rollback, sdk-host, and
-/// mise.toml, which fixes the Rust of the build and the node of sdk-host. A job of only scripts or only docs is not
+/// needed (`guide::touches_install_targets`). These are what scripts/install.sh builds and `bnt self install`
+/// installs: the binary (src, Cargo.toml, Cargo.lock, build.rs), share (plugin and guides), install.sh, bnt-rollback,
+/// sdk-host, and mise.toml, which fixes the Rust of the build and the node of sdk-host. A job of only scripts or only docs is not
 /// covered.
 pub const INSTALL_TARGETS: &[&str] = &[
     "src/",
@@ -763,7 +766,7 @@ pub const INSTALL_TARGETS: &[&str] = &[
     "Cargo.lock",
     "build.rs",
     "share/",
-    "scripts/bnt-install",
+    "scripts/install.sh",
     "scripts/bnt-rollback",
     "sdk-host/",
     "mise.toml",

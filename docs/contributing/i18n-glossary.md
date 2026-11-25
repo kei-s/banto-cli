@@ -13,7 +13,7 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | | |
 |---|---|
 | Product | Banto (in a sentence: banto) |
-| Command | `bnt`; the other binaries and scripts: `bnt-stats`, `bnt-install`, `bnt-rollback`, `bnt-sdk-host` (provisional) |
+| Command | `bnt`; the other binaries and scripts: `bnt-stats`, `bnt-rollback`, `bnt-sdk-host` (provisional) |
 | Code identifiers | crate `banto_cli`; `names::BIN`, `names::CRATE`, `names::ENV_PREFIX`; `Env::banto`, `Env::banto_flag`, `Env::banto_num` |
 | Stored values | ledger file `banto.db`; backup files `banto-<time>.db`; terminal labels `banto.role`, `banto.job`, `banto.task`; branches `banto/<theme>--<task>`; Herdr tab IDs `tbbanto-<lead>-<secs>`; plugin and marketplace name `banto` |
 | Ledger tables and columns | none |
