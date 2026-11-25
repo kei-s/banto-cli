@@ -115,7 +115,8 @@ a command.
 
 `mise run test-changed [<base>]` (`scripts/test-changed`) runs the tests that `scripts/test-changed.map` gives for the
 changed files (against `<base>`, `BANTO_VERIFY_BASE` or `origin/main`), plus `--lib` and `docs` for a change under
-`src/`, and `lint-rust` or `lint-sh` for changed Rust or shell. A file the map does not know runs everything
+`src/`, and `lint-rust` or `lint-sh` for changed Rust or shell. A change under `tests/e2e/` runs `mise run test-e2e`
+after them (the map name `e2e`). A file the map does not know runs everything
 (`mise run ci`). The map is a guess of the tests that mostly exercise a file; `mise run ci` before a commit still runs
 everything. When you add a file under `src/`, add its line to the map (`mise run lint-sh` runs
 `test-changed --check-map`).

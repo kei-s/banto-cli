@@ -2,7 +2,8 @@
 #
 # One line: "<path glob> <test>...". The first line that matches wins. A glob works like a sh case pattern (* also
 # crosses /).
-# Tests: all = every test, none = no test (documents), a name = the test binary tests/<name>.rs (several, by spaces).
+# Tests: all = every test, none = no test (documents), a name = the test binary tests/<name>.rs (several, by spaces),
+#   e2e = mise run test-e2e (the scenario tests; no tests/e2e.rs needed), run after the chosen tests and checks.
 # A change under src/ also runs the unit tests (--lib) and docs. A changed tests/<name>.rs runs its own binary.
 # A file that no line matches runs every test.
 # Almost every test runs the real bnt binary, so a line names the tests that mostly exercise the file; mise run ci
@@ -117,9 +118,9 @@ mise.toml all
 # The shared fakes and sandbox of every test binary
 tests/common/* all
 
-# The scenario tests are built only with the feature e2e, which the runs here do not turn on: mise run test-e2e (in
-# mise run ci) runs them, and lint-rust checks them with clippy
-tests/e2e/* none
+# The scenario tests are built only with the feature e2e: a change runs mise run test-e2e (mise run ci also runs it),
+# and lint-rust checks them with clippy
+tests/e2e/* e2e
 
 # Shipped scripts, guides and hooks
 scripts/install.sh release
