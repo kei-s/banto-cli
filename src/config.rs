@@ -1053,7 +1053,7 @@ impl Config {
             return format!(
                 "How to ask (config [ask]): for a question or final, put an ask in the ledger with {BIN} ask --ref <ID> and end the turn \
                  (do not use {}. bnt builds the question text, options and recommendation from the decisions. When the answer comes, {BIN} inbox shows a {BIN} post answer line)",
-                crate::agent::ask_tool(crate::agent::RUNNING)
+                crate::agent::ask_tool(crate::agent::BANTO)
             );
         }
         let how = if self.ask_one_at_a_time(env) {

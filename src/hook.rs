@@ -214,7 +214,7 @@ fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
     let texts: Vec<String> = taken_notice(env, input)
         .into_iter()
         .chain(crate::agent::banto_mode_warning(
-            crate::agent::RUNNING,
+            crate::agent::running(env),
             input,
         ))
         .collect();
@@ -262,7 +262,7 @@ fn claim_pending_banto(env: &Env, input: &Value) -> Option<(String, PathBuf)> {
     let root = env.state_root().ok()?;
     let mut l = Ledger::open_existing(&root).ok()??;
     let sid = input_str(input, "session_id");
-    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
+    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
     match l.read(|tx| context::live_other_banto(tx, pid, sid)).ok()? {
         Some((t, None)) => Some((t, crate::handoff::memo_dir(&root).join(names::HANDOFF_FILE))),
         _ => None,
@@ -325,7 +325,7 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
             let root = env.state_root()?;
             match Ledger::open_existing(&root)? {
                 Some(mut l) => {
-                    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
+                    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
                     l.write_quiet(|tx| {
                         // A new or resumed session: the turn goes on
                         clear_turn_end(tx, bind)?;
@@ -657,7 +657,10 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
         return Ok(HookOut::silent());
     };
     let env = match input_str(input, "session_id") {
-        Some(sid) => env.with(crate::agent::session_id_var(crate::agent::RUNNING), sid),
+        Some(sid) => env.with(
+            crate::agent::session_id_var(crate::agent::running(env)),
+            sid,
+        ),
         None => env.clone(),
     };
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
@@ -921,7 +924,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
     // only the banto's agent (a child agent in the same terminal inherits HC_TERMINAL_ID, so the terminal alone does not
     // tell). The agent pid remembered at register must equal the pid of the agent that called the hook (when it cannot be
     // read, the watcher does not run)
-    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
+    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
     let fpid = l.read(|tx| context::banto_pid(tx))?;
     if fpid.is_none() || pid != fpid {
         // when the remembered agent has ended (the banto restarted the agent), there is no watcher until register runs again;

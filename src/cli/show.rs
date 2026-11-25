@@ -434,8 +434,8 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     // register even when free space is short, or the banto could not set up its watcher again after the agent restarts. It
     // writes only a few lines of terms and meta; the backup is skipped when space is short
     l.space_guard = false;
-    let env_sid = env.get(crate::agent::session_id_var(crate::agent::RUNNING));
-    let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
+    let env_sid = env.get(crate::agent::session_id_var(crate::agent::running(env)));
+    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
     // an SDK banto registers under the terminal name of its conversation: agent's HC_TERMINAL_ID is the hc address, and
     // delivery cannot find the conversation by the address. A conversation already registered is not overwritten
     let (term, prev) = l.write(|tx| {
@@ -475,7 +475,7 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     if sid.is_none() || pid.is_none() {
         println!(
             "Note: no {} or agent pid, so the watcher ({BIN} hook watch) does not run. Run it again from the agent's Bash",
-            crate::agent::session_id_var(crate::agent::RUNNING)
+            crate::agent::session_id_var(crate::agent::running(env))
         );
     }
     if let Some(p) = prev {

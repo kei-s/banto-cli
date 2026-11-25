@@ -1106,11 +1106,14 @@ mod tests {
         let home = PathBuf::from("/h");
         let r = "/bnt-test-root/jobs/r1";
         let wt = format!("{r}/wt/t1");
-        let sp = format!("{}/proj/sess/scratchpad", pretool::scratch_root().display());
+        let sp = format!(
+            "{}/proj/sess/scratchpad",
+            pretool::scratch_roots()[0].display()
+        );
         let roots = [
             PathBuf::from(format!("{r}/reports")),
             PathBuf::from(&wt),
-            pretool::scratch_root(),
+            pretool::scratch_roots()[0].clone(),
         ];
         let v = "mise run test-changed";
         let v40 =

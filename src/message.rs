@@ -1022,7 +1022,7 @@ fn no_path(msg: String, fix: String) -> Fail {
 pub fn fix_ask_button(id: i64) -> String {
     format!(
         "ask with buttons (put the job name or #PR in the {} question. For the SDK banto with [ask] {} = {}, place the question with {BIN} {} --ref {id}). When it is pressed or answered, run it again without --via",
-        crate::agent::ask_tool(crate::agent::RUNNING),
+        crate::agent::ask_tool(crate::agent::BANTO),
         names::ASK_KEY_CHANNEL,
         names::ASK_CHANNEL_LEDGER,
         names::ASK_CMD

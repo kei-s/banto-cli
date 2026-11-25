@@ -264,6 +264,8 @@ pub fn hc_run_head(env: &Env, l: &Launch) -> Vec<String> {
             l.role.task().unwrap_or_default()
         ),
         format!("{}={}", names::env_var("BIND"), l.bind),
+        // the kind of the agent in this terminal, for its hooks and Bash (agent::running)
+        format!("{}={}", names::env_var(names::AGENT), l.agent),
     ]);
     // the overrides of the root and hc (tests, development) go to the child too, so that it sees the same ledger
     for k in [names::ROOT, "HC_BIN"] {

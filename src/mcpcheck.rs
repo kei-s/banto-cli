@@ -381,7 +381,7 @@ fn cmd_check(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let src = Source {
         cwd,
         sid: sid_t.or_else(|| {
-            env.get(crate::agent::session_id_var(crate::agent::RUNNING))
+            env.get(crate::agent::session_id_var(crate::agent::running(env)))
                 .map(str::to_string)
         }),
         since: Some(since),
@@ -459,8 +459,8 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
     let cfg = Config::load(env);
     let required = cfg.mcp_required(env);
     let wait = Duration::from_secs(cfg.mcp_wait_s(env));
-    let projects = crate::agent::projects_dir(crate::agent::RUNNING, env)?;
-    let logs = crate::agent::mcp_log_dir(crate::agent::RUNNING, env)?;
+    let projects = crate::agent::projects_dir(crate::agent::running(env), env)?;
+    let logs = crate::agent::mcp_log_dir(crate::agent::running(env), env)?;
     let cwd = &src.cwd;
     let sid = src.sid.clone();
     // waiting: reread only when the log file changed (otherwise wait a while and look only at the modification time)
@@ -470,15 +470,19 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
     loop {
         let at = match (sid.as_deref(), src.since) {
             (Some(_), _) => crate::agent::locate_transcript(
-                crate::agent::RUNNING,
+                crate::agent::running(env),
                 &projects,
                 cwd,
                 sid.as_deref(),
                 0,
             ),
-            (None, Some(since)) => {
-                crate::agent::locate_transcript(crate::agent::RUNNING, &projects, cwd, None, since)
-            }
+            (None, Some(since)) => crate::agent::locate_transcript(
+                crate::agent::running(env),
+                &projects,
+                cwd,
+                None,
+                since,
+            ),
             (None, None) => None,
         };
         if let Some(p) = at {
@@ -489,7 +493,7 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
                 let text = std::fs::read_to_string(&p).unwrap_or_default();
                 found = Some((
                     p,
-                    crate::agent::mcp_states(crate::agent::RUNNING, &text, &required),
+                    crate::agent::mcp_states(crate::agent::running(env), &text, &required),
                 ));
             }
         }
@@ -524,7 +528,7 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
             let reason = match (state, sid.as_deref()) {
                 ("ok", _) | (_, None) => None,
                 (_, Some(sid)) => {
-                    crate::agent::mcp_log_reason(crate::agent::RUNNING, &logs, cwd, &name, sid)
+                    crate::agent::mcp_log_reason(crate::agent::running(env), &logs, cwd, &name, sid)
                 }
             };
             rows.push(Row {

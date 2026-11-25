@@ -402,7 +402,7 @@ fn post_answer_do(
         via,
         said: a.val("said"),
         head: head.as_deref(),
-        session: env.get(crate::agent::session_id_var(crate::agent::RUNNING)),
+        session: env.get(crate::agent::session_id_var(crate::agent::running(env))),
         delegate: delegate_in.as_ref(),
     });
     let body = read_body()?;

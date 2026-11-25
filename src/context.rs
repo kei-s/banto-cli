@@ -426,7 +426,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 "check that you are not calling from another job's terminal",
             ));
         }
-        let sid_var = crate::agent::session_id_var(crate::agent::RUNNING);
+        let sid_var = crate::agent::session_id_var(crate::agent::running(env));
         let binding = match (&t.session_id, env.get(sid_var)) {
             (None, _) => Binding::Unbound("not bound by SessionStart".into()),
             (Some(_), None) => Binding::Unbound(format!("no {sid_var}")),
@@ -456,7 +456,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
             if !is_banto(
                 conn,
                 None,
-                crate::agent::caller_pid(crate::agent::RUNNING, env),
+                crate::agent::caller_pid(crate::agent::running(env), env),
             )? {
                 return Ok(Ctx::none(format!(
                     "terminal {term} is the banto, but this is not the agent that registered (pid {registered}). {fix}"

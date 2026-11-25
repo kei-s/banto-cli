@@ -184,7 +184,7 @@ pub fn answered_asks(
 /// so the text decides. A prompt that only mentions a tag word is false.
 pub fn is_system_notice(prompt: &str) -> bool {
     let t = prompt.trim_start();
-    crate::agent::system_notice_tags(crate::agent::RUNNING)
+    crate::agent::system_notice_tags(crate::agent::BANTO)
         .iter()
         .any(|tag| t.starts_with(tag))
 }
@@ -235,7 +235,7 @@ pub fn answers_of(input: &Value) -> Option<Vec<Answer>> {
             let id = str_of(input, "tool_use_id")?;
             let path = str_of(input, "transcript_path")?;
             pairs(
-                crate::agent::ask_answers_in_transcript(crate::agent::RUNNING, Path::new(path), id)
+                crate::agent::ask_answers_in_transcript(crate::agent::BANTO, Path::new(path), id)
                     .as_ref(),
             )
         })
@@ -260,7 +260,7 @@ pub fn ask_answer(env: &Env, input: &Value) -> Res<()> {
     if input
         .get("tool_name")
         .and_then(Value::as_str)
-        .is_some_and(|t| t != crate::agent::ask_tool(crate::agent::RUNNING))
+        .is_some_and(|t| t != crate::agent::ask_tool(crate::agent::BANTO))
     {
         return Ok(());
     }
@@ -271,7 +271,7 @@ pub fn ask_answer(env: &Env, input: &Value) -> Res<()> {
     let Some(answers) = answers_of(input) else {
         return Err(Fail::internal(format!(
             "no answer of {} in the input or the transcript (tool_use_id {}). Not recorded",
-            crate::agent::ask_tool(crate::agent::RUNNING),
+            crate::agent::ask_tool(crate::agent::BANTO),
             tool_use_id.unwrap_or("none")
         )));
     };

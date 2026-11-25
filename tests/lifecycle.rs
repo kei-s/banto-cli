@@ -214,6 +214,8 @@ fn start_launches_lead_with_env_settings_and_labels() {
         format!("{}={name}", names::env_var("JOB")),
         format!("{}=", names::env_var("TASK")),
         format!("{}={bind}", names::env_var("BIND")),
+        // the kind of the agent in the terminal, for its hooks and Bash
+        format!("{}=claude", names::env_var(names::AGENT)),
         claude::NO_PROMPT_SUGGESTION.to_string(),
     ] {
         assert!(a.contains(&want), "no {want}: {a:?}");

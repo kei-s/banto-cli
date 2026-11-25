@@ -379,6 +379,10 @@ pub const AGENT_TABLE: &str = "agent";
 pub const AGENT_KEY_KIND: &str = "kind";
 /// The env suffix of `[agent] kind` (`BANTO_AGENT_KIND`).
 pub const AGENT_KIND: &str = "AGENT_KIND";
+/// The env suffix that bnt sets in every role terminal it starts to the kind of the agent running there
+/// (`BANTO_AGENT=<kind>`). The hooks and the Bash of that agent read it (`agent::running`); it is not `[agent] kind`,
+/// which says what the roles a command starts run on.
+pub const AGENT: &str = "AGENT";
 /// The config table of how roles start (`[launch]`).
 pub const LAUNCH_TABLE: &str = "launch";
 /// The config key of the lead's default surface (under `[launch]`; `sdk` or `term`; default term).

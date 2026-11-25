@@ -126,7 +126,7 @@ pub fn strays(procs: &[Proc], agent: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
 /// among the ancestors of report (following the parents in `procs`).
 fn reporter_agent(candidates: &HashSet<u32>, env: &Env, procs: &[Proc], me: u32) -> Option<u32> {
     if let Some(p) =
-        crate::agent::env_pid(crate::agent::RUNNING, env).filter(|p| candidates.contains(p))
+        crate::agent::env_pid(crate::agent::running(env), env).filter(|p| candidates.contains(p))
     {
         return Some(p);
     }

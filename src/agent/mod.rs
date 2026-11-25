@@ -3,8 +3,8 @@
 //! at every place that depends on the agent. Only Claude Code is supported ([`claude`]).
 //!
 //! Two sources of the kind: what `bnt` starts (bin, arguments, environment, plugin and settings) uses the kind of the
-//! config (`[agent] kind`); what reads the agent's own traces (the environment of its hooks and Bash, a hook input, a
-//! terminal screen) uses [`RUNNING`].
+//! config (`[agent] kind`); what reads the agent's own traces (the environment of its hooks and Bash, a hook input) uses
+//! [`running`], from `BANTO_AGENT` that bnt sets in each role terminal; what reads only the banto's uses [`BANTO`].
 
 pub mod claude;
 
@@ -46,10 +46,18 @@ pub fn kind_words(sep: &str) -> String {
         .join(sep)
 }
 
-/// The kind of the agent sessions whose traces bnt reads: its hooks, the Bash of a role and a role's terminal screen.
-/// Only Claude Code's plugin carries the hooks of bnt, so it is Claude. A second kind needs a way to tell the running
-/// agent (for example a variable bnt sets at launch) before this can be anything else.
-pub const RUNNING: AgentKind = AgentKind::Claude;
+/// The kind of the agent session whose traces bnt reads (its hooks, the Bash of a role): `BANTO_AGENT`, which bnt sets in
+/// each role terminal it starts. Without it (the banto, which the user starts, or an agent bnt did not start), or with a
+/// word that is not a kind, Claude Code: a hook must not fail on its input.
+pub fn running(env: &Env) -> AgentKind {
+    env.banto(names::AGENT)
+        .and_then(AgentKind::parse)
+        .unwrap_or(BANTO)
+}
+
+/// The kind of the banto: Claude Code. The user starts the banto, and its asks, approval records and tools are Claude
+/// Code's, so what reads only the banto's traces uses this.
+pub const BANTO: AgentKind = AgentKind::Claude;
 
 /// What the input box on a role's screen holds ([`input_box`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +251,11 @@ pub fn session_id_var(kind: AgentKind) -> &'static str {
     }
 }
 
+/// Whether `k` is the session ID variable of any kind (it is not passed to SETUP and VERIFY).
+pub fn is_session_var(k: &str) -> bool {
+    KINDS.iter().any(|kind| k == session_id_var(*kind))
+}
+
 /// The `app=` value of the status OSC that bnt writes for an agent that does not report itself.
 pub fn osc_app(kind: AgentKind) -> &'static str {
     match kind {
@@ -338,11 +351,14 @@ pub fn mcp_log_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     }
 }
 
-/// The agent's scratchpad root (a root the banto and the workers of a scratch job may write).
-pub fn scratch_root(kind: AgentKind) -> PathBuf {
-    match kind {
-        AgentKind::Claude => claude::scratch_root(),
-    }
+/// The scratchpad roots of every kind (roots the banto and the workers of a scratch job may write).
+pub fn scratch_roots() -> Vec<PathBuf> {
+    KINDS
+        .iter()
+        .map(|k| match k {
+            AgentKind::Claude => claude::scratch_root(),
+        })
+        .collect()
 }
 
 /// The agent's memory folders (a root the banto may write): the root under HOME and the pattern of the parts below it.
@@ -352,11 +368,12 @@ pub fn memory_root(kind: AgentKind, home: &Path) -> (PathBuf, &'static [&'static
     }
 }
 
-/// Whether a command (its head word and the words after it) launches a child agent session.
-pub fn launches_child(kind: AgentKind, head: &str, words: &[String]) -> bool {
-    match kind {
+/// The kind of the child agent session a command (its head word and the words after it) launches, if any. Every kind
+/// is looked for, whatever runs the command.
+pub fn child_agent(head: &str, words: &[String]) -> Option<AgentKind> {
+    KINDS.iter().copied().find(|k| match k {
         AgentKind::Claude => claude::launches_child(head, words),
-    }
+    })
 }
 
 /// The banto's built-in tools (an allowlist).

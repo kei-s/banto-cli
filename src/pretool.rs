@@ -118,8 +118,8 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         let _ = mcp_cli_mark(env, &cfg, input);
     }
     // the banto's tools are an allowlist. A listed tool whose target is not checked goes on without opening the ledger
-    if !(crate::agent::banto_tools(crate::agent::RUNNING).contains(&tool)
-        && !crate::agent::banto_write_tools(crate::agent::RUNNING).contains(&tool))
+    if !(crate::agent::banto_tools(crate::agent::running(env)).contains(&tool)
+        && !crate::agent::banto_write_tools(crate::agent::running(env)).contains(&tool))
         && matches!(find_leader(env)?, Some(Leader::Banto(_)))
         && let Some(reason) = banto_refuse(env, tool, input)
     {
@@ -247,7 +247,7 @@ fn scratch_allowlist(
         return Ok(None);
     }
     let home = env.home().ok();
-    let scratch = [scratch_root()];
+    let scratch = scratch_roots();
     let ctx = |roots: &[PathBuf], verify: &str| -> Option<crate::roallow::Refusal> {
         crate::roallow::check(
             cmd,
@@ -268,7 +268,8 @@ fn scratch_allowlist(
     if w.job_kind != Some(crate::records::JobKind::Scratch) {
         return Ok(None);
     }
-    let mut roots = vec![w.job_dir.join(names::REPORTS_DIR), scratch_root()];
+    let mut roots = vec![w.job_dir.join(names::REPORTS_DIR)];
+    roots.extend(scratch_roots());
     roots.extend(w.wt.clone());
     let Some(r) = ctx(&roots, &w.verify) else {
         return Ok(None);
@@ -289,13 +290,13 @@ fn scratch_allowlist(
 /// Why the banto is stopped (None to let it through): a tool not in the list, and Edit or Write outside the roots it may
 /// write.
 fn banto_refuse(env: &Env, tool: &str, input: &Value) -> Option<String> {
-    if !crate::agent::banto_may_use(crate::agent::RUNNING, tool) {
+    if !crate::agent::banto_may_use(crate::agent::running(env), tool) {
         return Some(format!(
             "not one of the banto's tools ({tool}). Work that builds, implements or sends outside goes to a lead as a job ({} start)",
             names::BIN
         ));
     }
-    if !crate::agent::banto_write_tools(crate::agent::RUNNING).contains(&tool) {
+    if !crate::agent::banto_write_tools(crate::agent::running(env)).contains(&tool) {
         return None;
     }
     let path = input
@@ -371,9 +372,9 @@ pub(crate) fn under_root(p: &Path, root: &Path, pat: &[&str]) -> bool {
             .all(|(want, got)| *want == "*" || std::ffi::OsStr::new(want) == *got)
 }
 
-/// The root of the agent's scratchpad ([`crate::agent::scratch_root`]).
-pub(crate) fn scratch_root() -> PathBuf {
-    crate::agent::scratch_root(crate::agent::RUNNING)
+/// The scratchpad roots of every agent kind ([`crate::agent::scratch_roots`]).
+pub(crate) fn scratch_roots() -> Vec<PathBuf> {
+    crate::agent::scratch_roots()
 }
 
 /// Whether a worker or reviewer of a scratch job may write the path with Edit or Write. The roots it may write: under the
@@ -385,7 +386,7 @@ fn worker_may_write(w: &Worker, path: &str, cwd: Option<&Path>) -> bool {
     };
     under_root(&p, &w.job_dir.join(names::REPORTS_DIR), &[])
         || w.wt.as_deref().is_some_and(|wt| under_root(&p, wt, &[]))
-        || under_root(&p, &scratch_root(), &[])
+        || scratch_roots().iter().any(|r| under_root(&p, r, &[]))
 }
 
 /// Walks to the real path one part at a time from the start (existing parts get their symlinks resolved, `..` is the
@@ -435,14 +436,15 @@ fn banto_may_write(env: &Env, path: &str, cwd: Option<&Path>) -> bool {
         }
     }
     if let Ok(home) = env.home()
-        && let (root, pat) = crate::agent::memory_root(crate::agent::RUNNING, &home)
+        && let (root, pat) = crate::agent::memory_root(crate::agent::BANTO, &home)
         && under(&root, pat)
     {
         return true;
     }
-    [scratch_root(), PathBuf::from(names::TMP_ROOT)]
-        .iter()
-        .any(|r| under(r, &[]))
+    scratch_roots()
+        .into_iter()
+        .chain([PathBuf::from(names::TMP_ROOT)])
+        .any(|r| under(&r, &[]))
 }
 
 /// The deny for a heavy check run without a slot (the fix shows the wrapped form).
@@ -558,7 +560,7 @@ pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
 
 /// Looks for an entry of the ledger's pid table by `CLAUDE_PID`, then the ancestors.
 fn match_pid<T: Clone>(env: &Env, pids: &HashMap<u32, T>) -> Option<T> {
-    let own = crate::agent::env_pid(crate::agent::RUNNING, env);
+    let own = crate::agent::env_pid(crate::agent::running(env), env);
     match own.and_then(|p| pids.get(&p)) {
         Some(r) => Some(r.clone()),
         None => ancestors(ANCESTOR_MAX)
@@ -599,7 +601,7 @@ fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
         return Ok(None);
     }
     let artifact = l.read(|tx| crate::records::artifact_allowed(tx, &job))?;
-    if artifact && crate::agent::artifact_mcp_tool(crate::agent::RUNNING, tool) {
+    if artifact && crate::agent::artifact_mcp_tool(crate::agent::running(env), tool) {
         return Ok(None);
     }
     let reason = if artifact {
@@ -1405,10 +1407,8 @@ impl Checker<'_> {
             "git" => self.git(args, cwd.as_deref()),
             "gh" => gh(args),
             "hc" => hc(args),
-            _ if crate::agent::launches_child(crate::agent::RUNNING, &head, &words[i..]) => {
-                Some(hit("claude (launching a child claude)", WHY_AGENT))
-            }
-            _ => None,
+            _ => crate::agent::child_agent(&head, &words[i..])
+                .map(|k| hit(format!("{k} (launching a child {k})"), WHY_AGENT)),
         }
     }
 

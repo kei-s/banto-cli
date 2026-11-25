@@ -534,7 +534,14 @@ fn deliver_inner(
         Some(Peer::Gone) => Delivery::Gone {
             term: Some(term.clone()),
         },
-        Some(p) => send(&path, &term, p, messages),
+        // the recipient is a role, started on the kind of the config (a terminal banto is not sent to)
+        Some(p) => send(
+            &path,
+            &term,
+            p,
+            messages,
+            crate::config::Config::load(env).agent_kind(env)?,
+        ),
     };
     record_all(l, messages, peer, &d)?;
     Ok(d)
@@ -598,11 +605,11 @@ enum Input {
     Draft,
 }
 
-fn input_of(path: &Path, term: &str) -> Input {
+fn input_of(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Input {
     let Some(screen) = hc::read_screen(path, term) else {
         return Input::Clear;
     };
-    match crate::agent::input_box(crate::agent::RUNNING, &screen) {
+    match crate::agent::input_box(kind, &screen) {
         crate::agent::InputBox::Text(t) if t.is_empty() => Input::Clear,
         crate::agent::InputBox::Text(t) if is_own_wake(&t) => Input::OwnWake,
         // a person's draft and a Claude Code suggestion (faint text) cannot be told apart in hc read's text, so send without
@@ -624,17 +631,14 @@ fn send(
     term: &str,
     peer: Peer,
     messages: &[(i64, crate::message::MessageKind)],
+    kind: crate::agent::AgentKind,
 ) -> Delivery {
     let term = term.to_string();
-    match input_of(path, &term) {
+    match input_of(path, &term, kind) {
         Input::Draft => return Delivery::Draft { term },
         Input::OwnWake => {
             // send even when the keys cannot be pressed (it is only pasted after the leftover signal; no person's text mixes in)
-            let _ = hc::press(
-                path,
-                &term,
-                crate::agent::clear_input_key(crate::agent::RUNNING),
-            );
+            let _ = hc::press(path, &term, crate::agent::clear_input_key(kind));
         }
         Input::Clear => {}
     }

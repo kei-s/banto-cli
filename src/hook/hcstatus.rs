@@ -47,12 +47,12 @@ impl State {
 }
 
 /// `ESC ] 7501 ; state=<state>:app=claude-code BEL` (the form Claude Code writes, with only state and app)
-pub fn sequence(state: State) -> Vec<u8> {
+pub fn sequence(state: State, kind: crate::agent::AgentKind) -> Vec<u8> {
     format!(
         "\x1b]{};state={}:app={}\x07",
         names::OSC_STATUS_CODE,
         state.word(),
-        crate::agent::osc_app(crate::agent::RUNNING)
+        crate::agent::osc_app(kind)
     )
     .into_bytes()
 }
@@ -79,10 +79,10 @@ fn door(env: &Env) -> Option<PathBuf> {
 /// [`crate::agent::caller_pid`]. The dev door `BANTO_DEV_CLAUDE_PID` comes first
 fn own_pid(env: &Env) -> Option<u32> {
     if env.dev_enabled() && env.banto("DEV_CLAUDE_PID").is_some() {
-        return crate::agent::caller_pid(crate::agent::RUNNING, env);
+        return crate::agent::caller_pid(crate::agent::running(env), env);
     }
-    crate::agent::env_pid(crate::agent::RUNNING, env)
-        .or_else(|| crate::agent::caller_pid(crate::agent::RUNNING, env))
+    crate::agent::env_pid(crate::agent::running(env), env)
+        .or_else(|| crate::agent::caller_pid(crate::agent::running(env), env))
 }
 
 /// Whether `p` is a character device directly under /dev (a pty such as /dev/ttys003)
@@ -128,7 +128,7 @@ fn write_to(env: &Env, path: &Path, state: State) {
         // The door is a plain file: append, so that a later write does not overwrite an earlier one
         .append(is_door);
     if let Ok(mut f) = o.open(path) {
-        let _ = f.write(&sequence(state));
+        let _ = f.write(&sequence(state, crate::agent::running(env)));
     }
 }
 
@@ -217,7 +217,7 @@ pub fn turn_end(env: &Env, l: &mut Ledger, bind: &str) {
         env.banto("DEV_CLAUDE_PID")
             .and_then(|v| v.parse::<u32>().ok())
     } else {
-        crate::agent::env_pid(crate::agent::RUNNING, env)
+        crate::agent::env_pid(crate::agent::running(env), env)
     };
     if own.is_some_and(|o| o != pid) || !enabled(env) {
         return;
