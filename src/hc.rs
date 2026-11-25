@@ -834,6 +834,18 @@ mod tests {
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
+    /// An hc that does not return within the limit is stopped: exit 13 for a call and for the start check's run.
+    #[test]
+    fn hc_past_its_limit_is_exit_13() {
+        let p = script("slow", "exec sleep 30");
+        let limit = Duration::from_millis(200);
+        let called = call(&p, &["ls"], limit).map(|_| ());
+        let ran = run(&p, "--version", limit).map(|_| ());
+        std::fs::remove_dir_all(p.parent().unwrap()).ok();
+        assert_eq!(called.map_err(|f| f.code), Err(Code::External));
+        assert_eq!(ran.map_err(|f| f.code), Err(Code::External));
+    }
+
     #[test]
     fn real_exit_10_is_status_mismatch_read_from_stderr() {
         let p = script(

@@ -89,6 +89,63 @@ fn ask_is_put_only_by_sdk_banto_on_ledger_channel() {
     assert!(qs[0]["question"].as_str().unwrap().starts_with(JOB), "{qs}");
 }
 
+/// `ask --json` prints one JSON with the head: refused, posted false with the reason word and a null ask; put, posted
+/// true with the ask; put again, rerun true
+#[test]
+fn ask_put_json_tells_refused_put_and_rerun() {
+    let s = Sandbox::seeded();
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .message_id();
+    let ask = |s: &Sandbox| {
+        let mut c = s.banto();
+        c.env(names::env_var(names::ASK_CHANNEL), "ledger").args([
+            "ask",
+            "--ref",
+            &q.to_string(),
+            "--json",
+        ]);
+        run(&mut c, None)
+    };
+    let first = |o: &Out| -> Value {
+        serde_json::from_str(o.stdout.lines().next().unwrap_or_default())
+            .unwrap_or_else(|e| panic!("{e}: {}", o.stdout))
+    };
+    let o = ask(&s);
+    o.fails(5);
+    let v = first(&o);
+    assert_eq!(
+        (&v["posted"], &v["reason"], &v["ask"]),
+        (&Value::from(false), &Value::from("guard"), &Value::Null),
+        "{v}"
+    );
+    assert!(v["schema"].is_string() && v["json"].is_i64(), "{v}");
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state, state_at)
+             VALUES ('sid-ask', ?1, NULL, 'banto', 'sdk', 1, '/work', 'idle', 1)",
+            [BANTO_TERM],
+        )
+        .unwrap();
+    let o = ask(&s);
+    o.ok();
+    let v = first(&o);
+    assert_eq!(
+        (&v["posted"], &v["rerun"], &v["ask"]["id"]),
+        (&Value::from(true), &Value::from(false), &Value::from(1)),
+        "{v}"
+    );
+    assert!(v["schema"].is_string() && v["json"].is_i64(), "{v}");
+    let v = first(ask(&s).ok());
+    assert_eq!(
+        (&v["posted"], &v["rerun"], &v["ask"]["id"]),
+        (&Value::from(true), &Value::from(true), &Value::from(1)),
+        "{v}"
+    );
+}
+
 /// A claim with an --epoch other than the row's generation is exit 7 and the row stays; a matching one writes the owner and registers the banto.
 #[test]
 fn sdk_claim_refuses_other_epoch() {

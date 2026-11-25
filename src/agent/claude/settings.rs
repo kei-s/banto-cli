@@ -418,6 +418,11 @@ enum PluginState {
 
 /// Runs `claude <args>` and returns stdout on exit 0 (a nonzero exit or a timeout fails, with stderr).
 fn claude(claude: &Path, args: &[&str]) -> Res<String> {
+    claude_within(claude, args, CLAUDE_PLUGIN_TIMEOUT)
+}
+
+/// [`claude`] with the time limit as an argument (tests give a short one).
+fn claude_within(claude: &Path, args: &[&str], limit: Duration) -> Res<String> {
     let shown = format!("claude {}", args.join(" "));
     let fail = |msg: String| {
         Fail::new(
@@ -453,15 +458,13 @@ fn claude(claude: &Path, args: &[&str]) -> Res<String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < CLAUDE_PLUGIN_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(50))
-            }
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(fail(format!(
                     "{shown} did not end within {} s",
-                    CLAUDE_PLUGIN_TIMEOUT.as_secs()
+                    limit.as_secs()
                 )));
             }
             Err(e) => return Err(fail(format!("cannot wait for {shown}: {e}"))),
@@ -880,5 +883,19 @@ mod tests {
         assert_eq!(out, want);
         let again = plan(Some(&out), Path::new(HOME)).unwrap();
         assert!(again.write.is_none() && again.diffs.is_empty());
+    }
+
+    /// A `claude plugin` that does not end within its limit is stopped and fails with exit 13.
+    #[test]
+    fn claude_past_its_limit_is_exit_13() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("bnt-claude-limit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("claude");
+        fs::write(&p, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        let got = claude_within(&p, &["plugin", "list"], Duration::from_millis(200));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(got.map_err(|f| f.code), Err(Code::External));
     }
 }

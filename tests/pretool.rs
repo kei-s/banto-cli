@@ -1111,6 +1111,41 @@ fn lead_is_denied_and_banto_is_asked_for_merge_and_push_to_main() {
     );
 }
 
+/// Every way of writing a `gh api` write is a write: fields only (-f), --input, --method=VERB and -XVERB. The worker is
+/// denied any write; the lead only a write that merges or moves a guarded branch. An explicit GET with a field is a read
+/// for the lead and still a write for the worker
+#[test]
+fn gh_api_write_forms_are_writes_for_worker_and_lead() {
+    let f = farm();
+    let at = |pid: u32, cmd: &str| decision(&pre_tool(&f.s, Some(pid), &bash_input(cmd, &f.main)));
+    let deny = Some("deny".to_string());
+    for cmd in [
+        "gh api -f title=t repos/o/r/issues",
+        "gh api --input body.json repos/o/r/issues",
+        "gh api --method=PATCH repos/o/r",
+        "gh api -XDELETE repos/o/r/issues/1/labels",
+        "gh api -X GET -f q=x search/issues",
+    ] {
+        assert_eq!(at(WORKER_PID, cmd).map(|d| d.0), deny, "{cmd}");
+    }
+    assert_eq!(at(WORKER_PID, "gh api -X GET repos/o/r/pulls"), None);
+    for cmd in [
+        "gh api -f merge_method=squash repos/o/r/pulls/5/merge",
+        "gh api --input body.json repos/o/r/pulls/5/merge",
+        "gh api --method=PUT repos/o/r/pulls/5/merge",
+        "gh api -XDELETE repos/o/r/git/refs/heads/main",
+    ] {
+        assert_eq!(at(LEAD_PID, cmd).map(|d| d.0), deny, "{cmd}");
+    }
+    for cmd in [
+        "gh api repos/o/r/pulls/5/merge",
+        "gh api -X GET -f q=x repos/o/r/pulls/5/merge",
+        "gh api -f title=t repos/o/r/issues",
+    ] {
+        assert_eq!(at(LEAD_PID, cmd), None, "{cmd}");
+    }
+}
+
 /// The banto's tools are an allowlist (a tool outside the set, and Edit or Write outside the roots it may write, are
 /// denied). The lead stays as it is
 #[test]
