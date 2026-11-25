@@ -1,5 +1,6 @@
 //! `bnt self install`: the install of a release (the running bnt) into a throwaway HOME, the approval gate on the
-//! ledger copy, the major gate, the lock, the smoke test, pruning and bnt-rollback after it.
+//! ledger copy, the version gate and the move from the old place. The major gate, the lock, the smoke test, pruning and
+//! bnt-rollback run through install.sh, which calls the same `bnt self install`, in tests/release.rs.
 //! Children start from Command::env_clear() and get only HOME, PATH, TMPDIR and the fakes (claude, node and npm).
 
 // clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
@@ -12,7 +13,7 @@ mod install;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use banto_cli::agent::claude::{PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON, SETTINGS_JSON_REL};
 use banto_cli::agent::{AgentKind, profile};
@@ -458,44 +459,6 @@ fn answer_without_ledger_is_refused() {
     assert_eq!(sb.last().1, "ng-approval");
 }
 
-/// A failing smoke test (here the slot through the login shell) switches nothing and writes ng-smoke
-#[test]
-fn smoke_failure_switches_nothing() {
-    let sb = Sandbox::new();
-    sb.seed_version(OLD);
-    let zsh = sb.root.join("nodes/zsh");
-    fs::write(&zsh, "#!/bin/sh\nexit 1\n").unwrap();
-    common::make_executable(&zsh);
-    let snap = sb.snapshot();
-    let o = sb.install_env(&["--first-install"], &[("SHELL", zsh.to_str().unwrap())]);
-    let (code, err) = code_err(&o);
-    assert_eq!(code, Some(1), "{err}");
-    assert_eq!(sb.snapshot(), snap);
-    sb.no_agent_calls("smoke");
-    assert_eq!(sb.last().1, "ng-smoke");
-    assert!(!sb.rel().join(git_of_bnt()).exists());
-}
-
-/// Another install holding the lock: it waits, then gives up with exit 14, writing nothing and leaving that lock
-#[test]
-fn lock_held_by_another_install_is_exit_14() {
-    let sb = Sandbox::new();
-    let lock = sb.rel().join(".install.lock");
-    fs::create_dir_all(&lock).unwrap();
-    fs::write(lock.join("pid"), "1\n").unwrap();
-    let o = sb.install_env(
-        &["--first-install"],
-        &[
-            (&env_var("INSTALL_LOCK_WAIT_MS"), "50"),
-            (&env_var("INSTALL_LOCK_POLL_MS"), "10"),
-        ],
-    );
-    assert_eq!(o.status.code(), Some(14), "{}", code_err(&o).1);
-    assert!(lock.join("pid").is_file());
-    assert!(!sb.link().exists());
-    assert!(!sb.rel().join("history").exists());
-}
-
 /// A current version newer than this one is not overwritten (exit 3, nothing written); --force installs it
 #[test]
 fn older_version_is_refused_unless_forced() {
@@ -516,25 +479,6 @@ fn older_version_is_refused_unless_forced() {
     assert_eq!(sb.history_rows(), hist);
     ok(&sb.install(&["--first-install", "--force"]));
     assert_eq!(sb.current(), git_of_bnt());
-}
-
-/// The ledger major of this version is higher than the ledger's and another job is not done: exit 6, ng-major, no
-/// switch
-#[test]
-fn major_up_is_refused_while_other_jobs_are_open() {
-    let sb = Sandbox::new();
-    sb.seed_version(OLD);
-    sb.seed_job(JOB_A);
-    sb.seed_job(JOB_B);
-    let id = sb.answer(JOB_A, Some("install"));
-    sb.sql("UPDATE meta SET value='0.1' WHERE key='schema_version'");
-    let snap = sb.snapshot();
-    let (code, err) = code_err(&sb.install(&["--approved", &id.to_string(), "--job", JOB_A]));
-    assert_eq!(code, Some(6), "{err}");
-    assert!(err.contains(JOB_B), "{err}");
-    assert_eq!(sb.snapshot(), snap);
-    sb.no_agent_calls("major");
-    assert_eq!(sb.last().1, "ng-major");
 }
 
 /// An install over the place from before the move (~/.claude/banto) puts everything in ~/.local/share/banto, removes
@@ -679,60 +623,6 @@ fn rollback_to_a_version_from_before_the_move_is_refused() {
     // with no argument it finds the same version and refuses it too
     assert_eq!(sb.rollback(&[]).status.code(), Some(1));
     assert_eq!(sb.snapshot(), before);
-}
-
-/// bnt-rollback (written by the install) goes back to the version before, with its guides
-#[test]
-fn rollback_goes_back_to_the_seeded_version() {
-    let sb = Sandbox::new();
-    sb.seed_version(OLD);
-    ok(&sb.install(&["--first-install"]));
-    assert_eq!(sb.current(), git_of_bnt());
-    ok(&sb.rollback(&[]));
-    assert_eq!(sb.current(), OLD);
-    assert_eq!(
-        fs::read_to_string(sb.home().join(DOCS_DIR_REL).join(BANTO_DOC)).unwrap(),
-        format!("{OLD} {BANTO_DOC}\n")
-    );
-}
-
-/// Pruning keeps the 5 newest folders (by mtime), this version and the recent versions of history; older ones go
-#[test]
-fn prune_keeps_newest_and_history_versions() {
-    let sb = Sandbox::new();
-    // OLD is in history and the oldest by mtime
-    sb.seed_version(OLD);
-    let now = SystemTime::now();
-    let age = |d: &str, days: u64| {
-        fs::File::open(sb.rel().join(d))
-            .unwrap()
-            .set_modified(now - Duration::from_secs(days * 86_400))
-            .unwrap();
-    };
-    age(OLD, 30);
-    for i in 1..=6 {
-        let d = format!("v{i}");
-        fs::create_dir_all(sb.rel().join(&d)).unwrap();
-        age(&d, i);
-    }
-    ok(&sb.install(&["--first-install"]));
-    let mut left: Vec<String> = fs::read_dir(sb.rel())
-        .unwrap()
-        .map(|e| e.unwrap())
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().into_string().unwrap())
-        .collect();
-    left.sort();
-    let mut want = vec![
-        OLD.to_string(),
-        git_of_bnt(),
-        "v1".into(),
-        "v2".into(),
-        "v3".into(),
-        "v4".into(),
-    ];
-    want.sort();
-    assert_eq!(left, want);
 }
 
 /// The built-in files are the files of the tree: every guide, the plugin, the sdk-host's package.json, bin/, src/

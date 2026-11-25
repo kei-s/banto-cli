@@ -144,6 +144,9 @@ fn link_same_bins(prev: &Path, dst: &Path) {
     }
 }
 
+/// What [`Sandbox::snapshot`] reads: (path, content) of each file a switch can change
+type Snapshot = Vec<(String, Vec<u8>)>;
+
 /// One line of history (not the # header)
 #[derive(Debug, Clone)]
 struct Hist {
@@ -468,7 +471,7 @@ impl Sandbox {
     }
 
     /// What a switch can change, as it is now ([`install::InstallRoot::snapshot_with`], and the retired install script)
-    fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
+    fn snapshot(&self) -> Snapshot {
         self.snapshot_with(&[self.home().join(retired_install_rel())])
     }
 
@@ -619,6 +622,32 @@ fn smoke_failure_switches_nothing_and_records_ng() {
     // A failed version is not a rollback target (there is none, so it refuses)
     assert!(!sb.rollback(&[]).status.success());
     assert_eq!(sb.current(), a);
+    // The real bnt whose slot fails through the login shell: exit 1, nothing switched, the agent's plugins not touched
+    let c = sb.commit();
+    let zsh = sb.root.join("nodes/zsh");
+    fs::write(&zsh, "#!/bin/sh\nexit 1\n").unwrap();
+    common::make_executable(&zsh);
+    let calls = claude_calls(&sb);
+    let out = sb
+        .cmd("sh")
+        .env("SHELL", &zsh)
+        .arg(sb.repo().join("scripts/install.sh"))
+        .args(["--bin", REAL_BNT])
+        .output()
+        .unwrap();
+    let (code, err) = code_and_err(&out);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(sb.snapshot(), before);
+    assert_eq!(claude_calls(&sb), calls);
+    assert!(
+        !sb.rel().join(&c).exists(),
+        "put a failed version in releases"
+    );
+    let last = sb.history().last().unwrap().clone();
+    assert_eq!(
+        (last.ver.as_str(), last.result.as_str()),
+        (c.as_str(), "ng-smoke")
+    );
     // The same on a first install (no symlink, no guides)
     let sb2 = Sandbox::new();
     sb2.commit();
@@ -2153,6 +2182,17 @@ fn install_waits_for_lock_then_refuses() {
     assert_eq!(fs::read(sb.rel().join("history")).unwrap(), hist);
     assert_eq!(sb.snapshot(), snap);
 
+    // On a first install too: exit 14, the other install's lock stays, no symlink and no history
+    let sb2 = Sandbox::new();
+    let lock2 = install_lock(&sb2);
+    fs::create_dir_all(&lock2).unwrap();
+    fs::write(lock2.join("pid"), "1\n").unwrap();
+    let out = bnt_install_ja_env(&sb2, &sb2.commit(), &[], &[(&wait, "50"), (&poll, "10")]);
+    assert_eq!(out.status.code(), Some(14), "{out:?}");
+    assert!(lock2.join("pid").is_file());
+    assert!(fs::symlink_metadata(sb2.link()).is_err());
+    assert!(!sb2.rel().join("history").exists());
+
     // Once free, it installs
     fs::remove_dir_all(&lock).unwrap();
     let h3 = sb.commit();
@@ -3073,8 +3113,11 @@ fn major_up_bin(sb: &Sandbox) -> PathBuf {
 }
 
 /// On top of an installed h1, put job A (approved) and the jobs of `others` (name, state) in the ledger, and install h2,
-/// a version whose major goes up, with --approved <A's approval> --job A. (h1, h2, the symlink target before, the result)
-fn major_install(others: &[(&str, &str)]) -> (Sandbox, String, String, PathBuf, Output) {
+/// a version whose major goes up, with --approved <A's approval> --job A. (h1, h2, the snapshot and the calls of the fake
+/// claude before, the result)
+fn major_install(
+    others: &[(&str, &str)],
+) -> (Sandbox, String, String, (Snapshot, Vec<String>), Output) {
     let sb = Sandbox::new();
     let h1 = sb.commit();
     sb.ok(gate_install(&sb, &h1, &["--first-install"]));
@@ -3092,7 +3135,7 @@ fn major_install(others: &[(&str, &str)]) -> (Sandbox, String, String, PathBuf, 
     let id = sb.grant_install(&db, GATE_A);
     let h2 = sb.commit();
     let bin = major_up_bin(&sb);
-    let link = fs::read_link(sb.link()).unwrap();
+    let before = (sb.snapshot(), claude_calls(&sb));
     let out = sb
         .bare_cmd("/bin/sh")
         .env("LANG", "ja_JP.UTF-8")
@@ -3104,20 +3147,22 @@ fn major_install(others: &[(&str, &str)]) -> (Sandbox, String, String, PathBuf, 
         .args(["--approved", &id.to_string(), "--job", GATE_A])
         .output()
         .unwrap();
-    (sb, h1, h2, link, out)
+    (sb, h1, h2, before, out)
 }
 
 /// A version that raises the ledger major does not switch while jobs other than --job are not done: ng-major, exit 6
 #[test]
 fn major_up_is_refused_while_other_jobs_are_open() {
-    let (sb, h1, h2, link, out) =
+    let (sb, h1, h2, (snap, calls), out) =
         major_install(&[(GATE_B, "held"), ("20261119-gate-done", "done")]);
     let (code, err) = code_and_err(&out);
     assert_eq!(code, Some(6), "{err}");
     assert!(err.contains(GATE_B), "{err}");
     assert!(!err.contains("20261119-gate-done"), "{err}");
     assert_eq!(sb.current(), h1);
-    assert_eq!(fs::read_link(sb.link()).unwrap(), link);
+    // nothing switched (the symlink, the guides, hooks.json, bnt-rollback) and the agent's plugins were not touched
+    assert_eq!(sb.snapshot(), snap);
+    assert_eq!(claude_calls(&sb), calls);
     let last = sb.history().last().unwrap().clone();
     assert_eq!(
         (last.ver.as_str(), last.result.as_str()),
@@ -3128,7 +3173,7 @@ fn major_up_is_refused_while_other_jobs_are_open() {
 /// When only the --job job is left (the others are done), it passes even though the major goes up
 #[test]
 fn major_up_passes_when_only_the_job_is_open() {
-    let (sb, _h1, h2, _link, out) = major_install(&[("20261119-gate-done", "done")]);
+    let (sb, _h1, h2, _before, out) = major_install(&[("20261119-gate-done", "done")]);
     sb.ok(out);
     assert_eq!(sb.current(), h2);
     assert_eq!(sb.history().last().unwrap().result, "ok");
