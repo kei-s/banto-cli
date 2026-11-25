@@ -2050,7 +2050,7 @@ fn step_of(t: &TaskView, wave: i64, kind: Option<JobKind>) -> Step {
 /// [`crate::wait::GateWatch`]).
 fn gate_wait_step(worker_cmd: &str) -> String {
     format!(
-        "run {BIN} wait --timeout {} once with Bash run_in_background (when the gate opens, wait runs {worker_cmd} again and returns)",
+        "run {BIN} wait --timeout {} once with Bash run_in_background (when the gate opens, wait runs {worker_cmd} again and keeps waiting once it starts)",
         wait::BG_TIMEOUT_S
     )
 }

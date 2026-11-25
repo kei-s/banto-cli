@@ -94,6 +94,38 @@ fn stop_blocks_with_unread_once_per_new_message() {
     assert_eq!(block_reason(&lead_stop(&s, false)), None);
 }
 
+/// While a wait for messages to the same address holds the lock, Stop does not block even with unread messages. Once the
+/// wait dies (the lock is free), it blocks.
+#[test]
+fn stop_does_not_block_while_wait_holds_the_message_lock() {
+    let s = Sandbox::seeded();
+    let mut c = s.lead();
+    c.args(["wait", "--message", "--timeout", "60"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || {
+            banto_cli::wait::waiting_for_message(&s.root(), JOB, "lead")
+        }),
+        "wait does not take the message lock"
+    );
+    // stop the wait (it keeps the lock) and put an unread message
+    let pid = bg.pid().to_string();
+    let sig = |name: &str| {
+        let st = std::process::Command::new("/bin/kill")
+            .env_clear()
+            .args([name, &pid])
+            .status()
+            .unwrap();
+        assert!(st.success());
+    };
+    sig("-STOP");
+    run(s.banto().args(["post", "request", JOB]), Some("x")).ok();
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+    sig("-KILL");
+    bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+}
+
 #[test]
 fn stop_merges_many_unread_into_one_block() {
     let s = Sandbox::seeded();

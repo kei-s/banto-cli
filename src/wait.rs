@@ -435,6 +435,17 @@ fn add_any_verifies(
     Ok(())
 }
 
+/// Whether the run is a verify that the unreported worker `task` ran itself (the actor of verify-start is
+/// `worker:<task>`, and the task is in [`unreported_workers`]). False when the actor cannot be read (it returns as
+/// before).
+fn worker_own_verify(conn: &Connection, job: &str, task: &str, run: i64) -> Res<bool> {
+    let me = crate::context::Role::Worker(task.to_string()).addr();
+    if verify::run_actor(conn, run)?.as_deref() != Some(me.as_str()) {
+        return Ok(false);
+    }
+    Ok(unreported_workers(conn, job)?.contains_key(task))
+}
+
 /// Returns the oldest worker step of the job that the gate refused, when the gate is open for it. A wait that will run
 /// it again returns only when it gets the token.
 fn gate_opened(l: &mut Ledger, g: &GateWatch, job: &str) -> Res<Option<loadgate::GateWait>> {
@@ -567,6 +578,11 @@ pub fn wait(
                     continue;
                 }
                 if let Some(last) = l.read(|tx| verify::last_run(tx, r, t))? {
+                    // no target: the end of a verify that an unreported worker ran itself is not a return (its report
+                    // message, or the stopped-worker check, returns)
+                    if scan && l.read(|tx| worker_own_verify(tx, r, t, last.run))? {
+                        continue;
+                    }
                     let d = last.done.unwrap_or_else(verify::Done::lost);
                     // it did not run for lack of a slot: queue and wait for a reservation (without a limit, do not queue and return at once;
                     // running it again runs it)

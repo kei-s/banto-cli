@@ -1432,24 +1432,27 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 crate::loadgate::release_turn(&mut l, g)?;
                 continue;
             }
-            if rc != 0 {
-                crate::loadgate::release_turn(&mut l, g)?;
-                out.push(format!(
-                    "Got: worker {} did not start (exit {rc}; output below)",
-                    g.task
-                ));
-                out.push(text.trim_end().to_string());
+            if rc == 0 {
+                // it started: no hand is needed, so keep waiting (the Ran: line goes at the head of the output of the next
+                // return)
+                continue;
             }
+            crate::loadgate::release_turn(&mut l, g)?;
+            out.push(format!(
+                "Got: worker {} did not start (exit {rc}; output below)",
+                g.task
+            ));
+            out.push(text.trim_end().to_string());
             push_lead_next(&mut out, &mut l, env, &ctx);
             emit_reason(&out)?;
-            return match rc {
-                0 => Ok(()),
-                n => Err(Fail::new(
-                    u8::try_from(n).map_or(Code::Internal, Code::from_exit),
-                    format!("worker {} run from inside wait ended with exit {n}", g.task),
-                    "follow the worker line and the next step in the output",
-                )),
-            };
+            return Err(Fail::new(
+                u8::try_from(rc).map_or(Code::Internal, Code::from_exit),
+                format!(
+                    "worker {} run from inside wait ended with exit {rc}",
+                    g.task
+                ),
+                "follow the worker line and the next step in the output",
+            ));
         }
         // a lead's background wait: when a bnt verify step was refused for lack of a slot and its turn in the line is reserved,
         // run it from inside wait with the same arguments (the rest of a sync, and a foreground wait whose limit is inside the

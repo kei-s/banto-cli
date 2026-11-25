@@ -2267,21 +2267,30 @@ fn lead_bg_wait_reruns_worker_refused_by_load_gate_when_it_opens() {
         "wait does not start reading again"
     );
     fs::write(&load, "1\n").unwrap();
-    let o = bg.wait_for(Duration::from_secs(30)).expect("it ends");
-    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
-    assert!(
-        o.stdout
-            .contains(&format!("Ran: {} worker {T}", names::BIN)),
-        "{}",
-        o.stdout
-    );
     let name = format!("--name {SHORT}-{T} ");
     assert!(
-        s.hc_calls()
+        s.wait_until(Duration::from_secs(30), || s
+            .hc_calls()
             .iter()
-            .any(|c| c.starts_with("run ") && c.contains(&name)),
+            .any(|c| c.starts_with("run ") && c.contains(&name))),
         "{:?}",
         s.hc_calls()
+    );
+    // a rerun that starts does not return; the Ran: line goes at the head of the next return (a message)
+    if let Some(o) = bg.wait_for(Duration::from_millis(1000)) {
+        panic!("it returned on a rerun that started: {}", o.stdout);
+    }
+    let mut b = s.banto();
+    wire(&s, &mut b);
+    run(b.args(["post", "request", JOB]), Some("a note")).ok();
+    let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    let ran = o.stdout.find(&format!("Ran: {} worker {T}", names::BIN));
+    let got = o.stdout.find("Got: ");
+    assert!(
+        matches!((ran, got), (Some(r), Some(g)) if r < g),
+        "{}",
+        o.stdout
     );
 }
 
@@ -3750,6 +3759,104 @@ fn wait_returns_when_unreported_worker_stays_idle() {
         .env(names::env_var(IDLE_MS), "100")
         .args(["wait", "--timeout", "1"]);
     run(&mut c, None).fails(16);
+}
+
+/// The worker runs its own VERIFY (it ends on the signal `go`); a bare lead wait (`--timeout 20`) starts reading
+/// again, then the signal is given, and this waits until the ledger has the end of the verify. Returns the wait.
+fn worker_verify_ends_under_bare_wait(s: &Sandbox, go: &Path, idle_ms: &str) -> Bg {
+    s.set_status("demox-t1", "working");
+    let mut d = bound_worker(s, T, WORKER_SID);
+    d.env(names::env_var("VERIFY_RETURN_MS"), "100")
+        .args(["verify"]);
+    run(&mut d, None).fails(16);
+    let mut c = herd(s);
+    let ready = wait_ready(s, &mut c);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .env(names::env_var(IDLE_MS), idle_ms)
+        .args(["wait", "--timeout", "20"]);
+    let bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "wait does not start reading again"
+    );
+    fs::write(go, "").unwrap();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || verify_rows(s).0 == Some(0)),
+        "the worker's verify does not end"
+    );
+    bg
+}
+
+/// A bare wait does not return when a verify that an unreported worker ran ends, and returns on the report that
+/// follows. It still returns when a verify that the lead ran ends.
+#[test]
+fn bare_wait_skips_worker_own_verify_end_and_returns_on_report() {
+    let s = lab("scratch");
+    let go = s.dir.join("verify-go");
+    start_worker(
+        &s,
+        T,
+        &brief(&verify_until(&go, "echo x"), "none", "no", None),
+    )
+    .ok();
+    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "60000");
+    if let Some(o) = bg.wait_for(Duration::from_millis(1000)) {
+        panic!(
+            "it returned on the end of the worker's verify: {}",
+            o.stdout
+        );
+    }
+    fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
+    run(bound_worker(&s, T, WORKER_SID).arg("report"), None).ok();
+    let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.starts_with("Got: 1 unread (report"),
+        "{}",
+        o.stdout
+    );
+    // the end of a verify the lead ran returns
+    fs::remove_file(&go).unwrap();
+    let mut c = herd(&s);
+    c.env(names::env_var("VERIFY_RETURN_MS"), "100")
+        .args(["verify", T, "--again"]);
+    run(&mut c, None).fails(16);
+    let mut c = herd(&s);
+    let ready = wait_ready(&s, &mut c);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .args(["wait", "--timeout", "20"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "wait does not start reading again"
+    );
+    fs::write(&go, "").unwrap();
+    let o = bg.wait_for(Duration::from_secs(20)).expect("it ends");
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Got: VERIFY passed"), "{}", o.stdout);
+}
+
+/// When the worker stops after its verify without a report, a bare wait returns with the stopped-worker reason (it does
+/// not keep waiting).
+#[test]
+fn bare_wait_returns_stopped_when_worker_does_not_report_after_own_verify() {
+    let s = lab("scratch");
+    let go = s.dir.join("verify-go");
+    start_worker(
+        &s,
+        T,
+        &brief(&verify_until(&go, "echo x"), "none", "no", None),
+    )
+    .ok();
+    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "300");
+    s.set_status("demox-t1", "done");
+    let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.starts_with("Got: terminal t1 ") && o.stdout.contains("idle for"),
+        "{}",
+        o.stdout
+    );
 }
 
 /// The worker's own hook (stop, pre-tool) with its session

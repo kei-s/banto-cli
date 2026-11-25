@@ -724,6 +724,13 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
             }
         });
     }
+    // while a wait for messages to the same address holds the lock, do not block (that wait returns with the unread
+    // messages and wakes the agent. The lock is a flock, so it is free once the wait dies, and the next Stop blocks as
+    // before)
+    if crate::wait::waiting_for_message(&l.root, job, &addr) {
+        turn_ended(&env, &mut l, role, bind);
+        return Ok(HookOut::silent());
+    }
     let max = unread.last().map(|(i, _)| *i).unwrap_or(0);
     // in a continuation turn (stop_hook_active), only for unread messages newer than those given in the earlier block
     if active && max <= last {

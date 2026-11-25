@@ -108,6 +108,18 @@ pub fn last_run(conn: &Connection, job: &str, task: &str) -> Res<Option<Last>> {
     }))
 }
 
+/// Who started the run (the seq of verify-start): the events actor (`lead`, `worker:<task>` and so on). None without the
+/// row.
+pub fn run_actor(conn: &Connection, run: i64) -> Res<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT actor FROM events WHERE seq=?1 AND json_extract(data, '$.op')='verify-start'",
+            params![run],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Some(the time limit in seconds) when the run was started by a bnt verify step (it has a steps key: a lead's
 /// `bnt verify <task>` or `--integration`). None for sync, a worker's verify and old rows from before the key was written.
 pub fn by_verify_step(conn: &Connection, job: &str, run: i64) -> Res<Option<u64>> {
