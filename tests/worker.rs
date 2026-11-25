@@ -1126,7 +1126,8 @@ fn report_verify_log_writes_exit_code_and_tail_into_verify_section() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     let f = job_dir(&s).join("reports/t1.md");
-    fs::write(&f, "STATUS: DONE\n\n## ASSUMED\n\nnone\n").unwrap();
+    // a failed VERIFY with DONE is refused (see below), so this report is BLOCKED
+    fs::write(&f, "STATUS: BLOCKED\n\n## ASSUMED\n\nnone\n").unwrap();
     let log = s.dir.join("verify.log");
     fs::write(
         &log,
@@ -1152,6 +1153,31 @@ fn report_verify_log_writes_exit_code_and_tail_into_verify_section() {
     assert!(verify.lines().any(|l| l == "FAILED: alpha"), "{text}");
     assert!(text.contains("## ASSUMED\n\nnone"), "{text}");
     assert_eq!(reports(&s).len(), 1);
+}
+
+/// A brief without NONZERO: (a failure), a VERIFY log of exit 1 and STATUS: DONE: refused with exit 5 and no report
+/// message.
+#[test]
+fn report_refuses_done_with_failed_verify_log() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
+    let log = s.dir.join("verify.log");
+    fs::write(
+        &log,
+        "FAILED: alpha\nbnt slot: exit 1 (mise run test-changed)\n",
+    )
+    .unwrap();
+    let o = run(
+        bound_worker(&s, T, WORKER_SID).args([
+            "report",
+            "--verify-log",
+            &log.display().to_string(),
+        ]),
+        None,
+    );
+    assert_eq!(o.code, 5, "{}", o.stderr);
+    assert_eq!(reports(&s).len(), 0);
 }
 
 #[test]
@@ -4133,8 +4159,8 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     assert!(o.stdout.contains("working; nothing done"), "{}", o.stdout);
     assert_eq!(run_count(&s), n + 1);
     // the worker's report came after the reviewer started (after a rework): the earlier reviewer is stopped and
-    // started again
-    s.set_status("demox-t1-reviewer", "idle");
+    // started again, even while it is working
+    s.set_status("demox-t1-reviewer", "working");
     // Order by time explicitly: the reviewer launches are earlier than the report below
     s.db()
         .execute(

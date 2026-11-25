@@ -446,18 +446,18 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     )?;
     let hc_path = hc::check(&mut l, env)?.path;
     if live(&hc_path, &term)? {
-        // a reviewer at work is left alone. A reviewer from an earlier round (the worker's report came after it was launched)
-        // and one with --again (say, a reviewer whose permission wait was cancelled) are stopped and removed, then a new one is
-        // launched
+        // a reviewer from an earlier round (the worker's report came after it was launched) is stopped and removed even at
+        // work, and one with --again (say, a reviewer whose permission wait was cancelled) when not at work; then a new one is
+        // launched. A reviewer at work that is not from an earlier round is left alone
         let peer = hc::get_peer(&hc_path, &term);
         let stale = l
             .read(|tx| workers::reviewer_older_than_report(tx, &r.name, task))?
             .is_some();
         let why = match peer {
-            Some(hc::Peer::Working) => None,
             _ if stale => {
                 Some("reviewer of an earlier round (a worker report came after it was launched)")
             }
+            Some(hc::Peer::Working) => None,
             _ if a.has("again") => Some("--again"),
             _ => None,
         };
@@ -549,6 +549,40 @@ fn worker_report_step(env: &Env, root: &Path, job: &str, task: &str, verify: &st
     ))
 }
 
+/// Refuses a report of STATUS: DONE whose VERIFY log is nonzero while the brief's NONZERO is a failure (a missing or
+/// unreadable brief counts as a failure): exit 5. BLOCKED, NEEDS_CONTEXT and NONZERO: artifact pass.
+fn refuse_failed_done(
+    root: &Path,
+    job: &str,
+    task: &str,
+    text: &str,
+    v: &reportdoc::VerifyLog,
+    log: &Path,
+) -> Res<()> {
+    if v.code == 0 || workers::report_status(text).as_deref() != Some("DONE") {
+        return Ok(());
+    }
+    let nonzero =
+        workers::load_brief(root, job, task).map_or(brief::NonZero::Fail, |(b, _)| b.nonzero);
+    match nonzero {
+        brief::NonZero::Artifact => Ok(()),
+        brief::NonZero::Fail => Err(Fail::new(
+            Code::Guard,
+            format!(
+                "STATUS: DONE with a failed VERIFY (exit {}, brief NONZERO: {}): {}",
+                v.code,
+                nonzero.word(),
+                log.display()
+            ),
+            format!(
+                "fix it so VERIFY passes, commit, and run the report step again. If you cannot fix it, or the failure is \
+                 outside SCOPE, write STATUS: BLOCKED (or NEEDS_CONTEXT) with the reason in ## QUESTION and run {BIN} \
+                 report again"
+            ),
+        )),
+    }
+}
+
 pub fn cmd_report(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
         "{BIN} report [--file <path>] [--{} <VERIFY log>] (worker, reviewer. Default: reports/<task>.md, reports/<task>.reviewer.md. --{} is for the worker only)",
@@ -615,6 +649,7 @@ pub fn cmd_report(rest: &[String], env: &Env) -> Res<()> {
                 .map_or_else(|| "<VERIFY>".to_string(), |t| t.verify);
             let step = worker_report_step(env, &l.root, &job, &task, &verify)?;
             let v = reportdoc::read_verify_log(log, &step)?;
+            refuse_failed_done(&l.root, &job, &task, &text, &v, log)?;
             new = reportdoc::set_verify(&new, &v, log);
         }
         if reportdoc::is_from_template(&new) {

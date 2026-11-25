@@ -295,7 +295,7 @@ worker:
 3. If OK, {BIN} merge <task>. If it needs fixes, send the findings as rework: cat findings.md | {BIN} post rework <task>
    Findings may only be bugs, unmet ACCEPTANCE, FORBIDDEN violations and additions nobody asked for
 4. After a rework, again: report → {BIN} verify <task> → {BIN} reviewer <task> ({BIN} stops the reviewer terminal of the previous round and
-   relaunches it. If it is working, leave it). For a cancelled or stopped reviewer, {BIN} reviewer <task> --again
+   relaunches it, even if it is working. A working reviewer that is not of an earlier round is left alone). For a cancelled or stopped reviewer, {BIN} reviewer <task> --again
 5. If a new worker report comes after the reviewer was launched, that reviewer's report is refused with exit 5 as a report for an earlier attempt (not counted).
    Relaunch with {BIN} reviewer <task>
 ",
