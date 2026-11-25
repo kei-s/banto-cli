@@ -2035,9 +2035,9 @@ fn banto_stop_makes_the_approval_line_reach_the_reply() {
 fn banto_stop_tells_delegate_config_change_once() {
     let s = Sandbox::seeded();
     let tr = transcript_text(&s, "Going on.");
-    let conf = |until: &str| {
+    let conf = |until: &str, core: &str| {
         s.write_config(&format!(
-            "[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"/r\"]\nuntil = {until}\nwhy = \"w\"\n\n[[delegate]]\nname = \"keep\"\napprove = [\"merge\"]\nrepos = [\"/k\"]\nuntil = 2099-12-31\nwhy = \"w\"\n"
+            "[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"/r\"]\nuntil = {until}\nwhy = \"w\"\n{core}\n[[delegate]]\nname = \"keep\"\napprove = [\"merge\"]\nrepos = [\"/k\"]\nuntil = 2099-12-31\nwhy = \"w\"\n"
         ));
     };
     let changed = |o: &Out| {
@@ -2057,18 +2057,24 @@ fn banto_stop_tells_delegate_config_change_once() {
         None,
         "passes without the config"
     );
-    conf("2099-12-31");
+    conf("2099-12-31", "");
     assert_eq!(changed(&banto_stop_plain(&s, &tr)), Some((true, true)));
     assert_eq!(
         changed(&banto_stop_plain(&s, &tr)),
         None,
         "nothing for the same config"
     );
-    conf("2098-12-31");
+    conf("2098-12-31", "");
     assert_eq!(
         changed(&banto_stop_plain(&s, &tr)),
         Some((true, false)),
         "only the changed items"
+    );
+    conf("2098-12-31", "core = [\"internal/answer/**\"]\n");
+    assert_eq!(
+        changed(&banto_stop_plain(&s, &tr)),
+        Some((true, false)),
+        "a change of core alone"
     );
 }
 

@@ -593,6 +593,7 @@ pub fn element_shas(cfg: &Config) -> Vec<(String, String)> {
                 "jobs": d.jobs,
                 "until": d.until,
                 "why": d.why,
+                "core": d.core,
             });
             (d.name.clone(), crate::sha::hex(v.to_string().as_bytes()))
         })
