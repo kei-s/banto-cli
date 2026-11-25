@@ -7,6 +7,9 @@ cargo-deny = "0.22.0"
 typos = "1.52.2"
 shellcheck = "0.11.0"
 node = "26.13.1"
+# dist builds the release archive and the shell installer (dist-workspace.toml); actionlint checks the workflows
+cargo-dist = "0.34.0"
+actionlint = "1.7.12"
 
 [env]
 # Limit parallel builds by memory: max(1, min(CPUs, floor(memory GiB / 4))), so 2 on an 8 GiB machine.
@@ -53,10 +56,12 @@ run = [
 ]
 
 [tasks.lint]
-description = "All lints: lint-rust, lint-sh, lint-guide, the spelling check (typos) and the banned words check"
+description = "All lints: lint-rust, lint-sh, lint-guide, the spelling check (typos), the banned words check and the workflow check (actionlint)"
 depends = ["lint-rust", "lint-sh", "lint-guide"]
 run = [
   "typos",
+  # the workflows under .github/workflows (the runner label is in .github/actionlint.yaml; run: blocks go to shellcheck)
+  "actionlint",
   # the tracked files and their paths hold none of the words that must not appear in the repository, in any case
   "sh scripts/check-banned-words.sh",
 ]
@@ -92,6 +97,10 @@ depends = ["lint", "test", "sdk-test", "scan", "deny"]
 # after test, not beside it: the feature e2e builds bnt again into the same target/debug/bnt, which would replace the
 # binary that the other test run is starting
 run = "mise run test-e2e"
+
+[tasks.release-check]
+description = "Build the release as the release workflow does (dist build: the archive, its sha256 and the shell installer in target/distrib), then scripts/release-smoke: the installer and bnt self install in a throwaway HOME. npm install of sdk-host needs the network. Pushes and publishes nothing"
+run = ["dist build --artifacts=all", "sh scripts/release-smoke target/distrib"]
 
 [tasks.install]
 description = "Install bnt into $HOME (scripts/install.sh, then scripts/bnt-install: builds HEAD in a throwaway worktree and switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"

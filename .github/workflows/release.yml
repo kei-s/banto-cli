@@ -1,0 +1,41 @@
+# Build the release of bnt with dist on the self-hosted Mac mini and put it on a GitHub Release, when a tag v* is
+# pushed. Written by hand: dist-workspace.toml has no ci key, so dist never writes or checks this file.
+# Decision record: docs/decisions/20261125-release-with-dist.md
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5.2.8
+        with:
+          cache: false
+      # dist refuses a tag that is not v<the version in Cargo.toml>
+      - run: dist plan --tag="${TAG}"
+      # the archive, its .sha256, sha256.sum and banto-cli-installer.sh in target/distrib
+      - run: dist build --tag="${TAG}" --artifacts=all
+      # the installer and the archive just built, in a throwaway HOME, up to bnt self install (first and update)
+      - run: sh scripts/release-smoke target/distrib
+      - run: >-
+          gh release create "${TAG}" --verify-tag --title "${TAG}" --generate-notes
+          target/distrib/banto-cli-installer.sh
+          target/distrib/banto-cli-aarch64-apple-darwin.tar.xz
+          target/distrib/banto-cli-aarch64-apple-darwin.tar.xz.sha256
+          target/distrib/sha256.sum

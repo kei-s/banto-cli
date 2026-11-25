@@ -1,0 +1,15 @@
+# dist (cargo-dist, pinned in mise.toml) builds the release archive, its sha256 and the shell installer. There is no
+# `ci` key: the release workflow (.github/workflows/release.yml) is written by hand for the owner's runner, so dist
+# never writes a workflow. Decision record: docs/decisions/20261125-release-with-dist.md
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+targets = ["aarch64-apple-darwin"]
+installers = ["shell"]
+hosting = "github"
+# The installer only fetches, checks and unpacks; `bnt self install` does the rest. No updater: an update must go
+# through the approval gate of `bnt self install`.
+install-updater = false
+source-tarball = false

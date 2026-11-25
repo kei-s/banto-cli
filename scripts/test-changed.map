@@ -122,6 +122,8 @@ tests/e2e/* none
 scripts/install.sh release
 scripts/bnt-install release
 scripts/bnt-rollback release self_install
+# the release check (mise run release-check and the release workflow run it; it needs dist and the network)
+scripts/release-smoke none
 scripts/check-guide-*.sh release
 docs/guide-reasons-baseline.txt release
 # the layers check has no test; mise run lint runs it
@@ -153,6 +155,9 @@ _typos.toml none
 deny.toml none
 .gitleaks.toml none
 .gitignore none
+# the workflows: mise run lint runs actionlint, and the actions-lock workflow checks actions.lock
 .github/* none
+# the dist settings: mise run release-check and the release workflow use them
+dist-workspace.toml none
 .claude/* none
 LICENSE none

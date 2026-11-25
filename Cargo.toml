@@ -41,9 +41,18 @@ serde = { version = "1", features = ["derive"] }
 # The personal config is TOML that people write by hand with comments; only the parser is needed (no serializer).
 toml = { version = "1", default-features = false, features = ["std", "parse"] }
 
+[package.metadata.dist]
+# `publish = false` hides the package from dist (release archives and the shell installer; dist-workspace.toml).
+dist = true
+
 [profile.dev]
 # Line tables keep backtraces useful while the debug info stays small and builds stay fast.
 debug = "line-tables-only"
+
+[profile.dist]
+# The profile `dist build` uses for the release archives (docs/decisions/20261125-release-with-dist.md).
+inherits = "release"
+lto = "thin"
 
 [lints.rust]
 # A dropped `Result` hides an error.

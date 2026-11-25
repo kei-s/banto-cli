@@ -1,0 +1,25 @@
+# Checks that .github/workflows/actions.lock pins every action the workflows use (gh actions-lock --verify; it only
+# reads GitHub). On the self-hosted Mac mini, like the release.
+name: actions-lock
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: gh actions-lock --verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # the extension goes into the job's temporary folder, not the runner user's data folder
+          XDG_DATA_HOME: ${{ runner.temp }}/xdg-data
+        run: |
+          gh extension install github/gh-actions-lock --pin v0.4.0
+          gh actions-lock --verify

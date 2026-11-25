@@ -1,0 +1,4 @@
+# The label of the self-hosted Mac mini runner (self-hosted, macOS and ARM64 are known to actionlint)
+self-hosted-runner:
+  labels:
+    - mac-mini
