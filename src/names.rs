@@ -364,6 +364,12 @@ pub const ARTIFACT_EVENT: &str = "artifact";
 /// The `start` and `queue add` argument of where the lead runs (`--surface sdk|term`; values `limits::SURFACE_SDK`
 /// and `limits::SURFACE_TERM`). Without it, `[launch] surface`. Kept in the ledger as jobs.surface.
 pub const SURFACE_FLAG: &str = "surface";
+/// The config table of the coding agent that runs the roles (`[agent]`).
+pub const AGENT_TABLE: &str = "agent";
+/// The config key of the agent's kind (under `[agent]`; one of `agent::AgentKind`; default claude).
+pub const AGENT_KEY_KIND: &str = "kind";
+/// The env suffix of `[agent] kind` (`BANTO_AGENT_KIND`).
+pub const AGENT_KIND: &str = "AGENT_KIND";
 /// The config table of how roles start (`[launch]`).
 pub const LAUNCH_TABLE: &str = "launch";
 /// The config key of the lead's default surface (under `[launch]`; `sdk` or `term`; default term).

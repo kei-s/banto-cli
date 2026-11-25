@@ -28,6 +28,21 @@ crate::word::word_enum! {
 /// The kind when the config and the environment name none.
 pub const DEFAULT: AgentKind = AgentKind::Claude;
 
+/// Every kind. The match below has no catch-all arm, so a new kind does not compile until it is listed here too.
+const KINDS: &[AgentKind] = &[AgentKind::Claude];
+const _: () = match DEFAULT {
+    AgentKind::Claude => (),
+};
+
+/// The words of every kind joined with `sep` (for the messages about a wrong `[agent] kind`).
+pub fn kind_words(sep: &str) -> String {
+    KINDS
+        .iter()
+        .map(|k| k.as_str())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
 /// The kind of the agent sessions whose traces bnt reads: its hooks, the Bash of a role and a role's terminal screen.
 /// Only Claude Code's plugin carries the hooks of bnt, so it is Claude. A second kind needs a way to tell the running
 /// agent (for example a variable bnt sets at launch) before this can be anything else.

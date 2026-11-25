@@ -604,7 +604,7 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 
 fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
     let hc_path = hc::check(l, env)?.path;
-    let agent = crate::agent::DEFAULT;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
     let agent_bin = crate::agent::bin(agent, env)?;
     let host = host_bin(env)?;
     // the tab's place comes from the old terminal's labels (read before stopping it)
@@ -2276,7 +2276,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
         ));
     }
     let hc_path = hc::check(&mut l, env)?.path;
-    let agent = crate::agent::DEFAULT;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
     let agent_bin = crate::agent::bin(agent, env)?;
     let host = host_bin(env)?;
     let cwd = l.read(|tx| banto_cwd(tx, env, &cfg))?;

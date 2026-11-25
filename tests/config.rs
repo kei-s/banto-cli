@@ -580,3 +580,44 @@ fn config_example_has_only_known_keys() {
         o.stdout
     );
 }
+
+/// The `help config --json` of the sandbox (exit 0)
+fn config_json(s: &Sandbox, extra: &[(&str, &str)]) -> Out {
+    let mut c = s.cmd();
+    for (k, v) in extra {
+        c.env(k, v);
+    }
+    run(c.args(["help", "config", "--json"]), None)
+}
+
+/// Without `[agent] kind` and `BANTO_AGENT_KIND`, the agent is claude
+#[test]
+fn agent_kind_defaults_to_claude() {
+    let s = Sandbox::new();
+    let o = config_json(&s, &[]);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).expect(&o.stdout);
+    assert_eq!(v["agent_kind"], "claude");
+}
+
+/// An unknown agent kind: exit 2 from the environment; from the config file an NG of doctor with its line, and the
+/// default is used
+#[test]
+fn unknown_agent_kind_is_exit_2_from_env_and_ng_from_config() {
+    let s = Sandbox::new();
+    let var = names::env_var(names::AGENT_KIND);
+    config_json(&s, &[(var.as_str(), "other")]).fails(2);
+    s.write_config("[agent]\nkind = \"other\"\n");
+    let o = doctor(&s, &[]);
+    o.fails(5);
+    let want = format!("NG: {}:2: ", names::CONFIG_FILE);
+    assert!(
+        o.stdout.lines().any(|l| l.starts_with(&want)),
+        "{want}\n{}",
+        o.stdout
+    );
+    let o = config_json(&s, &[]);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).expect(&o.stdout);
+    assert_eq!(v["agent_kind"], "claude");
+}

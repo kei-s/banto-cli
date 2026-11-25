@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::agent::{self, AgentKind};
 use crate::env::{ConfigPlace, Env};
 use crate::error::{Code, Fail, Res};
 use crate::limits;
@@ -231,6 +232,8 @@ pub struct Config {
     worker_model: Option<String>,
     reviewer_model: Option<String>,
     lead_model: Option<String>,
+    /// `[agent] kind` (the coding agent that runs the roles)
+    agent_kind: Option<AgentKind>,
     /// `[launch] surface` (the default place where leads start: `sdk` or `term`)
     launch_surface: Option<String>,
     narration: Option<bool>,
@@ -440,6 +443,7 @@ impl Config {
             worker_model: None,
             reviewer_model: None,
             lead_model: None,
+            agent_kind: None,
             launch_surface: None,
             narration: None,
             user_lang: None,
@@ -682,6 +686,16 @@ impl Config {
                         }
                     }
                 }
+                names::AGENT_TABLE => {
+                    if let Some(t) = r.table(k, v) {
+                        for (k, v) in t.iter() {
+                            match k.get_ref().as_ref() {
+                                names::AGENT_KEY_KIND => c.agent_kind = r.agent_kind(k, v),
+                                _ => r.unknown_key(names::AGENT_TABLE, k),
+                            }
+                        }
+                    }
+                }
                 names::LAUNCH_TABLE => {
                     if let Some(t) = r.table(k, v) {
                         for (k, v) in t.iter() {
@@ -870,6 +884,31 @@ impl Config {
             .or(self.lead_model.as_deref())
             .unwrap_or(LEAD_MODEL_DEFAULT)
             .to_string()
+    }
+
+    /// The coding agent that runs the roles: `BANTO_AGENT_KIND` → `[agent] kind` → the default (claude). exit 2 when the
+    /// environment variable is not a known kind.
+    pub fn agent_kind(&self, env: &Env) -> Res<AgentKind> {
+        if let Some(v) = env
+            .banto(names::AGENT_KIND)
+            .filter(|v| !v.trim().is_empty())
+        {
+            return AgentKind::parse(v).ok_or_else(|| {
+                Fail::usage(
+                    format!(
+                        "{} is not one of {}: {v}",
+                        names::env_var(names::AGENT_KIND),
+                        agent::kind_words(", ")
+                    ),
+                    format!(
+                        "set {} to {} or unset it",
+                        names::env_var(names::AGENT_KIND),
+                        agent::kind_words(" or ")
+                    ),
+                )
+            });
+        }
+        Ok(self.agent_kind.unwrap_or(agent::DEFAULT))
     }
 
     /// The default surface of leads (when `--surface` of `bnt start` is left out): `BANTO_LAUNCH_SURFACE` →
@@ -1558,6 +1597,9 @@ schema = {SCHEMA}
 # {k_later} = {later_def}        # the banto puts \"{later_label}\" last in its asks ({env}{later_var})
 # {k_channel} = \"{ASK_CHANNEL_DEFAULT}\"      # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with {BIN} ask ({env}{channel_var})
 
+[{t_agent}]
+# {k_kind} = \"{kind_def}\"         # the coding agent that runs the banto, leads, workers and reviewers. Supported: {kinds} (Claude Code); others planned ({env}{kind_var})
+
 [models]
 # worker = \"{WORKER_MODEL_DEFAULT}\"     # worker ({env}WORKER_MODEL)
 # reviewer = \"{REVIEWER_MODEL_DEFAULT}\"     # reviewer ({env}REVIEWER_MODEL)
@@ -1718,6 +1760,11 @@ schema = {SCHEMA}
         channel_var = names::ASK_CHANNEL,
         k_lead = names::MODELS_KEY_LEAD,
         lead_var = names::LEAD_MODEL,
+        t_agent = names::AGENT_TABLE,
+        k_kind = names::AGENT_KEY_KIND,
+        kind_def = agent::DEFAULT,
+        kinds = agent::kind_words(", "),
+        kind_var = names::AGENT_KIND,
         t_launch = names::LAUNCH_TABLE,
         k_surface = names::LAUNCH_KEY_SURFACE,
         surface_var = names::LAUNCH_SURFACE,
@@ -2580,6 +2627,27 @@ impl Reader<'_> {
                 ASK_CHANNELS.join(", ")
             ),
             format!("write it as {} = \"{ASK_CHANNEL_DEFAULT}\"", k.get_ref()),
+        );
+        None
+    }
+
+    /// The agent kind (`[agent] kind`, one of [`agent::kind_words`]).
+    fn agent_kind(&mut self, k: &Key, v: &Spanned<DeValue>) -> Option<AgentKind> {
+        if let DeValue::String(s) = v.get_ref()
+            && let Some(kind) = AgentKind::parse(s)
+        {
+            return Some(kind);
+        }
+        let def = agent::DEFAULT;
+        self.ng(
+            v.span(),
+            format!(
+                "[{}] {} is not one of {}. Used the default ({def})",
+                names::AGENT_TABLE,
+                k.get_ref(),
+                agent::kind_words(", ")
+            ),
+            format!("write it as {} = \"{def}\"", k.get_ref()),
         );
         None
     }

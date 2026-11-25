@@ -57,18 +57,22 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
         ),
     }
     doctor_config(env, &mut ng);
-    crate::agent::doctor(crate::agent::DEFAULT, env, &mut ng);
+    let cfg = Config::load(env);
+    let agent = match cfg.agent_kind(env) {
+        Ok(k) => k,
+        Err(f) => {
+            ng.push(format!("{} (fix: {})", f.msg, f.fix));
+            crate::agent::DEFAULT
+        }
+    };
+    println!(
+        "Agent: {agent} ([{}] {})",
+        names::AGENT_TABLE,
+        names::AGENT_KEY_KIND
+    );
+    crate::agent::doctor(agent, env, &mut ng);
     hook::doctor_tools(&mut ng);
-    {
-        let cfg = Config::load(env);
-        crate::agent::guard_doctor(
-            crate::agent::DEFAULT,
-            env,
-            cfg.guards(),
-            cfg.guards_dropped(),
-            &mut ng,
-        );
-    }
+    crate::agent::guard_doctor(agent, env, cfg.guards(), cfg.guards_dropped(), &mut ng);
     let root = env.state_root()?;
     println!("Root: {}", root.display());
     let free = crate::space::free_bytes(&root);

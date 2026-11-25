@@ -227,7 +227,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         });
     }
     let forced = gated?;
-    let agent = crate::agent::DEFAULT;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
     crate::agent::bin(agent, env)?;
     if let Some((g, why)) = &forced {
         let mut d = g.forced_event(&gate_cmd, *why);
@@ -450,7 +450,7 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
         hc::kill_and_rm(&hc_path, &term)?;
         println!("Stopped and removed: reviewer {term} ({why})");
     }
-    let agent = crate::agent::DEFAULT;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
     crate::agent::bin(agent, env)?;
     let root = l.root.clone();
     let bind = launch::new_bind()?;

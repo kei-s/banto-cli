@@ -37,6 +37,9 @@ schema = 1
 # reviewer = "opus"        # reviewer (BANTO_REVIEWER_MODEL)
 # lead = "opus"            # lead (default of --model of bnt start. BANTO_LEAD_MODEL)
 
+[agent]
+# kind = "claude"          # the coding agent that runs the banto, leads, workers and reviewers (BANTO_AGENT_KIND). Supported: claude (Claude Code); others planned. Default claude
+
 [launch]
 # surface = "term"         # where the lead is launched. term is claude in a Herdr terminal, sdk is the Agent SDK host (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals
 

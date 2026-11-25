@@ -221,7 +221,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     // how many run at once: hc's live lead terminals (bnt's labels only)
     let probe = lifecycle::probe_leads(l, &hc_path)?;
     let final_live = probe.final_live;
-    let agent = crate::agent::DEFAULT;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
     crate::agent::bin(agent, env)?;
     let date: String = timefmt::local_compact(timefmt::now_ms())
         .chars()
@@ -356,7 +356,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         .unwrap_or_else(|| r.short.clone());
     let hc_path = hc::check(&mut l, env)?.path;
     let live = hc::is_live(&hc_path, &term);
-    let agent = crate::agent::DEFAULT;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
     crate::agent::bin(agent, env)?;
     let bind = launch::new_bind()?;
     let out =

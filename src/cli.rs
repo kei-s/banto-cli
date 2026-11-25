@@ -385,10 +385,10 @@ fn finish(out: Res<()>, cmd: Option<Cmd>, rest: &[String], env: &Env) -> u8 {
 fn hook_entry(rest: &[String], env: &Env) -> u8 {
     let internal: fn(&[String], &Env) -> Res<()> = match rest.split_first() {
         Some((h, _)) if h == names::HOOK_SYNC_SETTINGS => {
-            |r, e| crate::agent::sync_settings(crate::agent::DEFAULT, r, e)
+            |r, e| crate::agent::sync_settings(Config::load(e).agent_kind(e)?, r, e)
         }
         Some((h, _)) if h == names::HOOK_INSTALL_PLUGIN => {
-            |r, e| crate::agent::install_plugin(crate::agent::DEFAULT, r, e)
+            |r, e| crate::agent::install_plugin(Config::load(e).agent_kind(e)?, r, e)
         }
         _ => return hook::main(rest, env),
     };
@@ -525,8 +525,10 @@ fn cmd_help(rest: &[String], env: &Env) -> Res<()> {
         HelpTopic::Config { json: false } => print!("{}", crate::configview::template()),
         // the UI reads the user language from here
         HelpTopic::Config { json: true } => {
+            let cfg = Config::load(env);
             let mut m = crate::jsonout::head_without_ledger();
-            m.extend(config::config_json(&Config::load(env), env));
+            m.extend(config::config_json(&cfg, env));
+            m.insert("agent_kind".into(), cfg.agent_kind(env)?.as_str().into());
             println!("{}", serde_json::Value::Object(m));
         }
         HelpTopic::Phase(t) => print!("{}", crate::guide::help_phase(t)),
