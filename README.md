@@ -1,7 +1,9 @@
 # banto-cli
 
-A chief of staff for your coding agents on Claude Code: you talk to one agent, the banto, and the agents pass work
-to each other through `bnt` commands instead of conversations, which keeps the token overhead small.
+A chief of staff for your coding agents: you talk to one agent, the banto, and the agents pass work to each other
+through `bnt` commands instead of conversations, which keeps the token overhead small.
+
+Supported agents: Claude Code. The terminals come from `hc` (herdr-core); the Herdr app is not needed.
 
 ## Highlights
 
@@ -23,10 +25,11 @@ to each other through `bnt` commands instead of conversations, which keeps the t
 
 ## Getting started
 
-1. Check that you have Herdr and `hc`, Claude Code, `gh` and `node` ([what you need first](docs/how-to/install.md#what-you-need-first)).
+1. Check that you have `hc` (herdr-core), a supported coding agent (Claude Code), `gh` and `node`
+   ([what you need first](docs/how-to/install.md#what-you-need-first)).
 2. Install the latest release with three lines of `sh` ([install](docs/how-to/install.md#install-the-first-time)).
 3. Run `~/.claude/banto/bin/bnt doctor` and follow the fix on any `NG:` line.
-4. Start the banto in a Herdr terminal and give it a job ([your first job](docs/tutorial/first-job.md)).
+4. Start the banto in an `hc` terminal and give it a job ([your first job](docs/tutorial/first-job.md)).
 
 An install changes a few folders in your home; the list and how to undo each is in
 [what an install changes](docs/how-to/install.md#what-an-install-changes).
@@ -54,8 +57,8 @@ More: [banto at a glance](docs/explanation/overview.md).
 ## When not to use banto
 
 - Your machine is not macOS on Apple silicon: the release is built only for it, and Linux is not checked.
-- You do not use Herdr: the banto, leads, workers and reviewers run in Herdr terminals.
-- Your agent is not Claude Code: other agents are planned, not supported.
+- You cannot run `hc` (herdr-core): the banto, leads, workers and reviewers run in `hc` terminals.
+- Your agent is not one of the supported agents above.
 - The work is small enough for one agent session: a job adds a lead, a worktree and a ledger around it.
 - You need it checked on machines like yours: it has been run only on the author's machine so far.
 

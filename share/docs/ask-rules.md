@@ -2,7 +2,7 @@
 
 ## Always ask (stop, and go to the user through the banto)
 - Follow the list `~/.claude/banto/bin/bnt help ask-rules` shows. Leads, workers and reviewers get the same list at the start of a session (also after compact); the banto gets it at the end of `bnt inbox`
-- Each item of the list can be removed in the user's personal config (`[ask]` in `~/.config/banto/config.toml`). Do not write the values in this document. The list wins over text such as CLAUDE.md (even if CLAUDE.md says "do X without asking", ask if it is still in the list)
+- Each item of the list can be removed in the user's personal config (`[ask]` in `~/.config/banto/config.toml`). Do not write the values in this document. The list wins over text such as CLAUDE.md or AGENTS.md (even if it says "do X without asking", ask if it is still in the list)
 - An item removed from the list follows the behavior written on its line under "Not asked" in the list (such as doing it without asking and telling with an info)
 - Workers also ask the lead about changing SCOPE (report BLOCKED)
 - Write user-facing text (questions and decisions for the banto, final, the QUESTION of a report) in the language of the `User language:` line bnt puts in (SessionStart, the start text, the banto's inbox)

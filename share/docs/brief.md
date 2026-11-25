@@ -5,7 +5,7 @@ GOAL: <what becomes possible, 1-2 lines>
 SCOPE: Paths: <globs you may touch,…> (you may add text from the 2nd line)
 ACCEPTANCE:
 - <a condition to meet, in a form that can be checked>
-VERIFY: <check command (one line. The lead runs the same command again. If the project has an "entry point for tests related to the change", use it. The test entry point in the project's CLAUDE.md or README, e.g. `npm test`, `cargo test`, `make check`)>
+VERIFY: <check command (one line. The lead runs the same command again. If the project has an "entry point for tests related to the change", use it. The test entry point in the project's CLAUDE.md, AGENTS.md or README, e.g. `npm test`, `cargo test`, `make check`)>
 NONZERO: failure | artifact (optional. artifact if a nonzero VERIFY is the result of what it found. failure if omitted)
 SETUP: <the command to run first in the worktree (e.g. `npm ci`, `mise install`). none if nothing>
 FORBIDDEN: Paths: <globs you must not touch,…> (leave the line empty if none. What paths cannot express goes in text from the 2nd line)

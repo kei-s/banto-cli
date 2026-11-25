@@ -504,7 +504,7 @@ export class Host {
     }
     this.listeningD.resolve();
     this.emit({ event: 'state', state: this.state });
-    // A terminal host (Herdr) may type the pane command again after a restart. The host never starts claude again for
+    // A terminal host (hc) may type the pane command again after a restart. The host never starts claude again for
     // a conversation that exists; it reports lost instead.
     const { id, resume } = this.args.session;
     if (!resume && (await this.sessionExists(id))) {

@@ -13,7 +13,7 @@
 # - A short version of the same content is bnt help config (display only). A key missing here is a bnt version difference; bnt help config is the source of truth
 schema = 1
 
-# Where hc (Herdr) is (BANTO_HC_BIN. Absolute or starting with ~/).
+# Where hc (herdr-core) is (BANTO_HC_BIN. Absolute or starting with ~/).
 # Search order: BANTO_HC_BIN → this hc_bin → ~/.local/bin/hc → hc on PATH
 # hc_bin = "~/.local/bin/hc"
 
@@ -38,10 +38,10 @@ schema = 1
 # lead = "opus"            # lead (default of --model of bnt start. BANTO_LEAD_MODEL)
 
 [agent]
-# kind = "claude"          # the coding agent that runs the banto, leads, workers and reviewers (BANTO_AGENT_KIND). Supported: claude (Claude Code); others planned. Default claude
+# kind = "claude"          # the coding agent that runs the banto, leads, workers and reviewers (BANTO_AGENT_KIND). Supported: claude (Claude Code). Default claude
 
 [launch]
-# surface = "term"         # where the lead is launched. term is the agent in a Herdr terminal, sdk is the agent's SDK host (Claude Code: the Agent SDK host) (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals
+# surface = "term"         # where the lead is launched. term is the agent in an hc terminal, sdk is the agent's SDK host (Claude Code: the Agent SDK host) (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals
 
 [output]
 # narration = false        # whether leads, workers and reviewers may write prose (progress) on the screen. false adds a rule not to (BANTO_NARRATION). Default false

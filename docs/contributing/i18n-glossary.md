@@ -15,7 +15,7 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | Product | Banto (in a sentence: banto) |
 | Command | `bnt`; the other binaries and scripts: `bnt-stats`, `bnt-rollback`, `bnt-sdk-host` (provisional) |
 | Code identifiers | crate `banto_cli`; `names::BIN`, `names::CRATE`, `names::ENV_PREFIX`; `Env::banto`, `Env::banto_flag`, `Env::banto_num` |
-| Stored values | ledger file `banto.db`; backup files `banto-<time>.db`; terminal labels `banto.role`, `banto.job`, `banto.task`; branches `banto/<theme>--<task>`; Herdr tab IDs `tbbanto-<lead>-<secs>`; plugin and marketplace name `banto` |
+| Stored values | ledger file `banto.db`; backup files `banto-<time>.db`; terminal labels `banto.role`, `banto.job`, `banto.task`; branches `banto/<theme>--<task>`; Herdr app tab IDs `tbbanto-<lead>-<secs>` (optional; only the Herdr app reads them); plugin and marketplace name `banto` |
 | Ledger tables and columns | none |
 | JSON keys | `name: "banto-cli"`, `bin: "bnt"` (values, not keys) |
 | Screen words | `bnt` for the command; `bnt: <reason>` and `Fix: <fix>` on stderr |
@@ -38,7 +38,7 @@ it is not mistaken for the banto role.
 | Subcommands | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | none | `bnt worker <task>`; `bnt wait --worker <task>` | `bnt reviewer <task>` | none |
 | Config | table `[banto]` (`subscriptions`); `[limits] banto_context_k` | `[models] lead`; `[limits] max_leads` | `[models] worker` | `[models] reviewer` | `[autopilot]` is retired: read only to warn |
 | Environment | `BANTO_SUBSCRIPTIONS`, `BANTO_CONTEXT_K`, `BANTO_CWD` (see the rule below) | `BANTO_LEAD_MODEL`, `BANTO_MAX_LEADS` | `BANTO_WORKER_MODEL`, `BANTO_WORKER_IDLE_MS` | `BANTO_REVIEWER_MODEL` | none |
-| Files and modules | `share/docs/banto.md`; state folder `banto/` (handoff notes); Herdr tab `banto` | `share/docs/lead.md`, `lead-start.md`, `lead-workers.md`, `lead-merge.md`, `lead-install.md`, `lead-decision.md`, `lead-finish.md` | `share/docs/worker.md`; `src/workers.rs`, `src/workercmd.rs`, `tests/worker.rs`; `reports/<task>.worker-verify.log`; Herdr tab suffix `-workers` | `share/docs/reviewer.md`; `reports/<task>.reviewer.md` | none |
+| Files and modules | `share/docs/banto.md`; state folder `banto/` (handoff notes); Herdr app tab `banto` (optional) | `share/docs/lead.md`, `lead-start.md`, `lead-workers.md`, `lead-merge.md`, `lead-install.md`, `lead-decision.md`, `lead-finish.md` | `share/docs/worker.md`; `src/workers.rs`, `src/workercmd.rs`, `tests/worker.rs`; `reports/<task>.worker-verify.log`; Herdr app tab suffix `-workers` (optional) | `share/docs/reviewer.md`; `reports/<task>.reviewer.md` | none |
 | Events and meta | `banto-ask`, `banto-handoff`; meta `banto_hold`, `banto_kick`, `banto_taken:`, `hook_stop_last:banto-ask-relay`; SDK terminal names `banto-sdk-<secs>` | none | none | none | none |
 
 Rule: an environment variable never repeats the product prefix. Where the role banto would follow it
@@ -126,7 +126,9 @@ The message kinds are: question, info, final, answer, request, stop, report, rew
 | 作業票 | brief | English in code (`src/brief.rs`) |
 | 報告 | report | English in code |
 
-Herdr and hc are the names of outside tools.
+`hc` (herdr-core) is the outside tool that runs the terminals; the Herdr app is another outside tool, and it is
+optional. Say "hc terminal" (not "Herdr terminal"), "terminal banto" for a banto in an hc terminal (not "Herdr banto";
+the other is the "SDK banto") and "terminal watcher" for the watcher of a terminal banto (not "Herdr watcher").
 
 ## Japanese input
 

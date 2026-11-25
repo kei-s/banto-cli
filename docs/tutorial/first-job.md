@@ -14,14 +14,15 @@ on.
 
 ## 2. Start the banto
 
-In a Herdr terminal, go to the folder you use for the banto and start Claude Code:
+Open an `hc` terminal (run `hc` and choose new…), go to the folder you use for the banto and start your coding
+agent. With Claude Code:
 
 ```sh
 claude --permission-mode auto
 ```
 
 Ask it to run `~/.claude/banto/bin/bnt banto register` (from its Bash tool, so that the registration has the pid of
-claude). It prints:
+the agent). It prints:
 
 ```text
 Registered as the banto: terminal <name>. Unanswered: 0

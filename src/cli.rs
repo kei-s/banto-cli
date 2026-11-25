@@ -35,7 +35,7 @@ use task::{cmd_declare, cmd_note, cmd_task};
 fn help() -> String {
     format!(
         "\
-{BIN}: the ledger and CLI for running coding agents. Supported agents: Claude Code (others planned)
+{BIN}: the ledger and CLI for running coding agents. Supported agents: Claude Code
 
 Usage:
   {BIN} <command>

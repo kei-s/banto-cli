@@ -6,8 +6,9 @@ to use it is `bnt help` and the guides it ships (`share/docs/*.md`; after an ins
 
 ## What it is
 
-A ledger and a command line (`bnt`) for running many coding agent sessions and handing work to them. Supported
-agents: Claude Code (others planned; `[agent] kind` selects the agent). Two ideas shape it: the chief of staff model,
+A ledger and a command line (`bnt`) for running many coding agent sessions and handing work to them, each in a
+terminal of `hc` (herdr-core) or in an Agent SDK host. `[agent] kind` selects the agent; the supported agents are
+listed at the top of the [README](../../README.md). Two ideas shape it: the chief of staff model,
 and agents that work together through commands, which keeps the token overhead small.
 
 ### The chief of staff model
@@ -47,7 +48,7 @@ first" in [AGENTS.md](../../AGENTS.md)).
 | role | who | does | does not |
 |---|---|---|---|
 | user | a person | talks to the banto about a job; answers questions and gives approvals | — |
-| banto | the agent session of a Herdr terminal or of an Agent SDK host (one) | starts a job with `bnt start`, brings the lead's questions and results to the user, and returns the answers with `bnt post answer` | code, git or the work itself (an investigation is a job too) |
+| banto | the agent session of an `hc` terminal or of an Agent SDK host (one) | starts a job with `bnt start`, brings the lead's questions and results to the user, and returns the answers with `bnt post answer` | code, git or the work itself (an investigation is a job too) |
 | lead | one agent session per job | splits the job into tasks, writes the briefs, launches the workers, checks the reports, and takes the job through integration, PR, merge, install and cleanup | ask the user directly (it goes through the banto) |
 | worker | one agent session per task, in its own worktree | builds what the brief says, runs VERIFY and writes a report | push, PR, merge, changes outside the scope |
 | reviewer | the agent session of a task with `REVIEW: yes` | reviews the worker's change and returns a VERDICT | fix (the worker fixes) |
