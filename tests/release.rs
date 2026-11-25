@@ -2938,6 +2938,30 @@ fn install_refuses_install_approval_older_than_the_merge_approval() {
     assert_eq!(sb.current(), h2);
 }
 
+/// A withdrawn merge approval after the install approval does not count, as in bnt next: the install passes
+#[test]
+fn self_install_ignores_withdrawn_later_merge_approval() {
+    let sb = Sandbox::new();
+    let h1 = sb.commit();
+    sb.ok(gate_install(&sb, &h1, &["--first-install"]));
+    seed_job(&sb, GATE_A);
+    let db = sb.state().join(DB_FILE);
+    sb.answer(&db, GATE_A, Some("merge"));
+    let install = sb.answer(&db, GATE_A, Some("install"));
+    let withdrawn = sb.answer(&db, GATE_A, Some("merge"));
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE messages SET superseded=1 WHERE id=?1", [withdrawn])
+        .unwrap();
+    let h2 = sb.commit();
+    sb.ok(gate_install(
+        &sb,
+        &h2,
+        &["--approved", &install.to_string(), "--job", GATE_A],
+    ));
+    assert_eq!(sb.current(), h2);
+}
+
 /// A SHA that is not in the repo is looked up again after git fetch origin (a SHA only on origin installs). Still
 /// missing after the fetch: non-zero as before
 #[test]

@@ -2035,15 +2035,15 @@ fn gate_check(db: &Path, id: i64, job: &str, repo: Option<&Path>) -> Result<(), 
             "message {id} is not install approval (approve={shown}; a text answer is not read as approval)"
         ));
     }
-    // as bnt next does, an install approval older than the job's merge approval does not count
-    let merge: i64 = c
-        .query_row(
-            "SELECT coalesce(max(id), 0) FROM messages WHERE job=?1 AND kind='answer'
-             AND instr(',' || coalesce(approve, '') || ',', ',merge,') > 0",
-            [job],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("cannot read the merge approval in the ledger copy: {e}"))?;
+    // as bnt next does (the same query), an install approval older than the job's merge approval does not count
+    let merge = crate::flow::latest_approval(&c, job, "merge")
+        .map_err(|e| {
+            format!(
+                "cannot read the merge approval in the ledger copy: {}",
+                e.msg
+            )
+        })?
+        .unwrap_or(0);
     if merge > id {
         return Err(format!(
             "message {id} is install approval older than the merge approval {merge} of job {job}"
