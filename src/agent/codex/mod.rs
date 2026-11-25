@@ -53,11 +53,11 @@ pub const APPROVAL: &str = "never";
 /// same argument.
 pub const HOOKS_FEATURE: &str = "hooks";
 
-/// The `-c` overrides that remove the tools the pre-tool hook does not see (the hosted web search, the code mode whose
-/// nested calls may not reach the hook) and the user's MCP servers. They only override this session; config.toml is not
-/// written.
+/// The `-c` overrides that remove the hosted web search, which the pre-tool hook does not see, and the user's MCP
+/// servers, for this session only (config.toml is not written). The code mode is not turned off: the default model of
+/// 0.172.0 has `tool_mode = "code_mode_only"`, and the nested calls of its code mode (exec_command, apply_patch, the
+/// MCP tools) reach the hook.
 pub const NO_WEB_SEARCH: &str = "web_search=\"disabled\"";
-pub const NO_CODE_MODE: &str = "features.code_mode.enabled=false";
 pub const NO_MCP: &str = "mcp_servers={}";
 /// The folder trust prompt (checked with 0.172.0: "Folder access … Trust this folder?", the choice under the cursor
 /// is "1. Trust and continue"). It does not report blocked to hc, and `-c projects."<cwd>".trust_level` does not
@@ -163,8 +163,6 @@ pub fn role_args(l: &Launch) -> Res<Vec<String>> {
         APPROVAL.into(),
         "--enable".into(),
         HOOKS_FEATURE.into(),
-        "-c".into(),
-        NO_CODE_MODE.into(),
         "-c".into(),
         NO_MCP.into(),
     ]);

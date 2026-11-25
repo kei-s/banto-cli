@@ -144,7 +144,6 @@ fn worker_on_codex_starts_codex_with_the_gate_flags() {
         ("--ask-for-approval", "never"),
         ("--sandbox", "danger-full-access"),
         ("-c", "web_search=\"disabled\""),
-        ("-c", "features.code_mode.enabled=false"),
         ("-c", "mcp_servers={}"),
     ] {
         assert!(has_pair(&a, k, v), "no {k} {v}: {a:?}");
