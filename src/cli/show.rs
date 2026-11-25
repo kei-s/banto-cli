@@ -431,12 +431,12 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     let hc = env.get(HC_TERMINAL_VAR);
     let sdk_surface = env.banto(names::SURFACE) == Some(crate::limits::SURFACE_SDK);
     let mut l = open(env)?;
-    // register even when free space is short, or the banto could not set up its watcher again after claude restarts. It
+    // register even when free space is short, or the banto could not set up its watcher again after the agent restarts. It
     // writes only a few lines of terms and meta; the backup is skipped when space is short
     l.space_guard = false;
     let env_sid = env.get(crate::agent::session_id_var(crate::agent::RUNNING));
     let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
-    // an SDK banto registers under the terminal name of its conversation: claude's HC_TERMINAL_ID is the hc address, and
+    // an SDK banto registers under the terminal name of its conversation: agent's HC_TERMINAL_ID is the hc address, and
     // delivery cannot find the conversation by the address. A conversation already registered is not overwritten
     let (term, prev) = l.write(|tx| {
         let conv = crate::sdk::banto_conv_for(tx, env_sid, hc, sdk_surface)?;

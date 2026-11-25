@@ -114,7 +114,7 @@ pub const SURFACE_SDK: &str = "sdk";
 pub const SURFACE_TERM: &str = "term";
 
 /// The default wait (ms) from creation to claim. A row past it with no socket and no live owner pid is lost (why
-/// `never-claimed`). The host loads node and the SDK and waits for claude to start before it claims, so this must
+/// `never-claimed`). The host loads node and the SDK and waits for the agent to start before it claims, so this must
 /// allow tens of seconds. `BANTO_SDK_CLAIM_GRACE_MS` → `[limits] sdk_claim_grace_ms` → this.
 pub const CLAIM_GRACE_MS: i64 = 120_000;
 

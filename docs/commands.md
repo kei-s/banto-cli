@@ -24,7 +24,7 @@ functions for the decisions.
 | delete request | `bnt ask-delete` | lead, worker | `src/askdel.rs` |
 | banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | banto | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs` |
 | Agent SDK host | `bnt sdk` | the host | `src/sdk.rs` (`sdk::cmd_sdk`) |
-| hooks | `bnt hook` | Claude Code | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
+| hooks | `bnt hook` | the agent (Claude Code) | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
 | numbers | `bnt-stats` (a second, read-only binary) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.

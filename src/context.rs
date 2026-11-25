@@ -2,7 +2,7 @@
 //!
 //! - Lead, worker, reviewer: `BANTO_ROLE`, `BANTO_JOB`, `BANTO_TASK`, `BANTO_BIND` and the bind and session_id of the
 //!   terms table. Writes are allowed only when the bound session_id equals `CLAUDE_CODE_SESSION_ID` of the environment
-//! - Banto: has no env. Both `HC_TERMINAL_ID` and the claude pid that `bnt banto register` wrote in the ledger must
+//! - Banto: has no env. Both `HC_TERMINAL_ID` and the agent pid that `bnt banto register` wrote in the ledger must
 //!   match (an SDK banto registers with its terminal name, and the host's claim remembers the hc address of
 //!   `HC_TERMINAL_ID`)
 //! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the three things listed
@@ -323,7 +323,7 @@ pub fn banto_term(conn: &Connection) -> Res<Option<String>> {
 
 /// When `HC_TERMINAL_ID` is the banto's terminal in the ledger, returns the registered terminal name. It must equal
 /// the terminal name itself or the hc address remembered for that terminal (an SDK banto registers with the terminal
-/// name `banto-sdk-<number>`, while claude's `HC_TERMINAL_ID` is the hc address; the host's claim remembers the
+/// name `banto-sdk-<number>`, while the agent's `HC_TERMINAL_ID` is the hc address; the host's claim remembers the
 /// address).
 pub fn banto_term_of(conn: &Connection, hc: &str) -> Res<Option<String>> {
     let Some(t) = banto_term(conn)? else {
@@ -446,7 +446,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
     if let Some(hc) = env.get(HC_TERMINAL_VAR) {
         if let Some(term) = banto_term_of(conn, hc)? {
             let term = term.as_str();
-            // child claudes inherit the terminal ID, so the pid of the claude that registered must match too
+            // child agents inherit the terminal ID, so the pid of the agent that registered must match too
             let fix = format!("as the banto, run {BIN} banto register again in this claude");
             let Some(registered) = term_pid(conn, term)? else {
                 return Ok(Ctx::none(format!(
@@ -483,7 +483,7 @@ fn event(conn: &Connection, job: Option<&str>, actor: &str, data: &serde_json::V
     crate::message::event(conn, job, actor, "term", data).map(|_| ())
 }
 
-/// Writes the terminal and the bind in the ledger (start, reopen, worker and reviewer call it before they start claude;
+/// Writes the terminal and the bind in the ledger (start, reopen, worker and reviewer call it before they start the agent;
 /// there is no session_id yet). A restart clears the old terminal state (gone and so on).
 pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind: &str) -> Res<()> {
     ledger::meta_del(conn, &term_addr_key(name))?;
@@ -549,13 +549,13 @@ pub fn forget_term_meta(conn: &Connection, name: &str) -> Res<()> {
     Ok(())
 }
 
-/// The claude pid when it was bound at startup (the hook's parent; a rebind checks with it that it is the terminal's
-/// first claude).
+/// The agent pid when it was bound at startup (the hook's parent; a rebind checks with it that it is the terminal's
+/// first agent).
 pub fn term_pid(conn: &Connection, name: &str) -> Res<Option<u32>> {
     Ok(ledger::meta_get(conn, &term_pid_key(name))?.and_then(|v| v.parse().ok()))
 }
 
-/// The claude pids of the workers and reviewers in the ledger (remembered at startup) → (job, role). Closed jobs are left
+/// The agent pids of the workers and reviewers in the ledger (remembered at startup) → (job, role). Closed jobs are left
 /// out. The PreToolUse hook uses it to tell roles apart (src/pretool.rs).
 pub fn worker_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, (String, Role)>> {
     let mut st = conn.prepare(
@@ -584,7 +584,7 @@ pub fn worker_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, (Str
     Ok(out)
 }
 
-/// The claude pids of the leads in the ledger (remembered at startup) → job. Closed jobs are left out. The PreToolUse
+/// The agent pids of the leads in the ledger (remembered at startup) → job. Closed jobs are left out. The PreToolUse
 /// hook uses it to tell a lead's `bnt wait … &`, merges into main and publishing (src/pretool.rs).
 pub fn lead_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, String>> {
     let mut st = conn.prepare(
@@ -606,10 +606,10 @@ pub fn lead_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, String
 
 /// Called from the SessionStart hook.
 ///
-/// - `startup`: binds only a bind that is not bound yet (a child claude cannot bind again). It remembers `hc_terminal`
-///   (the hc address) and `claude_pid` (the pid of the claude that called the hook)
+/// - `startup`: binds only a bind that is not bound yet (a child agent cannot bind again). It remembers `hc_terminal`
+///   (the hc address) and `agent_pid` (the pid of the agent that called the hook)
 /// - `clear`, `resume`: binds again only when `hc_terminal` equals terms.name or the remembered address **and**
-///   `claude_pid` equals the pid remembered at startup (a child claude inherits the same HC_TERMINAL_ID, so the terminal
+///   `agent_pid` equals the pid remembered at startup (a child agent inherits the same HC_TERMINAL_ID, so the terminal
 ///   alone cannot tell them apart)
 /// - `compact`: does not bind again (it assumes that compact keeps the session_id; unverified)
 pub fn bind_session(
@@ -618,7 +618,7 @@ pub fn bind_session(
     session_id: &str,
     source: &str,
     hc_terminal: Option<&str>,
-    claude_pid: Option<u32>,
+    agent_pid: Option<u32>,
 ) -> Res<BindOutcome> {
     let Some(t) = term_by_bind(conn, bind)? else {
         return Ok(BindOutcome::Ignored("bind is not in the ledger".into()));
@@ -655,7 +655,7 @@ pub fn bind_session(
                 ));
             }
             let pid = term_pid(conn, &t.name)?;
-            if pid.is_none() || pid != claude_pid {
+            if pid.is_none() || pid != agent_pid {
                 return Ok(BindOutcome::Ignored(
                     "not the terminal's first claude (the pid at startup), so no rebind".into(),
                 ));
@@ -681,7 +681,7 @@ pub fn bind_session(
         if let Some(h) = hc_terminal {
             ledger::meta_put(conn, &term_addr_key(&t.name), h)?;
         }
-        if let Some(p) = claude_pid {
+        if let Some(p) = agent_pid {
             ledger::meta_put(conn, &term_pid_key(&t.name), &p.to_string())?;
         }
     }
@@ -689,12 +689,12 @@ pub fn bind_session(
         conn,
         t.job.as_deref(),
         &t.role.addr(),
-        &serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": claude_pid}),
+        &serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": agent_pid}),
     )?;
     Ok(outcome)
 }
 
-/// Has the SessionStart hook bound this bind (`terms.session_id` is set)? The mark that the launched claude started:
+/// Has the SessionStart hook bound this bind (`terms.session_id` is set)? The mark that the launched agent started:
 /// the trust and added-folder prompts come before SessionStart.
 pub fn is_bound(conn: &Connection, bind: &str) -> Res<bool> {
     Ok(conn
@@ -751,18 +751,18 @@ pub fn banto_session(conn: &Connection) -> Res<Option<String>> {
         .flatten())
 }
 
-/// Is this claude the registered banto? The ledger's registration decides (the banto has no role env): its
-/// session ID (`terms.session_id` of role banto) equals `session_id`, or its claude pid ([`banto_pid`]) equals
-/// `claude_pid`. [`resolve`] asks with the pid, the Stop hook ([`is_banto_stop`]) and the banto's Stop checks
+/// Is this agent the registered banto? The ledger's registration decides (the banto has no role env): its
+/// session ID (`terms.session_id` of role banto) equals `session_id`, or its agent pid ([`banto_pid`]) equals
+/// `agent_pid`. [`resolve`] asks with the pid, the Stop hook ([`is_banto_stop`]) and the banto's Stop checks
 /// with the session ID, and the pre-tool `find_leader` matches the same [`banto_pid`] against the caller's
 /// ancestors.
-pub fn is_banto(conn: &Connection, session_id: Option<&str>, claude_pid: Option<u32>) -> Res<bool> {
+pub fn is_banto(conn: &Connection, session_id: Option<&str>, agent_pid: Option<u32>) -> Res<bool> {
     if let Some(sid) = session_id
         && banto_session(conn)?.as_deref() == Some(sid)
     {
         return Ok(true);
     }
-    Ok(claude_pid.is_some() && banto_pid(conn)? == claude_pid)
+    Ok(agent_pid.is_some() && banto_pid(conn)? == agent_pid)
 }
 
 /// Is this Stop hook the banto's? The registered banto ([`is_banto`] by session ID), or a banto that was
@@ -776,7 +776,7 @@ pub fn is_banto_stop(conn: &Connection, session_id: &str) -> Res<bool> {
     ledger::meta_has(conn, &key)
 }
 
-/// The banto's claude pid (remembered at `bnt banto register`).
+/// The banto's agent pid (remembered at `bnt banto register`).
 pub fn banto_pid(conn: &Connection) -> Res<Option<u32>> {
     match banto_term(conn)? {
         Some(t) => term_pid(conn, &t),
@@ -790,11 +790,11 @@ const BANTO_UNREACHABLE_ACTOR: &str = "deliver";
 
 /// Why messages to the banto have nowhere to go. The registered terminal has no SDK conversation (with one, they go to
 /// the host), and one of these holds:
-/// - the registered terminal is the hc address remembered for an open SDK banto conversation ([`term_addr`]; that claude
+/// - the registered terminal is the hc address remembered for an open SDK banto conversation ([`term_addr`]; that agent
 ///   has `BANTO_SURFACE=sdk`, so the watcher does not run, and delivery looks the conversation up by terminal name, so
 ///   nothing arrives)
-/// - the registration has no claude pid, or the claude of that pid has ended (the watcher cannot match the banto's
-///   claude)
+/// - the registration has no agent pid, or the agent of that pid has ended (the watcher cannot match the banto's
+///   agent)
 ///
 /// None without a registration or when delivery can arrive.
 pub fn banto_unreachable(conn: &Connection) -> Res<Option<String>> {
@@ -851,7 +851,7 @@ pub fn note_banto_unreachable(conn: &Connection) -> Res<()> {
     Ok(())
 }
 
-/// Why the banto's watcher cannot run (shown in status): after register, the watcher of the banto's claude (same pid)
+/// Why the banto's watcher cannot run (shown in status): after register, the watcher of the banto's agent (same pid)
 /// ended quietly on a session_id mismatch, or register had no session_id or pid.
 pub fn banto_watch_problem(conn: &Connection) -> Res<Option<String>> {
     if banto_term(conn)?.is_none() {
@@ -900,8 +900,8 @@ pub fn rebind_banto_session(conn: &Connection, term: &str, session_id: &str) -> 
     )
 }
 
-/// When the registered banto's claude (the registered pid) is alive and differs from `claude_pid`, returns that
-/// terminal and pid (alive is judged by `sys::pid_alive`, as in `banto start --sdk`; an unknown `claude_pid` counts as
+/// When the registered banto's agent (the registered pid) is alive and differs from `agent_pid`, returns that
+/// terminal and pid (alive is judged by `sys::pid_alive`, as in `banto start --sdk`; an unknown `agent_pid` counts as
 /// different). When the registration has no pid and the terminal is an SDK conversation waiting for its claim (convs
 /// surface sdk, no state), returns the terminal and None, so that between `banto start --sdk --take-over` and the claim
 /// the old banto cannot register again and take it back (a conversation that never starts is made lost by `bnt status`
@@ -909,7 +909,7 @@ pub fn rebind_banto_session(conn: &Connection, term: &str, session_id: &str) -> 
 /// not read as another banto.
 pub fn live_other_banto(
     conn: &Connection,
-    claude_pid: Option<u32>,
+    agent_pid: Option<u32>,
     session_id: Option<&str>,
 ) -> Res<Option<(String, Option<u32>)>> {
     let Some(t) = banto_term(conn)? else {
@@ -917,7 +917,7 @@ pub fn live_other_banto(
     };
     Ok(match banto_pid(conn)? {
         Some(p) => {
-            (Some(p) != claude_pid && crate::sys::pid_alive(i64::from(p))).then_some((t, Some(p)))
+            (Some(p) != agent_pid && crate::sys::pid_alive(i64::from(p))).then_some((t, Some(p)))
         }
         None => crate::sdk::claim_pending(conn, &t, session_id)?.then_some((t, None)),
     })
@@ -926,14 +926,14 @@ pub fn live_other_banto(
 /// Refuses with exit 7 when [`live_other_banto`] finds one (a later register must not win).
 pub fn refuse_live_other_banto(
     conn: &Connection,
-    claude_pid: Option<u32>,
+    agent_pid: Option<u32>,
     session_id: Option<&str>,
 ) -> Res<()> {
     let fix = format!(
         "end that claude, then run it again; only to take over, {BIN} banto register --{}",
         names::TAKE_OVER_FLAG
     );
-    match live_other_banto(conn, claude_pid, session_id)? {
+    match live_other_banto(conn, agent_pid, session_id)? {
         Some((t, Some(p))) => Err(Fail::new(
             Code::Already,
             format!("another live banto exists (terminal {t}, claude pid {p})"),
@@ -965,14 +965,14 @@ pub fn take_taken_notice(conn: &Connection, session_id: &str) -> Res<Option<Stri
 /// Registers the banto's terminal (other banto rows are removed; the same terminal is overwritten) and returns the
 /// previous terminal. Refusing another banto that is alive is the caller's job ([`refuse_live_other_banto`]).
 ///
-/// `session_id` (`CLAUDE_CODE_SESSION_ID` of Bash) and `claude_pid` (the pid of the claude that ran register) are for
+/// `session_id` (`CLAUDE_CODE_SESSION_ID` of Bash) and `agent_pid` (the pid of the agent that ran register) are for
 /// the watcher's match. `take_over` is set by `--take-over` (events keep the mark and the old pid, and the notice mark
 /// [`names::BANTO_TAKEN_META_PREFIX`] goes on the old banto's session_id).
 pub fn register_banto(
     conn: &Connection,
     term: &str,
     session_id: Option<&str>,
-    claude_pid: Option<u32>,
+    agent_pid: Option<u32>,
     take_over: bool,
 ) -> Res<Option<String>> {
     let prev = banto_term(conn)?;
@@ -998,7 +998,7 @@ pub fn register_banto(
     )?;
     // the wake mark of the earlier conversation is not carried over (the wake is placed again after the registration)
     ledger::meta_del(conn, crate::names::BANTO_KICK_META)?;
-    match claude_pid {
+    match agent_pid {
         Some(p) => ledger::meta_put(conn, &term_pid_key(term), &p.to_string())?,
         None => {
             ledger::meta_del(conn, &term_pid_key(term))?;
@@ -1009,10 +1009,10 @@ pub fn register_banto(
         None,
         "banto",
         &if take_over {
-            serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": claude_pid,
+            serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": agent_pid,
                 "take_over": true, "prev_pid": prev_pid})
         } else {
-            serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": claude_pid})
+            serde_json::json!({"op": "banto-register", "term": term, "prev": prev, "pid": agent_pid})
         },
     )?;
     // a banto that is not SDK has no screen to answer ledger asks, so its open asks are withdrawn (answered asks stay)

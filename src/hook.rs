@@ -205,7 +205,7 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 /// role) is not in auto mode, returns [`crate::agent::banto_mode_warning`] as additionalContext. The SessionStart input does not get
 /// `permission_mode` (measured with Claude Code 2.1.329) and UserPromptSubmit does, so the mode warning is only here.
 fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
-    // A lead's, worker's or reviewer's claude that does not report its status to Herdr: write working
+    // A lead's, worker's or reviewer's agent that does not report its status to Herdr: write working
     hcstatus::turn_on(env);
     crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
@@ -256,7 +256,7 @@ fn taken_reason(to: &str) -> String {
 }
 
 /// When the registered terminal has an SDK conversation waiting for its claim (not the one of this SessionStart's own
-/// claude): that terminal and the path of the handoff note (the side of [`context::live_other_banto`] without a pid;
+/// agent): that terminal and the path of the handoff note (the side of [`context::live_other_banto`] without a pid;
 /// None when it cannot be read).
 fn claim_pending_banto(env: &Env, input: &Value) -> Option<(String, PathBuf)> {
     let root = env.state_root().ok()?;
@@ -272,7 +272,7 @@ fn claim_pending_banto(env: &Env, input: &Value) -> Option<(String, PathBuf)> {
 /// SessionStart binds the input session_id in terms (startup binds only unbound ones; clear, compact and resume bind
 /// again only from the same terminal). It also checks that ~/.claude/banto/bin/bnt is the real bnt and tells through
 /// additionalContext when not, and adds a line when the version of the first bnt on PATH differs from production
-/// ([`path_bnt`]). Leads, workers and reviewers also get the merged always-ask list. A claude without a role (the banto)
+/// ([`path_bnt`]). Leads, workers and reviewers also get the merged always-ask list. An agent without a role (the banto)
 /// only looks at waking up again ([`crate::handoff::wake`]).
 fn session_start(env: &Env, input: &Value) -> HookOut {
     if env.banto("ROLE").is_none() {
@@ -577,7 +577,7 @@ pub fn path_version_warning(
 
 // ---- pre-tool -----------------------------------------------------------------------------
 
-/// PreToolUse: denies the forbidden operations of workers' and reviewers' claudes, and a lead's `bnt wait … &`, merges
+/// PreToolUse: denies the forbidden operations of workers' and reviewers' agents, and a lead's `bnt wait … &`, merges
 /// into main and publishing that do not go through bnt; for the banto the latter become ask (src/pretool.rs). When it
 /// cannot decide, it lets it through (a failure becomes an incident at the entry and exit 0).
 fn pre_tool(env: &Env, input: &Value) -> Res<HookOut> {
@@ -620,7 +620,7 @@ fn turn_goes_on(env: &Env, bind: &str) -> Res<()> {
     Ok(())
 }
 
-/// A Stop that did not block: the turn ended now. A claude that does not report its status to Herdr gets idle
+/// A Stop that did not block: the turn ended now. An agent that does not report its status to Herdr gets idle
 /// written (any role), and a worker or reviewer gets the turn-end mark (best-effort)
 fn turn_ended(env: &Env, l: &mut Ledger, role: &Role, bind: &str) {
     hcstatus::turn_end(env, l, bind);
@@ -666,7 +666,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     l.conn
         .busy_timeout(Duration::from_millis(STOP_BUSY_MS))
         .map_err(Fail::from)?;
-    // nothing when the context is not decided or not bound (a child claude)
+    // nothing when the context is not decided or not bound (a child agent)
     let Ok(ctx) = l.read(|tx| context::resolve(tx, &env)) else {
         return Ok(HookOut::silent());
     };
@@ -918,14 +918,14 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
     if l.read(|tx| context::banto_term(tx))?.as_deref() != Some(me) {
         return Ok(HookOut::silent());
     }
-    // only the banto's claude (a child claude in the same terminal inherits HC_TERMINAL_ID, so the terminal alone does not
-    // tell). The claude pid remembered at register must equal the pid of the claude that called the hook (when it cannot be
+    // only the banto's agent (a child agent in the same terminal inherits HC_TERMINAL_ID, so the terminal alone does not
+    // tell). The agent pid remembered at register must equal the pid of the agent that called the hook (when it cannot be
     // read, the watcher does not run)
     let pid = crate::agent::caller_pid(crate::agent::RUNNING, env);
     let fpid = l.read(|tx| context::banto_pid(tx))?;
     if fpid.is_none() || pid != fpid {
-        // when the remembered claude has ended (the banto restarted claude), there is no watcher until register runs again;
-        // keep a note so that it can be noticed later. When the remembered claude lives, this is a child claude, so keep nothing
+        // when the remembered agent has ended (the banto restarted the agent), there is no watcher until register runs again;
+        // keep a note so that it can be noticed later. When the remembered agent lives, this is a child agent, so keep nothing
         if let Some(f) = fpid
             && !crate::sys::pid_alive(i64::from(f))
         {
@@ -933,14 +933,14 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         }
         return Ok(HookOut::silent());
     }
-    // the session_id is matched too; update it only when clear or resume (of the banto's own claude) changed it
+    // the session_id is matched too; update it only when clear or resume (of the banto's own agent) changed it
     let source = input_str(input, "source");
     let event = input_str(input, "hook_event_name");
     let known = l.read(|tx| context::banto_session(tx))?;
     if known.as_deref() != Some(sid) {
         let rebind = event == Some("SessionStart") && matches!(source, Some("clear" | "resume"));
         if !rebind || known.is_none() {
-            // the banto's claude, but it disagrees with the ledger: end quietly, but keep a note so that it can be noticed (status
+            // the banto's agent, but it disagrees with the ledger: end quietly, but keep a note so that it can be noticed (status
             // shows it)
             note_mismatch(&mut l, "session-mismatch", event, source);
             return Ok(HookOut::silent());
@@ -1300,7 +1300,7 @@ impl Watch {
             Ok(changed)
         })?;
         for (n, p) in changed {
-            // a Claude that ended its turn is done in hc (Peer::Done); like idle and terminals without status, redeliver at once
+            // an agent that ended its turn is done in hc (Peer::Done); like idle and terminals without status, redeliver at once
             if p.takes_send() {
                 self.idle_terms.insert(n);
             }

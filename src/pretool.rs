@@ -1,10 +1,10 @@
-//! The body of `bnt hook pre-tool` (PreToolUse): denies the forbidden operations that the claude of a worker or reviewer
-//! runs. For a lead's claude it denies `bnt wait … &` (detached with a background `&`) and merges into main and
-//! publishing that do not go through bnt; for the banto's claude the latter become ask (the user's permission button).
+//! The body of `bnt hook pre-tool` (PreToolUse): denies the forbidden operations that the agent of a worker or reviewer
+//! runs. For a lead's agent it denies `bnt wait … &` (detached with a background `&`) and merges into main and
+//! publishing that do not go through bnt; for the banto's agent the latter become ask (the user's permission button).
 //!
-//! - Telling the role: whether `CLAUDE_PID` in the hook's environment is the claude pid of a worker or reviewer in the
+//! - Telling the role: whether `CLAUDE_PID` in the hook's environment is the agent pid of a worker or reviewer in the
 //!   ledger (remembered by session-start). If not, it walks up to [`ANCESTOR_MAX`] ancestors of the hook looking for a
-//!   pid in the ledger (in the hook of a child claude, `CLAUDE_PID` is the child's own pid). `BANTO_ROLE` and other env
+//!   pid in the ledger (in the hook of a child agent, `CLAUDE_PID` is the child's own pid). `BANTO_ROLE` and other env
 //!   values do not decide it (a child can drop env)
 //! - When nothing is found or it cannot decide (no ledger, it cannot be opened, ps failed), it lets it through
 //! - Matching words is a guard against slips. It only looks at the first word and the arguments of each command
@@ -22,9 +22,9 @@
 //! - A `git checkout` that writes files back (`-- <path>`, `--theirs`, `--ours`, a positional argument that is an
 //!   existing file) is stopped for workers and reviewers with the fix (`git show <rev>:<path> > <path>`)
 //!   ([`Checker::checkout_files`])
-//! - A lead's (the lead's claude pid in the ledger, matched the same way as workers and reviewers) `bnt wait … &` is
+//! - A lead's (the lead's agent pid in the ledger, matched the same way as workers and reviewers) `bnt wait … &` is
 //!   stopped with run_in_background as the fix ([`lead_bg_wait`])
-//! - For a lead and the banto (the banto's claude pid in the ledger, matched the same way; the nearer role wins), merges
+//! - For a lead and the banto (the banto's agent pid in the ledger, matched the same way; the nearer role wins), merges
 //!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a force push,
 //!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
 //!   Other commands of the lead and the banto pass
@@ -38,7 +38,7 @@
 //!   words read with [`split_strict`]). It is checked after `guard_gate` and before the other checks, and what passes it
 //!   still goes through the other checks
 //! - An assignment of `BANTO_ROLE=` (`env BANTO_ROLE=…` and `export BANTO_ROLE=…` included) in the Bash of the banto and
-//!   of the roles bnt starts (claudes bound to terminals in the ledger) is denied ([`check_role_assign`]; nobody makes
+//!   of the roles bnt starts (agents bound to terminals in the ledger) is denied ([`check_role_assign`]; nobody makes
 //!   ui's answers themselves)
 
 use std::collections::HashMap;
@@ -55,7 +55,7 @@ use crate::error::Res;
 use crate::ledger::Ledger;
 use crate::names;
 
-/// The most ancestors to walk (measured: the parent claude is 6 levels up from the hook of a child claude).
+/// The most ancestors to walk (measured: the parent agent is 6 levels up from the hook of a child agent).
 pub const ANCESTOR_MAX: usize = 10;
 /// How long to wait for the ledger lock (it runs on every Bash, so short).
 const BUSY_MS: u64 = 200;
@@ -148,7 +148,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
             },
         )));
     }
-    // Edit and Write of the workers and reviewers of a scratch job only inside the roots they may write. A claude not in
+    // Edit and Write of the workers and reviewers of a scratch job only inside the roots they may write. An agent not in
     // the ledger and other kinds pass
     if WORKER_WRITE_TOOLS.contains(&tool) {
         return Ok(find_worker(env)?.and_then(|w| worker_refuse_write(&w, input)));
@@ -175,7 +175,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     }
     // an assignment of `BANTO_ROLE=` by the banto or a role bnt starts (nobody makes ui's answers themselves)
     if let Some(var) = check_role_assign(cmd)
-        && is_banto_claude(env)?
+        && is_banto_agent(env)?
     {
         return Ok(Some(deny_role_assign_json(&var)));
     }
@@ -232,7 +232,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
 }
 
 /// The deny JSON when the Bash of a worker or reviewer of a scratch job does not pass the allowlist
-/// ([`crate::roallow::check`]). The fast path: when `BANTO_ROLE` in the hook's env (launch puts it in claude's env) is
+/// ([`crate::roallow::check`]). The fast path: when `BANTO_ROLE` in the hook's env (launch puts it in the agent's env) is
 /// neither worker nor reviewer, it is not checked. What passes with only the scratchpad as a root and an empty VERIFY
 /// does not open the ledger (more roots and a VERIFY never add refusals). Only what does not pass gets the role and kind
 /// from [`find_worker`] and is matched again with its own roots and VERIFY.
@@ -503,7 +503,7 @@ fn deny_bg_wait_json(wait: &str) -> Value {
     })
 }
 
-/// Whether the claude that called the hook is a worker or reviewer in the ledger (matched by `CLAUDE_PID`, then the
+/// Whether the agent that called the hook is a worker or reviewer in the ledger (matched by `CLAUDE_PID`, then the
 /// ancestors).
 pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
     let root = env.state_root()?;
@@ -567,13 +567,13 @@ fn match_pid<T: Clone>(env: &Env, pids: &HashMap<u32, T>) -> Option<T> {
     }
 }
 
-/// Whether the claude that called the hook is a lead in the ledger (matched the same way as [`find_worker`]; false
+/// Whether the agent that called the hook is a lead in the ledger (matched the same way as [`find_worker`]; false
 /// without a ledger).
 pub fn is_lead(env: &Env) -> Res<bool> {
     Ok(find_lead(env)?.is_some())
 }
 
-/// When the claude that called the hook is a lead in the ledger, that ledger and the job name (matched the same way as
+/// When the agent that called the hook is a lead in the ledger, that ledger and the job name (matched the same way as
 /// [`find_worker`]).
 fn find_lead(env: &Env) -> Res<Option<(Ledger, String)>> {
     let root = env.state_root()?;
@@ -704,7 +704,7 @@ enum BillWho {
 }
 
 /// When the tool input matches a `[[guard]]` rule, returns the deny or ask JSON by role. None when there are no rules,
-/// nothing matches, the job has the approval of the first matching rule's category, or the claude is not in the ledger
+/// nothing matches, the job has the approval of the first matching rule's category, or the agent is not in the ledger
 /// (the ledger is opened only on a match).
 fn guard_gate(
     env: &Env,
@@ -776,7 +776,7 @@ fn guard_gate(
 /// How many characters of the input go into the info.
 const MCP_CLI_HEAD_CHARS: usize = 80;
 
-/// When the Bash input matches a `[[mcp_fallback]]` pattern, the claude that called the hook is the lead, a worker or a
+/// When the Bash input matches a `[[mcp_fallback]]` pattern, the agent that called the hook is the lead, a worker or a
 /// reviewer of an --mcp job, and the last `bnt mcp check` recorded the server as not working, writes
 /// [`names::MCP_CLI_EVENT`] in events. The first mark of the job also posts one info to the banto. Without a pattern match
 /// the ledger is not opened (the events of jobs that are not --mcp are not read).
@@ -924,7 +924,7 @@ fn mcp_cli_info(
     ))
 }
 
-/// The role of the claude that called the hook (None when not in the ledger).
+/// The role of the agent that called the hook (None when not in the ledger).
 fn bill_who(env: &Env) -> Res<Option<BillWho>> {
     let root = env.state_root()?;
     let Some(mut l) = Ledger::open_existing(&root)? else {
@@ -999,8 +999,8 @@ fn may_publish(cmd: &str) -> bool {
     .is_some()
 }
 
-/// Whether the claude that called the hook is a lead or the banto in the ledger (matched the same way as [`find_worker`],
-/// by `CLAUDE_PID`, then the ancestors). None for workers, reviewers and claudes not in the ledger.
+/// Whether the agent that called the hook is a lead or the banto in the ledger (matched the same way as [`find_worker`],
+/// by `CLAUDE_PID`, then the ancestors). None for workers, reviewers and agents not in the ledger.
 pub fn find_leader(env: &Env) -> Res<Option<Leader>> {
     let root = env.state_root()?;
     let Some(mut l) = Ledger::open_existing(&root)? else {
@@ -1718,10 +1718,10 @@ fn role_assign_in(src: &str, var: &str, depth: usize) -> bool {
     false
 }
 
-/// Whether the claude that called the hook is the banto or a role bnt starts (a lead, worker, reviewer, judge
-/// conversation and the like: a claude bound to a terminal of a job that has not ended). Matched the same way as
+/// Whether the agent that called the hook is the banto or a role bnt starts (a lead, worker, reviewer, judge
+/// conversation and the like: an agent bound to a terminal of a job that has not ended). Matched the same way as
 /// [`find_worker`], by `CLAUDE_PID`, then the ancestors. False without a ledger.
-fn is_banto_claude(env: &Env) -> Res<bool> {
+fn is_banto_agent(env: &Env) -> Res<bool> {
     let root = env.state_root()?;
     let Some(mut l) = Ledger::open_existing(&root)? else {
         return Ok(false);

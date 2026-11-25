@@ -1,13 +1,13 @@
-//! The Herdr status for a claude that does not report it.
+//! The Herdr status for an agent that does not report it.
 //!
 //! Claude Code asks the terminal `OSC 7501 ; ?` once at startup; when the answer is late (high load) it never reports
 //! its status for the life of the process, and Herdr shows `reported: false`, `status: null`. For a lead's, worker's or
-//! reviewer's claude (`BANTO_BIND` and `HC_TERMINAL_ID`), the first UserPromptSubmit or PreToolUse hook of the claude
-//! process asks `hc get` once whether it reports itself. If not, the hooks write the status into the claude's own pty:
+//! reviewer's agent (`BANTO_BIND` and `HC_TERMINAL_ID`), the first UserPromptSubmit or PreToolUse hook of the agent
+//! process asks `hc get` once whether it reports itself. If not, the hooks write the status into the agent's own pty:
 //! working on UserPromptSubmit and PreToolUse, idle on a Stop that ends the turn. Best-effort: every failure is ignored.
 //!
 //! The decision is kept in the ledger meta `<HC_OSC_META>:<bind>` as `<claude pid>\t<pty path>` (an empty path
-//! writes nothing). A new claude process in the same bind (another pid) decides again. The Stop path reads only that
+//! writes nothing). A new agent process in the same bind (another pid) decides again. The Stop path reads only that
 //! row: it does not call hc and does not spawn ps (the 100 ms budget of Stop).
 
 use std::fs::{self, OpenOptions};
@@ -27,7 +27,7 @@ use crate::hc;
 use crate::ledger::{self, Ledger};
 use crate::names;
 
-/// The test door: a file path that replaces the pty of the claude (only with `BANTO_DEV=1`)
+/// The test door: a file path that replaces the pty of the agent (only with `BANTO_DEV=1`)
 const DEV_TTY: &str = "DEV_CLAUDE_TTY";
 
 /// The state written in the OSC
@@ -62,7 +62,7 @@ pub fn meta_key(bind: &str) -> String {
     format!("{}:{bind}", names::HC_OSC_META)
 }
 
-/// The stored decision: (claude pid, pty path; None = write nothing)
+/// The stored decision: (agent pid, pty path; None = write nothing)
 fn parse(v: &str) -> Option<(u32, Option<PathBuf>)> {
     let (pid, path) = v.split_once('\t')?;
     let pid = pid.parse().ok()?;
@@ -91,7 +91,7 @@ fn is_tty_device(p: &Path) -> bool {
         && fs::metadata(p).is_ok_and(|m| m.file_type().is_char_device())
 }
 
-/// The pty of the claude `pid`: `ps -o tty= -p <pid>` (`ttys003` → /dev/ttys003). None for `??`, nothing, or not a
+/// The pty of the agent `pid`: `ps -o tty= -p <pid>` (`ttys003` → /dev/ttys003). None for `??`, nothing, or not a
 /// character device under /dev. The dev door replaces it with a file
 fn pty_of(env: &Env, pid: u32) -> Option<PathBuf> {
     if let Some(p) = door(env) {
@@ -136,7 +136,7 @@ fn enabled(env: &Env) -> bool {
     Config::load(env).herdr_status_osc(env)
 }
 
-/// UserPromptSubmit and PreToolUse of a lead, worker or reviewer (`BANTO_BIND` and `HC_TERMINAL_ID`): decide once per claude
+/// UserPromptSubmit and PreToolUse of a lead, worker or reviewer (`BANTO_BIND` and `HC_TERMINAL_ID`): decide once per agent
 /// process whether it reports its status itself, and if not, write working. Best-effort
 pub fn turn_on(env: &Env) {
     let _ = turn_on_res(env);
@@ -201,8 +201,8 @@ fn reports_itself(env: &Env, term: &str) -> Option<bool> {
 }
 
 /// A Stop that ends the turn (does not block) of a lead, worker or reviewer: write idle if the stored decision says the
-/// claude does not report itself. Reads only the meta row (no hc, no ps). When `CLAUDE_PID` is in the env and differs
-/// from the stored pid (another claude), nothing is written. Best-effort
+/// agent does not report itself. Reads only the meta row (no hc, no ps). When `CLAUDE_PID` is in the env and differs
+/// from the stored pid (another agent), nothing is written. Best-effort
 pub fn turn_end(env: &Env, l: &mut Ledger, bind: &str) {
     if env.get(HC_TERMINAL_VAR).is_none() || env.banto("ROLE").is_none() {
         return;

@@ -32,7 +32,7 @@ schema = 1
 # channel = "dialog"       # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with bnt ask, answered on a card in the UI screen (BANTO_ASK_CHANNEL). Default dialog
 
 [models]
-# claude model per role. Defaults are the values below
+# model per role (Claude Code: sonnet, opus and the like). Defaults are the values below
 # worker = "sonnet"        # worker (BANTO_WORKER_MODEL)
 # reviewer = "opus"        # reviewer (BANTO_REVIEWER_MODEL)
 # lead = "opus"            # lead (default of --model of bnt start. BANTO_LEAD_MODEL)
@@ -41,7 +41,7 @@ schema = 1
 # kind = "claude"          # the coding agent that runs the banto, leads, workers and reviewers (BANTO_AGENT_KIND). Supported: claude (Claude Code); others planned. Default claude
 
 [launch]
-# surface = "term"         # where the lead is launched. term is claude in a Herdr terminal, sdk is the Agent SDK host (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals
+# surface = "term"         # where the lead is launched. term is the agent in a Herdr terminal, sdk is the agent's SDK host (Claude Code: the Agent SDK host) (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals
 
 [output]
 # narration = false        # whether leads, workers and reviewers may write prose (progress) on the screen. false adds a rule not to (BANTO_NARRATION). Default false
@@ -70,7 +70,7 @@ schema = 1
 
 [banto]
 # SDK banto (bnt banto start --sdk. Talk to it in the UI screen)
-# cwd = "~/work"           # folder of the banto's claude (BANTO_CWD. Absolute or ~/). Default the previous SDK banto's folder, else the folder where start was run
+# cwd = "~/work"           # folder of the banto's agent session (BANTO_CWD. Absolute or ~/). Default the previous SDK banto's folder, else the folder where start was run
 # subscriptions = ["Claude Max"]   # subscription kinds allowed (BANTO_SUBSCRIPTIONS. Comma-separated). By default any; bnt only checks that the login is a subscription
 
 [mcp]

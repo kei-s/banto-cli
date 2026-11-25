@@ -1,7 +1,7 @@
 //! Workers and reviewers (`bnt worker`, `bnt reviewer`, `bnt report`, `bnt post rework`).
 //!
 //! - worker: reads the brief and copies it into tasks, makes the worktree from the integration branch (kind repo or
-//!   machine), copies `.worktreeinclude`, runs SETUP, then starts claude with `hc run` and gets past the trust prompt
+//!   machine), copies `.worktreeinclude`, runs SETUP, then starts the agent with `hc run` and gets past the trust prompt
 //! - Outside commands (git, SETUP, hc) run outside the transaction; the ledger writes are short `BEGIN IMMEDIATE` ones
 
 use std::fs;
@@ -522,7 +522,7 @@ fn add_dir_path(after: &str) -> Option<PathBuf> {
     line.starts_with('/').then(|| PathBuf::from(line))
 }
 
-/// Whether the folder on the screen is one of the `--add-dir` folders bnt passed. claude may show it normalized
+/// Whether the folder on the screen is one of the `--add-dir` folders bnt passed. The agent may show it normalized
 /// (/tmp → /private/tmp on macOS and so on), so the real paths of both are compared too.
 fn add_dir_matches(shown: &Path, add_dirs: &[PathBuf]) -> bool {
     let shown_real = real_path(shown);
@@ -565,7 +565,7 @@ pub struct Boot<'a> {
     pub bind: &'a str,
 }
 
-/// Checks that the started claude is running: the SessionStart hook bound the bind (terms.session_id), or a state shows
+/// Checks that the started agent is running: the SessionStart hook bound the bind (terms.session_id), or a state shows
 /// that is not the blocked of the trust prompt. When the trust prompt is up, it answers with `hc keys <terminal> down
 /// enter` only with `allow_trust`. When the added-folder prompt is up (state null), it answers with the same keys only
 /// when the folder on the screen is one of the `add_dirs` bnt passed (the path is checked on every send; any other is not
@@ -617,7 +617,7 @@ pub fn wait_started(
                 }
             }
             Some(Err(())) => return Err(ended()),
-            // SessionStart came after the trust and added-folder prompts: the claude started
+            // SessionStart came after the trust and added-folder prompts: the agent started
             _ if bound(l) => return Ok(answered),
             None => {
                 let scr = screen(path, term);
@@ -1924,7 +1924,7 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let real_c = std::fs::canonicalize(&real).unwrap();
-        // bnt passes the link and the screen shows the real path (as claude normalized it)
+        // bnt passes the link and the screen shows the real path (as the agent normalized it)
         assert!(add_dir_matches(&real_c, std::slice::from_ref(&link)));
         // bnt passes the real path and the screen shows the link
         assert!(add_dir_matches(&link, std::slice::from_ref(&real_c)));

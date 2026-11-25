@@ -323,7 +323,7 @@ pub const WORKER_IDLE_MS: &str = "WORKER_IDLE_MS";
 /// hc status is unknown, this is the sign that it stopped (`wait::worker_stopped_since`).
 pub const TURN_END_META: &str = "hook_turn_end";
 
-/// The head of the meta key `<this>:<bind>` that keeps, for the claude process of `<bind>`, whether it reports its status
+/// The head of the meta key `<this>:<bind>` that keeps, for the agent process of `<bind>`, whether it reports its status
 /// to Herdr itself. The value is `<claude pid>\t<pty path>`; an empty pty path means "reports itself" (or no pty), so
 /// nothing is written.
 pub const HC_OSC_META: &str = "hook_hc_osc";
@@ -331,7 +331,7 @@ pub const HC_OSC_META: &str = "hook_hc_osc";
 pub const OSC_STATUS_CODE: &str = "7501";
 /// The config table of the Herdr status write.
 pub const HERDR_TABLE: &str = "herdr";
-/// Whether the hooks of `bnt` write the status OSC for a claude that does not report itself (`[herdr]`; boolean;
+/// Whether the hooks of `bnt` write the status OSC for an agent that does not report itself (`[herdr]`; boolean;
 /// default true).
 pub const HERDR_KEY_STATUS_OSC: &str = "status_osc";
 /// The env suffix of `[herdr] status_osc` (`BANTO_HERDR_STATUS_OSC`; true/false or 1/0).
@@ -375,7 +375,7 @@ pub const LAUNCH_TABLE: &str = "launch";
 /// The config key of the lead's default surface (under `[launch]`; `sdk` or `term`; default term).
 pub const LAUNCH_KEY_SURFACE: &str = "surface";
 /// The env suffix of `[launch] surface` (`BANTO_LAUNCH_SURFACE`). Not `BANTO_SURFACE`: the host puts that one in
-/// claude's env as a mark.
+/// agent's env as a mark.
 pub const LAUNCH_SURFACE: &str = "LAUNCH_SURFACE";
 /// The head of the meta key that holds the start prompt of an SDK lead until the first idle passes it
 /// (`<this><session_id>`; the value is the prompt).
@@ -469,7 +469,7 @@ pub const QUEUE_AFTER_OTHER_SEP: char = '／';
 /// The events `ev` that marks an `after:` hold treated as gone (once per item; data `{"id", "after", "jobs"}`).
 pub const QUEUE_AFTER_RELEASED_EVENT: &str = "queue-after-released";
 
-/// The events note `op` when report finds a process left in another process group under the reporter's claude (one
+/// The events note `op` when report finds a process left in another process group under the reporter's agent (one
 /// row per process; data `{"op", "task", "pid", "pgid", "cmd", "etime"}`).
 pub const OP_STRAY_PROC: &str = "stray-proc";
 
@@ -477,7 +477,7 @@ pub const OP_STRAY_PROC: &str = "stray-proc";
 /// task (one row per terminal; data `{"op", "term", "task", "role", "by"}`, `by` is finish or cleanup). The banto's
 /// `cleanup --stray` writes another ev, `stray_cleanup`.
 pub const OP_WORKER_STOP: &str = "worker-stop";
-/// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the claude
+/// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the agent
 /// started (no SessionStart binding yet, the terminal live and not at a prompt). The command returned 0.
 pub const OP_BOOT_PENDING: &str = "boot-pending";
 /// The op of the events row (ev `term`) written when the SessionStart binding comes after a [`OP_BOOT_PENDING`].
@@ -590,7 +590,7 @@ pub const SDK_DIR: &str = "sdk";
 /// The extension of an Agent SDK host socket.
 pub const SDK_SOCK_EXT: &str = ".sock";
 
-/// The env suffix of the mark the Agent SDK host puts in the env of the claude it starts (`BANTO_SURFACE`; value
+/// The env suffix of the mark the Agent SDK host puts in the env of the agent it starts (`BANTO_SURFACE`; value
 /// `limits::SURFACE_SDK`). `bnt hook watch` does not read it: whether the banto runs on the SDK comes from the
 /// ledger's convs (`ask::banto_is_sdk`).
 pub const SURFACE: &str = "SURFACE";

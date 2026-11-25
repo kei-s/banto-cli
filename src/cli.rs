@@ -34,7 +34,7 @@ use task::{cmd_declare, cmd_note, cmd_task};
 fn help() -> String {
     format!(
         "\
-{BIN}: the ledger and CLI
+{BIN}: the ledger and CLI for running coding agents. Supported agents: Claude Code (others planned)
 
 Usage:
   {BIN} <command>
@@ -162,19 +162,19 @@ Commands:
                                       events as JSON Lines in seq order (the UI's cursor)
   banto register [--take-over]        record this terminal as the banto in the ledger (exit 7 if another banto is alive. --take-over only to take over)
   banto start --sdk [--take-over]     launch the banto in an Agent SDK host (talk on the UI screen. Exit 7 if a banto is alive.
-                                      --take-over takes over the registration without stopping the previous claude. The hook tells the previous banto once)
+                                      --take-over takes over the registration without stopping the previous agent. The hook tells the previous banto once)
   banto handoff --file <path>         check and store a handoff note (headings: story so far, on hold, user's preferences) (banto.
                                       The Stop hook asks for it when context passes the [limits] banto_context_k threshold)
   sdk claim <terminal> --epoch N --pid <pid> --cc-version <version>
-                                      the Agent SDK host takes the conversation (a different epoch is exit 7, and the host stops claude and ends)
+                                      the Agent SDK host takes the conversation (a different epoch is exit 7, and the host stops the agent and ends)
   sdk state <terminal> idle|working|blocked|lost [--pending n] [--why <word>]
                                       the host writes the conversation's state (convs and the terminal's state)
   sdk closed <terminal>               record that the host closed the conversation (the host runs it. People do not)
-  sdk close <terminal>                close an Agent SDK host, check that claude ended and remove the terminal (finish runs it;
+  sdk close <terminal>                close an Agent SDK host, check that the agent ended and remove the terminal (finish runs it;
                                       lead: run it again when finish left the terminal)
   doctor                              check yourself, the ledger, hc and the personal config
   hook session-start|stop|watch|pre-tool
-                                      called from Claude Code hooks (people do not run it. pre-tool denies the forbidden operations of workers and reviewers,
+                                      called from the agent's hooks (people do not run it. pre-tool denies the forbidden operations of workers and reviewers,
                                       a git checkout that writes a file back (fix: git show <rev>:./<path> > <path>),
                                       a lead's {BIN} wait … & (fix: run_in_background), and a merge into main or a
                                       publish that does not go through {BIN}; for the banto it asks on the latter)

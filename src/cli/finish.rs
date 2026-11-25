@@ -114,8 +114,8 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     println!("{}nothing to do (this terminal closes)", names::NEXT_MARK);
     use std::io::Write as _;
     let _ = std::io::stdout().flush();
-    // an SDK lead runs inside claude, so a detached child removes the terminal after it has seen the host's POST /close and
-    // the end of claude (the child must not stop when claude closes)
+    // an SDK lead runs inside the agent, so a detached child removes the terminal after it has seen the host's POST /close and
+    // the end of the agent (the child must not stop when the agent closes)
     if let Some(t) = ctx.term.as_deref()
         && l.read(|tx| crate::sdk::is_sdk_term(tx, t, &job))
             .unwrap_or(false)

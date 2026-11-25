@@ -628,7 +628,7 @@ pub fn cmd_report(rest: &[String], env: &Env) -> Res<()> {
     }
 }
 
-/// Reports the processes left under the reporter's claude (in another process group) on stderr and in events
+/// Reports the processes left under the reporter's agent (in another process group) on stderr and in events
 /// (op=stray-proc). Not a gate: when it cannot read or write it goes on quietly, and the exit code does not change.
 fn warn_strays(l: &mut crate::ledger::Ledger, env: &Env, job: &str, role: &Role) {
     let Ok(pids) = l.read(|tx| crate::context::worker_pids(tx)) else {

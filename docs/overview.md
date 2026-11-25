@@ -6,9 +6,10 @@ in `~/.claude/banto/`).
 
 ## What it is
 
-A ledger and a command line (`bnt`) for running many Claude Code sessions and handing work to them. The user talks
-only to the banto. The banto passes a job to a lead; the lead splits the job into tasks, has workers do them, and takes
-the result through integration, PR, merge and install. Only judgments that are hard to undo (merge, install,
+A ledger and a command line (`bnt`) for running many coding agent sessions and handing work to them. Supported
+agents: Claude Code (others planned; `[agent] kind` selects the agent). The user talks only to the banto. The banto
+passes a job to a lead; the lead splits the job into tasks, has workers do them, and takes the result through
+integration, PR, merge and install. Only judgments that are hard to undo (merge, install,
 publishing, deletion, billing and the like) go to the user.
 
 Every exchange goes through the ledger (SQLite). A step that would break if an agent forgot it is a `bnt` command, a
@@ -19,10 +20,10 @@ hook or a check, not prose (see "Deterministic first" in [AGENTS.md](../AGENTS.m
 | role | who | does | does not |
 |---|---|---|---|
 | user | a person | talks to the banto about a job; answers questions and gives approvals | — |
-| banto | the claude of a Herdr terminal or of an Agent SDK host (one) | starts a job with `bnt start`, brings the lead's questions and results to the user, and returns the answers with `bnt post answer` | code, git or the work itself (an investigation is a job too) |
-| lead | one claude per job | splits the job into tasks, writes the briefs, launches the workers, checks the reports, and takes the job through integration, PR, merge, install and cleanup | ask the user directly (it goes through the banto) |
-| worker | one claude per task, in its own worktree | builds what the brief says, runs VERIFY and writes a report | push, PR, merge, changes outside the scope |
-| reviewer | the claude of a task with `REVIEW: yes` | reviews the worker's change and returns a VERDICT | fix (the worker fixes) |
+| banto | the agent session of a Herdr terminal or of an Agent SDK host (one) | starts a job with `bnt start`, brings the lead's questions and results to the user, and returns the answers with `bnt post answer` | code, git or the work itself (an investigation is a job too) |
+| lead | one agent session per job | splits the job into tasks, writes the briefs, launches the workers, checks the reports, and takes the job through integration, PR, merge, install and cleanup | ask the user directly (it goes through the banto) |
+| worker | one agent session per task, in its own worktree | builds what the brief says, runs VERIFY and writes a report | push, PR, merge, changes outside the scope |
+| reviewer | the agent session of a task with `REVIEW: yes` | reviews the worker's change and returns a VERDICT | fix (the worker fixes) |
 | ui | a separate screen app (the UI app) | reads the JSON of `bnt status`, `bnt show` and `bnt queue list`; writes only answers that need no approval and pauses | give an approval |
 
 ## Words

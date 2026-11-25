@@ -15,4 +15,4 @@ Read this in the final-ready, awaiting-final, waiting, closing, installed and ba
 
 ## Workers after the job is closed
 - finish stops and removes the terminals of this job's workers and reviewers. Only when some are still left, the banto's `bnt cleanup --stray` (the lead does not remove other jobs' terminals)
-- finish closes the lead's terminal too. For a lead on the Agent SDK host, finish closes the host, checks that claude ended, then removes the terminal (`cleanup --stray` does not pick up the lead's terminal. If it is left, run `bnt sdk close <terminal name>` again)
+- finish closes the lead's terminal too. For a lead on the Agent SDK host, finish closes the host, checks that the agent ended, then removes the terminal (`cleanup --stray` does not pick up the lead's terminal. If it is left, run `bnt sdk close <terminal name>` again)

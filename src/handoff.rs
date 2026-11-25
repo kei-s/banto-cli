@@ -439,15 +439,15 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
     Ok(())
 }
 
-/// The banto waking up again (`bnt hook session-start`; a claude without BANTO_ROLE). With the wake mark
-/// ([`names::HANDOFF_PENDING_FILE`]), a source of clear or startup, and a claude that is the banto's, it removes the mark
+/// The banto waking up again (`bnt hook session-start`; an agent without BANTO_ROLE). With the wake mark
+/// ([`names::HANDOFF_PENDING_FILE`]), a source of clear or startup, and an agent that is the banto's, it removes the mark
 /// (once only), registers the same way as `bnt banto register`, and returns the text for additionalContext. None without
 /// the mark or when it is not the banto.
 ///
 /// How the banto is told apart:
 /// - SDK (`BANTO_SURFACE=sdk`): convs has an open banto row with the same session_id (the terminal is that row's term)
-/// - Herdr: `HC_TERMINAL_ID` is the registered terminal; for clear the claude pid is the registered pid, for startup the
-///   claude of the registered pid has ended (a child claude in the same terminal is refused, since the registered claude
+/// - Herdr: `HC_TERMINAL_ID` is the registered terminal; for clear the agent pid is the registered pid, for startup the
+///   agent of the registered pid has ended (a child agent in the same terminal is refused, since the registered agent
 ///   is still alive)
 pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     let str_of = |k: &str| {
@@ -463,7 +463,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     if !matches!(source, "clear" | "startup") {
         return Ok(None);
     }
-    // claude calls it even when it has nothing to do with bnt, so be quiet when the root is not decided
+    // the agent calls it even when it has nothing to do with bnt, so be quiet when the root is not decided
     let Ok(root) = env.state_root() else {
         return Ok(None);
     };
@@ -527,7 +527,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     Ok(Some(out))
 }
 
-/// The terminal of the claude that woke up again, when it is the banto ([`wake`] tells it apart).
+/// The terminal of the agent that woke up again, when it is the banto ([`wake`] tells it apart).
 fn banto_term_for(
     conn: &Connection,
     env: &Env,

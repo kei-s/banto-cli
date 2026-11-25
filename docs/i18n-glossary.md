@@ -51,6 +51,18 @@ only the one role. Some names that cover workers and reviewers together say work
 
 Allowed: `watchdog` (not the role word).
 
+### Agent
+
+| | |
+|---|---|
+| Meaning | the coding agent that runs the banto, leads, workers and reviewers; only Claude Code is supported |
+| Code identifiers | `agent`, `AgentKind`, `src/agent/` (`agent::claude` for Claude Code) |
+| Stored values | the kind word `claude` |
+| Config | `[agent] kind` |
+| Environment | `BANTO_AGENT_KIND` |
+| JSON keys | `agent_kind` (`bnt help config --json`) |
+| Screen words | the agent, an agent session (general text); Claude Code (a step or a name that is Claude Code's own) |
+
 ### Job
 
 | | |

@@ -966,7 +966,7 @@ pub struct Grant<'a> {
     pub via: Option<&'static str>,
     pub said: Option<&'a str>,
     pub head: Option<&'a str>,
-    /// the session of the claude that ran the answer (`CLAUDE_CODE_SESSION_ID` of the environment); records do not count
+    /// the session of the agent that ran the answer (`CLAUDE_CODE_SESSION_ID` of the environment); records do not count
     /// when it differs from the banto's session in the ledger
     pub session: Option<&'a str>,
     /// what delegation (`--via delegated`) needs, after check 1 (the config) passed ([`crate::delegate::Input`])

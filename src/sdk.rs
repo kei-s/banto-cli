@@ -1,10 +1,10 @@
 //! Who owns a conversation (table convs), and the `bnt sdk claim|state|closed` that the Agent SDK host (`bnt-sdk-host` of
 //! sdk-host) runs.
 //!
-//! - One convs row is one conversation (session_id). surface is `sdk` (a host holds claude) or `term` (claude in a
+//! - One convs row is one conversation (session_id). surface is `sdk` (a host holds the agent) or `term` (the agent in a
 //!   terminal)
 //! - The generation (epoch) is decided by whoever made the row. A host claims with the generation it was started with;
-//!   a mismatch is exit 7 and the host stops claude and ends (an old host does not take a new conversation)
+//!   a mismatch is exit 7 and the host stops the agent and ends (an old host does not take a new conversation)
 //! - bnt itself sees whether a host went down ([`mark_lost_hosts`]): no answer on the socket and a dead owner pid make it
 //!   lost
 //! - Changes go into events as `ev=conv` (data `op` is start, claim, lost or close, with the generation, surface and why)
@@ -85,10 +85,10 @@ pub const RELAUNCH_META: &str = "banto_relaunch";
 /// stopped too. Tests replace it with `BANTO_SDK_CLOSE_MS`.
 pub const CLOSE_WAIT_MS: u64 = 10_000;
 
-/// How long (ms) the cleanup ([`close_host`]) waits with `kill -0`, after `POST /close`, for claude (convs.owner_pid) to
+/// How long (ms) the cleanup ([`close_host`]) waits with `kill -0`, after `POST /close`, for the agent (convs.owner_pid) to
 /// end; past it, SIGTERM. Tests replace it with `BANTO_SDK_STOP_MS` (which also sets [`STOP_TERM_WAIT_MS`]).
 pub const STOP_WAIT_MS: u64 = 15_000;
-/// How long (ms) to wait for claude to end after SIGTERM; past it, nonzero with "does not stop" (the terminal is not
+/// How long (ms) to wait for the agent to end after SIGTERM; past it, nonzero with "does not stop" (the terminal is not
 /// removed).
 pub const STOP_TERM_WAIT_MS: u64 = 5_000;
 /// The why of a conversation closed by cleanup (`bnt finish` and `cleanup` close it with [`close_host`]).
@@ -870,7 +870,7 @@ pub fn is_sdk_term(conn: &Connection, term: &str, job: &str) -> Res<bool> {
 }
 
 /// Closes the sdk conversation and cleans up the terminal (`bnt sdk close`, which `bnt finish` hands off detached): for
-/// an open conversation, `POST /close` to the host → wait with `kill -0` for claude (convs.owner_pid) to go for
+/// an open conversation, `POST /close` to the host → wait with `kill -0` for the agent (convs.owner_pid) to go for
 /// [`STOP_WAIT_MS`] → SIGTERM when it stays → [`STOP_TERM_WAIT_MS`] → when it still stays, nonzero "does not stop" (the
 /// terminal is not removed). Once gone, the row is closed and the terminal is killed and removed.
 pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<()> {
@@ -888,7 +888,7 @@ pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<
         let (first, after_term) = stop_wait(env);
         if !wait_pid_gone(pid, first) {
             if let Ok(p) = libc::pid_t::try_from(pid) {
-                // SAFETY: only sends SIGTERM to the claude pid written at the claim
+                // SAFETY: only sends SIGTERM to the agent pid written at the claim
                 unsafe { libc::kill(p, libc::SIGTERM) };
             }
             if !wait_pid_gone(pid, after_term) {
@@ -916,8 +916,8 @@ pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<
     hc::kill_and_rm(hc_path, term)
 }
 
-/// At the end of `bnt finish`: hands off the cleanup of its own host (an sdk lead) detached (it runs from inside claude,
-/// so a child that does not stop when claude closes does it).
+/// At the end of `bnt finish`: hands off the cleanup of its own host (an sdk lead) detached (it runs from inside the agent,
+/// so a child that does not stop when the agent closes does it).
 pub fn spawn_close(env: &Env, term: &str) -> std::io::Result<()> {
     spawn_sdk(env, &["close", term])
 }
@@ -957,7 +957,7 @@ fn sock_answers(path: &str) -> bool {
 
 /// Whether terminal `term` has an SDK conversation waiting for its claim (no state; not lost or closed)
 /// (`context::live_other_banto`). A conversation whose session_id is `except_sid` does not count (the SessionStart and
-/// register that an SDK banto's claude runs before its claim must not read its own conversation as another banto).
+/// register that an SDK banto's agent runs before its claim must not read its own conversation as another banto).
 pub fn claim_pending(conn: &Connection, term: &str, except_sid: Option<&str>) -> Res<bool> {
     Ok(conn
         .query_row(
@@ -972,7 +972,7 @@ pub fn claim_pending(conn: &Connection, term: &str, except_sid: Option<&str>) ->
         .is_some())
 }
 
-/// The SDK banto conversation of the claude that ran `bnt banto register` (role banto, surface sdk, not lost or closed).
+/// The SDK banto conversation of the agent that ran `bnt banto register` (role banto, surface sdk, not lost or closed).
 /// With `sdk_surface` (`BANTO_SURFACE=sdk`), the conversation whose session_id is `sid`; otherwise the one whose terminal
 /// name or remembered hc address ([`context::term_addr`]) is `hc` (newest generation first). None when neither (a Herdr
 /// banto).
@@ -1221,7 +1221,7 @@ fn cmd_claim(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let pid: u32 = num(&a, "pid", usage)?;
     let ver = need(&a, "cc-version", usage)?;
     let mut l = open(env)?;
-    // like the banto's register, pass even with low free space (otherwise the host could not hold claude; it writes only a
+    // like the banto's register, pass even with low free space (otherwise the host could not hold the agent; it writes only a
     // few rows)
     l.space_guard = false;
     let c = l.write(|tx| {
@@ -1243,7 +1243,7 @@ fn cmd_claim(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         // make the terminal row first (so that put_state can write the same word into terms.status)
         if c.role == context::Role::Banto.kind() {
             context::register_banto(tx, term, Some(&c.session_id), Some(pid), false)?;
-            // HC_TERMINAL_ID in the host's env is the hc address (claude inherits the same value). Remember it, so that the role
+            // HC_TERMINAL_ID in the host's env is the hc address (the agent inherits the same value). Remember it, so that the role
             // check knows the banto by the address too
             context::set_term_addr(tx, term, env.get(crate::env::HC_TERMINAL_VAR))?;
         }
@@ -1290,7 +1290,7 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     l.space_guard = false;
     let wrote = l.write(|tx| {
         let c = must_sdk_conv(tx, term)?;
-        // a closed conversation stays closed (the lost the host writes when claude ends does not overwrite it)
+        // a closed conversation stays closed (the lost the host writes when the agent ends does not overwrite it)
         if c.state == Some(ConvState::Closed) {
             return Ok(false);
         }
@@ -2043,11 +2043,11 @@ fn lead_host_args(
 }
 
 /// Starts the lead of a surface sdk job in an Agent SDK host (`bnt start --surface sdk`). The same name, labels, role
-/// variables (with the bind) and claude arguments (hooks, tool limits, MCP, extra folders) as a terminal lead come from
+/// variables (with the bind) and agent arguments (hooks, tool limits, MCP, extra folders) as a terminal lead come from
 /// [`launch::hc_run_head`] and [`crate::agent::role_args`], with the host put before claude. It makes a convs row with role
 /// lead and the job, and puts the start text in meta, to be passed at the idle after the claim ([`pass_first_prompt`]).
 pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::Launch) -> Res<()> {
-    // before writing the ledger, check that it can start (claude and the host exist)
+    // before writing the ledger, check that it can start (the agent and the host exist)
     crate::agent::bin(la.agent, env)?;
     host_bin(env)?;
     let sid = new_uuid()?;

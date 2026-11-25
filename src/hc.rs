@@ -415,7 +415,7 @@ pub enum Peer {
     Blocked,
     /// ended or not there
     Gone,
-    /// The turn ended: hc `done` or `error` (a Claude that ended its turn is `done`. docs/probes/hc-send-exit10.md)
+    /// The turn ended: hc `done` or `error` (an agent that ended its turn is `done`. docs/probes/hc-send-exit10.md)
     Done,
     /// No status (the terminal does not report to 7501; live worker terminals are like this)
     Other,

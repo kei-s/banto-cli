@@ -52,7 +52,7 @@ pub const USER_LANG_DEFAULT: &str = "ja";
 pub const USER_LANG_RULE: &str = "User language: {lang}. Write user-facing text (questions and decisions for the banto, final, the line to the user, and the QUESTION of a report) in this language. Keep type words (STATUS, VERDICT, decision headings, --approve names, brief headings) in English.";
 /// The default of whether the Bash of workers and reviewers of scratch jobs is limited to the allowlist.
 pub const SCRATCH_ALLOWLIST_DEFAULT: bool = true;
-/// Whether bnt's hooks write the status OSC for a claude that does not report itself (`[herdr] status_osc`).
+/// Whether bnt's hooks write the status OSC for an agent that does not report itself (`[herdr] status_osc`).
 pub const HERDR_STATUS_OSC_DEFAULT: bool = true;
 /// The default of whether the banto asks the decisions of a question or final one at a time.
 pub const ASK_ONE_AT_A_TIME_DEFAULT: bool = true;
@@ -364,7 +364,7 @@ impl ContractReader {
     }
 }
 
-/// The value passed to a child claude as `BANTO_CONFIG`: the parent's result as it is (another hc terminal does not
+/// The value passed to a child agent as `BANTO_CONFIG`: the parent's result as it is (another hc terminal does not
 /// inherit the parent's `XDG_CONFIG_HOME` or `BANTO_CONFIG`, so a child that looked again could read another file).
 /// - The parent has `BANTO_CONFIG`: that value (when wrong, the child is broken too, so everything is asked)
 /// - The file the parent found exists: that path (unreadable or broken for the child too)
@@ -956,7 +956,7 @@ impl Config {
             .unwrap_or(SCRATCH_ALLOWLIST_DEFAULT)
     }
 
-    /// Whether bnt's hooks write the status OSC 7501 for a lead's, worker's or reviewer's claude that does not report its
+    /// Whether bnt's hooks write the status OSC 7501 for a lead's, worker's or reviewer's agent that does not report its
     /// status to Herdr: `BANTO_HERDR_STATUS_OSC` (true/false, 1/0) → `[herdr] status_osc` → default (true).
     pub fn herdr_status_osc(&self, env: &Env) -> bool {
         env.banto_flag(names::HERDR_STATUS_OSC)
@@ -1606,7 +1606,7 @@ schema = {SCHEMA}
 # {k_lead} = \"{LEAD_MODEL_DEFAULT}\"         # lead (default of --model of {BIN} start. {env}{lead_var})
 
 [{t_launch}]
-# {k_surface} = \"{LAUNCH_SURFACE_DEFAULT}\"        # where the lead is launched (default of --surface of {BIN} start. term is claude in a terminal, sdk is the Agent SDK host. Workers and reviewers stay in terminals. {env}{surface_var})
+# {k_surface} = \"{LAUNCH_SURFACE_DEFAULT}\"        # where the lead is launched (default of --surface of {BIN} start. term is the agent in a terminal, sdk is the agent's SDK host (Claude Code: the Agent SDK host). Workers and reviewers stay in terminals. {env}{surface_var})
 
 [{t_output}]
 # {k_narr} = {narr_def}         # whether leads, workers and reviewers may write prose on the screen. false adds a rule not to ({env}{narr_var})
@@ -1616,7 +1616,7 @@ schema = {SCHEMA}
 # {k_allow} = {allow_def}      # limit the Bash of workers and reviewers of kind scratch jobs to the read-only allowlist ({env}{allow_var})
 
 [{t_herdr}]
-# {k_osc} = {osc_def}         # for a lead's, worker's or reviewer's claude that does not report its status to Herdr, bnt's hooks write working/idle to its terminal ({env}{osc_var})
+# {k_osc} = {osc_def}         # for a lead's, worker's or reviewer's agent that does not report its status to Herdr, bnt's hooks write working/idle to its terminal ({env}{osc_var})
 
 [limits]
 # wave_parallel = {WAVE_PARALLEL_DEFAULT}          # workers run in parallel in one wave ({env}WAVE_PARALLEL)
@@ -1642,7 +1642,7 @@ schema = {SCHEMA}
 {ties}
 [banto]
 # SDK banto ({BIN} banto start --sdk). Default cwd is the previous SDK banto's folder, else the folder where start was run
-# cwd = \"~/work\"               # folder of the banto's claude ({env}CWD. Absolute or ~/)
+# cwd = \"~/work\"               # folder of the banto's agent session ({env}CWD. Absolute or ~/)
 # {k_subs} = [\"Claude Max\"]  # subscription kinds allowed ({env}{subs_var}. Comma-separated). By default any; bnt only checks that the login is a subscription
 
 [{mcp_t}]

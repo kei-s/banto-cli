@@ -55,8 +55,11 @@ The behavior must not change.
 
 | guide | what changed | why it is not a command, a hook or a check |
 |---|---|---|
-| `share/docs/banto.md` | a "Supported agents" line, and "the agent" for Claude in the general sentences | it tells the banto what it runs on; nothing to enforce |
-| `share/docs/lead*.md`, `worker.md`, `reviewer.md`, `brief.md`, `ask-rules.md` | "the agent" for Claude in the general sentences; Claude Code steps say "Claude Code" | only words; the rules themselves do not change |
+| `share/docs/banto.md` | a "Supported agents" line; "the agent" for claude in the general sentences; the permission mode bullet starts with "Claude Code:" | it tells the banto what it runs on; nothing to enforce |
+| `share/docs/lead.md`, `lead-finish.md` | "the agent" for claude in the general sentences | only words; the rules themselves do not change |
+
+The guides keep `claude` where it is the command the pre-tool hook stops (launching `claude`) and where it names
+Claude Code's own files (`CLAUDE.md`, `~/.claude`).
 
 ## Options not chosen
 

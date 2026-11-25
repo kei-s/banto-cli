@@ -1,7 +1,8 @@
 # banto-cli
 
-`bnt` is a single Rust binary: the ledger and command line for running many coding agents on top of Claude Code.
-The user talks only to one Claude Code session, the banto. The banto hands each job to a lead; the lead splits it into
+`bnt` is a single Rust binary: the ledger and command line for running many coding agents.
+Supported agents: Claude Code (others planned).
+The user talks only to one agent session, the banto. The banto hands each job to a lead; the lead splits it into
 tasks for workers (and reviewers) and asks the user, through the banto, only for judgments that are hard to undo, such
 as a merge or an install. The roles and words are in [docs/overview.md](docs/overview.md); the list of docs is
 [docs/README.md](docs/README.md).
@@ -59,10 +60,10 @@ If your login shell is fish, set `shell = "/bin/zsh"` (or bash) in the personal 
 
    `bnt doctor` shows the values it read; `bnt help config` and `bnt help ask-rules` explain the keys and the
    always-ask kinds.
-6. Start the banto: in a Herdr terminal, start `claude --permission-mode auto` in the folder you use for the banto and
-   ask it to run `~/.claude/banto/bin/bnt banto register` (from claude's Bash tool, so that the registration has
-   claude's pid). It prints `Registered as the banto: terminal <name>. Unanswered: 0`. To talk to the banto on the
-   screen app instead, run `~/.claude/banto/bin/bnt banto start --sdk` from a shell.
+6. Start the banto. Claude Code: in a Herdr terminal, start `claude --permission-mode auto` in the folder you use for
+   the banto and ask it to run `~/.claude/banto/bin/bnt banto register` (from claude's Bash tool, so that the
+   registration has claude's pid). It prints `Registered as the banto: terminal <name>. Unanswered: 0`. To talk to
+   the banto on the screen app instead, run `~/.claude/banto/bin/bnt banto start --sdk` from a shell.
 
 Then talk to the banto about a job. If something does not work, `bnt help stuck`. All commands: `bnt help`; the steps
 of a phase: `bnt help <phase>`.

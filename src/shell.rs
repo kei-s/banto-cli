@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::env::Env;
 use crate::names;
 
-/// Shell names: the hook skips them when it looks for the claude pid, and pretool reads the body of their `-c`.
+/// Shell names: the hook skips them when it looks for the agent pid, and pretool reads the body of their `-c`.
 pub const NAMES: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
 /// The names in [`NAMES`] that understand `"$@"; exec "$0" -li` and `set +m` (the ones `$SHELL` may name).
 pub const POSIX: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];

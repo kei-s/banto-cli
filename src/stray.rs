@@ -1,10 +1,10 @@
-//! At report time, finds the processes left under the reporter's claude (in another process group). It is not a gate:
+//! At report time, finds the processes left under the reporter's agent (in another process group). It is not a gate:
 //! only a warning and events (the exit code does not change).
 //!
-//! - the reporter's claude: of the claude pids of the own role in the ledger (same job and role, kept by
+//! - the reporter's agent: of the agent pids of the own role in the ledger (same job and role, kept by
 //!   session-start), the one in `CLAUDE_PID` of the environment, else the one found by following the ancestors of report
 //!   up to [`ANCESTOR_MAX`] steps (the same match as the role check of pretool). Nothing is said when none is found
-//! - left over: descendants of claude whose pgid is neither claude's nor report's own. report itself and its ancestors
+//! - left over: descendants of the agent whose pgid is neither the agent's nor report's own. report itself and its ancestors
 //!   are left out. caffeinate (Claude Code starts it to keep the machine awake) and MCP servers ([`is_excluded`]) are
 //!   left out, and their descendants are not followed
 //! - ps is read once as `-A -o pid=,ppid=,pgid=,etime=,command=` (a form that works on both macOS and Linux)
@@ -78,13 +78,13 @@ fn is_excluded(command: &str) -> bool {
     low.contains("mcp") || low.contains("modelcontextprotocol")
 }
 
-/// The descendants of `claude` that are left over (in pid order). `me` is report's own pid and `my_pgid` its pgid.
-pub fn strays(procs: &[Proc], claude: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
+/// The descendants of `agent` that are left over (in pid order). `me` is report's own pid and `my_pgid` its pgid.
+pub fn strays(procs: &[Proc], agent: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
     let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
-    let Some(cl) = by_pid.get(&claude) else {
+    let Some(cl) = by_pid.get(&agent) else {
         return Vec::new();
     };
-    let claude_pgid = cl.pgid;
+    let agent_pgid = cl.pgid;
     // leave out report itself and its ancestors (the shell of the Bash tool, …)
     let mut mine = HashSet::new();
     let mut p = me;
@@ -102,7 +102,7 @@ pub fn strays(procs: &[Proc], claude: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
         children.entry(p.ppid).or_default().push(p);
     }
     let mut out = Vec::new();
-    let mut stack = vec![claude];
+    let mut stack = vec![agent];
     let mut seen = HashSet::new();
     while let Some(pid) = stack.pop() {
         if !seen.insert(pid) {
@@ -113,7 +113,7 @@ pub fn strays(procs: &[Proc], claude: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
                 continue;
             }
             stack.push(c.pid);
-            if !mine.contains(&c.pid) && c.pgid != claude_pgid && c.pgid != my_pgid {
+            if !mine.contains(&c.pid) && c.pgid != agent_pgid && c.pgid != my_pgid {
                 out.push((*c).clone());
             }
         }
@@ -122,9 +122,9 @@ pub fn strays(procs: &[Proc], claude: u32, me: u32, my_pgid: u32) -> Vec<Proc> {
     out
 }
 
-/// The pid of the reporter's claude: of the pids of the own role in the ledger, the one in `CLAUDE_PID`, else the one
+/// The pid of the reporter's agent: of the pids of the own role in the ledger, the one in `CLAUDE_PID`, else the one
 /// among the ancestors of report (following the parents in `procs`).
-fn reporter_claude(candidates: &HashSet<u32>, env: &Env, procs: &[Proc], me: u32) -> Option<u32> {
+fn reporter_agent(candidates: &HashSet<u32>, env: &Env, procs: &[Proc], me: u32) -> Option<u32> {
     if let Some(p) =
         crate::agent::env_pid(crate::agent::RUNNING, env).filter(|p| candidates.contains(p))
     {
@@ -144,8 +144,8 @@ fn reporter_claude(candidates: &HashSet<u32>, env: &Env, procs: &[Proc], me: u32
     None
 }
 
-/// The processes left under the claude of the reporter (`job`, `role`). Takes the ledger's list of pids
-/// (`context::worker_pids`). Empty when claude is not found or ps cannot be read.
+/// The processes left under the agent of the reporter (`job`, `role`). Takes the ledger's list of pids
+/// (`context::worker_pids`). Empty when the agent is not found or ps cannot be read.
 pub fn find(pids: &HashMap<u32, (String, Role)>, job: &str, role: &Role, env: &Env) -> Vec<Proc> {
     let candidates: HashSet<u32> = pids
         .iter()
@@ -159,14 +159,14 @@ pub fn find(pids: &HashMap<u32, (String, Role)>, job: &str, role: &Role, env: &E
         return Vec::new();
     };
     let me = std::process::id();
-    let Some(claude) = reporter_claude(&candidates, env, &procs, me) else {
+    let Some(agent) = reporter_agent(&candidates, env, &procs, me) else {
         return Vec::new();
     };
     // SAFETY: getpgrp takes no arguments and cannot fail
     let Ok(my_pgid) = u32::try_from(unsafe { libc::getpgrp() }) else {
         return Vec::new();
     };
-    strays(&procs, claude, me, my_pgid)
+    strays(&procs, agent, me, my_pgid)
 }
 
 /// The command as shown in the warning line (up to [`CMD_MAX`] characters).
@@ -211,7 +211,7 @@ mod tests {
     fn strays_are_other_groups_under_claude_except_mine_and_excluded() {
         let procs = vec![
             p(100, 1, 100, "claude"),
-            // in claude's group
+            // in the agent's group
             p(101, 100, 100, "caffeinate -i -t 300"),
             p(102, 100, 100, "node helper"),
             // report's Bash (its own group)
@@ -227,7 +227,7 @@ mod tests {
             p(501, 500, 501, "node server"),
             p(600, 100, 600, "/usr/bin/caffeinate -i"),
             p(700, 100, 700, "uvx some-mcp-server"),
-            // not a descendant of claude
+            // not a descendant of the agent
             p(900, 1, 900, "other"),
         ];
         let got: Vec<u32> = strays(&procs, 100, 201, 200)
@@ -235,7 +235,7 @@ mod tests {
             .map(|p| p.pid)
             .collect();
         assert_eq!(got, vec![300, 301, 400]);
-        // empty when claude is not in the table
+        // empty when the agent is not in the table
         assert!(strays(&procs, 999, 201, 200).is_empty());
     }
 

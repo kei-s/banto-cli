@@ -75,7 +75,7 @@ pub const OWN_FLUSH_BUSY_MS: u64 = 50;
 pub enum Delivery {
     /// hc send accepted it
     Sent { term: String },
-    /// the SDK host took it and passed it to claude (`input_passed` was seen; the deliveries word is sent too)
+    /// the SDK host took it and passed it to the agent (`input_passed` was seen; the deliveries word is sent too)
     Posted { term: String },
     /// working (the Stop hook passes it at the end of the turn)
     Working { term: String },
