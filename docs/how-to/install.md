@@ -77,4 +77,5 @@ The places are fixed. Only the personal config looks at the environment: `BANTO_
 
 ## Not checked yet
 
-These steps on a machine other than the author's.
+These steps on a machine other than the author's, and the label `banto.role=banto` on the banto's terminal
+(`share/docs/banto.md`).
