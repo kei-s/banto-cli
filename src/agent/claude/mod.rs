@@ -11,13 +11,12 @@ pub mod tools;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use serde_json::Value;
 
 use crate::context::Role;
 use crate::env::Env;
-use crate::error::{Code, Fail, Res};
+use crate::error::Res;
 use crate::launch::Launch;
 use crate::names;
 
@@ -132,39 +131,7 @@ const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
 /// The absolute path of claude (`BANTO_CLAUDE_BIN`, else claude on PATH, else `$HOME/.local/bin/claude`); exit 13 when
 /// there is none.
 pub fn bin(env: &Env) -> Res<PathBuf> {
-    if let Some(p) = env.banto(BIN_VAR) {
-        let p = PathBuf::from(p);
-        if !p.is_absolute() {
-            return Err(Fail::usage(
-                format!("{} is not an absolute path", names::env_var(BIN_VAR)),
-                format!("put an absolute path in {}", names::env_var(BIN_VAR)),
-            ));
-        }
-        if p.is_file() {
-            return Ok(p);
-        }
-    } else {
-        if let Some(path) = env.get("PATH")
-            && let Some(p) = std::env::split_paths(path)
-                .map(|d| d.join(EXE))
-                .find(|p| p.is_absolute() && p.is_file())
-        {
-            return Ok(p);
-        }
-        let p = env.home()?.join(BIN_REL);
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-    Err(Fail::new(
-        Code::External,
-        "claude not found",
-        format!(
-            "install claude (on PATH or at $HOME/{}). For tests, put a fake in {}",
-            BIN_REL,
-            names::env_var(BIN_VAR)
-        ),
-    ))
+    super::find_bin(env, BIN_VAR, EXE, BIN_REL)
 }
 
 /// Whether the role has short conversations (workers, reviewers): the cache is written for 5 minutes and the dynamic
@@ -277,34 +244,9 @@ pub fn banto_mode_warning(input: &Value) -> Option<String> {
     ))
 }
 
-/// The pid of the claude that called the hook: up from the parent, the first process that is not a shell. Tests can
-/// replace it with `BANTO_DEV_CLAUDE_PID`, only with `BANTO_DEV=1`.
+/// The pid of the claude that called the hook ([`super::walk_caller_pid`]).
 pub fn caller_pid(env: &Env) -> Option<u32> {
-    if env.dev_enabled()
-        && let Some(p) = env.banto(DEV_PID).and_then(|v| v.parse().ok())
-    {
-        return Some(p);
-    }
-    let mut pid = std::os::unix::process::parent_id();
-    for _ in 0..8 {
-        let o = crate::sys::tool("ps")?
-            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let line = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        let (ppid, comm) = line.split_once(char::is_whitespace)?;
-        let comm = comm.trim();
-        let base = Path::new(comm)
-            .file_name()
-            .map(|n| n.to_string_lossy().trim_start_matches('-').to_string())
-            .unwrap_or_default();
-        if !crate::shell::NAMES.contains(&base.as_str()) {
-            return Some(pid);
-        }
-        pid = ppid.trim().parse().ok()?;
-    }
-    None
+    super::walk_caller_pid(env)
 }
 
 /// The pid in `CLAUDE_PID` (Claude Code puts it in the hook's env; no ps).

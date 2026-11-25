@@ -10,13 +10,15 @@ pub mod claude;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use serde_json::Value;
 
 use crate::context::Role;
 use crate::env::Env;
-use crate::error::Res;
+use crate::error::{Code, Fail, Res};
 use crate::launch::Launch;
+use crate::names;
 
 crate::word::word_enum! {
     /// The coding agent that runs the roles (`[agent] kind`).
@@ -66,6 +68,73 @@ pub enum McpState {
     Ok,
     Failed(Option<String>),
     Pending,
+}
+
+/// The absolute path of an agent's executable: `BANTO_<var>` (an absolute path; exit 2 when it is not), else `exe` on
+/// PATH, else `$HOME/<rel>`; exit 13 when there is none. Each kind calls it with its own names.
+fn find_bin(env: &Env, var: &str, exe: &str, rel: &str) -> Res<PathBuf> {
+    if let Some(p) = env.banto(var) {
+        let p = PathBuf::from(p);
+        if !p.is_absolute() {
+            return Err(Fail::usage(
+                format!("{} is not an absolute path", names::env_var(var)),
+                format!("put an absolute path in {}", names::env_var(var)),
+            ));
+        }
+        if p.is_file() {
+            return Ok(p);
+        }
+    } else {
+        if let Some(path) = env.get("PATH")
+            && let Some(p) = std::env::split_paths(path)
+                .map(|d| d.join(exe))
+                .find(|p| p.is_absolute() && p.is_file())
+        {
+            return Ok(p);
+        }
+        let p = env.home()?.join(rel);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    Err(Fail::new(
+        Code::External,
+        format!("{exe} not found"),
+        format!(
+            "install {exe} (on PATH or at $HOME/{rel}). For tests, put a fake in {}",
+            names::env_var(var)
+        ),
+    ))
+}
+
+/// The pid of the agent that called the hook or the Bash: up from the parent, the first process that is not a shell.
+/// Tests can replace it with `BANTO_DEV_CLAUDE_PID` (the name is kept for every kind), only with `BANTO_DEV=1`.
+fn walk_caller_pid(env: &Env) -> Option<u32> {
+    if env.dev_enabled()
+        && let Some(p) = env.banto(claude::DEV_PID).and_then(|v| v.parse().ok())
+    {
+        return Some(p);
+    }
+    let mut pid = std::os::unix::process::parent_id();
+    for _ in 0..8 {
+        let o = crate::sys::tool("ps")?
+            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let line = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let (ppid, comm) = line.split_once(char::is_whitespace)?;
+        let comm = comm.trim();
+        let base = Path::new(comm)
+            .file_name()
+            .map(|n| n.to_string_lossy().trim_start_matches('-').to_string())
+            .unwrap_or_default();
+        if !crate::shell::NAMES.contains(&base.as_str()) {
+            return Some(pid);
+        }
+        pid = ppid.trim().parse().ok()?;
+    }
+    None
 }
 
 /// The absolute path of the agent's executable; exit 13 when there is none.
