@@ -29,8 +29,6 @@ use crate::timefmt;
 /// never clash with it).
 pub const INTEGRATION: &str = flow::INTEGRATION_DIR;
 pub const TRUST_POLL_MS: u64 = 2_000;
-/// The mark of the trust prompt (Claude Code's "Do you trust the files in this folder?" and "Yes, I trust this folder").
-pub const TRUST_MARK: &str = "trust this folder";
 /// The mark of the added-folder prompt (when an `--add-dir` folder is not trusted; the next line shows the folder's
 /// absolute path).
 pub const ADD_DIR_MARK: &str = "Adding a new directory:";
@@ -407,8 +405,8 @@ struct Status {
 impl Status {
     /// Whether it is the trust prompt. Claude Code (checked with 2.1.326) reports `{state:"blocked", kind:"permission",
     /// msg:"trust this folder"}` to hc while the prompt is up; the screen is read too, for versions without msg.
-    fn is_trust_dialog(&self, scr: &str) -> bool {
-        self.state == "blocked" && (self.msg.contains(TRUST_MARK) || scr.contains(TRUST_MARK))
+    fn is_trust_dialog(&self, scr: &str, mark: &str) -> bool {
+        self.state == "blocked" && (self.msg.contains(mark) || scr.contains(mark))
     }
 }
 
@@ -468,8 +466,8 @@ fn real_path(p: &Path) -> Option<PathBuf> {
 /// The prompts answered while checking the start.
 #[derive(Debug, Default)]
 pub struct Answered {
-    /// the trust prompt was answered
-    pub trust: bool,
+    /// the keys that answered the trust prompt, when it was answered
+    pub trust: Option<&'static [&'static str]>,
     /// the folders whose added-folder prompt was answered (the paths on the screen)
     pub add_dirs: Vec<PathBuf>,
     /// The start could not be confirmed within the limit (no SessionStart binding, the terminal live and not at a
@@ -481,8 +479,11 @@ impl Answered {
     /// The notice of what was answered (one line each; empty when nothing was).
     pub fn lines(&self) -> Vec<String> {
         let mut v = Vec::new();
-        if self.trust {
-            v.push("Answered the trust prompt (hc keys down enter)".to_string());
+        if let Some(keys) = self.trust {
+            v.push(format!(
+                "Answered the trust prompt (hc keys {})",
+                keys.join(" ")
+            ));
         }
         for d in &self.add_dirs {
             v.push(format!(
@@ -505,11 +506,11 @@ enum Dialog {
 
 /// The kind of prompt on the screen. The added-folder prompt is checked first (so that text left from the trust prompt
 /// after it was answered is not misread).
-fn dialog_of(scr: &str, trust_status: bool) -> Option<Dialog> {
+fn dialog_of(scr: &str, trust_status: bool, trust_mark: &str) -> Option<Dialog> {
     if let Some(i) = scr.rfind(ADD_DIR_MARK) {
         return Some(Dialog::AddDir(add_dir_path(&scr[i + ADD_DIR_MARK.len()..])));
     }
-    (trust_status || scr.contains(TRUST_MARK)).then_some(Dialog::Trust)
+    (trust_status || scr.contains(trust_mark)).then_some(Dialog::Trust)
 }
 
 /// Reads the first non-empty line after the mark as the folder's absolute path (None when it is not absolute).
@@ -563,21 +564,29 @@ pub struct Boot<'a> {
     pub role: crate::context::RoleKind,
     pub term: &'a str,
     pub bind: &'a str,
-    /// the agent runs only the hooks the user trusted: it counts as started only when SessionStart bound the bind (a
-    /// state alone does not), and without that mark in time the terminal is stopped (exit 13)
-    pub needs_mark: bool,
+    /// the agent in the terminal (its trust prompt, and whether it needs the SessionStart mark)
+    pub agent: crate::agent::AgentKind,
+}
+
+impl Boot<'_> {
+    /// The agent runs only the hooks the user trusted: it counts as started only when SessionStart bound the bind (a
+    /// state alone does not), and without that mark in time the terminal is stopped (exit 13).
+    pub fn needs_mark(&self) -> bool {
+        crate::agent::caps(self.agent).trust == crate::agent::HookTrust::Reviewed
+    }
 }
 
 /// Checks that the started agent is running: the SessionStart hook bound the bind (terms.session_id), or a state shows
-/// that is not the blocked of the trust prompt. When the trust prompt is up, it answers with `hc keys <terminal> down
-/// enter` only with `allow_trust`. When the added-folder prompt is up (state null), it answers with the same keys only
-/// when the folder on the screen is one of the `add_dirs` bnt passed (the path is checked on every send; any other is not
-/// answered and is told about at the timeout). An answered screen that stays is answered again (`should_answer`). When
-/// it cannot be confirmed within the limit: stopped at a prompt is exit 5 (with the end of the screen), an ended
-/// terminal is exit 13, and otherwise (the terminal lives and shows no prompt; usually just slow under load) it is not a
-/// failure: it returns a `pending` line and writes [`names::OP_BOOT_PENDING`] in events (when it binds later,
-/// `bind_session` writes [`names::OP_BOOT_CONFIRMED`]). An agent that needs the SessionStart mark ([`Boot::needs_mark`])
-/// counts as started only when bound; without the mark in time its terminal is stopped and it is exit 13.
+/// that is not the blocked of the trust prompt. When the trust prompt of the agent is up, it answers with `hc keys
+/// <terminal>` and the agent's keys ([`crate::agent::trust_prompt`]) only with `allow_trust`. When the added-folder
+/// prompt is up (state null), it answers with `down enter` only when the folder on the screen is one of the `add_dirs`
+/// bnt passed (the path is checked on every send; any other is not answered and is told about at the timeout). An
+/// answered screen that stays is answered again (`should_answer`). When it cannot be confirmed within the limit:
+/// stopped at a prompt is exit 5 (with the end of the screen), an ended terminal is exit 13, and otherwise (the
+/// terminal lives and shows no prompt; usually just slow under load) it is not a failure: it returns a `pending` line
+/// and writes [`names::OP_BOOT_PENDING`] in events (when it binds later, `bind_session` writes
+/// [`names::OP_BOOT_CONFIRMED`]). An agent that needs the SessionStart mark ([`Boot::needs_mark`]) counts as started
+/// only when bound; without the mark in time its terminal is stopped and it is exit 13.
 pub fn wait_started(
     env: &Env,
     l: &mut Ledger,
@@ -587,6 +596,7 @@ pub fn wait_started(
     add_dirs: &[PathBuf],
 ) -> Res<Answered> {
     let term = boot.term;
+    let prompt = crate::agent::trust_prompt(boot.agent);
     let bound = |l: &mut Ledger| {
         l.read(|tx| crate::context::is_bound(tx, boot.bind))
             .unwrap_or(false)
@@ -611,7 +621,7 @@ pub fn wait_started(
         let (scr, dialog) = match status_state(path, term) {
             Some(Ok(st)) => {
                 if st.state != "blocked" {
-                    if !boot.needs_mark || bound(l) {
+                    if !boot.needs_mark() || bound(l) {
                         return Ok(answered);
                     }
                     std::thread::sleep(poll);
@@ -624,12 +634,12 @@ pub fn wait_started(
                     return Err(no_mark(path, term, max));
                 }
                 let scr = screen(path, term);
-                let trust = st.is_trust_dialog(&scr);
-                match dialog_of(&scr, trust) {
+                let trust = st.is_trust_dialog(&scr, prompt.mark);
+                match dialog_of(&scr, trust, prompt.mark) {
                     Some(d) => (scr, Some(d)),
                     // a screen bnt does not answer: started, unless the agent needs the SessionStart mark (its hook review
                     // or another prompt can be blocked too); then wait for the mark, and stop it at the limit
-                    None if !boot.needs_mark || bound(l) => return Ok(answered),
+                    None if !boot.needs_mark() || bound(l) => return Ok(answered),
                     None => (scr, None),
                 }
             }
@@ -638,7 +648,7 @@ pub fn wait_started(
             _ if bound(l) => return Ok(answered),
             None => {
                 let scr = screen(path, term);
-                let d = dialog_of(&scr, false);
+                let d = dialog_of(&scr, false, prompt.mark);
                 (scr, d)
             }
         };
@@ -657,8 +667,8 @@ pub fn wait_started(
                     ));
                 }
                 if should_answer(&mut last, None) {
-                    let _ = hc::keys(path, term, &["down", "enter"]);
-                    answered.trust = true;
+                    let _ = hc::keys(path, term, prompt.keys);
+                    answered.trust = Some(prompt.keys);
                 }
             }
             Some(Dialog::AddDir(Some(d))) if add_dir_matches(&d, add_dirs) => {
@@ -684,7 +694,7 @@ pub fn wait_started(
                 if hc::is_live(path, term) == Some(false) {
                     return Err(ended());
                 }
-                if boot.needs_mark {
+                if boot.needs_mark() {
                     return Err(no_mark(path, term, max));
                 }
                 let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1937,22 +1947,24 @@ pub fn forget_job(l: &mut Ledger, job: &str) -> Res<Vec<PathBuf>> {
 mod tests {
     use super::*;
 
+    const T: &str = "trust this folder";
+
     #[test]
     fn add_dir_path_reads_line_after_mark() {
         let scr = " Adding a new directory:\n /a/b c\n\n ❯ No, exit\n   Yes, add it\n";
-        match dialog_of(scr, false) {
+        match dialog_of(scr, false, T) {
             Some(Dialog::AddDir(Some(p))) => assert_eq!(p, PathBuf::from("/a/b c")),
             _ => panic!("not read as the added-folder prompt"),
         }
         assert!(matches!(
-            dialog_of(" Adding a new directory:\n なにか\n", false),
+            dialog_of(" Adding a new directory:\n なにか\n", false, T),
             Some(Dialog::AddDir(None))
         ));
         assert!(matches!(
-            dialog_of("Yes, I trust this folder\n", false),
+            dialog_of("Yes, I trust this folder\n", false, T),
             Some(Dialog::Trust)
         ));
-        assert!(dialog_of("❯ \n", false).is_none());
+        assert!(dialog_of("❯ \n", false, T).is_none());
     }
 
     #[test]

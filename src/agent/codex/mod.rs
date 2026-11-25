@@ -59,6 +59,13 @@ pub const HOOKS_FEATURE: &str = "hooks";
 pub const NO_WEB_SEARCH: &str = "web_search=\"disabled\"";
 pub const NO_CODE_MODE: &str = "features.code_mode.enabled=false";
 pub const NO_MCP: &str = "mcp_servers={}";
+/// The folder trust prompt (checked with 0.172.0: "Folder access … Trust this folder?", the choice under the cursor
+/// is "1. Trust and continue"). It does not report blocked to hc, and `-c projects."<cwd>".trust_level` does not
+/// remove it (only a trust saved in config.toml does), so bnt answers it as it does Claude Code's.
+pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
+    mark: "Trust this folder?",
+    keys: &["enter"],
+};
 
 /// The name of the Codex plugin that carries the hooks of `bnt` (`name` in share/plugin/.codex-plugin/plugin.json) and of
 /// its local marketplace (`name` in share/plugin/.agents/plugins/marketplace.json).
@@ -141,8 +148,8 @@ pub fn role_env(env: &Env) -> Vec<String> {
         .collect()
 }
 
-/// The codex arguments after the start text: model, sandbox and approvals, hooks, the tools the hook does not see, the
-/// trust of the work folder and extra folders. Never the flag that bypasses the hook trust: the hooks run only when the
+/// The codex arguments after the start text: model, sandbox and approvals, hooks, the tools the hook does not see and
+/// extra folders. Never the flag that bypasses the hook trust: the hooks run only when the
 /// user trusted them, and [`gate::ready`] checks that before the start.
 pub fn role_args(l: &Launch) -> Res<Vec<String>> {
     let mut a: Vec<String> = Vec::new();
@@ -164,11 +171,6 @@ pub fn role_args(l: &Launch) -> Res<Vec<String>> {
     if !l.web {
         a.extend(["-c".into(), NO_WEB_SEARCH.into()]);
     }
-    // the folder trust screen does not report blocked to hc, so the work folder is trusted for this session only
-    a.extend([
-        "-c".into(),
-        format!("projects.\"{}\".trust_level=\"trusted\"", l.cwd.display()),
-    ]);
     for d in &l.add_dirs {
         a.push("--add-dir".into());
         a.push(d.display().to_string());

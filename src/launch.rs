@@ -49,7 +49,7 @@ impl Launch {
             role: self.role.kind(),
             term: &self.term,
             bind: &self.bind,
-            needs_mark: agent::caps(self.agent).trust == agent::HookTrust::Reviewed,
+            agent: self.agent,
         }
     }
 }

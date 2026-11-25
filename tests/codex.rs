@@ -213,6 +213,37 @@ fn worker_on_codex_at_an_unknown_blocked_screen_without_the_mark_is_stopped() {
     );
 }
 
+/// codex's folder trust prompt (no state in hc) of a worker's workspace is answered with codex's own key: Enter on
+/// "1. Trust and continue" (Claude Code's `down enter` would pick "Back")
+#[test]
+fn worker_on_codex_at_the_folder_trust_prompt_answers_it_with_enter() {
+    let s = lab("scratch", "");
+    fs::write(s.dir.join("hc-run-status"), "starting").unwrap();
+    fs::write(
+        s.dir.join("hc-run-screen"),
+        "  Folder access\n  /x/wt\n\n  Trust this folder? Codex can read, edit, and run files here.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n",
+    )
+    .unwrap();
+    write_brief(&s, T);
+    let mut c = herd(&s);
+    c.env_remove("FAKE_CODEX_BNT")
+        .env(names::env_var("TRUST_WAIT_MS"), "300")
+        .args(["worker", T]);
+    // the fake screen stays: a start stopped at a prompt
+    run(&mut c, None).fails(5);
+    let term = format!("{SHORT}-{T}");
+    let keys: Vec<String> = s
+        .hc_calls()
+        .into_iter()
+        .filter(|c| c.starts_with("keys"))
+        .collect();
+    assert!(!keys.is_empty(), "{:?}", s.hc_calls());
+    assert!(
+        keys.iter().all(|k| k == &format!("keys {term} enter")),
+        "{keys:?}"
+    );
+}
+
 /// A worker on codex with `[agent] codex_model` starts codex with it and shows it in the start line and the ledger
 #[test]
 fn worker_on_codex_uses_the_codex_model() {

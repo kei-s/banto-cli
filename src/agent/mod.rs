@@ -127,6 +127,20 @@ pub fn caps(kind: AgentKind) -> Caps {
     }
 }
 
+/// The folder trust prompt of a kind: a text on its screen and the keys that answer "trust".
+#[derive(Debug, Clone, Copy)]
+pub struct TrustPrompt {
+    pub mark: &'static str,
+    pub keys: &'static [&'static str],
+}
+
+pub fn trust_prompt(kind: AgentKind) -> TrustPrompt {
+    match kind {
+        AgentKind::Claude => claude::TRUST_PROMPT,
+        AgentKind::Codex => codex::TRUST_PROMPT,
+    }
+}
+
 /// What a start asks of the agent: the SDK host (an SDK lead or the SDK banto), and the user's MCP servers or the
 /// artifact tools of a `start --mcp` or `--artifact` job.
 #[derive(Debug, Clone, Copy, Default)]

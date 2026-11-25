@@ -22,6 +22,12 @@ use crate::names;
 
 use super::InputBox;
 
+/// The trust prompt ("Do you trust the files in this folder?" and "Yes, I trust this folder"), answered with the
+/// second choice.
+pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
+    mark: "trust this folder",
+    keys: &["down", "enter"],
+};
 /// The default place of claude, relative to `$HOME` (`BANTO_CLAUDE_BIN` → PATH → this).
 pub const BIN_REL: &str = ".local/bin/claude";
 /// The env suffix of the place of claude (`BANTO_CLAUDE_BIN`; an absolute path; tests put a fake there).
