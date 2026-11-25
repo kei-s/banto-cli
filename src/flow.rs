@@ -942,6 +942,7 @@ pub fn cleanup_step(
     let blocked = l.write(|tx| {
         for s in &specs {
             steps::insert_todo(tx, &s.job, &s.task, s.kind, s.attempt, None)?;
+            steps::recover(tx, s, &actor)?;
             let st = steps::get(tx, &s.key())?.map(|r| r.state);
             match st {
                 Some(steps::StepState::Running) => return Ok(Some(steps::Guarded::Busy)),
@@ -951,7 +952,7 @@ pub fn cleanup_step(
             }
         }
         for s in &specs {
-            steps::take(tx, s, pid, retake)?;
+            steps::take(tx, s, &actor, pid, retake)?;
             steps::event(tx, s, &actor, "start", json!({"pid": pid}))?;
         }
         Ok(None)
@@ -964,13 +965,13 @@ pub fn cleanup_step(
         Ok(_) => 0,
         Err(f) => i64::from(f.code.exit()),
     };
-    let _ = l.write_quiet(|tx| {
+    let wrote = l.write_quiet(|tx| {
         for s in &specs {
             steps::end(tx, s, &actor, exit, None)?;
         }
         Ok(())
     });
-    out.map(steps::Guarded::Ran)
+    steps::ended(out, wrote).map(steps::Guarded::Ran)
 }
 
 /// The task rows for how cleanup picks.

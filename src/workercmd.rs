@@ -1024,7 +1024,7 @@ fn verify_in(
     if let Some(s) = &step {
         let pid = std::process::id();
         let t = l.write(|tx| {
-            let t = steps::take(tx, s, pid, true)?;
+            let t = steps::take(tx, s, &actor, pid, true)?;
             if t == steps::Take::Took {
                 steps::event(tx, s, &actor, "start", json!({"pid": pid}))?;
             }
@@ -1058,7 +1058,7 @@ fn verify_in(
     // handover the child ends it, and verify_go ends one that had already passed)
     if let (Some(s), false) = (&step, handed) {
         let k = s.key();
-        let _ = l.write_quiet(|tx| match &out {
+        let wrote = l.write_quiet(|tx| match &out {
             Ok(()) => steps::end(tx, s, &actor, 0, None),
             Err(f) if steps::is_later(f) => {
                 if steps::release(tx, &k)? {
@@ -1068,6 +1068,7 @@ fn verify_in(
             }
             Err(f) => steps::end(tx, s, &actor, i64::from(f.code.exit()), None),
         });
+        return steps::ended(out, wrote).map(steps::Guarded::Ran);
     }
     out.map(steps::Guarded::Ran)
 }

@@ -4837,6 +4837,50 @@ fn lead_wait_keeps_message_unread_when_stdout_is_closed() {
     assert!(o.stdout.contains("the request mark"), "{}", o.stdout);
 }
 
+/// A worker step left running by an owner that died runs again on the next bnt worker. One whose owner is alive is still
+/// refused as busy (exit 7) and starts nothing
+#[test]
+fn worker_step_with_dead_owner_runs_again() {
+    let s = lab("scratch");
+    let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    let live = std::process::id();
+    for (task, pid) in [(T, dead), ("t2", live)] {
+        s.write_brief(task, &brief("true", "none", "no", None));
+        s.db()
+            .execute(
+                "INSERT INTO steps(job, task, kind, key, state, owner_pid, attempt, started_at)
+                 VALUES (?1, ?2, 'worker', ?3, 'running', ?4, 0, 1)",
+                rusqlite::params![JOB, task, format!("{JOB}/{task}/worker/0/-"), pid],
+            )
+            .unwrap();
+    }
+    run(herd(&s).args(["worker", T]), None).ok();
+    assert_eq!(s.hc_run_count(), 1);
+    let (state, ops): (String, String) = s
+        .db()
+        .query_row(
+            "SELECT state, (SELECT group_concat(op) FROM (SELECT json_extract(data, '$.op') AS op FROM events
+               WHERE ev=?2 AND json_extract(data, '$.key')=steps.key ORDER BY seq)) FROM steps WHERE task=?1",
+            rusqlite::params![T, names::STEP_EVENT],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (state.as_str(), ops.as_str()),
+        ("done", "recover,start,end")
+    );
+    let o = run(herd(&s).args(["worker", "t2"]), None);
+    assert_eq!(
+        o.code,
+        i32::from(banto_cli::error::Code::Already.exit()),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(s.hc_run_count(), 1);
+}
+
 /// With `[output] narration = true` the worker's start text has no output rule (the sentence added by default)
 #[test]
 fn worker_prompt_drops_output_rule_when_narration_on() {

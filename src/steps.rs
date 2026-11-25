@@ -21,9 +21,9 @@ crate::word::word_enum! {
         Running => "running",
         /// ended with success (exit 0 and so on)
         Done => "done",
-        /// failed (a nonzero exit, or the owner died)
+        /// failed (a nonzero exit)
         Failed => "failed",
-        /// a step that is not idempotent and whose owner died (the caller decides whether to run it again)
+        /// the owner died while running ([`recover`]; a retake runs it again)
         Lost => "lost",
     }
 }
@@ -185,11 +185,12 @@ pub enum Take {
     Ended(StepState),
 }
 
-/// Takes a step: inserts the todo row (nothing when the key exists) and takes it when todo. With `retake`, an ended row
-/// (done, failed, lost) is put back to running and taken too (a lead or the banto running it again from the command
-/// line; still one row per key).
-pub fn take(conn: &Connection, s: &Spec, owner_pid: u32, retake: bool) -> Res<Take> {
+/// Takes a step: inserts the todo row (nothing when the key exists) and takes it when todo. A running row whose owner is
+/// gone is lost first ([`recover`]). With `retake`, an ended row (done, failed, lost) is put back to running and taken
+/// too (a lead or the banto running it again from the command line; still one row per key).
+pub fn take(conn: &Connection, s: &Spec, actor: &str, owner_pid: u32, retake: bool) -> Res<Take> {
     insert_todo(conn, &s.job, &s.task, s.kind, s.attempt, s.head.as_deref())?;
+    recover(conn, s, actor)?;
     let k = s.key();
     if claim(conn, &k, owner_pid)? {
         return Ok(Take::Took);
@@ -217,6 +218,26 @@ pub fn take(conn: &Connection, s: &Spec, owner_pid: u32, retake: bool) -> Res<Ta
         }
     }
     Ok(Take::Ended(st))
+}
+
+/// A running row whose owner process is gone (it died, or ended without writing the end): marks it lost and writes
+/// events op=recover with the dead pid. True when marked. A row whose owner is alive stays running.
+pub fn recover(conn: &Connection, s: &Spec, actor: &str) -> Res<bool> {
+    let k = s.key();
+    let Some(r) = get(conn, &k)? else {
+        return Ok(false);
+    };
+    if r.state != StepState::Running || r.owner_pid.is_some_and(crate::sys::pid_alive) {
+        return Ok(false);
+    }
+    let n = conn.execute(
+        "UPDATE steps SET state=?1, ended_at=?2 WHERE key=?3 AND state=?4",
+        params![StepState::Lost, timefmt::now_ms(), k, StepState::Running],
+    )?;
+    if n > 0 {
+        event(conn, s, actor, "recover", json!({"pid": r.owner_pid}))?;
+    }
+    Ok(n > 0)
 }
 
 /// Puts a running row back to todo, to run later (refused by a busy slot or the load gate). True when put back.
@@ -286,7 +307,7 @@ pub fn guarded<T>(
 ) -> Res<Guarded<T>> {
     let pid = std::process::id();
     let t = l.write(|tx| {
-        let t = take(tx, s, pid, retake)?;
+        let t = take(tx, s, actor, pid, retake)?;
         if t == Take::Took {
             event(tx, s, actor, "start", json!({"pid": pid}))?;
         }
@@ -297,24 +318,33 @@ pub fn guarded<T>(
         Take::Ended(_) => return Ok(Guarded::Ended),
         Take::Took => {}
     }
-    match f(l) {
-        Ok(v) => {
-            l.write_quiet(|tx| end(tx, s, actor, 0, None))?;
-            Ok(Guarded::Ran(v))
+    let out = f(l);
+    let k = s.key();
+    let wrote = l.write_quiet(|tx| match &out {
+        Ok(_) => end(tx, s, actor, 0, None),
+        Err(e) if is_later(e) => {
+            if release(tx, &k)? {
+                event(tx, s, actor, "release", json!({"exit": e.code.exit()}))?;
+            }
+            Ok(())
         }
-        Err(e) => {
-            let k = s.key();
-            let later = is_later(&e);
-            let _ = l.write_quiet(|tx| {
-                if later {
-                    if release(tx, &k)? {
-                        event(tx, s, actor, "release", json!({"exit": e.code.exit()}))?;
-                    }
-                    Ok(())
-                } else {
-                    end(tx, s, actor, i64::from(e.code.exit()), None)
-                }
-            });
+        Err(e) => end(tx, s, actor, i64::from(e.code.exit()), None),
+    });
+    ended(out, wrote).map(Guarded::Ran)
+}
+
+/// The result of a step after writing its end (`wrote`). When the end could not be written, the row stays running with
+/// this pid and the next take after this process ends finds the owner gone ([`recover`]): a failure says so in its
+/// message, and a success becomes the write failure.
+pub fn ended<T>(out: Res<T>, wrote: Res<()>) -> Res<T> {
+    match (out, wrote) {
+        (out, Ok(())) => out,
+        (Ok(_), Err(w)) => Err(w),
+        (Err(mut e), Err(w)) => {
+            e.msg = format!(
+                "{} (the step end was not written: {}; the step is taken again after this process ends)",
+                e.msg, w.msg
+            );
             Err(e)
         }
     }
