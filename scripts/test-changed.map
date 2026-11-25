@@ -99,6 +99,8 @@ src/askrelay.rs hooks sdk
 src/backlog.rs flow ledger json
 src/delegate.rs delegate message
 src/handoff.rs hooks sdk
+# the banto home (banto home, banto start --sdk, the relaunch, doctor, self install)
+src/handoff/* cli sdk self_install
 src/prfeedback.rs flow worker
 src/reportdoc.rs worker guide
 src/external.rs sync flow lifecycle cli message

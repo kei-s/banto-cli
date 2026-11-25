@@ -22,7 +22,7 @@ functions for the decisions.
 | integration and PR | `bnt merge`, `bnt cleanup`, `bnt pr`, `bnt automerge`, `bnt sync` | lead (cleanup --stray and --sweep-done: banto) | `src/flowcmd.rs`, `src/flow.rs`, `src/sync.rs` |
 | MCP check | `bnt mcp check` | lead | `src/mcpcheck.rs` |
 | delete request | `bnt ask-delete` | lead, worker | `src/askdel.rs` |
-| banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | banto | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs` |
+| banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff`, `bnt banto home` | banto (home: anyone; `bnt self install` runs it) | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs`, `src/handoff/home.rs` |
 | Agent SDK host | `bnt sdk` | the host | `src/sdk.rs` (`sdk::cmd_sdk`) |
 | hooks | `bnt hook` | the agent (Claude Code) | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
 | numbers | `bnt-stats` (a second, read-only binary) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |

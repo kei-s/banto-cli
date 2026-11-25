@@ -12,7 +12,8 @@
 # restored bnt. When the hook step fails the rollback is still done (a warning and exit 5).
 # It refuses (exit 1, nothing switched) a version from before bnt moved to ~/.local/share/banto.
 # The guides become the set of the restored version: names that some version shipped (releases/*/docs/) and the
-# restored one does not are removed; a *.md the user put there is kept.
+# restored one does not are removed; a *.md the user put there is kept. When the banto home ($state/banto/home) exists,
+# its copy of the banto guide becomes the restored one too (the instructions file and other files stay).
 # The history format is in src/cli/selfinstall.rs (bnt self install). A rollback line has pos=<line of the version it went back to> in its
 # note, so that the next rollback with no argument goes on from there.
 set -eu
@@ -150,6 +151,14 @@ if [ -f "$rel/$to/plugin/hooks/hooks.json" ] && [ -d "$rel/$to/docs" ]; then
     [ ! -f "$rel/$to/docs/$n" ] || continue
     [ ! -f "$docs/$n" ] || rm -f "${docs:?}/${n:?}"
   done
+  # When the banto home exists, its copy of the guide becomes the restored version's too (the instructions file and the
+  # other files stay as they are. An older bnt that knows no home starts the SDK banto in the cwd of the earlier one,
+  # which is the home, so the copy matches the version)
+  bhome="$state/banto/home"
+  if [ -d "${bhome}" ] && [ -f "$docs/banto.md" ]; then
+    cp "$docs/banto.md" "${bhome}/.banto.md.tmp.$$"
+    mv -f "${bhome}/.banto.md.tmp.$$" "${bhome}/banto.md"
+  fi
 else
   echo "bnt-rollback: ${to} did not save its guides and plugin; only the symlink was switched back" >&2
 fi

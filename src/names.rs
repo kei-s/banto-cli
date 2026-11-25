@@ -690,6 +690,22 @@ pub const CARGO_INCREMENTAL: &str = "CARGO_INCREMENTAL";
 /// Where the banto's handoff notes go, relative to the state root.
 pub const BANTO_DIR: &str = "banto";
 
+/// The banto home (`<state root>/<BANTO_DIR>/<this>`): the folder the banto's agent starts in. bnt writes only the
+/// agent's instructions file and the copy of [`BANTO_DOC`] in it.
+pub const BANTO_HOME_DIR: &str = "home";
+
+/// `bnt banto <this>`: creates or refreshes the banto home (`bnt self install` runs it after the switch).
+pub const BANTO_HOME_CMD: &str = "home";
+
+/// `bnt banto home --<this> <file>`: the ledger file to read the projects from (`bnt self install` passes its copy,
+/// because it never opens the real ledger).
+pub const BANTO_HOME_LEDGER_FLAG: &str = "ledger";
+
+/// The env suffix `bnt self install` passes to its post-install checks (`BANTO_LEDGER_COPY_OF`): the ledger under
+/// `BANTO_ROOT` is a copy of the one under this state root (absolute). doctor then builds the banto home from this root,
+/// only to compare paths (it never opens it).
+pub const LEDGER_COPY_OF: &str = "LEDGER_COPY_OF";
+
 /// The handoff note (`<BANTO_DIR>/<this>`; `bnt banto handoff --file` places it).
 pub const HANDOFF_FILE: &str = "handoff.md";
 

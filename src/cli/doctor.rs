@@ -15,6 +15,7 @@ use crate::names::{self, BIN};
 use crate::report;
 use crate::timefmt;
 use crate::version_json;
+use rusqlite::OptionalExtension as _;
 
 pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
     no_args(rest, &format!("{BIN} doctor"))?;
@@ -110,16 +111,23 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
                     }
                 }
                 let banto = context::banto_term(tx)?;
+                let conv_cwd: Option<String> = tx
+                    .query_row(
+                        "SELECT cwd FROM convs WHERE role=?1 ORDER BY coalesce(state_at, 0) DESC LIMIT 1",
+                        [context::Role::Banto.kind()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 Ok((
                     report::schema_line(tx)?,
                     mode,
                     check,
                     missing.join(","),
-                    banto,
+                    (banto, conv_cwd),
                 ))
             });
             match r {
-                Ok((schema, mode, check, missing, banto)) => {
+                Ok((schema, mode, check, missing, (banto, conv_cwd))) => {
                     println!("{schema}");
                     println!("journal_mode: {mode}");
                     println!("quick_check: {check}");
@@ -135,6 +143,9 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
                     match banto {
                         Some(t) => println!("Banto: terminal {t}"),
                         None => println!("Banto: not registered ({BIN} banto register)"),
+                    }
+                    for w in banto_home_warnings(env, &root, conv_cwd.as_deref()) {
+                        println!("{w}");
                     }
                 }
                 Err(f) => ng.push(format!("cannot read the ledger: {}", f.msg)),
@@ -195,6 +206,42 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
             "follow the fix in each NG line",
         ))
     }
+}
+
+/// Warnings when the banto's cwd is not the banto home: the configured cwd (`BANTO_CWD`, `[banto] cwd`) and the cwd of
+/// the banto's last conversation in the ledger. Not NG: the banto still works, it only loads another folder's
+/// instructions and not its guide.
+fn banto_home_warnings(env: &Env, root: &Path, conv_cwd: Option<&str>) -> Vec<String> {
+    // On a ledger copy (the post-install checks of bnt self install), the conversations ran under the root it was copied
+    // from. That root is only used to build the home path and compare; nothing under it is opened
+    let root = env
+        .banto(names::LEDGER_COPY_OF)
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(root);
+    let home = crate::handoff::home::dir(root);
+    let is_home = |p: &Path| crate::handoff::home::is_home(root, p);
+    let mut out = Vec::new();
+    if let Some(c) = Config::load(env).banto_cwd(env)
+        && !is_home(&c)
+    {
+        out.push(format!(
+            "Warning: the configured banto cwd {} ({} or [banto] cwd) is not the banto home {} (the banto loads that folder's instructions and not its guide). Fix: unset it so {BIN} banto start --sdk uses the home",
+            c.display(),
+            names::env_var("CWD"),
+            home.display()
+        ));
+    }
+    if let Some(c) = conv_cwd.map(Path::new)
+        && !is_home(c)
+    {
+        out.push(format!(
+            "Warning: the banto's last conversation ran in {}, not in the banto home {} (the banto loads that folder's instructions and not its guide). Fix: start the banto in the home ({BIN} banto start --sdk without a configured cwd, or the agent in that folder for a terminal banto)",
+            c.display(),
+            home.display()
+        ));
+    }
+    out
 }
 
 /// The free-space line of doctor (read only), in MB: what `cleanup --sweep-done` can remove (only the sweep_dirs of the

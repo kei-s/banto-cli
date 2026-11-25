@@ -421,7 +421,7 @@ fn banto_start_sdk_launches_host_with_session_id() {
 
 /// The banto cwd of the personal config shows in the host's arguments and convs.cwd. claude always gets
 /// `--permission-mode auto`, and start passes even with the retired `[banto] permission_mode` left in the config. The
-/// default cwd is the folder start ran in.
+/// default cwd is the banto home.
 #[test]
 fn banto_start_sdk_uses_cwd_from_config_and_always_auto() {
     let s = Sandbox::new();
@@ -453,19 +453,20 @@ fn banto_start_sdk_uses_cwd_from_config_and_always_auto() {
         "{args:?}"
     );
 
-    // the default
+    // the default is the banto home under the state root, made by start (not the folder start ran in)
     let d = Sandbox::new();
     let here = d.dir.join("here");
     std::fs::create_dir_all(&here).unwrap();
-    let here = here.canonicalize().unwrap();
     run(start_cmd(&d).current_dir(&here), None).ok();
     let args = run_args(&d);
-    assert_eq!(arg_after(&args, "--cwd"), Some(here.display().to_string()));
+    let home = d.root().join("banto/home");
+    assert!(home.join("CLAUDE.md").is_file());
+    assert_eq!(arg_after(&args, "--cwd"), Some(home.display().to_string()));
     assert_eq!(
         arg_after(&args, "--permission-mode").as_deref(),
         Some("auto")
     );
-    assert_eq!(banto_conv(&d).3, here.display().to_string());
+    assert_eq!(banto_conv(&d).3, home.display().to_string());
 }
 
 /// Makes the banto's conversation (surface sdk) and claims it as the host (the owner is this test process).
@@ -737,6 +738,19 @@ fn relaunch_flow(working: bool) {
         arg_after(&args, "--permission-mode").as_deref(),
         Some("auto")
     );
+    // the old row ran in /work; the new host and row use the banto home, written before it is used
+    let home = s.root().join("banto/home");
+    assert!(home.join("CLAUDE.md").is_file());
+    assert_eq!(arg_after(&args, "--cwd"), Some(home.display().to_string()));
+    let new_cwd: String = s
+        .db()
+        .query_row(
+            "SELECT cwd FROM convs WHERE session_id=?1",
+            [&new_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(new_cwd, home.display().to_string());
     let ev: i64 = s
         .db()
         .query_row(

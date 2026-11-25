@@ -392,10 +392,11 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
 
 pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} banto register [--{}] | {BIN} banto start --sdk [--{}] | {BIN} banto {} --file <path>",
+        "{BIN} banto register [--{}] | {BIN} banto start --sdk [--{}] | {BIN} banto {} --file <path> | {BIN} banto {}",
         names::TAKE_OVER_FLAG,
         names::TAKE_OVER_FLAG,
-        names::HANDOFF_CMD
+        names::HANDOFF_CMD,
+        names::BANTO_HOME_CMD
     );
     let take_over = match rest {
         [s, more @ ..] if s == "register" => {
@@ -412,9 +413,13 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
         [s, more @ ..] if s == names::HANDOFF_CMD => {
             return crate::handoff::cmd_handoff(more, env);
         }
+        // `banto home` does not come here: cli::main runs it before it opens anything
         _ => {
             return Err(Fail::usage(
-                "after banto: register, start --sdk or handoff --file <path>",
+                format!(
+                    "after banto: register, start --sdk, handoff --file <path> or {}",
+                    names::BANTO_HOME_CMD
+                ),
                 usage,
             ));
         }
@@ -480,6 +485,14 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     }
     if let Some(p) = prev {
         println!("Unregistered the previous banto terminal {p}");
+    }
+    // a terminal banto's agent is started by the user: say when it is not in the banto home (the register runs in the
+    // agent's Bash, whose cwd is the agent's)
+    if !sdk_surface
+        && let Ok(here) = std::env::current_dir()
+        && let Some(w) = crate::handoff::home::cwd_warning(&l.root, &here)
+    {
+        println!("{w}");
     }
     println!("{}{BIN} inbox", names::NEXT_MARK);
     Ok(())

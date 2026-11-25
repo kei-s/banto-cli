@@ -28,6 +28,15 @@ pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "trust this folder",
     keys: &["down", "enter"],
 };
+/// The project memory files Claude Code loads from the folder it starts in (`CLAUDE.md`, and `CLAUDE.local.md` for the
+/// user's own additions), and its import form (`@<file>`). Claude Code does not load an import of a file outside the
+/// folder in a non-interactive session (seen with one version; unverified for others), so the banto home holds a copy
+/// of the guide.
+pub const HOME_FILES: super::HomeFiles = super::HomeFiles {
+    main: "CLAUDE.md",
+    local: "CLAUDE.local.md",
+    import: "@",
+};
 /// The default place of claude, relative to `$HOME` (`BANTO_CLAUDE_BIN` → PATH → this).
 pub const BIN_REL: &str = ".local/bin/claude";
 /// The env suffix of the place of claude (`BANTO_CLAUDE_BIN`; an absolute path; tests put a fake there).

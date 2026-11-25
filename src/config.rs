@@ -1355,8 +1355,8 @@ impl Config {
             .unwrap_or(SWEEP_ON_MERGE_DEFAULT)
     }
 
-    /// The cwd of an SDK banto (`bnt banto start --sdk`): `BANTO_CWD` → `[banto] cwd` → None (the caller uses the current
-    /// banto's folder or the folder where start ran). `~/` expands to HOME.
+    /// The cwd of an SDK banto (`bnt banto start --sdk`): `BANTO_CWD` → `[banto] cwd` → None (the caller uses the banto
+    /// home). `~/` expands to HOME.
     pub fn banto_cwd(&self, env: &Env) -> Option<PathBuf> {
         let v = env
             .banto("CWD")
@@ -1681,8 +1681,9 @@ schema = {SCHEMA}
 # banto_context_k = {BANTO_CONTEXT_K_DEFAULT}       # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note ({env}CONTEXT_K)
 {ties}
 [banto]
-# SDK banto ({BIN} banto start --sdk). Default cwd is the previous SDK banto's folder, else the folder where start was run
-# cwd = \"~/work\"               # folder of the banto's agent session ({env}CWD. Absolute or ~/)
+# SDK banto ({BIN} banto start --sdk). Its agent starts in the banto home ({BIN} banto home prints it); leave cwd unset
+# (a cwd elsewhere loads that folder's instructions and not the guide, and doctor warns)
+# cwd = \"~/work\"               # only to override the home ({env}CWD. Absolute or ~/)
 # {k_subs} = [\"Claude Max\"]  # subscription kinds allowed ({env}{subs_var}. Comma-separated). By default any; bnt only checks that the login is a subscription
 
 [{mcp_t}]

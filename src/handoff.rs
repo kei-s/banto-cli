@@ -16,6 +16,8 @@
 //! The mark per conversation is meta `banto_handoff:<session_id>` (JSON `{"next", "memo", "ctx_k"}`). Writing the mark of
 //! a new conversation removes the marks of the others.
 
+pub mod home;
+
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -524,6 +526,10 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     out.push_str(&format!(
         "Unread for the banto: {unread}; answered asks not yet seen: {asks} (read them with {BIN} inbox)"
     ));
+    // the terminal banto's agent is started by the user
+    if !sdk && let Some(w) = str_of("cwd").and_then(|c| home::cwd_warning(&root, Path::new(c))) {
+        out.push_str(&format!("\n{w}"));
+    }
     Ok(Some(out))
 }
 

@@ -141,6 +141,25 @@ pub fn trust_prompt(kind: AgentKind) -> TrustPrompt {
     }
 }
 
+/// The files the agent reads by itself from the folder it starts in (the banto home writes `main`; bnt never writes
+/// `local`, the user's own additions), and the line in `main` that brings in another file of the same folder.
+#[derive(Debug, Clone, Copy)]
+pub struct HomeFiles {
+    pub main: &'static str,
+    pub local: &'static str,
+    /// The text before a file name that makes the agent load that file (`@banto.md`).
+    pub import: &'static str,
+}
+
+/// The banto home's files of a kind. None for a kind the banto does not run on ([`BANTO`]).
+pub fn home_files(kind: AgentKind) -> Option<HomeFiles> {
+    match kind {
+        AgentKind::Claude => Some(claude::HOME_FILES),
+        // the banto does not run on codex
+        AgentKind::Codex => None,
+    }
+}
+
 /// What a start asks of the agent: the SDK host (an SDK lead or the SDK banto), and the user's MCP servers or the
 /// artifact tools of a `start --mcp` or `--artifact` job.
 #[derive(Debug, Clone, Copy, Default)]

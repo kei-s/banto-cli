@@ -990,3 +990,100 @@ fn hc_falls_back_to_path_and_env_wins() {
     assert_eq!(calls(&pathbin), 2, "called the hc on PATH");
     assert_eq!(calls(&s.dir), 2, "{}", o.stdout);
 }
+
+// ---------------------------------------------------------------- the banto home
+
+/// `bnt banto home` rewrites only its two files (a file the user put there stays; the guide copy follows the installed
+/// guide) and lists each project once, by the latest job whose repo is a git work tree.
+#[test]
+fn banto_home_rewrites_only_its_files() {
+    let s = Sandbox::new();
+    let guide = s.dir.join(names::DOCS_DIR_REL).join(names::BANTO_DOC);
+    std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    std::fs::write(&guide, "guide one\n").unwrap();
+    let repo = s.dir.join("repo-a");
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .find(|d| d.join("git").is_file())
+        .expect("git is on PATH");
+    init_repo(
+        &s.dir,
+        &format!("{}:/usr/bin:/bin", git.display()),
+        &repo,
+        "main",
+    );
+    let plain = s.dir.join("plain-a");
+    std::fs::create_dir_all(&plain).unwrap();
+    s.seed_job(JOB, "active");
+    s.db()
+        .execute(
+            "UPDATE jobs SET project='alpha', repo=?1 WHERE name=?2",
+            rusqlite::params![repo.display().to_string(), JOB],
+        )
+        .unwrap();
+    s.db()
+        .execute(
+            "INSERT INTO jobs(name, short, theme, project, kind, repo, model, state, created_at)
+             VALUES ('20991231-gone', 'gone', 't', 'beta', 'repo', '/no/such/repo', 'opus', 'done', 0)",
+            [],
+        )
+        .unwrap();
+    s.db()
+        .execute(
+            "INSERT INTO jobs(name, short, theme, project, kind, repo, model, state, created_at)
+             VALUES ('20991231-plain', 'plain', 't', 'alpha', 'machine', ?1, 'opus', 'done', 4102444800000)",
+            [plain.display().to_string()],
+        )
+        .unwrap();
+
+    run(s.cmd().args(["banto", "home"]), None).ok();
+    let home = s.root().join("banto/home");
+    std::fs::write(home.join("notes.md"), "mine\n").unwrap();
+    std::fs::write(&guide, "guide two\n").unwrap();
+    run(s.cmd().args(["banto", "home"]), None).ok();
+
+    assert_eq!(
+        std::fs::read_to_string(home.join("notes.md")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("banto.md")).unwrap(),
+        "guide two\n"
+    );
+    let md = std::fs::read_to_string(home.join("CLAUDE.md")).unwrap();
+    assert!(md.lines().any(|l| l == "@banto.md"), "{md}");
+    assert!(
+        md.lines()
+            .any(|l| l == format!("- alpha: {}", repo.display())),
+        "{md}"
+    );
+    assert!(!md.contains("beta"), "{md}");
+}
+
+/// doctor warns (not NG) when the banto's last conversation ran outside the banto home, and not when it ran in the
+/// home.
+#[test]
+fn doctor_warns_for_a_banto_cwd_outside_the_home() {
+    let s = Sandbox::new();
+    s.hc();
+    let home = s.root().join("banto/home");
+    let warn = |cwd: &std::path::Path| {
+        s.db()
+            .execute(
+                "INSERT OR REPLACE INTO convs(session_id, term, role, surface, epoch, cwd, state_at)
+                 VALUES ('s1', 't1', 'banto', 'sdk', 1, ?1, 1)",
+                [cwd.display().to_string()],
+            )
+            .unwrap();
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        let o = run(c.arg("doctor"), None);
+        o.stdout
+            .lines()
+            .filter(|l| l.starts_with("Warning:") && l.contains(&home.display().to_string()))
+            .count()
+    };
+    run(s.cmd().args(["banto", "home"]), None).ok();
+    run(s.cmd().arg("status"), None).ok();
+    assert_eq!(warn(&s.dir), 1);
+    assert_eq!(warn(&home), 0);
+}

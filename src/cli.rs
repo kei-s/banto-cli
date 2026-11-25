@@ -169,6 +169,9 @@ Commands:
                                       --take-over takes over the registration without stopping the previous agent. The hook tells the previous banto once)
   banto handoff --file <path>         check and store a handoff note (headings: story so far, on hold, user's preferences) (banto.
                                       The Stop hook asks for it when context passes the [limits] banto_context_k threshold)
+  banto home                          create or refresh the banto's home folder (<root>/banto/home: the agent's instructions file and a copy
+                                      of the guide. bnt self install runs it; banto start --sdk starts there by default. Hand additions go to
+                                      the agent's local file, CLAUDE.local.md for Claude Code)
   sdk claim <terminal> --epoch N --pid <pid> --cc-version <version>
                                       the Agent SDK host takes the conversation (a different epoch is exit 7, and the host stops the agent and ends)
   sdk state <terminal> idle|working|blocked|lost [--pending n] [--why <word>]
@@ -366,6 +369,17 @@ pub fn main(args: &[String], env: &Env) -> u8 {
         }
     };
     install_panic_fix();
+    // `bnt banto home` runs from bnt self install on the real root. It does not open the real ledger, so it does not end
+    // through finish (no flush_own); it reads the projects from the copy given with --ledger
+    if cmd == Some(Cmd::Banto) && rest.first().map(String::as_str) == Some(names::BANTO_HOME_CMD) {
+        return match crate::handoff::home::cmd_home(&rest[1..], env) {
+            Ok(()) => 0,
+            Err(f) => {
+                print_fail(&f);
+                f.code.exit()
+            }
+        };
+    }
     let out = match cmd {
         None => {
             print!("{}", help());

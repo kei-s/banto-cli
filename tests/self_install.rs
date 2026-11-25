@@ -512,6 +512,28 @@ fn update_needs_the_install_answer_of_the_job() {
     );
 }
 
+/// The post-install doctor runs on a ledger copy; a banto conversation that ran in the real root's banto home is not
+/// warned about. The install writes that home.
+#[test]
+fn post_install_doctor_takes_the_real_banto_home_for_the_ledger_copy() {
+    let sb = Sandbox::new();
+    sb.seed_job(JOB_A);
+    let good = sb.answer(JOB_A, Some("merge,install"));
+    let home = sb.home().join(STATE_ROOT_REL).join("banto/home");
+    sb.sql(&format!(
+        "INSERT INTO convs(session_id, term, role, surface, epoch, cwd, state_at)
+         VALUES ('s1', 't1', 'banto', 'sdk', 1, '{}', 1)",
+        home.display()
+    ));
+    let out = ok(&sb.install(&["--approved", &good.to_string(), "--job", JOB_A]));
+    assert!(home.join("CLAUDE.md").is_file(), "{out}");
+    let warned: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("Warning:") && l.contains(&home.display().to_string()))
+        .collect();
+    assert!(warned.is_empty(), "{out}");
+}
+
 /// Without a ledger, an approval answer cannot be checked: ng-approval and no switch
 #[test]
 fn answer_without_ledger_is_refused() {

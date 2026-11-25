@@ -890,6 +890,12 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
     check_signal()?;
     // 6. Switch
     let sync_ng = run.switch()?;
+    // 6''. The banto home, with the new version (a failure does not undo the switch; step 8 is nonzero)
+    let home_ng = run.banto_home(&post_dir);
+    let sync_ng = match (sync_ng, home_ng) {
+        (Some(a), Some(b)) => Some(format!("{a}, {b}")),
+        (a, b) => a.or(b),
+    };
     // 6'. Take what bnt made out of the old place, and list what is left there
     let left = if fs::symlink_metadata(&run.p.old).is_ok() {
         run.retire_old_place(&old_parts)?
@@ -1794,6 +1800,28 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Step 6'': `bnt banto home` of the new version writes the banto home (`<state root>/banto/home`): only the agent's
+    /// instructions file and the copy of the banto guide; other files there are not touched. The projects come from the
+    /// ledger copy of step 5 (the real ledger is not opened). Some(the NG word) when it fails.
+    fn banto_home(&self, post: &Path) -> Option<String> {
+        let shown = format!("{} banto {}", self.p.link.display(), names::BANTO_HOME_CMD);
+        let mut c = self.agent_env(&self.p.link);
+        c.args([
+            "banto",
+            names::BANTO_HOME_CMD,
+            &format!("--{}", names::BANTO_HOME_LEDGER_FLAG),
+        ])
+        .arg(post.join("root").join(names::DB_FILE));
+        let ok = to_stdout()
+            .and_then(|(o, e)| run_until(&mut c, None, o, e, Instant::now() + LIMIT))
+            .unwrap_or(false);
+        if ok {
+            return None;
+        }
+        eprintln!("Warning: could not create or refresh the banto home ({shown})");
+        Some(format!("banto {}", names::BANTO_HOME_CMD))
+    }
+
     /// Step 8: version, doctor and status --brief of the installed version and bnt-stats --json, in the real HOME on the
     /// ledger copy (the real one is not opened) with the fakes. A nonzero one does not undo the switch: exit 5.
     fn post_checks(&self, post: &Path, sync_ng: Option<String>) -> Res<()> {
@@ -1814,6 +1842,12 @@ impl Run<'_> {
                 .env(env_var(names::HC_CHECK_TIMEOUT_MS), FAKE_HC_CHECK_MS)
                 .env(env_var("GH_BIN"), post.join("no-gh"))
                 .env(env_var("HERDR_APP_BIN"), post.join("no-herdr-app"));
+            // on a ledger copy, doctor compares the banto home of the root it was copied from (only the path)
+            if self.p.db.exists()
+                && let Some(real) = self.p.db.parent()
+            {
+                c.env(env_var(names::LEDGER_COPY_OF), real);
+            }
             let (o, e) = if prog == self.p.stats_link {
                 (Stdio::null(), Stdio::null())
             } else {

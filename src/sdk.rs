@@ -602,11 +602,26 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     Ok(())
 }
 
+/// The cwd it starts in is not the old row's cwd but [`banto_cwd`] (the banto home is written again first), and the new
+/// row's cwd is set to it too, so a banto that first woke before the home existed does not carry its old cwd over each
+/// relaunch.
 fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
     let hc_path = hc::check(l, env)?.path;
-    let agent = crate::config::Config::load(env).agent_kind(env)?;
+    let cfg = crate::config::Config::load(env);
+    let agent = cfg.agent_kind(env)?;
     let agent_bin = crate::agent::sdk_bin(agent, env)?;
     let host = host_bin(env)?;
+    let cwd = banto_cwd(env, &cfg)?;
+    let cwd_s = cwd.display().to_string();
+    if c.cwd != cwd_s {
+        l.write(|tx| {
+            tx.execute(
+                "UPDATE convs SET cwd=?2 WHERE session_id=?1",
+                params![c.session_id, cwd_s],
+            )?;
+            Ok(())
+        })?;
+    }
     // the tab's place comes from the old terminal's labels (read before stopping it)
     let herdr = launch::banto_herdr(env, &hc_path, Some(&c.term), &c.term);
     // during a replacement the new host also starts held (for the time left; pass_first_prompt releases it once the start
@@ -616,7 +631,7 @@ fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
         env,
         &l.root,
         &c.term,
-        Path::new(&c.cwd),
+        &cwd,
         &c.session_id,
         c.epoch,
         herdr.as_ref(),
@@ -1933,26 +1948,28 @@ pub fn host_bin(env: &Env) -> Res<PathBuf> {
     ))
 }
 
-/// The banto's cwd: the config (`BANTO_CWD`, else `[banto] cwd`), else the cwd of the earlier SDK banto conversation, else
-/// the folder where start ran.
-fn banto_cwd(conn: &Connection, env: &Env, cfg: &Config) -> Res<PathBuf> {
-    if let Some(p) = cfg.banto_cwd(env) {
-        return Ok(p);
-    }
-    let prev: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT cwd FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}'
-                 ORDER BY coalesce(state_at, 0) DESC LIMIT 1"
+/// The banto's cwd: the config (`BANTO_CWD`, else `[banto] cwd`), else the banto home, created or refreshed first
+/// (`handoff::home::ensure`). One function for every path that wakes the banto's agent (start --sdk, --take-over, the
+/// handoff relaunch); not an absolute existing directory is a usage error.
+fn banto_cwd(env: &Env, cfg: &Config) -> Res<PathBuf> {
+    let cwd = match cfg.banto_cwd(env) {
+        Some(p) => p,
+        None => {
+            let m = crate::handoff::home::ensure(env)?;
+            crate::handoff::home::print_made(&m);
+            m.dir
+        }
+    };
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        return Err(Fail::usage(
+            format!("the banto cwd is not a directory: {}", cwd.display()),
+            format!(
+                "set {} or [banto] cwd in config.toml to the absolute path of an existing directory",
+                names::env_var("CWD")
             ),
-            params![context::Role::Banto.kind()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    match prev {
-        Some(p) if Path::new(&p).is_dir() => Ok(PathBuf::from(p)),
-        _ => Ok(std::env::current_dir()?),
+        ));
     }
+    Ok(cwd)
 }
 
 /// The `hc run` arguments that start the host.
@@ -2323,16 +2340,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     let agent = crate::config::Config::load(env).agent_kind(env)?;
     let agent_bin = crate::agent::sdk_bin(agent, env)?;
     let host = host_bin(env)?;
-    let cwd = l.read(|tx| banto_cwd(tx, env, &cfg))?;
-    if !cwd.is_absolute() || !cwd.is_dir() {
-        return Err(Fail::usage(
-            format!("the banto cwd is not a directory: {}", cwd.display()),
-            format!(
-                "set {} or [banto] cwd in config.toml to the absolute path of an existing directory",
-                names::env_var("CWD")
-            ),
-        ));
-    }
+    let cwd = banto_cwd(env, &cfg)?;
     let sid = new_uuid()?;
     let term = format!(
         "{}{}",

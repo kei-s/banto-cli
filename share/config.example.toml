@@ -71,7 +71,8 @@ schema = 1
 
 [banto]
 # SDK banto (bnt banto start --sdk. Talk to it in the UI screen)
-# cwd = "~/work"           # folder of the banto's agent session (BANTO_CWD. Absolute or ~/). Default the previous SDK banto's folder, else the folder where start was run
+# The banto's agent starts in the banto home (bnt banto home prints it). Leave cwd unset: a cwd elsewhere loads that
+# folder's instructions and not the guide, and doctor warns. Only to override it: cwd = "~/work" (BANTO_CWD. Absolute or ~/)
 # subscriptions = ["Claude Max"]   # subscription kinds allowed (BANTO_SUBSCRIPTIONS. Comma-separated). By default any; bnt only checks that the login is a subscription
 
 [mcp]
