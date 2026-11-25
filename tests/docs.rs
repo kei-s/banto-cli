@@ -350,3 +350,184 @@ fn docs_reads_the_subfolders_of_docs_but_not_the_decisions() {
         "{names:?}"
     );
 }
+
+// ---------------------------------------------------------------- relative links
+
+/// The `*.md` files whose relative links are checked: those of the top of the repository and of `.github/`, and every
+/// `*.md` under `docs/` (decision records too) and `share/docs/`.
+fn linked_docs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for d in ["", ".github"] {
+        for e in std::fs::read_dir(root().join(d)).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_file() && p.extension().is_some_and(|x| x == "md") {
+                out.push(p);
+            }
+        }
+    }
+    for d in ["docs", "share/docs"] {
+        markdown_all(&root().join(d), &mut out);
+    }
+    out.sort();
+    out
+}
+
+/// Every `*.md` under `dir` and its subfolders.
+fn markdown_all(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            markdown_all(&p, out);
+        } else if p.extension().is_some_and(|x| x == "md") {
+            out.push(p);
+        }
+    }
+}
+
+/// The lines of prose (outside fenced code blocks) with their line numbers.
+fn prose_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut fenced = false;
+    for (i, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced {
+            out.push((i + 1, line));
+        }
+    }
+    out
+}
+
+/// The anchor GitHub gives a heading: lower case, every character but letters, digits, `_`, `-` and spaces dropped,
+/// and spaces turned into `-`.
+fn heading_slug(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// The anchors of the headings of a doc. A heading that comes again gets `-1`, `-2`, … as on GitHub.
+fn anchors(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, line) in prose_lines(text) {
+        let Some(h) = line.strip_prefix('#') else {
+            continue;
+        };
+        let slug = heading_slug(h.trim_start_matches('#'));
+        let n = seen.entry(slug.clone()).or_default();
+        out.insert(if *n == 0 {
+            slug.clone()
+        } else {
+            format!("{slug}-{n}")
+        });
+        *n += 1;
+    }
+    out
+}
+
+/// The targets of the Markdown links `[text](target)` of a prose line, outside code spans.
+fn link_targets(line: &str) -> Vec<&str> {
+    line.split('`')
+        .step_by(2)
+        .flat_map(|part| part.split("](").skip(1))
+        .filter_map(|rest| {
+            let end = rest.find([')', ' '])?;
+            Some(&rest[..end])
+        })
+        .collect()
+}
+
+/// A path as it is shown: relative to the repository when it is inside it.
+fn rel(p: &Path) -> String {
+    p.strip_prefix(root()).unwrap_or(p).display().to_string()
+}
+
+/// The broken relative links of the doc `file` (an absolute path): a path that does not exist, or an anchor that is
+/// not a heading of the target. Links with a scheme (`https:`, `mailto:`) are not read.
+fn link_problems(file: &Path, text: &str) -> Vec<String> {
+    let mut bad = Vec::new();
+    let dir = file.parent().unwrap();
+    for (n, line) in prose_lines(text) {
+        for target in link_targets(line) {
+            if target
+                .split_once(':')
+                .is_some_and(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()))
+            {
+                continue;
+            }
+            let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
+            // a link to a heading of the same doc reads `text`
+            let (dest, dest_text) = if path.is_empty() {
+                (file.to_path_buf(), Some(text.to_string()))
+            } else {
+                let p = dir.join(path);
+                let t = std::fs::read_to_string(&p).ok();
+                (p, t)
+            };
+            let why = if path.is_empty() && anchor.is_empty() || !path.is_empty() && !dest.exists()
+            {
+                Some(format!("no such file: {}", rel(&dest)))
+            } else if !anchor.is_empty()
+                && dest.extension().is_some_and(|x| x == "md")
+                && !anchors(dest_text.as_deref().unwrap_or_default()).contains(anchor)
+            {
+                Some(format!("no heading #{anchor} in {}", rel(&dest)))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                bad.push(format!("{}:{n}: ({target}): {why}", rel(file)));
+            }
+        }
+    }
+    bad
+}
+
+#[test]
+fn relative_links_and_anchors_of_the_docs_exist() {
+    let files = linked_docs();
+    for f in ["README.md", "docs/README.md", "docs/decisions"] {
+        assert!(
+            files.iter().any(|p| p.starts_with(root().join(f))),
+            "{f} not read: {files:?}"
+        );
+    }
+    let bad: Vec<String> = files
+        .iter()
+        .flat_map(|f| link_problems(f, &std::fs::read_to_string(f).unwrap()))
+        .collect();
+    assert!(bad.is_empty(), "broken links:\n{}", bad.join("\n"));
+}
+
+/// The check itself: a link to a missing file or heading fails; a link to a heading that is there (also one that
+/// comes again), a folder, a URL or a link in code passes.
+#[test]
+fn a_broken_link_or_anchor_fails() {
+    let sb = Sandbox::new();
+    let d = sb.dir.join("links");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(
+        d.join("sub/b.md"),
+        "# B\n## Exit codes (2 or 15)\n## `bnt self install`\n## Same\n## Same\n",
+    )
+    .unwrap();
+    let a = d.join("a.md");
+    let good = "# Top\n[x](sub/b.md) [y](sub/b.md#exit-codes-2-or-15) [z](sub/b.md#bnt-self-install) \
+                [s](sub/b.md#same-1) [t](#top) [d](sub/) [u](https://example.com/x#y) `[c](gone.md)`\n\
+                ```\n[f](gone.md)\n```\n";
+    assert_eq!(link_problems(&a, good), Vec::<String>::new());
+    for broken in [
+        "[x](sub/c.md)",
+        "[x](sub/b.md#exit-codes)",
+        "[x](#nowhere)",
+        "[x](sub/b.md#same-2)",
+        "[x](../links/sub/nope/)",
+    ] {
+        assert!(!link_problems(&a, broken).is_empty(), "passed: {broken}");
+    }
+}
