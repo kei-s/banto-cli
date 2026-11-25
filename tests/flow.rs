@@ -2422,6 +2422,8 @@ fn banto_install_skip(r: &Repo, sha: &str) -> Out {
         .env("PATH", path_var())
         .env("LANG", "ja_JP.UTF-8")
         .env("TMPDIR", &r.s.dir)
+        // a path that does not exist: an install must not reach a real codex on PATH
+        .env(names::env_var("CODEX_BIN"), r.s.dir.join("no-codex"))
         .args(["self", "install", "--first-install", "--repo"])
         .arg(r.repo())
         .args(["--sha", sha, "--skip-contained"]);

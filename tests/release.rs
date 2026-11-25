@@ -320,6 +320,8 @@ impl Sandbox {
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
             .env(env_var("CLAUDE_BIN"), self.root.join("claude"))
+            // a path that does not exist: the install must not reach a real codex on PATH
+            .env(env_var("CODEX_BIN"), self.root.join("no-codex"))
             .env(env_var("NODE_BIN"), self.root.join("nodes/node"))
             .current_dir(self.repo());
         // The names come only from the variables above, never guessed (as in the other tests)

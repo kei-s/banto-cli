@@ -158,11 +158,13 @@ if [ -f "$history" ]; then
 fi
 echo "Current version: ${to} (before: ${cur}, guides restored: ${saved})"
 
-# The plugin and settings.json, with the restored bnt (claude is BANTO_CLAUDE_BIN, then PATH, then ~/.local/bin/claude)
+# The plugin and settings.json, with the restored bnt (claude is BANTO_CLAUDE_BIN, then PATH, then ~/.local/bin/claude;
+# codex the same with BANTO_CODEX_BIN)
 hook_ng=
 rb_env() { # command...
   env -i HOME="${HOME}" PATH="${PATH:-/usr/bin:/bin}" ${LANG:+LANG="${LANG}"} \
-    ${BANTO_CLAUDE_BIN:+BANTO_CLAUDE_BIN="${BANTO_CLAUDE_BIN}"} ${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR}"} "$@"
+    ${BANTO_CLAUDE_BIN:+BANTO_CLAUDE_BIN="${BANTO_CLAUDE_BIN}"} ${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR}"} \
+    ${BANTO_CODEX_BIN:+BANTO_CODEX_BIN="${BANTO_CODEX_BIN}"} ${CODEX_HOME:+CODEX_HOME="${CODEX_HOME}"} "$@"
 }
 if [ "${saved}" = yes ]; then
   rb_env "${link}" hook install-plugin </dev/null || hook_ng="${link} hook install-plugin"

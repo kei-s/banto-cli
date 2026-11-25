@@ -27,7 +27,7 @@ base_env() { # command...
   env -i HOME="${t}/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${t}/tmp" "$@"
 }
 install_env() { # command...
-  base_env BANTO_CLAUDE_BIN="${t}/claude" BANTO_NODE_BIN="${node}" npm_config_cache="${t}/npm-cache" "$@"
+  base_env BANTO_CLAUDE_BIN="${t}/claude" BANTO_CODEX_BIN="${t}/no-codex" BANTO_NODE_BIN="${node}" npm_config_cache="${t}/npm-cache" "$@"
 }
 
 echo "== installer (file://${dist}, unmanaged into ${t}/x)"

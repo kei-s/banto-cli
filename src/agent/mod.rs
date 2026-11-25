@@ -274,6 +274,28 @@ pub fn sdk_bin(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     bin(kind, env)
 }
 
+/// Before bnt starts a role: whether the agent's gate is alive. Claude Code runs the plugin hooks as they are; codex
+/// needs the hooks feature, the user's trust of the bnt hooks and a login ([`codex::gate::ready`]), else exit 13 with what
+/// is missing (nothing starts).
+pub fn gate_ready(kind: AgentKind, env: &Env) -> Res<()> {
+    match kind {
+        AgentKind::Claude => Ok(()),
+        AgentKind::Codex => codex::gate::ready(env),
+    }
+}
+
+/// The env variables (`BANTO_<X>_BIN` and the agent's settings folder) of every kind, for a command bnt runs for the agents
+/// (bnt self install runs `bnt hook install-plugin` with only these and HOME, PATH and LANG).
+pub fn tool_vars() -> Vec<String> {
+    KINDS
+        .iter()
+        .flat_map(|k| {
+            std::iter::once(names::env_var(bin_var(*k)))
+                .chain(config_vars(*k).iter().map(|v| v.to_string()))
+        })
+        .collect()
+}
+
 /// The env suffix (after `BANTO_`) that names the agent's executable (an absolute path; tests put a fake there).
 pub fn bin_var(kind: AgentKind) -> &'static str {
     match kind {
@@ -601,10 +623,23 @@ pub fn run_by_hand_hint(kind: AgentKind) -> &'static str {
 }
 
 /// `bnt hook install-plugin`: puts the hooks of bnt where the agent reads them (bnt self install and bnt-rollback call it).
-/// The banto runs on Claude Code whatever the roles run on, so Claude Code's plugin always goes in.
+/// The banto runs on Claude Code whatever the roles run on, so Claude Code's plugin always goes in. The Codex plugin goes
+/// in when codex is found (a failure is a warning line), and must go in when the roles run on codex.
 pub fn install_plugin(kind: AgentKind, rest: &[String], env: &Env) -> Res<()> {
+    claude::settings::cmd_install_plugin(rest, env)?;
     match kind {
-        AgentKind::Claude | AgentKind::Codex => claude::settings::cmd_install_plugin(rest, env),
+        AgentKind::Claude => {
+            if let Ok(bin) = codex::bin(env)
+                && let Err(f) = codex::gate::install_plugin(env, &bin)
+            {
+                println!(
+                    "Warning: {} (fix: {}). The roles run on claude, so the install goes on",
+                    f.msg, f.fix
+                );
+            }
+            Ok(())
+        }
+        AgentKind::Codex => codex::gate::install_plugin(env, &codex::bin(env)?),
     }
 }
 
@@ -617,10 +652,12 @@ pub fn sync_settings(kind: AgentKind, rest: &[String], env: &Env) -> Res<()> {
 }
 
 /// The doctor lines of the hooks: no bnt hooks left in the personal settings, and the hooks of bnt are installed (for
-/// the banto's Claude Code whatever the roles run on).
+/// the banto's Claude Code whatever the roles run on), and for codex its gate ([`codex::gate::doctor`]).
 pub fn doctor(kind: AgentKind, env: &Env, ng: &mut Vec<String>) {
+    claude::settings::doctor(env, ng);
     match kind {
-        AgentKind::Claude | AgentKind::Codex => claude::settings::doctor(env, ng),
+        AgentKind::Claude => {}
+        AgentKind::Codex => codex::gate::doctor(env, ng),
     }
 }
 
@@ -632,9 +669,9 @@ pub fn guard_doctor(
     dropped: usize,
     ng: &mut Vec<String>,
 ) {
+    claude::settings::guard_doctor(env, rules, dropped, ng);
     match kind {
-        AgentKind::Claude | AgentKind::Codex => {
-            claude::settings::guard_doctor(env, rules, dropped, ng)
-        }
+        AgentKind::Claude => {}
+        AgentKind::Codex => codex::gate::guard_doctor(env, rules.len(), ng),
     }
 }

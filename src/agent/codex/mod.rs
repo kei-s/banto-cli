@@ -4,8 +4,10 @@
 //! codex runs in an hc terminal only (no SDK host), with the same `bnt hook pre-tool` as its gate as Claude Code. Codex
 //! skips a hook that the user has not trusted and lets a tool through when a hook answers `ask`, so bnt waits for the
 //! SessionStart mark before it calls a role started, denies the tools of a role without that mark, and answers deny
-//! where Claude Code gets ask ([`super::caps`]).
+//! where Claude Code gets ask ([`super::caps`]). Before it starts a role it checks that the gate is alive
+//! ([`gate::ready`]: the hooks feature, the trust of the bnt hooks, the login).
 
+pub mod gate;
 pub mod patch;
 
 use std::path::{Path, PathBuf};
@@ -131,7 +133,7 @@ pub fn role_env(env: &Env) -> Vec<String> {
 
 /// The codex arguments after the start text: model, sandbox and approvals, hooks, the tools the hook does not see, the
 /// trust of the work folder and extra folders. Never `--dangerously-bypass-hook-trust`: the hooks run only when the user
-/// trusted them.
+/// trusted them, and [`gate::ready`] checks that before the start.
 pub fn role_args(env: &Env, l: &Launch) -> Res<Vec<String>> {
     let mut a: Vec<String> = Vec::new();
     if let Some(m) = Config::load(env).codex_model(env) {

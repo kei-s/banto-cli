@@ -231,6 +231,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         },
     )?;
     crate::agent::bin(agent, env)?;
+    crate::agent::gate_ready(agent, env)?;
     let date: String = timefmt::local_compact(timefmt::now_ms())
         .chars()
         .take(8)
@@ -374,6 +375,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     })?;
     crate::agent::may_run(agent, job_use)?;
     crate::agent::bin(agent, env)?;
+    crate::agent::gate_ready(agent, env)?;
     let bind = launch::new_bind()?;
     let out =
         l.write(|tx| lifecycle::reopen_tx(tx, &ctx, &r.name, live, body.as_deref(), &bind))?;

@@ -1535,17 +1535,15 @@ impl Run<'_> {
         ))
     }
 
-    /// The environment of bnt when it runs the agent (HOME, PATH, LANG, the agent override and its config folder).
+    /// The environment of bnt when it runs the agents (HOME, PATH, LANG, and the place override and settings folder of each
+    /// agent).
     fn agent_env(&self, prog: &Path) -> Command {
         let mut c = Command::new(prog);
         c.env_clear()
             .env("HOME", &self.p.home)
             .env("PATH", self.env.get("PATH").unwrap_or("/usr/bin:/bin"));
-        let own = agent::config_vars(self.kind).iter().map(|v| v.to_string());
-        for k in ["LANG".to_string(), env_var(agent::bin_var(self.kind))]
-            .into_iter()
-            .chain(own)
-        {
+        // the places and settings folders of every agent: the Codex plugin goes in too when codex is found
+        for k in std::iter::once("LANG".to_string()).chain(agent::tool_vars()) {
             if let Some(v) = self.env.get(&k) {
                 c.env(&k, v);
             }

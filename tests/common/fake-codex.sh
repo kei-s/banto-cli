@@ -2,7 +2,7 @@
 # A fake codex. Each call appends its arguments to codex-calls.log. It never calls a model and never opens a real
 # ~/.codex (tests point CODEX_HOME under the throwaway HOME). The directory comes from the script's own path, as in
 # fake-gh.sh. The answers come from the environment:
-#   FAKE_CODEX_LOGIN_EXIT  exit of `login status` (default 0; it prints nothing)
+#   FAKE_CODEX_LOGIN_EXIT  exit of `login status` (default 0; it prints an account line, which bnt must not show)
 #   FAKE_CODEX_HOOKS       the effective state of the hooks line of `features list` (default true)
 #   FAKE_CODEX_BNT         at a session start, play the SessionStart hook with this bnt (`bnt hook session-start`, as
 #                          the trusted plugin hook would); without it the hook does not run (an untrusted hook)
@@ -14,7 +14,9 @@ while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l
 D=${p%/*}
 echo "$*" >>"$D/codex-calls.log"
 case "$1 $2" in
-  "login status") exit "${FAKE_CODEX_LOGIN_EXIT:-0}" ;;
+  "login status")
+    echo "Logged in as someone@example.invalid"
+    exit "${FAKE_CODEX_LOGIN_EXIT:-0}" ;;
   "features list")
     printf 'apps                stable  true\n'
     printf 'hooks               stable  %s\n' "${FAKE_CODEX_HOOKS:-true}" ;;

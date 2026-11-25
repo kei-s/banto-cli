@@ -241,6 +241,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     }
     let forced = gated?;
     crate::agent::bin(agent, env)?;
+    crate::agent::gate_ready(agent, env)?;
     if let Some((g, why)) = &forced {
         let mut d = g.forced_event(&gate_cmd, *why);
         d["task"] = json!(task);
@@ -473,6 +474,7 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
         println!("Stopped and removed: reviewer {term} ({why})");
     }
     crate::agent::bin(agent, env)?;
+    crate::agent::gate_ready(agent, env)?;
     let root = l.root.clone();
     let bind = launch::new_bind()?;
     l.write(|tx| workers::reviewer_tx(tx, &ctx, task, &term, &bind, &model))?;

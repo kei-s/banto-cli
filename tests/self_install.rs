@@ -104,6 +104,7 @@ impl Sandbox {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("TMPDIR", self.root.join("tmp"))
             .env(env_var("CLAUDE_BIN"), self.root.join("claude"))
+            .env(env_var("CODEX_BIN"), self.root.join("no-codex"))
             .env(env_var("NODE_BIN"), self.root.join("nodes/node"));
         c
     }
