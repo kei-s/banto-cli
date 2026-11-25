@@ -172,6 +172,19 @@ impl Sandbox {
         )
         .unwrap();
         common::make_executable(&root.join("claude"));
+        // node prints the usage of the sdk-host and exits 2, as the real host does with no arguments; npm does
+        // nothing (passed in BANTO_NODE_BIN; no network)
+        let nodes = root.join("nodes");
+        fs::create_dir_all(&nodes).unwrap();
+        fs::write(
+            nodes.join("node"),
+            "#!/bin/sh\necho 'Usage: bnt-sdk-host --term <name>' >&2\nexit 2\n",
+        )
+        .unwrap();
+        fs::write(nodes.join("npm"), "#!/bin/sh\nexit 0\n").unwrap();
+        for f in ["node", "npm"] {
+            common::make_executable(&nodes.join(f));
+        }
         Sandbox {
             root,
             approval: RefCell::new(None),
@@ -208,6 +221,19 @@ impl Sandbox {
             &src_dir().join("share/plugin"),
             &sb.repo().join("share/plugin"),
         );
+        // the sdk-host sources of the bundle (package.json, bin/, src/, launcher/)
+        fs::create_dir_all(sb.repo().join("sdk-host")).unwrap();
+        fs::copy(
+            src_dir().join("sdk-host/package.json"),
+            sb.repo().join("sdk-host/package.json"),
+        )
+        .unwrap();
+        for d in ["bin", "src", "launcher"] {
+            common::copy_tree(
+                &src_dir().join("sdk-host").join(d),
+                &sb.repo().join("sdk-host").join(d),
+            );
+        }
         sb.ok(sb.git(&["init", "-q"]));
         sb.ok(sb.git(&["add", "-A"]));
         sb.ok(sb.git(&["commit", "-q", "-m", "init"]));
@@ -294,6 +320,7 @@ impl Sandbox {
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
             .env(env_var("CLAUDE_BIN"), self.root.join("claude"))
+            .env(env_var("NODE_BIN"), self.root.join("nodes/node"))
             .current_dir(self.repo());
         // The names come only from the variables above, never guessed (as in the other tests)
         common::no_ident_guess(&mut c);
@@ -1385,7 +1412,7 @@ fn scripts_under_bin_sh_and_ja_locale_keep_variables() {
     let out = sb.ok(ja_sh(&sb, &install, &bin));
     assert!(
         out.contains(&format!(
-            "Installed: {h1} (previous version: none, smoke test OK, no ledger (skipped the copy check))"
+            "Installed: {h1} (previous version: none, smoke test OK, no ledger (skipped the copy check), sdk-host)"
         )),
         "{out}"
     );
@@ -1492,9 +1519,15 @@ fn script_paths_match_names_rs() {
     }
     // The wait of rollback after TERM (default 5000 ms)
     assert!(rollback.contains(&format!("${{{}:-5000}}", env_var("ROLLBACK_TERM_WAIT_MS"))));
-    // install.sh hands over to bnt self install of the built bnt
+    // install.sh hands over to bnt self install of the built bnt, and writes an ng-build line where bnt does
     let sh = fs::read_to_string(src_dir().join("scripts/install.sh")).unwrap();
     assert!(sh.contains("self install --bin"));
+    assert!(sh.contains(&format!("rel=\"$HOME/{RELEASES_REL}\"")));
+    assert!(sh.contains(&format!(
+        "history=\"${{rel}}/{}\"",
+        banto_cli::names::RELEASES_HISTORY
+    )));
+    assert!(sh.contains(&format!("\"$HOME/{BIN_LINK_REL}\"")));
     // The script file names
     assert!(ROLLBACK_REL.ends_with("/bnt-rollback"));
     assert!(src_dir().join("scripts/bnt-rollback").is_file());
@@ -1915,6 +1948,95 @@ fn tree_mode_skips_ancestor_check() {
     let out = sb.ok(sb.install(&["--dirty"]));
     assert!(out.contains(&format!("Installed: {h1}-dirty")), "{out}");
     assert_eq!(sb.current(), format!("{h1}-dirty"));
+}
+
+/// A failed build switches nothing, exits 1 and writes an ng-build line for the commit (the line bnt next reads to say
+/// the previous install failed)
+#[test]
+fn build_failure_records_ng_build() {
+    let (sb, v) = Sandbox::installed(1);
+    let h1 = v[0].clone();
+    let h2 = sb.commit();
+    let full = full_sha(&sb, "HEAD");
+    let fake = sb.root.join("fake-cargo");
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(
+        fake.join("cargo"),
+        "#!/bin/sh\necho 'error: could not compile' >&2\nexit 101\n",
+    )
+    .unwrap();
+    common::make_executable(&fake.join("cargo"));
+    let snap = sb.snapshot();
+    let out = sb
+        .cmd("sh")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                fake.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .arg(sb.repo().join("scripts/install.sh"))
+        .output()
+        .unwrap();
+    let (code, err) = code_and_err(&out);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("Wrote ng-build to history"), "{err}");
+    assert_eq!(sb.snapshot(), snap);
+    assert_eq!(sb.current(), h1);
+    let last = sb.history().last().unwrap().clone();
+    assert_eq!(
+        (
+            last.kind.as_str(),
+            last.ver.as_str(),
+            last.prev.as_str(),
+            last.result.as_str(),
+            last.sha.as_str(),
+            last.job.as_deref()
+        ),
+        (
+            "install",
+            h2.as_str(),
+            h1.as_str(),
+            "ng-build",
+            full.as_str(),
+            Some("-")
+        )
+    );
+    let text = fs::read_to_string(sb.rel().join("history")).unwrap();
+    let h = banto_cli::guide::install_history(&text, &full).unwrap();
+    assert_eq!(h.last_ng.map(|(_, r)| r), Some("ng-build".to_string()));
+    let wts = sb.ok(sb.git(&["worktree", "list"]));
+    assert_eq!(wts.lines().count(), 1, "{wts}");
+}
+
+/// A commit whose bnt has no `self install --repo` (from before install.sh ran it) is refused after the build with
+/// exit 1 and the way back (bnt-rollback); nothing is switched or written
+#[test]
+fn commit_without_self_install_repo_is_refused() {
+    let (sb, v) = Sandbox::installed(1);
+    let h1 = v[0].clone();
+    sb.commit();
+    let old = sb.root.join("bnt-old");
+    fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2 $3\" = 'self install --help' ]; then\n  echo 'Usage: bnt self install (--approved <message ID> --job <job> | --first-install) [--force]'\n  exit 0\nfi\nexec '{REAL_BNT}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    common::make_executable(&old);
+    let hist = fs::read(sb.rel().join("history")).unwrap();
+    let snap = sb.snapshot();
+    let out = sb.install_bin(&old, &["--force"]);
+    let (code, err) = code_and_err(&out);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("install.sh cannot install it"), "{err}");
+    assert!(err.contains("bnt-rollback"), "{err}");
+    assert_eq!(fs::read(sb.rel().join("history")).unwrap(), hist);
+    assert_eq!(sb.snapshot(), snap);
+    assert_eq!(sb.current(), h1);
 }
 
 /// install.sh with a HEAD that is an ancestor of the current version: without --force exit 3 (nothing changes). --force
@@ -3108,7 +3230,7 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
     let sha = sb.head_short();
     // A fake node (does nothing) and npm (writes its arguments, one per line). Both exit 0. PATH is the fakes and
     // /usr/bin, /bin only (no mise)
-    let nodes = sb.root.join("nodes");
+    let nodes = sb.root.join("path-nodes");
     fs::create_dir_all(&nodes).unwrap();
     let npm_args = sb.root.join("npm.args");
     fs::write(nodes.join("node"), "#!/bin/sh\nexit 0\n").unwrap();
@@ -3125,6 +3247,7 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
     }
     let out = sb
         .cmd("/bin/sh")
+        .env_remove(env_var("NODE_BIN"))
         .env("PATH", format!("{}:/usr/bin:/bin", nodes.display()))
         .arg(sb.repo().join("scripts/install.sh"))
         .arg(&sha)

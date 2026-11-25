@@ -460,9 +460,9 @@ impl Shipped {
     }
 
     /// The same parts as the bundle, read from `tree`: every `*.md` of the guides folder, everything under the plugin
-    /// folder, `package.json`, `bin/`, `src/` and `launcher/` of the sdk-host (only when the tree has its
-    /// `package.json`), bnt-rollback (when the tree has it) and the fake hc. A tree without the plugin's hooks.json,
-    /// a guide or the fake hc gives the reason.
+    /// folder, `package.json`, `bin/`, `src/` and `launcher/` of the sdk-host, bnt-rollback and the fake hc. A tree
+    /// without a guide or without one of the other files of the bundle gives the reason. Only a commit whose own bnt
+    /// takes `--tree` gets here (scripts/install.sh stops at an older one), so every such tree has them all.
     fn from_tree(tree: &Path) -> Result<Shipped, String> {
         let mut out = Vec::new();
         let mut add = |rel: &str| -> Result<(), String> {
@@ -492,26 +492,25 @@ impl Shipped {
                 tree.join(bundle::DOCS_DIR).display()
             ));
         }
-        let hooks = format!("{}{PLUGIN_HOOKS_JSON}", bundle::PLUGIN_DIR);
-        if !tree.join(&hooks).is_file() {
-            return Err(format!("no plugin: {}", tree.join(&hooks).display()));
-        }
         for f in docs.iter().chain(&files(bundle::PLUGIN_DIR, true)) {
             add(f)?;
         }
-        let package = format!("{}package.json", bundle::SDK_HOST_DIR);
-        if tree.join(&package).is_file() {
-            add(&package)?;
-            for d in ["bin/", "src/", "launcher/"] {
-                for f in files(&format!("{}{d}", bundle::SDK_HOST_DIR), true) {
-                    add(&f)?;
-                }
+        add(&format!("{}package.json", bundle::SDK_HOST_DIR))?;
+        for d in ["bin/", "src/", "launcher/"] {
+            for f in files(&format!("{}{d}", bundle::SDK_HOST_DIR), true) {
+                add(&f)?;
             }
         }
-        if tree.join(bundle::ROLLBACK.path).is_file() {
-            add(bundle::ROLLBACK.path)?;
-        }
+        add(bundle::ROLLBACK.path)?;
         add(bundle::FAKE_HC.path)?;
+        // the guides may differ between versions; every other file of the bundle is there
+        if let Some(f) = bundle::FILES
+            .iter()
+            .filter(|f| !f.path.starts_with(bundle::DOCS_DIR))
+            .find(|f| !out.iter().any(|o| o.path == f.path))
+        {
+            return Err(format!("no {} in {}", f.path, tree.display()));
+        }
         Ok(Shipped(out))
     }
 
@@ -522,12 +521,13 @@ impl Shipped {
             .filter_map(move |f| f.path.strip_prefix(dir).map(|rest| (rest, f)))
     }
 
-    fn get(&self, path: &str) -> Option<&ShippedFile> {
-        self.0.iter().find(|f| f.path == path)
-    }
-
-    fn has_sdk_host(&self) -> bool {
-        self.under(bundle::SDK_HOST_DIR).next().is_some()
+    /// The text of the file `path` (one of the bundle; [`Shipped::from_tree`] made sure it is there).
+    fn text(&self, path: &str) -> Res<&str> {
+        self.0
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.text.as_str())
+            .ok_or_else(|| Fail::internal(format!("no {path} to install")))
     }
 
     /// Writes the files under `dir` into `to`, with `@HOME@` in the plugin's hooks.json replaced by `home`.
@@ -686,9 +686,7 @@ fn fake_dir(d: &Path, files: &Shipped) -> Res<()> {
         fs::create_dir_all(d.join(s))?;
     }
     let hc = files
-        .get(bundle::FAKE_HC.path)
-        .map(|f| f.text.as_str())
-        .unwrap_or(bundle::FAKE_HC.text)
+        .text(bundle::FAKE_HC.path)?
         .replace("@DIR@", &d.display().to_string())
         .replace("@HERDR_TAB@", "bnt-self-install-none")
         .replace("@HERDR_SPACE@", "bnt-self-install-none");
@@ -1073,10 +1071,6 @@ impl Run<'_> {
             .write(bundle::PLUGIN_DIR, &self.stage.join("plugin"), &self.p.home)?;
         self.files
             .write(bundle::DOCS_DIR, &self.stage.join("docs"), &self.p.home)?;
-        // a tree from before the sdk-host has none
-        if !self.files.has_sdk_host() {
-            return Ok("");
-        }
         self.stage_sdk_host()?;
         Ok(", sdk-host")
     }
@@ -1558,9 +1552,7 @@ impl Run<'_> {
         }
         for part in ["plugin", "docs", "sdk-host"] {
             let _ = fs::remove_dir_all(to.join(part));
-            if self.stage.join(part).exists() {
-                fs::rename(self.stage.join(part), to.join(part))?;
-            }
+            fs::rename(self.stage.join(part), to.join(part))?;
         }
         fs::File::open(&to)?.set_modified(std::time::SystemTime::now())?;
         relink(&to.join(BIN), &self.p.link)?;
@@ -1591,10 +1583,11 @@ impl Run<'_> {
                 }
             }
         }
-        // a tree without bnt-rollback (an old commit) leaves the one in place
-        if let Some(f) = self.files.get(bundle::ROLLBACK.path) {
-            replace_file(&self.p.rollback, f.text.as_bytes(), true)?;
-        }
+        replace_file(
+            &self.p.rollback,
+            self.files.text(bundle::ROLLBACK.path)?.as_bytes(),
+            true,
+        )?;
         // the source install script that earlier versions placed next to bnt-rollback is gone: an old copy would
         // install without the checks of this version
         let retired = self.p.rollback.with_file_name(format!("{BIN}-install"));
@@ -1602,12 +1595,10 @@ impl Run<'_> {
             fs::remove_file(&retired)?;
         }
         let launcher = to.join("sdk-host/launcher/bnt-sdk-host");
-        if launcher.is_file() {
-            if let Some(d) = self.p.sdk_entry.parent() {
-                fs::create_dir_all(d)?;
-            }
-            replace_file(&self.p.sdk_entry, &fs::read(launcher)?, true)?;
+        if let Some(d) = self.p.sdk_entry.parent() {
+            fs::create_dir_all(d)?;
         }
+        replace_file(&self.p.sdk_entry, &fs::read(launcher)?, true)?;
         let ok = self
             .agent_env(&self.p.link)
             .args(["hook", names::HOOK_SYNC_SETTINGS])

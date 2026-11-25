@@ -18,7 +18,8 @@ only `bnt-install` had were:
 | the build in a throwaway worktree, with the mise.toml of that commit trusted for the build and for `mise which node` | `scripts/install.sh` (it runs `bnt self install` in the built tree) |
 | the version name `<hash>-dirty` for `--dirty`, and no ancestor check for it | `scripts/install.sh --dirty` passes `--name <hash>-dirty --dirty` |
 | history gets the full SHA (`bnt next` matches it with the merge commit) | `bnt self install --sha` |
-| the guides, plugin, sdk-host and bnt-rollback come from the tree being installed; a tree without the plugin or the fake hc is refused, one without sdk-host or bnt-rollback skips them | `bnt self install --tree` |
+| the guides, plugin, sdk-host and bnt-rollback come from the tree being installed; a tree without the plugin or the fake hc is refused, one without sdk-host or bnt-rollback skips them | `bnt self install --tree` (a tree without any file of the bundle but the guides is refused: only a tree whose bnt takes `--tree` gets here, and each has them all) |
+| a build that fails writes `ng-build` to history | `scripts/install.sh` (the line in the format of `bnt self install`, so that `bnt next` says the previous install failed) |
 | the lock poll and wait values: digits only, no leading zero | `bnt self install` (`take_lock`) |
 | the ledger major of the new version comes from its `version --json` | `bnt self install` (`major_check`) |
 | TERM, INT or HUP removes the lock | `bnt self install` (a signal sets a mark; the running step stops its child and the lock goes on the way out); `scripts/install.sh` passes the signal to it and waits |
@@ -42,6 +43,14 @@ only `bnt-install` had were:
 - `--bin` lets `bnt self install` place a binary other than the one running (install.sh passes the binary it built;
   the tests pass wrappers that fail one step). `--tree` and `--name` are what install.sh passes; a release uses none of
   them.
+- A commit from before this change is not installed by install.sh: its bnt has no `self install --repo`, so install.sh
+  stops after the build with exit 1 and points to bnt-rollback. To go back to an older version, use bnt-rollback.
+  After going back to a version from stage 14 or before, the install line its `bnt next` prints
+  (`~/.claude/banto/bin/` and the old script) no longer works, since the new install removed that script; install
+  from a newer checkout with `scripts/install.sh`.
+- Who checks the approval gate changes: before, the copy installed earlier (`~/.claude/banto/bin/`, approved when it
+  went in) checked it. Now `scripts/install.sh` of the working checkout and the bnt built from the commit to install
+  check it, as `bnt self install` of a release does.
 
 ### Guide changes
 

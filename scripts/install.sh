@@ -9,7 +9,12 @@
 #   2. The build: <SHA> or HEAD goes into a throwaway worktree (the main checkout does not move) and is built there with
 #      cargo build --release --locked; --dirty builds the work tree itself. The target folder is shared with the main
 #      checkout (the dependencies are not built again), so one build at a time holds target/.install-build.lock while
-#      it builds and copies bnt and bnt-stats out. --bin <built bnt> skips the build (for tests).
+#      it builds and copies bnt and bnt-stats out. --bin <built bnt> skips the build (for tests). A failed build adds an
+#      ng-build line to releases/history (the format of src/cli/selfinstall.rs), so that bnt next tells it.
+#   2'. A commit from before this script ran `bnt self install --repo` (its bnt has no --repo) is refused here (exit 1):
+#      install.sh cannot install it. Go back to such a version with ~/.claude/banto/bin/bnt-rollback. After going back
+#      to it, the install line that its bnt next prints (the script of that time under ~/.claude/banto/bin/, which an
+#      install removes) no longer works: install from a newer checkout with this script.
 #   3. `bnt self install --repo <this repository> --sha <full SHA> --tree <the built tree> --name <version name>` of the
 #      built bnt, run in the built tree (so `mise which node` reads the mise.toml of that commit), with the approval
 #      arguments. Its exit code is the exit code of this script.
@@ -24,6 +29,33 @@
 set -eu
 
 die() { echo "install: $*" >&2; exit 1; }
+
+# One ng-build line in releases/history, as bnt self install writes its lines (without history, the header first, and
+# the current version as a seed line so that it can be rolled back to)
+record_ng_build() {
+  rel="$HOME/.local/share/banto/releases"
+  history="${rel}/history"
+  cur=
+  if [ -L "$HOME/.claude/banto/bin/bnt" ]; then
+    cur=$(basename "$(dirname "$(readlink "$HOME/.claude/banto/bin/bnt")")")
+  fi
+  mkdir -p "${rel}"
+  if [ ! -f "${history}" ]; then
+    {
+      printf '# time\tkind\tversion\tprevious\tresult\tSHA\tnote\tjob\n'
+      if [ -n "${cur}" ] && [ -x "${rel}/${cur}/bnt" ]; then
+        printf '%s\tseed\t%s\t-\tok\t-\tcurrent version of an older install\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${cur}"
+      fi
+    } >"${history}.tmp.$$"
+    mv -f "${history}.tmp.$$" "${history}"
+  fi
+  note="build failed"
+  case " ${set_args} " in *" --force "*) note="${note}, force" ;; esac
+  printf '%s\tinstall\t%s\t%s\tng-build\t%s\t%s\t-\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${name}" "${cur:--}" \
+    "${full}" "${note}" >>"${history}"
+  echo "install: build failed. Not switched (current version: ${cur:-none}). Wrote ng-build to history" >&2
+  exit 1
+}
 usage() {
   echo "Usage: sh scripts/install.sh [<SHA>] [--approved <message ID> --job <job> | --first-install] [--dirty] [--force | --skip-contained] [--bin <path>]" >&2
   exit 2
@@ -125,7 +157,7 @@ else
   # If cargo is a mise shim, trust the mise.toml of the built tree for this build only (no mise trust)
   trusted="${src}${MISE_TRUSTED_CONFIG_PATHS:+:${MISE_TRUSTED_CONFIG_PATHS}}"
   (cd "${src}" && MISE_TRUSTED_CONFIG_PATHS="${trusted}" CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} \
-    CARGO_TARGET_DIR="${target}" cargo build --release --locked) || die "build failed (nothing was switched)"
+    CARGO_TARGET_DIR="${target}" cargo build --release --locked) || record_ng_build
   built="${target}/release"
   cp "${built}/bnt" "${tmp}/bin/bnt"
 fi
@@ -134,6 +166,10 @@ cp "${built}/bnt-stats" "${tmp}/bin/bnt-stats"
 if [ -n "${build_lock}" ]; then
   rm -rf "${build_lock}"
   build_lock=
+fi
+# 2'. The built bnt must take the arguments below
+if ! "${tmp}/bin/bnt" self install --help 2>/dev/null </dev/null | grep -q -e '--repo <dir>'; then
+  die "${name} is a commit from before install.sh ran bnt self install --repo, so install.sh cannot install it (nothing was switched). To go back to an older version, use sh ~/.claude/banto/bin/bnt-rollback"
 fi
 
 # 3. bnt self install of the built bnt
