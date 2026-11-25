@@ -182,6 +182,16 @@ impl Sandbox {
         v
     }
 
+    /// A refused install did not run the agent (the fake claude logs every call): nothing touched its plugins
+    fn no_agent_calls(&self, what: &str) {
+        let log = self.root.join("claude-calls.log");
+        assert!(
+            !log.exists(),
+            "{what}: claude was called: {}",
+            fs::read_to_string(&log).unwrap_or_default()
+        );
+    }
+
     /// A version `name` in releases laid out as an install leaves it (a sh that runs the real bnt, the guides with a
     /// mark, the plugin), the symlink at it and one history line, as if it had been installed before
     fn seed_version(&self, name: &str) {
@@ -200,9 +210,15 @@ impl Sandbox {
             fs::write(dir.join("docs").join(f), &t).unwrap();
             fs::write(docs.join(f), &t).unwrap();
         }
-        let hooks = fs::read_to_string(src_dir().join("share/plugin").join(PLUGIN_HOOKS_JSON))
-            .unwrap()
-            .replace("@HOME@", &self.home().display().to_string());
+        // a mark of the version, so that the hooks.json differs from the built-in one and a swap shows in snapshot()
+        let mut hooks: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(src_dir().join("share/plugin").join(PLUGIN_HOOKS_JSON))
+                .unwrap()
+                .replace("@HOME@", &self.home().display().to_string()),
+        )
+        .unwrap();
+        hooks["x-test-version"] = serde_json::Value::String(name.to_string());
+        let hooks = serde_json::to_string_pretty(&hooks).unwrap();
         for p in [dir.join("plugin"), self.home().join(PLUGIN_DIR_REL)] {
             let _ = fs::remove_dir_all(&p);
             common::copy_tree(&src_dir().join("share/plugin"), &p);
@@ -396,12 +412,14 @@ fn update_needs_the_install_answer_of_the_job() {
         let (code, err) = code_err(&o);
         assert_eq!(code, Some(1), "{id}: {err}");
         assert_eq!(sb.snapshot(), snap, "{id}: switched");
+        sb.no_agent_calls(&id.to_string());
         assert_eq!(sb.last().1, "ng-approval", "{id}");
         assert!(ledger_state(&sb) == before, "{id}: the real ledger changed");
     }
     let (code, _) = code_err(&sb.install(&["--first-install"]));
     assert_eq!(code, Some(1));
     assert_eq!(sb.snapshot(), snap);
+    sb.no_agent_calls("--first-install with a ledger");
     assert_eq!(sb.last().1, "ng-approval");
 
     // made after the refusals, so that its merge does not make the answers above older than a merge approval
@@ -426,6 +444,7 @@ fn answer_without_ledger_is_refused() {
     let (code, _) = code_err(&sb.install(&["--approved", "1", "--job", JOB_A]));
     assert_eq!(code, Some(1));
     assert_eq!(sb.snapshot(), snap);
+    sb.no_agent_calls("no ledger");
     assert_eq!(sb.last().1, "ng-approval");
 }
 
@@ -442,6 +461,7 @@ fn smoke_failure_switches_nothing() {
     let (code, err) = code_err(&o);
     assert_eq!(code, Some(1), "{err}");
     assert_eq!(sb.snapshot(), snap);
+    sb.no_agent_calls("smoke");
     assert_eq!(sb.last().1, "ng-smoke");
     assert!(!sb.rel().join(git_of_bnt()).exists());
 }
@@ -503,6 +523,7 @@ fn major_up_is_refused_while_other_jobs_are_open() {
     assert_eq!(code, Some(6), "{err}");
     assert!(err.contains(JOB_B), "{err}");
     assert_eq!(sb.snapshot(), snap);
+    sb.no_agent_calls("major");
     assert_eq!(sb.last().1, "ng-major");
 }
 
