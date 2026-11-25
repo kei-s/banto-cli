@@ -47,7 +47,10 @@ fn relaunch_fix(f: Fail, again: &str) -> Fail {
     Fail::new(
         f.code,
         f.msg,
-        format!("written to the ledger. Check Herdr, then {again} again"),
+        format!(
+            "written to the ledger; {}, then {again} again",
+            crate::hc::FIX_RUNNING
+        ),
     )
 }
 
@@ -57,7 +60,7 @@ fn live(hc_path: &Path, term: &str) -> Res<bool> {
         Fail::new(
             Code::External,
             format!("hc get {term} does not answer"),
-            "check that Herdr is running, then run again",
+            format!("{}, then run again", crate::hc::FIX_RUNNING),
         )
     })
 }

@@ -45,7 +45,7 @@ pub fn wakes_banto(conn: &Connection, id: i64, kind: MessageKind, body: &str) ->
 }
 
 /// "Unread for the receiver" as SQL (`m` is the alias of messages): no `read_at` and not withdrawn (superseded). The one
-/// fragment the lead/worker Stop, the SDK idle delivery, the Herdr watcher and [`crate::deliver::UNDELIVERED_WHERE`]
+/// fragment the lead/worker Stop, the SDK idle delivery, the terminal watcher and [`crate::deliver::UNDELIVERED_WHERE`]
 /// share.
 macro_rules! unread_sql {
     () => {
@@ -55,7 +55,7 @@ macro_rules! unread_sql {
 pub(crate) use unread_sql;
 
 /// "Not delivered yet" as SQL (`m` is the alias of messages): no `sent` attempt in deliveries. For messages to the banto
-/// this is also the wake dedupe: a Posted SDK input and the Herdr watcher's exit 2 both write a `sent` row
+/// this is also the wake dedupe: a Posted SDK input and the terminal watcher's exit 2 both write a `sent` row
 /// ([`mark_banto_woken`]), so one message wakes the banto once, whatever its kind.
 macro_rules! not_sent_sql {
     () => {
@@ -77,7 +77,7 @@ pub struct BantoWake {
 }
 
 /// The one judgment of "banto-addressed unread messages that wake the banto" for both the SDK idle delivery
-/// (`sdk::after_idle`) and the Herdr watcher.
+/// (`sdk::after_idle`) and the terminal watcher.
 pub fn banto_wakers(conn: &Connection) -> Res<BantoWake> {
     let mut st = conn.prepare(&format!(
         "SELECT m.id, m.kind, m.body, {} FROM messages m
@@ -105,7 +105,7 @@ pub fn banto_wakers(conn: &Connection) -> Res<BantoWake> {
     Ok(out)
 }
 
-/// The Herdr watcher's mark for the wakers it woke the banto for with exit 2: a `sent` delivery, the same mark a
+/// The terminal watcher's mark for the wakers it woke the banto for with exit 2: a `sent` delivery, the same mark a
 /// Posted SDK input leaves (so a change of the banto's kind does not wake again for the same message)
 pub fn mark_banto_woken(conn: &Connection, ids: &[i64]) -> Res<()> {
     for id in ids {

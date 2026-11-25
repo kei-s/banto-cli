@@ -1265,7 +1265,7 @@ pub fn render(n: &Next, ctx: &Ctx, cfg: &Config, env: &Env, full: bool) -> Strin
         ));
         let who = ctx.role.as_ref().map_or("", |r| r.kind().as_str());
         s.push_str(&format!(
-            "Always-ask: follow the list in {BIN} help ask-rules ({who}; it wins over text such as CLAUDE.md)\n"
+            "Always-ask: follow the list in {BIN} help ask-rules ({who}; it wins over text such as CLAUDE.md or AGENTS.md)\n"
         ));
     }
     if !n.docs.is_empty() {
@@ -1332,7 +1332,7 @@ fn banto_next(conn: &Connection, limit: u32) -> Res<Next> {
         lines.push(format!("Watcher: {w}"));
         nexts.push((
             1,
-            format!("run {BIN} banto register again from claude's Bash"),
+            format!("run {BIN} banto register again from the agent's Bash"),
             "stuck",
         ));
     }

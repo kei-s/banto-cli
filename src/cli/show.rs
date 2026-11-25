@@ -447,7 +447,7 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
         else {
             return Err(Fail::context(
                 format!("no {HC_TERMINAL_VAR}"),
-                "run it from a Herdr terminal (the banto's tab)",
+                "run it from the banto's hc terminal",
             ));
         };
         let sid = conv.as_ref().map(|c| c.session_id.as_str()).or(env_sid);
@@ -474,7 +474,7 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     println!("Registered as the banto: terminal {term}. Unanswered: {n}");
     if sid.is_none() || pid.is_none() {
         println!(
-            "Note: no {} or claude pid, so the watcher ({BIN} hook watch) does not run. Run it again from claude's Bash",
+            "Note: no {} or agent pid, so the watcher ({BIN} hook watch) does not run. Run it again from the agent's Bash",
             crate::agent::session_id_var(crate::agent::RUNNING)
         );
     }

@@ -74,7 +74,7 @@ pub const VERIFY_RESERVE_MS: &str = "VERIFY_RESERVE_MS";
 /// `slotq::KEEP_MS`).
 pub const VERIFY_QUEUE_KEEP_MS: &str = "VERIFY_QUEUE_KEEP_MS";
 
-/// The default place of hc, relative to `$HOME` (where Herdr installs it). Only when it is missing is [`HC`] looked up
+/// The default place of hc, relative to `$HOME` (where herdr-core installs it). Only when it is missing is [`HC`] looked up
 /// on PATH.
 pub const HC_BIN_REL: &str = ".local/bin/hc";
 
@@ -153,10 +153,10 @@ pub const WORKER_DOC: &str = "worker.md";
 /// The reviewer's guide (a file under `DOCS_DIR_REL`).
 pub const REVIEWER_DOC: &str = "reviewer.md";
 
-/// The Herdr label that shows a terminal in a space.
+/// The Herdr app label that shows a terminal in a space (the app is optional; without it the label does nothing).
 pub const HERDR_SPACE_LABEL: &str = "herdr.space";
 
-/// The Herdr label that picks a tab (an unknown tab ID makes a new tab in the space).
+/// The Herdr app label that picks a tab (an unknown tab ID makes a new tab in the space).
 pub const HERDR_TAB_LABEL: &str = "herdr.tab";
 
 /// The head of the tab ID `bnt` makes for a lead (`<this><lead name>-<epoch seconds>`).
@@ -324,12 +324,12 @@ pub const WORKER_IDLE_MS: &str = "WORKER_IDLE_MS";
 pub const TURN_END_META: &str = "hook_turn_end";
 
 /// The head of the meta key `<this>:<bind>` that keeps, for the agent process of `<bind>`, whether it reports its status
-/// to Herdr itself. The value is `<claude pid>\t<pty path>`; an empty pty path means "reports itself" (or no pty), so
+/// to hc itself. The value is `<agent pid>\t<pty path>`; an empty pty path means "reports itself" (or no pty), so
 /// nothing is written.
 pub const HC_OSC_META: &str = "hook_hc_osc";
-/// The OSC number Claude Code uses to report its status to the terminal (Herdr reads it).
+/// The status OSC number that hc reads (an agent such as Claude Code writes it to report its status).
 pub const OSC_STATUS_CODE: &str = "7501";
-/// The config table of the Herdr status write.
+/// The config table of the status write (the name stays `herdr`: users set it).
 pub const HERDR_TABLE: &str = "herdr";
 /// Whether the hooks of `bnt` write the status OSC for an agent that does not report itself (`[herdr]`; boolean;
 /// default true).
@@ -631,7 +631,7 @@ pub const SETTINGS_BACKUP_PREFIX: &str = "settings.json";
 /// name, so it does not mix with an earlier terminal (a shell left by `--keep`) or the rows of an earlier conversation.
 pub const BANTO_SDK_TERM_PREFIX: &str = "banto-sdk-";
 
-/// The Herdr tab name of the banto on the SDK.
+/// The Herdr app tab name of the banto on the SDK (optional).
 pub const BANTO_TAB_NAME: &str = "banto";
 
 /// The events `ev` of the "urgent info" mark that the lead adds with `bnt post info --wake` (one row in the same
@@ -714,7 +714,7 @@ pub const HANDOFF_HOLD_MS_VAR: &str = "HANDOFF_HOLD_MS";
 pub const SDK_HOST_HOLD_ARG: &str = "--hold";
 pub const SDK_HOST_HOLD_TTL_ARG: &str = "--hold-ttl-ms";
 /// The host's launch argument for the banto's tick period in ms (`bnt sdk tick` while idle; 0 turns it off). `bnt`
-/// passes `hook::tick_ms` (the one source of the period, shared with the Herdr watcher's timed re-read).
+/// passes `hook::tick_ms` (the one source of the period, shared with the terminal watcher's timed re-read).
 pub const SDK_HOST_TICK_ARG: &str = "--tick-ms";
 /// The env suffix of the tick period (`BANTO_WATCH_TICK_MS`; the test door of `hook::WATCH_TICK_MS`, for the watcher
 /// and the SDK banto host alike).
@@ -722,7 +722,7 @@ pub const WATCH_TICK_MS_VAR: &str = "WATCH_TICK_MS";
 /// The env suffix of the watcher's "1 minute" (`BANTO_WATCH_MINUTE_MS`; the test door of `deliver::MINUTE_MS`).
 pub const WATCH_MINUTE_MS_VAR: &str = "WATCH_MINUTE_MS";
 /// The meta key of the messages the stale notice ("undelivered 30 min", "terminal gone 5 min") already woke the banto
-/// for (a JSON list of message IDs; `deliver::mark_stale_woken`). Shared by the Herdr watcher and `bnt sdk tick`.
+/// for (a JSON list of message IDs; `deliver::mark_stale_woken`). Shared by the terminal watcher and `bnt sdk tick`.
 pub const STALE_WOKEN_META: &str = "watch_stale_woken";
 /// The host's hold endpoint (`POST`; the body `{"reason", "ttl_ms"}` holds, `{"release": true}` releases).
 pub const SDK_HOLD_PATH: &str = "/hold";
@@ -812,7 +812,7 @@ pub const NEXT_CANDS_HEAD_JA: &str = "## 次の候補";
 pub const NEXT_CANDS_MAX: usize = 3;
 
 /// The wake mark after the banto's /clear (a meta key; the value is the session_id of the conversation that woke
-/// again). `handoff::wake` places it when it registers the banto on Herdr; the watcher uses it once and wakes with
+/// again). `handoff::wake` places it when it registers a terminal banto; the watcher uses it once and wakes with
 /// exit 2. The Stop watcher removes it quietly.
 pub const BANTO_KICK_META: &str = "banto_kick";
 

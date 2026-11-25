@@ -145,7 +145,7 @@ impl Delivery {
         match self {
             Delivery::Sent { term } => format!("Delivery: delivered (hc send to {term})"),
             Delivery::Posted { term } => {
-                format!("Delivery: delivered (the Agent SDK host of {term} passed it to claude)")
+                format!("Delivery: delivered (the Agent SDK host of {term} passed it to the agent)")
             }
             Delivery::Working { term } => {
                 format!(
@@ -196,7 +196,7 @@ impl Delivery {
                     "the message was recorded. The recipient {term} is waiting for permission, so it was not sent"
                 ),
                 format!(
-                    "nothing to do. If {term} is waiting for permission, have it answered in Herdr's Needs you"
+                    "nothing to do. If {term} is waiting for permission, attach with hc attach {term} and answer it"
                 ),
             )),
             // when the banto (an SDK host) is down the post still succeeds (the user restarts it and it reads with inbox)
@@ -542,7 +542,7 @@ fn deliver_inner(
 
 /// Wakes the banto after ui answered a ledger ask (after the commit of `bnt ask answer`). Only an SDK banto (an open conv
 /// with surface sdk at the registered terminal; told apart the same way as [`deliver_inner`]) gets the wake text. A
-/// Herdr banto is not woken (it cannot put asks; unread answers show in its next inbox). A failure keeps the answer's
+/// terminal banto is not woken (it cannot put asks; unread answers show in its next inbox). A failure keeps the answer's
 /// record.
 pub fn wake_ask(l: &mut Ledger, env: &Env, id: i64) -> Res<Delivery> {
     Ok(wake_asks(l, env, None, Some(id))?.unwrap_or_else(|| {
@@ -790,7 +790,7 @@ pub fn is_stale(p: &Pending, now: i64, minute_ms: i64) -> bool {
 }
 
 /// The watcher's "1 minute" in ms ([`MINUTE_MS`]; tests shorten it with `BANTO_WATCH_MINUTE_MS`). The unit of the
-/// redelivery intervals and of the stale notice, for the Herdr watcher and `bnt sdk tick` alike
+/// redelivery intervals and of the stale notice, for the terminal watcher and `bnt sdk tick` alike
 pub fn minute_ms(env: &Env) -> i64 {
     env.banto(names::WATCH_MINUTE_MS_VAR)
         .and_then(|v| v.parse::<i64>().ok())
@@ -841,7 +841,7 @@ pub struct StaleWake {
     pub lines: Vec<String>,
 }
 
-/// The stale notice due at `now` ([`stale_due`] and its text, `hook::stale_reason`), or None. The Herdr watcher and
+/// The stale notice due at `now` ([`stale_due`] and its text, `hook::stale_reason`), or None. The terminal watcher and
 /// `bnt sdk tick` both call this and mark with [`mark_stale_woken`] only after the wake was given (exit 2, Posted).
 /// The mark is one meta row, so a change of the banto's kind does not notify again.
 pub fn stale_wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<StaleWake>> {

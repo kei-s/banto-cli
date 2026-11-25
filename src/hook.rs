@@ -38,11 +38,11 @@ pub const STOP_BUSY_MS: u64 = 50;
 pub const WATCH_POLL_MS: u64 = 1000;
 /// The watcher's timed re-read: it reads the ledger again this often even when no hc event comes and the
 /// ledger does not change, so the time-based wakes (the ask rewake, a free slot after the load falls) run
-/// for a Herdr banto too. The same period as the SDK host's `bnt sdk tick`.
+/// for a terminal banto too. The same period as the SDK host's `bnt sdk tick`.
 pub const WATCH_TICK_MS: u64 = 60_000;
 
 /// The tick period in ms: [`WATCH_TICK_MS`], or `BANTO_WATCH_TICK_MS` ([`names::WATCH_TICK_MS_VAR`]). The one source for
-/// the Herdr watcher's timed re-read and the SDK banto host's `bnt sdk tick` (bnt passes it to the host as
+/// the terminal watcher's timed re-read and the SDK banto host's `bnt sdk tick` (bnt passes it to the host as
 /// [`names::SDK_HOST_TICK_ARG`]).
 pub fn tick_ms(env: &Env) -> u64 {
     env_ms(env, names::WATCH_TICK_MS_VAR, WATCH_TICK_MS)
@@ -205,7 +205,7 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 /// role) is not in auto mode, returns [`crate::agent::banto_mode_warning`] as additionalContext. The SessionStart input does not get
 /// `permission_mode` (measured with Claude Code 2.1.329) and UserPromptSubmit does, so the mode warning is only here.
 fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
-    // A lead's, worker's or reviewer's agent that does not report its status to Herdr: write working
+    // A lead's, worker's or reviewer's agent that does not report its status to hc: write working
     hcstatus::turn_on(env);
     crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
@@ -248,7 +248,7 @@ fn taken_notice(env: &Env, input: &Value) -> Option<String> {
 /// The text returned to the old banto that was taken over.
 fn taken_reason(to: &str) -> String {
     format!(
-        "The banto was taken over by terminal {to} (--{}). This claude is no longer the banto: it cannot write with {BIN}, and no message reminders come. \
+        "The banto was taken over by terminal {to} (--{}). This agent session is no longer the banto: it cannot write with {BIN}, and no message reminders come. \
          Tell the user in one line that the banto moved to {to}, and stop. Only to bring it back to this terminal, run {BIN} banto register --{}",
         names::TAKE_OVER_FLAG,
         names::TAKE_OVER_FLAG
@@ -620,7 +620,7 @@ fn turn_goes_on(env: &Env, bind: &str) -> Res<()> {
     Ok(())
 }
 
-/// A Stop that did not block: the turn ended now. An agent that does not report its status to Herdr gets idle
+/// A Stop that did not block: the turn ended now. An agent that does not report its status to hc gets idle
 /// written (any role), and a worker or reviewer gets the turn-end mark (best-effort)
 fn turn_ended(env: &Env, l: &mut Ledger, role: &Role, bind: &str) {
     hcstatus::turn_end(env, l, bind);

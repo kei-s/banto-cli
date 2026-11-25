@@ -68,7 +68,7 @@ pub fn git_target(r: &JobFull) -> Res<(PathBuf, String)> {
     Ok((repo, int.to_string()))
 }
 
-/// A kind machine job whose repo is not a git repository (for example `~/.config/herdr-app`). No integration branch or
+/// A kind machine job whose repo is not a git repository (for example `~/.config/example`). No integration branch or
 /// worktree is made, and `bnt merge` only records the check without integrating. It has no sync, pr, automerge or
 /// install.
 pub fn is_nogit_machine(r: &JobFull) -> bool {

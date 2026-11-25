@@ -607,7 +607,7 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
     match plugin_state(env) {
         Ok(PluginState::Enabled) => println!("{BIN} plugin: {id} enabled at {scope} scope"),
         Ok(s) => ng.push(format!(
-            "the {BIN} plugin {id} is not enabled at {scope} scope ({s:?}; the Herdr banto has no {BIN} hooks) (fix: {fix})"
+            "the {BIN} plugin {id} is not enabled at {scope} scope ({s:?}; the terminal banto has no {BIN} hooks) (fix: {fix})"
         )),
         Err(f) => ng.push(format!(
             "cannot check the {BIN} plugin: {} (fix: {})",
@@ -677,7 +677,7 @@ fn reaches(ms: &[String], bash: bool) -> bool {
 /// The approval gate line of doctor (`[[guard]]`). Adds to ng when there are rules but the stop does not reach somewhere
 /// (the line of the config read reports rules that were dropped). It looks only at PreToolUse in the hooks.json of bnt's
 /// plugin: Bash, mcp__ and the tools of [`WORKER_GUARD_TOOLS`] the rules hit. The roles bnt starts (`--plugin-dir`) and
-/// the Herdr banto (the plugin installed at user scope) run on the same hooks.json.
+/// the terminal banto (the plugin installed at user scope) run on the same hooks.json.
 pub fn guard_doctor(env: &Env, rules: &[crate::guard::Rule], dropped: usize, ng: &mut Vec<String>) {
     let dropped = if dropped > 0 {
         format!(", {dropped} dropped (NG above)")

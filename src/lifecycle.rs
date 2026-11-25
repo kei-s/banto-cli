@@ -867,7 +867,7 @@ pub fn reopen_tx(
             return Err(Fail::new(
                 Code::External,
                 format!("cannot tell whether lead terminal {term} is live (hc does not answer)"),
-                format!("check that Herdr is running, then run {BIN} reopen again"),
+                format!("{}, then run {BIN} reopen again", crate::hc::FIX_RUNNING),
             ));
         }
         Some(false) => {}

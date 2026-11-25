@@ -1,4 +1,4 @@
-//! Checking what hc (Herdr) is. It is called by the absolute path decided in this order: `BANTO_HC_BIN` (for tests),
+//! Checking what hc (herdr-core) is. It is called by the absolute path decided in this order: `BANTO_HC_BIN` (for tests),
 //! `hc_bin` of the config, `$HOME/.local/bin/hc` (when it exists), `hc` on PATH.
 //!
 //! On first use (once per process) it checks that `hc --version` starts with `hc ` and that the methods of `hc schema`
@@ -17,6 +17,12 @@ use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::ledger::Ledger;
 use crate::names::{self, BIN};
+
+/// The fix line when hc fails or does not answer: what to check with hc itself (the Herdr app is not needed).
+pub const FIX_RUNNING: &str = "check that hc answers (hc ls)";
+
+/// Where hc (herdr-core) comes from (the fix line when it is missing or broken).
+const HC_SITE: &str = "https://herdr.dev/core/";
 
 /// The time limit of an hc call.
 pub const HC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -123,7 +129,8 @@ fn not_hc(path: &Path, real: &Path, why: &str) -> Fail {
             real.display()
         ),
         format!(
-            "reinstall Herdr and point {} at hc (check with {BIN} doctor)",
+            "reinstall hc (herdr-core, {}) and point {} at it (check with {BIN} doctor)",
+            HC_SITE,
             names::HC_BIN_REL
         ),
     )
@@ -166,7 +173,7 @@ fn run(path: &Path, arg: &str) -> Res<String> {
                     path.display(),
                     HC_TIMEOUT
                 ),
-                "check that Herdr is running",
+                FIX_RUNNING,
             ));
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -176,7 +183,7 @@ fn run(path: &Path, arg: &str) -> Res<String> {
         return Err(Fail::new(
             Code::External,
             format!("{} {arg} failed ({status})", path.display()),
-            "check that Herdr is running",
+            FIX_RUNNING,
         ));
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -219,8 +226,9 @@ fn check_uncached(ledger: &mut Ledger, path: &Path) -> Res<HcInfo> {
         Fail::context(
             format!("no hc: {}", path.display()),
             format!(
-                "install Herdr (it goes to $HOME/{}), or set config {} or put {} on PATH. Check with {BIN} doctor \
-                 (in tests, a fake hc in {})",
+                "install hc (herdr-core, {}; it goes to $HOME/{}), or set config {} or put {} on PATH. Check with \
+                 {BIN} doctor (in tests, a fake hc in {})",
+                HC_SITE,
                 names::HC_BIN_REL,
                 names::CONFIG_KEY_HC_BIN,
                 names::HC,
@@ -393,7 +401,7 @@ pub fn call(path: &Path, args: &[&str], timeout: Duration) -> Res<Called> {
                     args.first().copied().unwrap_or(""),
                     timeout
                 ),
-                "check that Herdr is running",
+                FIX_RUNNING,
             ));
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -482,7 +490,7 @@ pub fn peer_of_terminal(t: &serde_json::Value) -> Peer {
     }
 }
 
-/// Whether the state of a terminal means it ended (`finished`, and `hidden_finished` of ended terminals that Herdr hid,
+/// Whether the state of a terminal means it ended (`finished`, and `hidden_finished` of ended terminals that hc hid,
 /// and so on).
 pub fn is_finished_state(state: &str) -> bool {
     state == "finished" || state.ends_with("_finished")
@@ -618,14 +626,14 @@ pub fn live_with_label(path: &Path, label: &str) -> Res<Vec<String>> {
         return Err(Fail::new(
             Code::External,
             format!("hc ls --label {label} failed (exit {:?})", c.code),
-            "check that Herdr is running",
+            FIX_RUNNING,
         ));
     }
     let v = c.json().ok_or_else(|| {
         Fail::new(
             Code::External,
             "hc ls output is not JSON",
-            "check the Herdr version (bnt doctor)",
+            "check the hc version (bnt doctor)",
         )
     })?;
     Ok(v.get("terminals")
@@ -659,7 +667,7 @@ pub fn call_ok(path: &Path, args: &[&str], timeout: Duration, what: &str) -> Res
         return Err(Fail::new(
             Code::External,
             format!("hc {what} failed (exit {:?}, {})", c.code, c.why()),
-            "check that Herdr is running, then run the same command again",
+            format!("{FIX_RUNNING}, then run the same command again"),
         ));
     }
     Ok(c)
@@ -740,7 +748,7 @@ pub fn kill_and_rm(path: &Path, term: &str) -> Res<()> {
         return Err(Fail::new(
             Code::External,
             format!("hc kill {term} failed (exit {:?})", k.code),
-            "check that Herdr is running, then run the same command again",
+            format!("{FIX_RUNNING}, then run the same command again"),
         ));
     }
     let _ = call(path, &["rm", "--json", term], GET_TIMEOUT);

@@ -107,7 +107,7 @@ fn child_session_cannot_write() {
         Some("x"),
     );
     o.fails(3);
-    assert!(o.stderr.contains("child claude"), "{}", o.stderr);
+    assert!(o.stderr.contains("child agent"), "{}", o.stderr);
     // no writing without a session ID either
     let mut c = s.lead();
     c.env_remove("CLAUDE_CODE_SESSION_ID");

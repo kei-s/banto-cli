@@ -1798,7 +1798,10 @@ pub fn cleanup_stray(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<Stray>> {
         Fail::new(
             Code::External,
             "hc does not answer about terminal states (cannot check stray terminals)",
-            format!("check that Herdr is running, then run {BIN} cleanup --stray again"),
+            format!(
+                "{}, then run {BIN} cleanup --stray again",
+                crate::hc::FIX_RUNNING
+            ),
         )
     })?;
     for s in &strays {
@@ -1811,7 +1814,7 @@ pub fn cleanup_stray(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<Stray>> {
 /// finish and cleanup (lead) stop and remove the worker and reviewer terminals in the range ([`Scope::Job`],
 /// [`Scope::Tasks`]). The candidates are picked as for cleanup --stray ([`stray_candidates_in`]). Terminals whose label
 /// from hc get is another job are left out; live ones and ended or missing ones (finished terminals are removed from
-/// Herdr) get hc kill → rm, terms.status gone and an events note (op [`names::OP_WORKER_STOP`], `by`). Everything is
+/// hc) get hc kill → rm, terms.status gone and an events note (op [`names::OP_WORKER_STOP`], `by`). Everything is
 /// checked first; when hc cannot be used or does not answer, nothing is stopped and the exit is 13. Returns what was
 /// stopped (ledger-only candidates too).
 pub fn stop_workers(l: &mut Ledger, env: &Env, scope: Scope, by: &str) -> Res<Vec<Stray>> {
@@ -1833,7 +1836,8 @@ pub fn stop_workers(l: &mut Ledger, env: &Env, scope: Scope, by: &str) -> Res<Ve
                         s.term
                     ),
                     format!(
-                        "check that Herdr is running, then run the same command again (the banto picks up leftover terminals with {BIN} cleanup --stray)"
+                        "{}, then run the same command again (the banto picks up leftover terminals with {BIN} cleanup --stray)",
+                        crate::hc::FIX_RUNNING
                     ),
                 ));
             }

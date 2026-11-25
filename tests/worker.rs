@@ -982,7 +982,7 @@ fn child_claude_of_worker_cannot_write_exit_3() {
     wire(&s, &mut child);
     let o = run(child.args(["report"]), None);
     o.fails(3);
-    assert!(o.stderr.contains("child claude"), "{}", o.stderr);
+    assert!(o.stderr.contains("child agent"), "{}", o.stderr);
     // the child cannot bind again through the worker's session-start either
     session_start(
         &s,
@@ -3512,7 +3512,7 @@ fn setup_does_not_get_role_or_binding() {
     o.ok();
 }
 
-// ---------------------------------------------------------------- the Herdr screen (the lead's tab)
+// ---------------------------------------------------------------- the Herdr app screen (the lead's tab, optional)
 
 /// The herdr labels in the arguments of hc run (space, tab)
 fn herdr_labels(a: &[String]) -> (Option<String>, Option<String>) {

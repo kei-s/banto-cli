@@ -30,7 +30,7 @@ pub struct Launch {
     /// the start text (the agent's first input)
     pub prompt: String,
     pub add_dirs: Vec<PathBuf>,
-    /// where it shows on the Herdr screen (without it, no labels: it does not show)
+    /// where it shows in the Herdr app, which is optional (without it, no labels: it does not show)
     pub herdr: Option<HerdrTab>,
     /// when the job may use MCP (`start --mcp`), `--strict-mcp-config` is not added
     pub mcp: bool,
@@ -53,7 +53,7 @@ impl Launch {
     }
 }
 
-/// Where it goes on the Herdr screen (the terminal gets the labels `herdr.space` and `herdr.tab`).
+/// Where it goes in the Herdr app, when it runs (optional; the terminal gets the labels `herdr.space` and `herdr.tab`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrTab {
     pub space: String,
@@ -140,7 +140,7 @@ pub fn rename_herdr_tab(env: &Env, h: &HerdrTab) {
 
 /// Where workers and reviewers go: the workers tab in the lead's space (`<lead's tab>-workers`, named `<lead
 /// name>-workers`; one per job; only when the lead has both space and tab). It is apart from the lead's tab because
-/// Herdr's tab.close ends every terminal in the tab whatever their parents, so closing the lead's tab would take the
+/// The Herdr app's tab.close ends every terminal in the tab whatever their parents, so closing the lead's tab would take the
 /// workers with it.
 pub fn worker_herdr(hc_path: &Path, lead_term: &str) -> Option<HerdrTab> {
     match herdr_labels_of(hc_path, lead_term) {
@@ -312,7 +312,8 @@ pub fn launch(env: &Env, hc_path: &Path, l: &Launch) -> Res<()> {
                     f.msg
                 ),
                 format!(
-                    "it is written in the ledger. Check Herdr, then relaunch with {BIN} reopen {}",
+                    "it is written in the ledger; {}, then relaunch with {BIN} reopen {}",
+                    crate::hc::FIX_RUNNING,
                     l.job
                 ),
             )

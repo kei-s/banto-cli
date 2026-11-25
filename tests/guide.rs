@@ -2387,14 +2387,14 @@ fn as_sdk_banto(s: &Sandbox) {
         .unwrap();
 }
 
-/// Even with `[ask] channel = ledger`, the How to ask line of a Herdr banto stays AskUserQuestion. For an SDK banto it
+/// Even with `[ask] channel = ledger`, the How to ask line of a terminal banto stays AskUserQuestion. For an SDK banto it
 /// becomes the `bnt ask --ref <ID>` line
 #[test]
 fn ask_style_line_follows_banto_surface_on_ledger_channel() {
     let s = Sandbox::seeded();
-    let herdr = ask_style_of_inbox(&s, Some("ledger"));
-    assert!(herdr.contains("AskUserQuestion"), "{herdr}");
-    assert!(!herdr.contains("bnt ask --ref"), "{herdr}");
+    let term = ask_style_of_inbox(&s, Some("ledger"));
+    assert!(term.contains("AskUserQuestion"), "{term}");
+    assert!(!term.contains("bnt ask --ref"), "{term}");
     as_sdk_banto(&s);
     let sdk = ask_style_of_inbox(&s, Some("ledger"));
     assert!(sdk.contains("bnt ask --ref <ID>"), "{sdk}");

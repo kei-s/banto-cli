@@ -680,7 +680,7 @@ fn fake_env(d: &Path, prog: &Path, shell: &SlotShell) -> Command {
     c
 }
 
-/// The folder of the fakes: home/, root/, the fake hc (its Herdr labels match nothing) and a `true`.
+/// The folder of the fakes: home/, root/, the fake hc (its Herdr app labels match nothing) and a `true`.
 fn fake_dir(d: &Path, files: &Shipped) -> Res<()> {
     for s in ["home", "root", "hc-status"] {
         fs::create_dir_all(d.join(s))?;

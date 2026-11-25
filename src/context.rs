@@ -431,7 +431,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
             (None, _) => Binding::Unbound("not bound by SessionStart".into()),
             (Some(_), None) => Binding::Unbound(format!("no {sid_var}")),
             (Some(bound), Some(now)) if bound != now => {
-                Binding::Unbound("called from another session (a child claude)".into())
+                Binding::Unbound("called from another session (a child agent)".into())
             }
             _ => Binding::Bound,
         };
@@ -447,10 +447,10 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
         if let Some(term) = banto_term_of(conn, hc)? {
             let term = term.as_str();
             // child agents inherit the terminal ID, so the pid of the agent that registered must match too
-            let fix = format!("as the banto, run {BIN} banto register again in this claude");
+            let fix = format!("as the banto, run {BIN} banto register again in this agent session");
             let Some(registered) = term_pid(conn, term)? else {
                 return Ok(Ctx::none(format!(
-                    "the banto registration has no claude pid (old registration). {fix}"
+                    "the banto registration has no agent pid (old registration). {fix}"
                 )));
             };
             if !is_banto(
@@ -459,7 +459,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 crate::agent::caller_pid(crate::agent::RUNNING, env),
             )? {
                 return Ok(Ctx::none(format!(
-                    "terminal {term} is the banto, but this is not the claude that registered (pid {registered}). {fix}"
+                    "terminal {term} is the banto, but this is not the agent that registered (pid {registered}). {fix}"
                 )));
             }
             return Ok(Ctx {
@@ -642,7 +642,7 @@ pub fn bind_session(
         }
         ("clear" | "resume", _) => {
             if t.session_id.is_none() {
-                // only startup binds (so that a child `claude --resume` does not bind first)
+                // only startup binds (so that a child agent (`claude --resume`) does not bind first)
                 return Ok(BindOutcome::Ignored(
                     "not bound by startup yet (sources other than startup only rebind)".into(),
                 ));
@@ -657,7 +657,7 @@ pub fn bind_session(
             let pid = term_pid(conn, &t.name)?;
             if pid.is_none() || pid != agent_pid {
                 return Ok(BindOutcome::Ignored(
-                    "not the terminal's first claude (the pid at startup), so no rebind".into(),
+                    "not the terminal's first agent (the pid at startup), so no rebind".into(),
                 ));
             }
             BindOutcome::Rebound
@@ -812,10 +812,10 @@ pub fn banto_unreachable(conn: &Connection) -> Res<Option<String>> {
     }
     Ok(match banto_pid(conn)? {
         None => Some(format!(
-            "registered terminal {t} has no claude pid, so the watcher cannot wake it"
+            "registered terminal {t} has no agent pid, so the watcher cannot wake it"
         )),
         Some(p) if !crate::sys::pid_alive(i64::from(p)) => Some(format!(
-            "the claude of registered terminal {t} (pid {p}) has ended, so the watcher cannot wake it"
+            "the agent of registered terminal {t} (pid {p}) has ended, so the watcher cannot wake it"
         )),
         Some(_) => None,
     })
@@ -859,7 +859,7 @@ pub fn banto_watch_problem(conn: &Connection) -> Res<Option<String>> {
     }
     if banto_session(conn)?.is_none() || banto_pid(conn)?.is_none() {
         return Ok(Some(
-            "could not get the session_id or the claude pid at register".into(),
+            "could not get the session_id or the agent pid at register".into(),
         ));
     }
     let last: Option<(Option<String>, Option<String>)> = conn
@@ -877,7 +877,7 @@ pub fn banto_watch_problem(conn: &Connection) -> Res<Option<String>> {
         Some((Some(op), Some(why))) if op == BANTO_UNREACHABLE_OP => Some(why),
         Some((Some(op), why)) if op == "watch-mismatch" => {
             Some(if why.as_deref() == Some("registered-claude-gone") {
-                "the claude that registered has ended (it was relaunched)".to_string()
+                "the agent that registered has ended (it was relaunched)".to_string()
             } else {
                 "the watcher ended on a session_id mismatch with the ledger".to_string()
             })
@@ -930,13 +930,13 @@ pub fn refuse_live_other_banto(
     session_id: Option<&str>,
 ) -> Res<()> {
     let fix = format!(
-        "end that claude, then run it again; only to take over, {BIN} banto register --{}",
+        "end that agent, then run it again; only to take over, {BIN} banto register --{}",
         names::TAKE_OVER_FLAG
     );
     match live_other_banto(conn, agent_pid, session_id)? {
         Some((t, Some(p))) => Err(Fail::new(
             Code::Already,
-            format!("another live banto exists (terminal {t}, claude pid {p})"),
+            format!("another live banto exists (terminal {t}, agent pid {p})"),
             fix,
         )),
         Some((t, None)) => Err(Fail::new(

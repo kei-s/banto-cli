@@ -2135,7 +2135,7 @@ fn banto_stop_passes_open_asks_and_info_then_blocks_once_answered() {
     assert!(r.contains("a1"), "{r}");
 }
 
-// ---- The Herdr status for a claude that does not report it ----------------------------------------
+// ---- The hc status for an agent that does not report it -----------------------------------------
 
 const WORKER_HC_TERM: &str = "t7";
 
@@ -2172,7 +2172,7 @@ fn pre_tool_writes_nothing_for_a_claude_that_reports() {
 
 // ---- The watcher's timed re-read --------------------------------------------------------------
 
-/// An answered, unrelayed ask that is due for a rewake wakes the Herdr banto on the timed re-read. The answer is
+/// An answered, unrelayed ask that is due for a rewake wakes the terminal banto on the timed re-read. The answer is
 /// put 4 minutes back after the watcher's first read; that write itself makes the watcher read again, but only
 /// the timed re-read gives the rewake, so without it the watcher stays quiet
 #[test]

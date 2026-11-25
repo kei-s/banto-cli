@@ -1605,7 +1605,7 @@ fn start_and_reopen_pass_parent_conclusion_even_when_file_is_missing() {
     assert!(o.stdout.contains("Not asked: none"), "{}", o.stdout);
 }
 
-// ---------------------------------------------------------------- the Herdr screen (tabs)
+// ---------------------------------------------------------------- the Herdr app screen (tabs, optional)
 
 /// Gives the banto's terminal a herdr.space (live, so the get of the fake hc returns labels)
 fn banto_in_space(s: &Sandbox, space: &str) {

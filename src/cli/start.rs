@@ -214,7 +214,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
             return Err(Fail::new(
                 Code::External,
                 format!("hc get {short} does not answer"),
-                "check that Herdr is running, then run it again",
+                format!("{}, then run it again", crate::hc::FIX_RUNNING),
             ));
         }
     }

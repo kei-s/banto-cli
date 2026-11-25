@@ -110,7 +110,7 @@ case $cmd in
         *) shift ;;
       esac
     done
-    # like Herdr, make the tab when both the space and the tab labels are there (not with herdr-no-tab)
+    # like the Herdr app, make the tab when both the space and the tab labels are there (not with herdr-no-tab)
     [ -n "$htab" ] && [ -n "$hspace" ] && [ ! -f "$D/herdr-no-tab" ] && echo "$htab" >> "$D/herdr-tabs"
     [ -f "$D/hc-run-fail" ] && { echo '{"error":{"kind":"spawn_failed"}}' >&2; exit 5; }
     rs=$(cat "$D/hc-run-status" 2>/dev/null || echo idle)

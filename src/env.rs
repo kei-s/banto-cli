@@ -9,7 +9,7 @@ use std::str::FromStr;
 use crate::error::{Fail, Res};
 use crate::names;
 
-/// The terminal ID that Herdr puts in the env of a terminal.
+/// The terminal ID that hc puts in the env of a terminal.
 pub const HC_TERMINAL_VAR: &str = "HC_TERMINAL_ID";
 
 #[derive(Debug, Clone, Default)]

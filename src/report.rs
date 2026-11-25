@@ -239,7 +239,7 @@ pub fn render_status(s: &Summary, brief: bool) -> String {
     }
     if let Some(why) = &s.banto_watch {
         out.push_str(&format!(
-            "Banto watcher: not running ({why}. Run {BIN} banto register again from the Bash of the banto's claude)\n"
+            "Banto watcher: not running ({why}. Run {BIN} banto register again from the Bash of the banto's agent)\n"
         ));
     }
     out

@@ -239,7 +239,7 @@ impl Sandbox {
         c.env("HOME", &self.dir);
         c.env("TZ", TEST_TZ);
         c.env(names::env_var(names::ROOT), self.root());
-        // Paths that do not exist, so a test that forgets its fake cannot fall through to the real gh or Herdr on PATH
+        // Paths that do not exist, so a test that forgets its fake cannot fall through to the real gh or Herdr app on PATH
         use_tool(&mut c, Tool::Gh, self.dir.join("no-gh"));
         use_tool(&mut c, Tool::HerdrApp, self.dir.join("no-herdr-app"));
         // A claude that knows only the plugin commands, so doctor and sync-settings never run the real `claude plugin`
@@ -337,7 +337,7 @@ impl Sandbox {
 }
 
 /// The fake herdr-app. `ls` lists the tabs in `<dir>/herdr-tabs` (the fake hc's `run` adds one when it gets both
-/// Herdr labels); `do …` appends its arguments to `herdr-calls.log`.
+/// Herdr app labels); `do …` appends its arguments to `herdr-calls.log`.
 #[allow(dead_code)]
 pub const FAKE_HERDR_APP: &str = include_str!("fake-herdr-app.sh");
 

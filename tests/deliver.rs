@@ -164,7 +164,7 @@ fn blocked_is_not_sent_and_exit_10() {
         "{}",
         o.stdout
     );
-    assert!(o.stderr.contains("Needs you"), "{}", o.stderr);
+    assert!(o.stderr.contains("hc attach"), "{}", o.stderr);
     let id = o.message_id();
     assert!(s.sent().is_empty());
     assert!(!s.hc_calls().iter().any(|c| c.starts_with("send")));

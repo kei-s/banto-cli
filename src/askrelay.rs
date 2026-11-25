@@ -13,7 +13,7 @@
 //! - A ledger that cannot be opened or a busy lock lets the Stop through
 //!
 //! The idle banto is woken again for the same asks ([`rewake`]): an SDK banto by `bnt sdk tick`
-//! (`sdk::ask_rewake`), a Herdr banto by the watcher's timed re-read (`hook` `Watch::check`). First
+//! (`sdk::ask_rewake`), a terminal banto by the watcher's timed re-read (`hook` `Watch::check`). First
 //! [`REWAKE_FIRST_MS`] after the answer, then every [`REWAKE_EVERY_MS`], at most [`REWAKE_MAX`] times per ask. The
 //! count and the last time are in meta ([`names::ASK_REWAKE_META`]).
 
@@ -108,7 +108,7 @@ pub struct Rewake {
     pub text: String,
 }
 
-/// The rewake due at `now` ([`rewake_due`] and its [`reason`]), or None. The SDK tick and the Herdr watcher
+/// The rewake due at `now` ([`rewake_due`] and its [`reason`]), or None. The SDK tick and the terminal watcher
 /// both call this, and both count with [`mark_rewoken`] only after the wake was given. The meta is per ask,
 /// so the count and the interval hold across a change of the banto's kind
 pub fn rewake(conn: &Connection, now: i64) -> Res<Option<Rewake>> {

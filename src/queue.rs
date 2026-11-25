@@ -807,7 +807,7 @@ pub fn live_running(l: &mut Ledger, hc_path: &Path) -> Option<u32> {
     lifecycle::running_count(l, &p).ok()
 }
 
-/// The queue half of the watcher's wake check, shared by the Herdr watcher and the SDK banto's tick. When the gate is
+/// The queue half of the watcher's wake check, shared by the terminal watcher and the SDK banto's tick. When the gate is
 /// closed and a pair was woken, the mark is removed so the same pair wakes again once the gate opens. Any error reads as
 /// "no wake".
 pub fn wake_scan(l: &mut Ledger, env: &Env, root: &Path) -> Option<WakeCand> {

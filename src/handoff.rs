@@ -3,14 +3,14 @@
 //! - `bnt hook stop` (banto): measures the size of the context from the usage of the last assistant line of the
 //!   transcript. Past the threshold (`[limits] banto_context_k`) and with no unanswered message to the banto, it blocks
 //!   once in that conversation to make the banto write a handoff note; after that, once more each time the context grows
-//!   by [`STEP_K`]. After the note, a Herdr banto is told to suggest /clear (an SDK banto is replaced by the relaunch, so
+//!   by [`STEP_K`]. After the note, a terminal banto is told to suggest /clear (an SDK banto is replaced by the relaunch, so
 //!   it does not block)
 //! - `bnt banto handoff --file <path>` (banto only): checks the headings and the length of the note and puts it at
 //!   `banto/handoff.md` under the state root (the previous note is kept as `handoff.prev.md`, and the mark
 //!   `handoff.pending` is placed)
 //! - `bnt hook session-start` (the banto waking up again, [`wake`]): with the mark and a source of clear or startup, it
 //!   removes the mark, registers the same way as `bnt banto register`, and returns the note, `bnt status --brief` and
-//!   the unread counts as additionalContext. For a Herdr banto it also places the kick mark (meta
+//!   the unread counts as additionalContext. For a terminal banto it also places the kick mark (meta
 //!   [`names::BANTO_KICK_META`]), and the watcher wakes it once with exit 2
 //!
 //! The mark per conversation is meta `banto_handoff:<session_id>` (JSON `{"next", "memo", "ctx_k"}`). Writing the mark of
@@ -282,7 +282,7 @@ pub fn memo_reason(ctx_k: u64, k: u64, sdk: bool) -> String {
     )
 }
 
-/// The text that makes a Herdr banto suggest /clear (after the note).
+/// The text that makes a terminal banto suggest /clear (after the note).
 pub fn clear_reason(ctx_k: u64) -> String {
     format!(
         "The context is about {ctx_k}k. The handoff memo is in place. Suggest /clear to the user in one line, \
@@ -446,7 +446,7 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
 ///
 /// How the banto is told apart:
 /// - SDK (`BANTO_SURFACE=sdk`): convs has an open banto row with the same session_id (the terminal is that row's term)
-/// - Herdr: `HC_TERMINAL_ID` is the registered terminal; for clear the agent pid is the registered pid, for startup the
+/// - terminal: `HC_TERMINAL_ID` is the registered terminal; for clear the agent pid is the registered pid, for startup the
 ///   agent of the registered pid has ended (a child agent in the same terminal is refused, since the registered agent
 ///   is still alive)
 pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
@@ -495,7 +495,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
         context::refuse_live_other_banto(tx, pid, Some(sid))?;
         context::register_banto(tx, &term, Some(sid), pid, false)?;
         if !sdk {
-            // a Herdr banto gets no turn here; the watcher of the same SessionStart sees the mark and wakes it once (an SDK host
+            // a terminal banto gets no turn here; the watcher of the same SessionStart sees the mark and wakes it once (an SDK host
             // runs its own turns, so no mark for it)
             crate::ledger::meta_put(tx, names::BANTO_KICK_META, sid)?;
         }

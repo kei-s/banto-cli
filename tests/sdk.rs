@@ -75,7 +75,7 @@ fn ledger_migrates_1_2_to_1_3_with_convs() {
     assert_eq!(n, 1);
 }
 
-/// A ledger ask (`bnt ask`) can be put only by an SDK banto with `[ask] channel = ledger`. A Herdr banto, and an SDK
+/// A ledger ask (`bnt ask`) can be put only by an SDK banto with `[ask] channel = ledger`. A terminal banto, and an SDK
 /// banto with channel dialog, get exit 5 and nothing is put.
 #[test]
 fn ask_is_put_only_by_sdk_banto_on_ledger_channel() {
@@ -876,9 +876,9 @@ fn sdk_banto_handoff_holds_until_first_prompt_and_carries_unprocessed() {
     assert_eq!(conv_hold(&s, CONV_SID), Value::Null);
 }
 
-/// A Herdr (terminal) banto is not restarted after handoff --file (it only suggests /clear).
+/// A terminal banto is not restarted after handoff --file (it only suggests /clear).
 #[test]
-fn herdr_banto_handoff_does_not_relaunch() {
+fn terminal_banto_handoff_does_not_relaunch() {
     let s = Sandbox::seeded();
     s.hc();
     let p = s.dir.join("memo.md");

@@ -938,9 +938,9 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
     if !l.read(|tx| banto_is_sdk(tx))? {
         return Err(Fail::new(
             Code::Guard,
-            "the banto is not an Agent SDK conversation (Herdr terminals show no cards, so no ask is put in the ledger)",
+            "the banto is not an Agent SDK conversation (a terminal banto has no cards, so no ask is put in the ledger)",
             format!(
-                "the Herdr banto asks with {} (put the job name or #PR in the question)",
+                "the terminal banto asks with {} (put the job name or #PR in the question)",
                 crate::agent::ask_tool(crate::agent::RUNNING)
             ),
         ));

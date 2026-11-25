@@ -284,14 +284,14 @@ pub fn after_idle(l: &mut Ledger, env: &Env, term: &str) -> Res<()> {
         posted |= matches!(d, Delivery::Posted { .. });
         println!("{}", d.line());
     }
-    // The free-slot wake at the end of a turn (banto only; the same judgment as the Herdr watcher)
+    // The free-slot wake at the end of a turn (banto only; the same judgment as the terminal watcher)
     if !posted && let Some(d) = queue_wake(l, env, term)? {
         println!("{}", d.line());
     }
     Ok(())
 }
 
-/// The free-slot wake for the SDK banto (the Herdr watcher's `queue_wake`, through the socket). None when `term`
+/// The free-slot wake for the SDK banto (the terminal watcher's `queue_wake`, through the socket). None when `term`
 /// is not the registered SDK banto or there is nothing to wake. It holds the banto's delivery lock, and marks
 /// the pair only when the line is posted.
 pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
@@ -336,7 +336,7 @@ fn idle_message(conn: &Connection, term: &str) -> Res<Vec<i64>> {
         return Ok(Vec::new());
     };
     if c.role == context::Role::Banto.kind() {
-        // The same judgment and dedupe as the Herdr watcher (`message::banto_wakers`)
+        // The same judgment and dedupe as the terminal watcher (`message::banto_wakers`)
         return Ok(message::banto_wakers(conn)?.wakers);
     }
     let row: Option<(String, Option<String>)> = conn
@@ -894,7 +894,7 @@ pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<
             if !wait_pid_gone(pid, after_term) {
                 return Err(Fail::new(
                     Code::External,
-                    format!("the claude of terminal {term} (pid {pid}) does not stop"),
+                    format!("the agent of terminal {term} (pid {pid}) does not stop"),
                     format!(
                         "check pid {pid} and stop it, then run {BIN} {} close {term} again (it removes the terminal and closes the row)",
                         names::SDK_CMD
@@ -974,7 +974,7 @@ pub fn claim_pending(conn: &Connection, term: &str, except_sid: Option<&str>) ->
 
 /// The SDK banto conversation of the agent that ran `bnt banto register` (role banto, surface sdk, not lost or closed).
 /// With `sdk_surface` (`BANTO_SURFACE=sdk`), the conversation whose session_id is `sid`; otherwise the one whose terminal
-/// name or remembered hc address ([`context::term_addr`]) is `hc` (newest generation first). None when neither (a Herdr
+/// name or remembered hc address ([`context::term_addr`]) is `hc` (newest generation first). None when neither (a terminal
 /// banto).
 pub fn banto_conv_for(
     conn: &Connection,
@@ -1233,7 +1233,7 @@ fn cmd_claim(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                     "the conversation of terminal {term} is at epoch {}; --epoch {epoch} is old (another host holds it)",
                     c.epoch
                 ),
-                "this host stops claude and exits",
+                "this host stops its agent and exits",
             ));
         }
         tx.execute(
@@ -1384,7 +1384,7 @@ pub(crate) fn ask_rewake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
     Ok(Some(d))
 }
 
-/// The stale notice for the idle SDK banto (the Herdr watcher's "undelivered 30 min" and "terminal gone 5 min",
+/// The stale notice for the idle SDK banto (the terminal watcher's "undelivered 30 min" and "terminal gone 5 min",
 /// `deliver::stale_wake`). None when `term` is not the registered SDK banto or nothing is due. It holds the
 /// banto's delivery lock and writes the shared mark (`deliver::mark_stale_woken`) only when the text is posted.
 pub(crate) fn stale_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
@@ -2110,7 +2110,8 @@ pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::
                 f.msg
             ),
             format!(
-                "the ledger is written; check Herdr, then relaunch with {BIN} reopen {}",
+                "the ledger is written; {}, then relaunch with {BIN} reopen {}",
+                crate::hc::FIX_RUNNING,
                 la.job
             ),
         ));
@@ -2220,7 +2221,8 @@ pub fn reopen_lead_host(
                 la.term, f.msg
             ),
             format!(
-                "the ledger is written; check Herdr, then run {BIN} reopen {} again",
+                "the ledger is written; {}, then run {BIN} reopen {} again",
+                crate::hc::FIX_RUNNING,
                 la.job
             ),
         ));
@@ -2240,7 +2242,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     let a = Args::parse(rest, &[], &["sdk", names::TAKE_OVER_FLAG], &usage)?;
     if !a.pos.is_empty() || !a.has("sdk") {
         return Err(Fail::usage(
-            "banto start takes only --sdk (a terminal banto starts claude and runs banto register; to take over, banto register --take-over)",
+            "banto start takes only --sdk (a terminal banto starts the agent and runs banto register; to take over, banto register --take-over)",
             usage,
         ));
     }
@@ -2268,9 +2270,9 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     {
         return Err(Fail::new(
             Code::Already,
-            format!("a live banto exists (terminal {t}, claude pid {p})"),
+            format!("a live banto exists (terminal {t}, agent pid {p})"),
             format!(
-                "end that claude, then run it again (there is one banto); only to take over, {BIN} banto start --sdk --{}",
+                "end that agent, then run it again (there is one banto); only to take over, {BIN} banto start --sdk --{}",
                 names::TAKE_OVER_FLAG
             ),
         ));
@@ -2378,7 +2380,10 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
         return Err(Fail::new(
             f.code,
             format!("cannot launch the banto host terminal {term}: {}", f.msg),
-            format!("check Herdr and hc, then run {BIN} banto start --sdk again"),
+            format!(
+                "{}, then run {BIN} banto start --sdk again",
+                crate::hc::FIX_RUNNING
+            ),
         ));
     }
     if take_live {
@@ -2397,7 +2402,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     );
     if let (true, Some((t, p))) = (take_over, &live) {
         println!(
-            "Took over: moved the banto registration from terminal {t} (claude pid {p}) to {term}. The previous claude is not stopped (it learns of the takeover on its next message or Stop hook)"
+            "Took over: moved the banto registration from terminal {t} (agent pid {p}) to {term}. The previous agent is not stopped (it learns of the takeover on its next message or Stop hook)"
         );
     }
     println!(

@@ -957,7 +957,7 @@ impl Config {
     }
 
     /// Whether bnt's hooks write the status OSC 7501 for a lead's, worker's or reviewer's agent that does not report its
-    /// status to Herdr: `BANTO_HERDR_STATUS_OSC` (true/false, 1/0) → `[herdr] status_osc` → default (true).
+    /// status to hc: `BANTO_HERDR_STATUS_OSC` (true/false, 1/0) → `[herdr] status_osc` → default (true).
     pub fn herdr_status_osc(&self, env: &Env) -> bool {
         env.banto_flag(names::HERDR_STATUS_OSC)
             .or(self.herdr_status_osc)
@@ -1046,7 +1046,7 @@ impl Config {
 
     /// The one line on how the banto asks about a question or final (the banto's inbox shows it). `sdk_banto` says whether
     /// the registered banto in the ledger is an SDK conversation (`ask::banto_is_sdk`). An SDK banto with
-    /// `[ask] channel = ledger` gets ledger asks (`bnt ask --ref`); others (a Herdr banto, dialog) get the AskUserQuestion
+    /// `[ask] channel = ledger` gets ledger asks (`bnt ask --ref`); others (a terminal banto, dialog) get the AskUserQuestion
     /// form (`[ask] one_at_a_time`, `later_option`). bnt decides the way, not the banto.
     pub fn ask_style_line(&self, env: &Env, sdk_banto: bool) -> String {
         if sdk_banto && self.ask_channel(env) == names::ASK_CHANNEL_LEDGER {
@@ -1423,7 +1423,7 @@ impl Config {
     pub fn ask_block_for(&self, role: Option<&str>) -> String {
         let mut s = self.broken_warning();
         s.push_str(&format!(
-            "Always-ask ({BIN}'s list. Config: {}. This list takes precedence over CLAUDE.md and other text):
+            "Always-ask ({BIN}'s list. Config: {}. This list takes precedence over CLAUDE.md, AGENTS.md and other text):
 ",
             self.where_line()
         ));
@@ -1585,7 +1585,7 @@ pub fn template_with(tie_lines: &[String]) -> String {
 # Place: {cfg_var} → $XDG_CONFIG_HOME/{dir}/{file} (when absolute) → ~/{xdg}/{dir}/{file}
 # Precedence: environment variable ({env}<KEY>) > this file > default. For models the brief's MODEL comes first
 schema = {SCHEMA}
-# {k_hc} = \"~/{hc_rel}\"   # where hc (Herdr) is ({env}{hc_var}. Absolute or ~/). Default ~/{hc_rel}, else hc on PATH
+# {k_hc} = \"~/{hc_rel}\"   # where hc (herdr-core) is ({env}{hc_var}. Absolute or ~/). Default ~/{hc_rel}, else hc on PATH
 # shell = \"/bin/bash\"         # launch shell (terminals, SETUP, VERIFY, {BIN} slot. {env}SHELL. Absolute). Default $SHELL (when sh, bash, zsh, dash or ksh), else /bin/sh
 
 [ask]
@@ -1598,7 +1598,7 @@ schema = {SCHEMA}
 # {k_channel} = \"{ASK_CHANNEL_DEFAULT}\"      # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with {BIN} ask ({env}{channel_var})
 
 [{t_agent}]
-# {k_kind} = \"{kind_def}\"         # the coding agent that runs the banto, leads, workers and reviewers. Supported: {kinds} (Claude Code); others planned ({env}{kind_var})
+# {k_kind} = \"{kind_def}\"         # the coding agent that runs the banto, leads, workers and reviewers. Supported: {kinds} (Claude Code) ({env}{kind_var})
 
 [models]
 # worker = \"{WORKER_MODEL_DEFAULT}\"     # worker ({env}WORKER_MODEL)
@@ -1616,7 +1616,7 @@ schema = {SCHEMA}
 # {k_allow} = {allow_def}      # limit the Bash of workers and reviewers of kind scratch jobs to the read-only allowlist ({env}{allow_var})
 
 [{t_herdr}]
-# {k_osc} = {osc_def}         # for a lead's, worker's or reviewer's agent that does not report its status to Herdr, bnt's hooks write working/idle to its terminal ({env}{osc_var})
+# {k_osc} = {osc_def}         # for a lead's, worker's or reviewer's agent that does not report its status to hc, bnt's hooks write working/idle to its terminal ({env}{osc_var})
 
 [limits]
 # wave_parallel = {WAVE_PARALLEL_DEFAULT}          # workers run in parallel in one wave ({env}WAVE_PARALLEL)

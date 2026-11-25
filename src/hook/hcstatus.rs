@@ -1,12 +1,12 @@
-//! The Herdr status for an agent that does not report it.
+//! The hc status for an agent that does not report it.
 //!
 //! Claude Code asks the terminal `OSC 7501 ; ?` once at startup; when the answer is late (high load) it never reports
-//! its status for the life of the process, and Herdr shows `reported: false`, `status: null`. For a lead's, worker's or
+//! its status for the life of the process, and hc shows `reported: false`, `status: null`. For a lead's, worker's or
 //! reviewer's agent (`BANTO_BIND` and `HC_TERMINAL_ID`), the first UserPromptSubmit or PreToolUse hook of the agent
 //! process asks `hc get` once whether it reports itself. If not, the hooks write the status into the agent's own pty:
 //! working on UserPromptSubmit and PreToolUse, idle on a Stop that ends the turn. Best-effort: every failure is ignored.
 //!
-//! The decision is kept in the ledger meta `<HC_OSC_META>:<bind>` as `<claude pid>\t<pty path>` (an empty path
+//! The decision is kept in the ledger meta `<HC_OSC_META>:<bind>` as `<agent pid>\t<pty path>` (an empty path
 //! writes nothing). A new agent process in the same bind (another pid) decides again. The Stop path reads only that
 //! row: it does not call hc and does not spawn ps (the 100 ms budget of Stop).
 
