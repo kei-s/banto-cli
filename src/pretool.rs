@@ -1223,29 +1223,13 @@ fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
         _ => return None,
     }
     let path = sub?.trim_start_matches('/');
-    // whether it writes (-X other than GET, or no -X with a value option) and the values sent
-    let mut method: Option<&str> = None;
-    let mut fields = false;
-    let mut values: Vec<&str> = Vec::new();
-    let mut it = args.iter().map(String::as_str);
-    while let Some(a) = it.next() {
-        match a {
-            "-X" | "--method" => method = it.next(),
-            _ if a.starts_with("--method=") => method = a.split_once('=').map(|(_, v)| v),
-            _ if a.starts_with("-X") && a.len() > 2 => method = Some(&a[2..]),
-            "-f" | "-F" | "--field" | "--raw-field" => {
-                fields = true;
-                values.extend(it.next());
-            }
-            "--input" => fields = true,
-            _ if a.starts_with("--field=") || a.starts_with("--raw-field=") => {
-                fields = true;
-                values.extend(a.split_once('=').map(|(_, v)| v));
-            }
-            _ => {}
-        }
-    }
-    let writes = match method {
+    // whether it writes (the last -X other than GET, or no -X with a value option) and the values sent
+    let GhApi {
+        methods,
+        fields,
+        values,
+    } = gh_api_args(args);
+    let writes = match methods.last() {
         Some(m) => !m.eq_ignore_ascii_case("GET"),
         None => fields,
     };
@@ -1277,6 +1261,44 @@ fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
         return Some(lead_hit(what, fix_publish()));
     }
     None
+}
+
+/// What the options of `gh api` say ([`gh_api_args`]).
+struct GhApi<'a> {
+    /// the methods given with `-X` or `--method`, in order
+    methods: Vec<&'a str>,
+    /// a body is sent (a field option or `--input`)
+    fields: bool,
+    /// the values of the field options
+    values: Vec<&'a str>,
+}
+
+/// Reads the options of `gh api` (a value option takes the next word).
+fn gh_api_args(args: &[String]) -> GhApi<'_> {
+    let mut a = GhApi {
+        methods: Vec::new(),
+        fields: false,
+        values: Vec::new(),
+    };
+    let mut it = args.iter().map(String::as_str);
+    while let Some(w) = it.next() {
+        match w {
+            "-X" | "--method" => a.methods.extend(it.next()),
+            _ if w.starts_with("--method=") => a.methods.extend(w.split_once('=').map(|(_, v)| v)),
+            _ if w.starts_with("-X") && w.len() > 2 => a.methods.push(&w[2..]),
+            "-f" | "-F" | "--field" | "--raw-field" => {
+                a.fields = true;
+                a.values.extend(it.next());
+            }
+            "--input" => a.fields = true,
+            _ if w.starts_with("--field=") || w.starts_with("--raw-field=") => {
+                a.fields = true;
+                a.values.extend(w.split_once('=').map(|(_, v)| v));
+            }
+            _ => {}
+        }
+    }
+    a
 }
 
 /// Why it stopped.
@@ -1407,10 +1429,7 @@ impl Checker<'_> {
             }
             h if h == names::BIN => None,
             h if crate::shell::NAMES.contains(&h) => {
-                let pos = args.iter().position(|a| {
-                    a.starts_with('-') && !a.starts_with("--") && a[1..].contains('c')
-                })?;
-                let body = args.get(pos + 1)?;
+                let body = shell_c_body(args)?;
                 if depth >= DEPTH_MAX {
                     return Some(hit(format!("{head} -c"), WHY_SCRIPT));
                 }
@@ -1654,35 +1673,52 @@ fn heavy_in(src: &str, pats: &[Heavy], depth: usize) -> Option<Hit> {
 /// Calls `f` for each simple command in command position (from [`head_index`] on; inside `$(…)`, `<(…)`, `bash -c '…'`
 /// and `eval` too) and returns the first [`Hit`] it gives. `f` gets the words from the first word on.
 fn walk_heads(src: &str, depth: usize, f: &mut dyn FnMut(&[String]) -> Option<Hit>) -> Option<Hit> {
+    walk_cmds(src, depth, &mut |_, words| {
+        if words.is_empty() { None } else { f(words) }
+    })
+}
+
+/// What [`walk_cmds`] calls for each command: the words before the first word, and the words from it on.
+type CmdVisit<'f, T> = dyn FnMut(&[String], &[String]) -> Option<T> + 'f;
+
+/// Calls `f` for each simple command (also inside `$(…)`, `<(…)`, `bash -c '…'` and `eval`) with the words before the
+/// first word ([`head_index`]: assignments, control words, wrappers) and the words from the first word on (empty for a
+/// command of only assignments), and returns the first value it gives.
+fn walk_cmds<T>(src: &str, depth: usize, f: &mut CmdVisit<'_, T>) -> Option<T> {
     let (items, subs) = split_with_subs(src);
     for item in items.iter().chain(subs.iter().flatten()) {
         let Item::Cmd(words) = item else { continue };
-        let Some(i) = head_index(words) else {
-            continue;
-        };
-        let words = &words[i..];
-        if let Some(h) = f(words) {
+        // without a first word (a line of only assignments), all of it is the prefix
+        let i = head_index(words).unwrap_or(words.len()).min(words.len());
+        let (prefix, words) = words.split_at(i);
+        if let Some(h) = f(prefix, words) {
             return Some(h);
         }
+        let Some(head) = words.first().map(|w| basename(w)) else {
+            continue;
+        };
         if depth >= DEPTH_MAX {
             continue;
         }
-        let head = basename(&words[0]);
         let args = &words[1..];
         let body = match head.as_str() {
-            h if crate::shell::NAMES.contains(&h) => args
-                .iter()
-                .position(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains('c'))
-                .and_then(|pos| args.get(pos + 1))
-                .cloned(),
+            h if crate::shell::NAMES.contains(&h) => shell_c_body(args).cloned(),
             "eval" => Some(args.join(" ")),
             _ => None,
         };
-        if let Some(h) = body.and_then(|b| walk_heads(&b, depth + 1, f)) {
+        if let Some(h) = body.and_then(|b| walk_cmds(&b, depth + 1, f)) {
             return Some(h);
         }
     }
     None
+}
+
+/// The script of a shell's `-c`: the word after the first short option that has `c` in it.
+fn shell_c_body(args: &[String]) -> Option<&String> {
+    let pos = args
+        .iter()
+        .position(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains('c'))?;
+    args.get(pos + 1)
 }
 
 /// Builtins that write assignments (an argument `NAME=val` becomes an assignment).
@@ -1702,38 +1738,15 @@ pub fn check_role_assign(cmd: &str) -> Option<String> {
 
 fn role_assign_in(src: &str, var: &str, depth: usize) -> bool {
     let prefix = format!("{var}=");
-    let (items, subs) = split_with_subs(src);
-    for item in items.iter().chain(subs.iter().flatten()) {
-        let Item::Cmd(words) = item else { continue };
-        // without a first word (a line of only assignments), all of it is the prefix
-        let i = head_index(words).unwrap_or(words.len()).min(words.len());
-        if words[..i].iter().any(|w| w.starts_with(&prefix)) {
-            return true;
+    let assigns = |w: &[String]| w.iter().any(|w| w.starts_with(&prefix));
+    walk_cmds(src, depth, &mut |before, words| {
+        if assigns(before) {
+            return Some(());
         }
-        let Some(head) = words.get(i).map(|w| basename(w)) else {
-            continue;
-        };
-        let args = &words[i + 1..];
-        if DECLARE_HEADS.contains(&head.as_str()) && args.iter().any(|w| w.starts_with(&prefix)) {
-            return true;
-        }
-        if depth >= DEPTH_MAX {
-            continue;
-        }
-        let body = match head.as_str() {
-            h if crate::shell::NAMES.contains(&h) => args
-                .iter()
-                .position(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains('c'))
-                .and_then(|pos| args.get(pos + 1))
-                .cloned(),
-            "eval" => Some(args.join(" ")),
-            _ => None,
-        };
-        if body.is_some_and(|b| role_assign_in(&b, var, depth + 1)) {
-            return true;
-        }
-    }
-    false
+        let head = basename(words.first()?);
+        (DECLARE_HEADS.contains(&head.as_str()) && assigns(&words[1..])).then_some(())
+    })
+    .is_some()
 }
 
 /// Whether the agent that called the hook is the banto or a role bnt starts (a lead, worker, reviewer, judge
@@ -2172,21 +2185,10 @@ fn gh(args: &[String]) -> Option<Hit> {
         .collect();
     let group = *words.first()?;
     if group == "api" {
-        let mut it = args.iter().map(String::as_str).peekable();
-        while let Some(a) = it.next() {
-            let method = match a {
-                "-X" | "--method" => it.peek().copied(),
-                _ if a.starts_with("--method=") => a.split_once('=').map(|(_, v)| v),
-                _ if a.starts_with("-X") && a.len() > 2 => Some(&a[2..]),
-                "-f" | "-F" | "--field" | "--raw-field" | "--input" => Some("POST"),
-                _ if a.starts_with("--field=") || a.starts_with("--raw-field=") => Some("POST"),
-                _ => None,
-            };
-            if method.is_some_and(|m| !m.eq_ignore_ascii_case("GET")) {
-                return Some(hit("gh api (not GET)", WHY_PUSH));
-            }
-        }
-        return None;
+        // any method other than GET, or any body, is a write (a GET with a field still sends it)
+        let a = gh_api_args(args);
+        let writes = a.fields || a.methods.iter().any(|m| !m.eq_ignore_ascii_case("GET"));
+        return writes.then(|| hit("gh api (not GET)", WHY_PUSH));
     }
     const GROUPS: &[&str] = &[
         "pr",
