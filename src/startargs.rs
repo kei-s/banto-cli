@@ -49,8 +49,9 @@ pub(crate) struct StartArgs {
 }
 
 pub(crate) fn start_usage() -> String {
+    let args = start_args_rules();
     format!(
-        "{BIN} start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--surface sdk|term] [--rollback '<how to undo>'] [--external-file <path>] [--force] [<repo>] <short> <theme> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). repo only for kind repo and machine. --rollback is required for machine and external. --mcp: the job uses MCP. --web: the job reads the web (WebFetch for lead, worker and reviewer). --artifact: a making job (Artifact and Claude Docs tools for the lead only). --surface: where the lead runs (sdk: the Agent SDK host, term: a terminal. Default: config [launch] surface, else term. Workers and reviewers stay in terminals). --force passes the load and free space gates) | {BIN} start --from-queue <ID> [--force]"
+        "{BIN} start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--surface sdk|term] [--rollback '<how to undo>'] [--external-file <path>] [--force] [<repo>] <short> <theme> (job text on stdin. {args}. --external-file: text the user pasted (wrapped as external text and appended after the job text). repo only for kind repo and machine. --rollback is required for machine and external. --mcp: the job uses MCP. --web: the job reads the web (WebFetch for lead, worker and reviewer). --artifact: a making job (Artifact and Claude Docs tools for the lead only). --surface: where the lead runs (sdk: the Agent SDK host, term: a terminal. Default: config [launch] surface, else term. Workers and reviewers stay in terminals). --force passes the load and free space gates) | {BIN} start --from-queue <ID> [--force]"
     )
 }
 
@@ -159,20 +160,28 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         if !p.is_absolute() || !p.is_dir() {
             return Err(Fail::usage(
                 format!("repo must be the absolute path of an existing folder: {r}"),
-                usage,
+                repo_fix(r),
             ));
         }
     }
-    if !valid_word(&short, 12, &['-']) {
+    if !valid_word(&short, names::START_SHORT_MAX, &['-']) {
         return Err(Fail::usage(
-            format!("bad short name: {short} (lower-case letters, digits and hyphens, up to 12)"),
-            usage,
+            format!(
+                "bad short name: {short} ({}, up to {})",
+                names::START_WORD_CHARS,
+                names::START_SHORT_MAX
+            ),
+            short_fix(&short),
         ));
     }
-    if !valid_word(&theme, 40, &['-']) {
+    if !valid_word(&theme, names::START_THEME_MAX, &['-']) {
         return Err(Fail::usage(
-            format!("bad theme: {theme} (lower-case letters, digits and hyphens, up to 40)"),
-            usage,
+            format!(
+                "bad theme: {theme} ({}, up to {})",
+                names::START_WORD_CHARS,
+                names::START_THEME_MAX
+            ),
+            theme_fix(&theme),
         ));
     }
     let paths = split_list(a.val("paths"));
@@ -207,4 +216,74 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         surface,
         external: None,
     })
+}
+
+/// The rules of the positional arguments of start (the usage, `bnt help` and `bnt help start` print the same text; the
+/// numbers come from the constants in names).
+pub fn start_args_rules() -> String {
+    let chars = names::START_WORD_CHARS;
+    format!(
+        "<repo>: the absolute path of an existing folder (the local clone, not owner/repo). \
+<short>: {chars}, up to {} (e.g. {}). <theme>: {chars}, up to {} (no Japanese; put a Japanese title at the head of the job text). \
+machine and external need --rollback '<how to undo>'",
+        names::START_SHORT_MAX,
+        names::START_SHORT_EXAMPLE,
+        names::START_THEME_MAX,
+    )
+}
+
+/// How to fix a bad repo (an owner/repo form, a relative path, a folder that does not exist).
+fn repo_fix(r: &str) -> String {
+    let p = Path::new(r);
+    let how = "pass the absolute path of your local clone";
+    if !p.is_absolute() && r.matches('/').count() == 1 && !r.starts_with('.') {
+        format!("{r} looks like owner/repo; {how}")
+    } else if !p.is_absolute() {
+        format!("pass an absolute path, not a relative one; {how}")
+    } else {
+        format!("the folder does not exist; {how}")
+    }
+}
+
+/// Whether a character is outside the allowed set (the length and emptiness are not looked at).
+fn has_bad_char(s: &str) -> bool {
+    s.chars()
+        .any(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+}
+
+/// How to fix a bad short (too long, a character outside the set, empty).
+fn short_fix(short: &str) -> String {
+    let max = names::START_SHORT_MAX;
+    let ex = names::START_SHORT_EXAMPLE;
+    let chars = names::START_WORD_CHARS;
+    if has_bad_char(short) {
+        format!("use only {chars} in <short>, up to {max} (e.g. {ex})")
+    } else if short.len() > max {
+        format!(
+            "shorten <short> to {max} characters or fewer (it has {}; e.g. {ex})",
+            short.len()
+        )
+    } else {
+        format!("give a <short> of {chars}, up to {max} (e.g. {ex})")
+    }
+}
+
+/// How to fix a bad theme (Japanese or other characters outside the set, too long, empty).
+fn theme_fix(theme: &str) -> String {
+    let max = names::START_THEME_MAX;
+    let chars = names::START_WORD_CHARS;
+    if !theme.is_ascii() {
+        format!(
+            "write <theme> in {chars} (up to {max}); put the Japanese title at the head of the job text"
+        )
+    } else if has_bad_char(theme) {
+        format!("use only {chars} in <theme>, up to {max}")
+    } else if theme.len() > max {
+        format!(
+            "shorten <theme> to {max} characters or fewer (it has {})",
+            theme.len()
+        )
+    } else {
+        format!("give a <theme> of {chars}, up to {max}")
+    }
 }

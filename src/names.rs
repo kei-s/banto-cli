@@ -829,6 +829,18 @@ pub const NEXT_CANDS_HEAD: &str = "## Next candidates";
 /// The Japanese form of [`NEXT_CANDS_HEAD`]; readers take both, because a lead may write the final in Japanese.
 pub const NEXT_CANDS_HEAD_JA: &str = "## 次の候補";
 
+/// The longest `<short>` of `bnt start` and `queue add` (lower-case ASCII letters, digits and hyphens). The check, the
+/// usage, the help and the Fix lines are built from it; tests/guide.rs checks the number in share/docs/banto.md.
+pub const START_SHORT_MAX: usize = 12;
+/// The longest `<theme>` of `bnt start` (and the theme of a job name `YYYYmmdd-<theme>`). Characters:
+/// [`START_WORD_CHARS`].
+pub const START_THEME_MAX: usize = 40;
+/// The characters a `<short>` and a `<theme>` may use (the check takes lower-case ASCII letters, digits and hyphens).
+pub const START_WORD_CHARS: &str = "lower-case ASCII letters, digits and hyphens";
+/// A good `<short>` for the Fix of one that is too long (`conv-handoff-stale-cursor` made short; at most
+/// [`START_SHORT_MAX`] characters).
+pub const START_SHORT_EXAMPLE: &str = "conv-cursor";
+
 /// The most next-candidate items of a final.
 pub const NEXT_CANDS_MAX: usize = 3;
 

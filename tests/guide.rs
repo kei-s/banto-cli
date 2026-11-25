@@ -198,6 +198,30 @@ fn banto_doc_json_commands_match_help_and_run() {
     }
 }
 
+/// The numbers of the start arguments in banto.md (the most characters of short and theme) are the ones the check
+/// uses (the wording is not looked at).
+#[test]
+fn banto_doc_start_arg_limits_match_constants() {
+    let doc = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("share/docs/banto.md"),
+    )
+    .unwrap();
+    let limit = |arg: &str| -> usize {
+        let line = doc
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("- `{arg}`")))
+            .unwrap_or_else(|| panic!("banto.md has a line for {arg}"));
+        let rest = &line[line.find("up to ").expect("up to N") + "up to ".len()..];
+        rest.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(limit("<short>"), names::START_SHORT_MAX);
+    assert_eq!(limit("<theme>"), names::START_THEME_MAX);
+}
+
 // ---------------------------------------------------------------- next (lead)
 
 /// The lead's next: (name, set up the ledger, phase word, the next line contains)

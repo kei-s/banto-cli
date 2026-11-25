@@ -206,6 +206,8 @@ pub fn help_phase(name: &str) -> String {
         verify::MARK_FORBIDDEN,
         verify::MARK_UNMATCHED,
     );
+    let rules = crate::startargs::start_args_rules();
+    let ex = names::START_SHORT_EXAMPLE;
     let body = match name {
         "start" => format!(
             "\
@@ -217,6 +219,8 @@ pub fn help_phase(name: &str) -> String {
 2. machine and external need --rollback '<how to undo>' (missing or empty: exit 2; it stays in the ledger and {BIN} show shows it)
 3. Pass the job text in the user's own words on stdin:
    cat job.md | {BIN} start --project <p> [--kind repo|machine|scratch|external] [--rollback '<how to undo>'] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [<repo>] <short> <theme>
+   {rules}
+   Example: {BIN} start --project <p> /home/user/src/app {ex} fix-stale-cursor (not owner/repo, not conv-handoff-stale-cursor, no Japanese theme)
    For jobs that use MCP (research and so on), add --mcp to start (only those jobs let the lead, workers and reviewers use MCP tools.
    reopen, worker and reviewer carry it over. Writing outside through MCP is external-publish; the lead asks with a question)
    For jobs that read web pages, add --web to start (only those give the lead WebSearch and WebFetch, and workers and reviewers WebFetch. Carried over like --mcp)

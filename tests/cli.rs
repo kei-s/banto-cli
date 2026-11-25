@@ -281,6 +281,40 @@ fn usage_errors_are_exit_2() {
     }
 }
 
+/// Each wrong start argument (an owner/repo, a long short, a Japanese theme) is exit 2 with a Fix line of its own, not
+/// the whole usage (the wording is not looked at).
+#[test]
+fn start_argument_errors_each_have_their_own_fix() {
+    let s = Sandbox::seeded();
+    let fix = |args: &[&str]| -> String {
+        let o = run(
+            s.banto()
+                .args(["start", "--project", "p", "--kind", "repo"])
+                .args(args),
+            Some("x"),
+        );
+        o.fails(2);
+        o.stderr
+            .lines()
+            .find(|l| l.starts_with(names::FIX_MARK))
+            .unwrap()
+            .to_string()
+    };
+    let dir = s.dir.to_string_lossy().to_string();
+    let fixes = [
+        fix(&["owner/repo", "ok", "fine-theme"]),
+        fix(&[&dir, "conv-handoff-stale-cursor", "fine-theme"]),
+        fix(&[&dir, "ok", "日本語"]),
+    ];
+    let usage = fix(&[&dir, "ok"]);
+    for (i, f) in fixes.iter().enumerate() {
+        assert_ne!(f, &usage, "{f}");
+        for g in &fixes[i + 1..] {
+            assert_ne!(f, g);
+        }
+    }
+}
+
 #[test]
 fn bind_session_rules_from_lib() {
     let s = Sandbox::new();

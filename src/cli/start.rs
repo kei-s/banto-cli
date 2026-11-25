@@ -23,17 +23,21 @@ use super::finish::route_word;
 
 /// Checks a job name (`^[0-9]{8}-[a-z0-9-]{1,40}$`) and returns its theme.
 pub(super) fn valid_job_name(name: &str) -> Res<String> {
+    let max = names::START_THEME_MAX;
     let bad = || {
         Fail::usage(
             format!("bad job name: {name}"),
-            "a job name is YYYYmmdd-<theme> (theme: lower-case letters, digits and hyphens, up to 40)",
+            format!(
+                "a job name is YYYYmmdd-<theme> (theme: {}, up to {max})",
+                names::START_WORD_CHARS
+            ),
         )
     };
     let (date, theme) = name.split_once('-').ok_or_else(bad)?;
     if date.len() != 8
         || !date.chars().all(|c| c.is_ascii_digit())
         || theme.is_empty()
-        || theme.len() > 40
+        || theme.len() > max
         || !theme
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

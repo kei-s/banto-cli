@@ -76,6 +76,7 @@ Commands:
                                       allows Artifact and Claude Docs for the lead (a job that builds something). machine and external need
                                       --rollback (exit 2 without it), and a running job of a different repo is let through. A high load average is
                                       exit 12; too little free worktree space is exit 11. --force goes past them (recorded in events))
+                                      {rules}
   start --from-queue <ID> [--force]   start a queued job (banto)
                                       --external-file <path> (start, queue add, post request): text the user pasted
                                       (an issue, a log, someone else's message). bnt wraps it as external text
@@ -152,8 +153,7 @@ Commands:
                                       the whole body. For terminals, hc shows a finished terminal as gone. --no-hc does not call hc and shows the ledger as is)
   show <message ID> --answer-line <decision>=<option>,… [--json]
                                       build the post answer line from the options chosen for a question or final (--approve is the option's
-                                      --approve X, or the approval it needs, of the decision where the recommendation was chosen. No --via. The body is not built.
-                                      Put printf '%s' '<answer text>' | in front and run it. --json is JSON with one key, line)
+                                      --approve X, or the approval it needs, of the decision where the recommendation was chosen. No --via. The body is not built.                                      Put printf '%s' '<answer text>' | in front and run it. --json is JSON with one key, line)
   status [--brief] [--json [--all [--done-since <ms>]] [--with-body]] [--no-hc]
                                       the overall state (--all also shows finished jobs, up to {done}. --done-since shows jobs
                                       closed at or after the epoch ms without cutting by count. --with-body puts the body in open_messages. --no-hc does not call hc).
@@ -194,6 +194,7 @@ Phases ({BIN} help <phase>):
         role = names::env_var("ROLE"),
         ui = context::UI,
         ap = message::APPROVE_USAGE,
+        rules = crate::startargs::start_args_rules(),
     )
 }
 

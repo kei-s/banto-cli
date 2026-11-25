@@ -27,7 +27,7 @@ src/startargs.rs cli lifecycle message json hooks guide sdk
 src/context.rs cli lifecycle hooks pretool codex
 src/env.rs cli config robust
 src/error.rs cli message
-src/names.rs cli release config
+src/names.rs cli release config guide
 src/ledger.rs ledger robust json
 # word.rs: the stored words of ledger rows (job state and kind, message kind, roles)
 src/word.rs ledger json lifecycle message
