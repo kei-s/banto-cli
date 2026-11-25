@@ -3,6 +3,9 @@
 use crate::context::Role;
 use crate::launch::Launch;
 
+/// The tools that write a file (`tool_input.file_path`).
+pub const WRITE_TOOLS: &[&str] = &["Edit", "Write"];
+
 /// Tools removed from the claude of leads, workers and reviewers. No role uses them, and they take most of the fixed cost
 /// of the context (System tools). Agent, Read, Bash, Edit and Write are not removed.
 ///

@@ -41,10 +41,12 @@ fn lab(kind: &str, extra: &str) -> Sandbox {
     s
 }
 
-/// The fakes (hc, codex, the settings folder of codex, the shell, PATH) and short waits
+/// The fakes (hc, codex, the settings folder of codex, the shell, PATH) and short waits. The fake codex plays the
+/// SessionStart hook of a trusted plugin
 fn wire<'a>(s: &Sandbox, c: &'a mut Command) -> &'a mut Command {
     s.with_hc(c)
         .env("CODEX_HOME", s.dir.join(".codex"))
+        .env("FAKE_CODEX_BNT", env!("CARGO_BIN_EXE_bnt"))
         .env(names::env_var("SHELL"), "/bin/bash")
         .env(names::env_var("TRUST_POLL_MS"), "50")
         .env(names::env_var("TRUST_WAIT_MS"), "2000")
@@ -137,6 +139,28 @@ fn worker_on_codex_starts_codex_with_the_gate_flags() {
     ] {
         assert!(e.contains(&want), "no {want}: {e:?}");
     }
+}
+
+/// codex skips hooks the user has not trusted: a worker whose SessionStart hook did not run is not taken as started
+/// (its hc state alone does not count); its terminal is stopped and it is exit 13
+#[test]
+fn worker_on_codex_without_the_start_mark_is_stopped() {
+    let s = lab("scratch", "");
+    write_brief(&s, T);
+    let mut c = herd(&s);
+    c.env_remove("FAKE_CODEX_BNT")
+        .env(names::env_var("TRUST_WAIT_MS"), "300")
+        .args(["worker", T]);
+    run(&mut c, None).fails(13);
+    assert!(codex_args(&s).is_some(), "codex did not start");
+    let term = format!("{SHORT}-{T}");
+    assert!(
+        s.hc_calls()
+            .iter()
+            .any(|c| c.starts_with("kill") && c.contains(&term)),
+        "{:?}",
+        s.hc_calls()
+    );
 }
 
 /// A lead on codex gets `[agent] codex_model` as --model; `[models] lead` is Claude Code's and does not go to codex.

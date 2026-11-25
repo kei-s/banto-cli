@@ -1,7 +1,12 @@
 //! The Codex CLI adapter: how `bnt` finds and starts codex, the arguments it gives it, where codex keeps its records,
 //! and the names of its files and tools. Only [`crate::agent`] calls into here; the rest of the crate goes through it.
 //!
-//! codex runs in an hc terminal only (no SDK host), with the same `bnt hook pre-tool` as its gate as Claude Code.
+//! codex runs in an hc terminal only (no SDK host), with the same `bnt hook pre-tool` as its gate as Claude Code. Codex
+//! skips a hook that the user has not trusted and lets a tool through when a hook answers `ask`, so bnt waits for the
+//! SessionStart mark before it calls a role started, denies the tools of a role without that mark, and answers deny
+//! where Claude Code gets ask ([`super::caps`]).
+
+pub mod patch;
 
 use std::path::{Path, PathBuf};
 
@@ -72,6 +77,24 @@ pub const PLUGIN_MARKETPLACE_JSON: &str = ".agents/plugins/marketplace.json";
 
 /// The tool Codex asks the user with (it has no buttons that bnt reads; asks go through the ledger).
 pub const ASK_TOOL: &str = "request_user_input";
+/// The file edit tool of Codex (its `tool_input.command` is the patch text, [`patch::targets`]).
+pub const PATCH_TOOL: &str = "apply_patch";
+
+/// The paths an `apply_patch` call writes (the patch text in `tool_input.command`); None for another tool. A patch that
+/// names no path gives one empty path, which no root holds.
+pub fn write_targets(tool: &str, input: &serde_json::Value) -> Option<Vec<String>> {
+    if tool != PATCH_TOOL {
+        return None;
+    }
+    let text = input
+        .get("tool_input")
+        .and_then(|t| t.get("command"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let t = patch::targets(text);
+    Some(if t.is_empty() { vec![String::new()] } else { t })
+}
+
 /// The `hc keys` key that clears the input box (unverified for codex; [`input_box`] does not read the box, so bnt never
 /// presses it).
 pub const CLEAR_INPUT_KEY: &str = "ctrl+u";

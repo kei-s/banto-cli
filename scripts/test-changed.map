@@ -23,7 +23,7 @@ src/cli/* cli lifecycle message json hooks
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker
 src/startargs.rs cli lifecycle message json hooks guide sdk
-src/context.rs cli lifecycle hooks
+src/context.rs cli lifecycle hooks pretool codex
 src/env.rs cli config robust
 src/error.rs cli message
 src/names.rs cli release config
@@ -52,7 +52,7 @@ src/guard.rs pretool
 src/stats.rs stats
 src/bin/* stats
 src/steps.rs worker flow
-src/workers.rs worker guide lifecycle
+src/workers.rs worker guide lifecycle codex
 src/workercmd.rs worker guide lifecycle codex
 src/brief.rs worker guide lifecycle
 src/report.rs worker guide lifecycle

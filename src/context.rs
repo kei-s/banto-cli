@@ -565,6 +565,15 @@ pub fn term_pid(conn: &Connection, name: &str) -> Res<Option<u32>> {
     Ok(ledger::meta_get(conn, &term_pid_key(name))?.and_then(|v| v.parse().ok()))
 }
 
+/// Whether the terminal of `bind` is in the ledger without the agent pid that SessionStart remembers (its SessionStart
+/// hook has not run). False for a bind that is not in the ledger.
+pub fn lacks_start_mark(conn: &Connection, bind: &str) -> Res<bool> {
+    Ok(match term_by_bind(conn, bind)? {
+        Some(t) => term_pid(conn, &t.name)?.is_none(),
+        None => false,
+    })
+}
+
 /// The agent pids of the workers and reviewers in the ledger (remembered at startup) → (job, role). Closed jobs are left
 /// out. The PreToolUse hook uses it to tell roles apart (src/pretool.rs).
 pub fn worker_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, (String, Role)>> {

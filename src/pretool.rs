@@ -126,11 +126,61 @@ fn gate_json(decision: Decision, reason: impl Into<String>) -> Value {
     })
 }
 
+/// The deny for every tool of a role on an agent that runs only the hooks the user trusted
+/// ([`crate::agent::HookTrust::Reviewed`]) when its terminal has no SessionStart mark (no agent pid in the ledger). The
+/// role is told from that pid, so without it every check below would let the tool through. Only `BANTO_ROLE` and
+/// `BANTO_BIND`, which bnt sets at launch, with a bind the ledger has; anything else passes on to the checks.
+fn unmarked_role(env: &Env) -> Res<Option<Value>> {
+    if crate::agent::caps(crate::agent::running(env)).trust != crate::agent::HookTrust::Reviewed {
+        return Ok(None);
+    }
+    let (Some(role), Some(bind)) = (env.banto("ROLE"), env.banto("BIND")) else {
+        return Ok(None);
+    };
+    let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
+        return Ok(None);
+    };
+    l.conn.busy_timeout(Duration::from_millis(BUSY_MS))?;
+    if !l.read(|tx| context::lacks_start_mark(tx, bind))? {
+        return Ok(None);
+    }
+    Ok(Some(gate_json(
+        Decision::Deny,
+        format!(
+            "The {role} has no SessionStart mark of {bin} (the SessionStart hook did not run, so the agent pid is not in the ledger), \
+             and the gate cannot tell this session's role: every tool is denied. \
+             Fix: stop here; the user trusts the {bin} hooks in /hooks of codex ({bin} doctor shows what is missing) and the role is started again",
+            bin = names::BIN
+        ),
+    )))
+}
+
+/// The answer that asks the person at the screen. An agent that does not support ask lets the tool through on it
+/// ([`crate::agent::AskAnswer::DenyInstead`]), so it gets deny, with the way to ask first.
+fn ask_json(env: &Env, reason: String) -> Value {
+    match crate::agent::caps(crate::agent::running(env)).ask {
+        crate::agent::AskAnswer::Ask => gate_json(Decision::Ask, reason),
+        crate::agent::AskAnswer::DenyInstead => gate_json(
+            Decision::Deny,
+            format!(
+                "{reason}. This agent cannot ask for permission here, so it is denied. \
+                 Fix: ask the user with {bin} ask first; after the answer, the user runs it",
+                bin = names::BIN
+            ),
+        ),
+    }
+}
+
 /// Builds the deny JSON from the hook input (None to let it through).
 pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     let Some(tool) = input.get("tool_name").and_then(Value::as_str) else {
         return Ok(None);
     };
+    // a role on an agent that skips untrusted hooks, whose SessionStart did not run: the role cannot be told from the
+    // ledger, so nothing passes
+    if let Some(v) = unmarked_role(env)? {
+        return Ok(Some(v));
+    }
     let cfg = crate::config::Config::load(env);
     // the approval gate ([[guard]]): checked before mcp__ passes through and before the early return for Bash
     if let Some(v) = guard_gate(env, &cfg, tool, input)? {
@@ -166,10 +216,10 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
             },
         )));
     }
-    // Edit and Write of the workers and reviewers of a scratch job only inside the roots they may write. An agent not in
-    // the ledger and other kinds pass
-    if WORKER_WRITE_TOOLS.contains(&tool) {
-        return Ok(find_worker(env)?.and_then(|w| worker_refuse_write(&w, input)));
+    // the file writes (Edit and Write, apply_patch) of the workers and reviewers of a scratch job only inside the roots
+    // they may write. An agent not in the ledger and other kinds pass
+    if let Some(paths) = crate::agent::write_targets(tool, input) {
+        return Ok(find_worker(env)?.and_then(|w| worker_refuse_write(&w, &paths, input)));
     }
     if tool != "Bash" {
         return Ok(None);
@@ -214,7 +264,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
             Leader::Banto(bases) => guarded.extend(bases.iter().cloned()),
         }
         if let Some(h) = check_publish(cmd, &guarded) {
-            return Ok(Some(leader_json(&leader, &h)));
+            return Ok(Some(leader_json(env, &leader, &h)));
         }
     }
     let home = env.home().ok();
@@ -321,24 +371,15 @@ fn banto_refuse(env: &Env, tool: &str, input: &Value) -> Option<String> {
         .then(|| format!("the banto may write only briefs, memos and the handoff ({path})"))
 }
 
-/// The tools whose target is limited to the roots the workers and reviewers of a scratch job may write.
-pub const WORKER_WRITE_TOOLS: &[&str] = &["Edit", "Write"];
-
-/// The deny JSON when Edit or Write of a worker or reviewer of a scratch job is outside the roots it may write (None for
-/// other kinds and inside the roots).
-fn worker_refuse_write(w: &Worker, input: &Value) -> Option<Value> {
+/// The deny JSON when a file write of a worker or reviewer of a scratch job has a path outside the roots it may write
+/// (`paths`: every path the call writes, [`crate::agent::write_targets`]; None for other kinds and when all are inside
+/// the roots).
+fn worker_refuse_write(w: &Worker, paths: &[String], input: &Value) -> Option<Value> {
     if w.job_kind != Some(crate::records::JobKind::Scratch) {
         return None;
     }
-    let path = input
-        .get("tool_input")
-        .and_then(|t| t.get("file_path"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
     let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
-    if worker_may_write(w, path, cwd) {
-        return None;
-    }
+    let path = paths.iter().find(|p| !worker_may_write(w, p, cwd))?;
     let who = match w.kind() {
         Kind::Worker => "worker",
         Kind::Reviewer => "reviewer",
@@ -726,8 +767,8 @@ fn guard_gate(
     let deny = |reason: String| gate_json(Decision::Deny, reason);
     let job = match &who {
         BillWho::Banto => {
-            return Ok(Some(gate_json(
-                Decision::Ask,
+            return Ok(Some(ask_json(
+                env,
                 format!("{what}. The permission is for this one time only"),
             )));
         }
@@ -1034,10 +1075,10 @@ pub fn find_leader(env: &Env) -> Res<Option<Leader>> {
     })
 }
 
-/// The deny JSON for a lead and the ask JSON for the banto.
-fn leader_json(leader: &Leader, h: &Hit) -> Value {
-    let (decision, reason) = match leader {
-        Leader::Lead(_) => (
+/// The deny JSON for a lead and the ask JSON for the banto ([`ask_json`]).
+fn leader_json(env: &Env, leader: &Leader, h: &Hit) -> Value {
+    match leader {
+        Leader::Lead(_) => gate_json(
             Decision::Deny,
             format!(
                 "The lead cannot run {what} ({why}). {fix}",
@@ -1046,12 +1087,8 @@ fn leader_json(leader: &Leader, h: &Hit) -> Value {
                 fix = h.fix.as_deref().unwrap_or_default(),
             ),
         ),
-        Leader::Banto(_) => (
-            Decision::Ask,
-            format!("{why} ({what})", what = h.what, why = h.why),
-        ),
-    };
-    gate_json(decision, reason)
+        Leader::Banto(_) => ask_json(env, format!("{why} ({what})", what = h.what, why = h.why)),
+    }
 }
 
 /// Looks for merges and pushes to main or the base, force pushes and publishing (repo edit, secret, release create, gh

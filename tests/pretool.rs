@@ -1403,3 +1403,161 @@ fn banto_role_assignment_is_denied_for_banto_claudes() {
     }
     assert_eq!(bash(&f, OTHER_PID, deny[0], &f.main), None);
 }
+
+// ---- codex: apply_patch, ask and the SessionStart mark ------------------------------------------
+
+/// Runs `bnt hook pre-tool` as an agent that bnt started on codex (`BANTO_AGENT=codex` and the role variables launch
+/// sets). codex puts no pid in the hook's environment, so the test door gives the agent pid
+fn pre_tool_codex(s: &Sandbox, pid: u32, role: &[(&str, &str)], input: &str) -> Out {
+    let mut c = s.cmd();
+    c.env(names::env_var(names::AGENT), "codex")
+        .env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), pid.to_string());
+    for (k, v) in role {
+        c.env(names::env_var(k), v);
+    }
+    let o = run(c.args(["hook", "pre-tool"]), Some(input));
+    o.ok();
+    o
+}
+
+fn patch_input(patch: &str, cwd: &Path) -> String {
+    json!({
+        "session_id": "x",
+        "cwd": cwd.to_string_lossy(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "apply_patch",
+        "tool_input": {"command": patch},
+    })
+    .to_string()
+}
+
+/// codex writes files with apply_patch: in a scratch job every path the patch adds, updates, deletes or moves to must
+/// be under the roots the worker may write
+#[test]
+fn scratch_worker_on_codex_patches_only_under_the_writable_roots() {
+    let f = farm();
+    f.s.db()
+        .execute(
+            "UPDATE jobs SET kind='scratch' WHERE name=?1",
+            rusqlite::params![JOB],
+        )
+        .unwrap();
+    let reports = f.s.root().join(names::JOBS_DIR).join(JOB).join("reports");
+    let outside = f.main.join("a.md");
+    let patched = |body: String| {
+        let patch = format!("*** Begin Patch\n{body}*** End Patch\n");
+        denied(&pre_tool_codex(
+            &f.s,
+            WORKER_PID,
+            &[],
+            &patch_input(&patch, &f.wt),
+        ))
+    };
+    let r = patched(format!(
+        "*** Update File: {}\n@@\n-a\n+b\n",
+        outside.display()
+    ))
+    .expect("a patch outside the roots is denied");
+    assert!(r.contains(&outside.display().to_string()), "{r}");
+    for body in [
+        format!(
+            "*** Add File: {}\n+x\n",
+            reports.join("..").join("x.md").display()
+        ),
+        format!("*** Delete File: {}\n", outside.display()),
+        // one path inside and one outside
+        format!(
+            "*** Add File: {}\n+x\n*** Add File: {}\n+y\n",
+            reports.join("t1.md").display(),
+            outside.display()
+        ),
+        // moved out of the work folder
+        format!(
+            "*** Update File: src/a.rs\n*** Move to: {}\n",
+            outside.display()
+        ),
+        // a patch that names no path
+        "garbage\n".to_string(),
+    ] {
+        assert!(patched(body.clone()).is_some(), "{body}");
+    }
+    for body in [
+        format!("*** Add File: {}\n+x\n", reports.join("t1.md").display()),
+        "*** Update File: src/a.rs\n@@\n-a\n+b\n".to_string(),
+    ] {
+        assert_eq!(patched(body.clone()), None, "{body}");
+    }
+}
+
+/// codex lets a tool through on `ask`, so where the banto's Claude Code is asked, an agent on codex is denied
+#[test]
+fn ask_becomes_deny_on_codex() {
+    let f = farm();
+    let mut c = f.s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), BANTO_PID.to_string());
+    run(c.args(["banto", "register"]), None).ok();
+    let merge = bash_input("gh pr merge 5", &f.main);
+    let claude = decision(&pre_tool(&f.s, Some(BANTO_PID), &merge)).map(|d| d.0);
+    assert_eq!(claude.as_deref(), Some("ask"));
+    let codex = decision(&pre_tool_codex(&f.s, BANTO_PID, &[], &merge)).map(|d| d.0);
+    assert_eq!(codex.as_deref(), Some("deny"));
+    // the always-ask rules of [[guard]] too
+    f.s.write_config(GUARDS);
+    let rm = bash_input("aws s3 rm s3://b/k", &f.main);
+    let codex = decision(&pre_tool_codex(&f.s, BANTO_PID, &[], &rm)).map(|d| d.0);
+    assert_eq!(codex.as_deref(), Some("deny"));
+}
+
+/// A role on codex whose SessionStart hook did not run (no agent pid in the ledger for its bind) cannot be told from
+/// the ledger, so every tool is denied; once SessionStart ran, the usual checks decide. On Claude Code nothing changes
+#[test]
+fn codex_role_without_the_start_mark_is_denied_everything() {
+    let f = farm();
+    run(
+        f.s.dev().args([
+            "dev",
+            "bind",
+            "--job",
+            JOB,
+            "--role",
+            "worker",
+            "--task",
+            "t2",
+            "--bind",
+            "bind-t2",
+            "--term",
+            "worker-t2",
+        ]),
+        None,
+    )
+    .ok();
+    let role = [
+        ("ROLE", "worker"),
+        ("JOB", JOB),
+        ("TASK", "t2"),
+        ("BIND", "bind-t2"),
+    ];
+    let ls = bash_input("ls", &f.wt);
+    let r = denied(&pre_tool_codex(&f.s, OTHER_PID, &role, &ls)).expect("no mark: denied");
+    assert!(r.contains("SessionStart"), "{r}");
+    // the same terminal on Claude Code passes as before
+    let mut c = f.s.cmd();
+    for (k, v) in role {
+        c.env(names::env_var(k), v);
+    }
+    let o = run(c.args(["hook", "pre-tool"]), Some(&ls));
+    o.ok();
+    assert_eq!(denied(&o), None);
+    // a codex worker with the mark: ls passes, a push is denied by the usual check
+    let bound = [
+        ("ROLE", "worker"),
+        ("JOB", JOB),
+        ("TASK", "t1"),
+        ("BIND", WORKER_BIND),
+    ];
+    assert_eq!(denied(&pre_tool_codex(&f.s, WORKER_PID, &bound, &ls)), None);
+    let push = bash_input("git push origin main", &f.wt);
+    assert!(denied(&pre_tool_codex(&f.s, WORKER_PID, &bound, &push)).is_some());
+}

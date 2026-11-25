@@ -563,6 +563,9 @@ pub struct Boot<'a> {
     pub role: crate::context::RoleKind,
     pub term: &'a str,
     pub bind: &'a str,
+    /// the agent runs only the hooks the user trusted: it counts as started only when SessionStart bound the bind (a
+    /// state alone does not), and without that mark in time the terminal is stopped (exit 13)
+    pub needs_mark: bool,
 }
 
 /// Checks that the started agent is running: the SessionStart hook bound the bind (terms.session_id), or a state shows
@@ -573,7 +576,8 @@ pub struct Boot<'a> {
 /// it cannot be confirmed within the limit: stopped at a prompt is exit 5 (with the end of the screen), an ended
 /// terminal is exit 13, and otherwise (the terminal lives and shows no prompt; usually just slow under load) it is not a
 /// failure: it returns a `pending` line and writes [`names::OP_BOOT_PENDING`] in events (when it binds later,
-/// `bind_session` writes [`names::OP_BOOT_CONFIRMED`]).
+/// `bind_session` writes [`names::OP_BOOT_CONFIRMED`]). An agent that needs the SessionStart mark ([`Boot::needs_mark`])
+/// counts as started only when bound; without the mark in time its terminal is stopped and it is exit 13.
 pub fn wait_started(
     env: &Env,
     l: &mut Ledger,
@@ -607,7 +611,17 @@ pub fn wait_started(
         let (scr, dialog) = match status_state(path, term) {
             Some(Ok(st)) => {
                 if st.state != "blocked" {
-                    return Ok(answered);
+                    if !boot.needs_mark || bound(l) {
+                        return Ok(answered);
+                    }
+                    std::thread::sleep(poll);
+                    if start.elapsed() < max {
+                        continue;
+                    }
+                    if hc::is_live(path, term) == Some(false) {
+                        return Err(ended());
+                    }
+                    return Err(no_mark(path, term, max));
                 }
                 let scr = screen(path, term);
                 let trust = st.is_trust_dialog(&scr);
@@ -667,6 +681,9 @@ pub fn wait_started(
                 if hc::is_live(path, term) == Some(false) {
                     return Err(ended());
                 }
+                if boot.needs_mark {
+                    return Err(no_mark(path, term, max));
+                }
                 let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let pending = l.write(|tx| {
                     crate::context::record_boot_pending(
@@ -703,6 +720,22 @@ pub fn wait_started(
         }
         std::thread::sleep(poll);
     }
+}
+
+/// The failure of a terminal whose agent did not bind within `max` though it needs the SessionStart mark
+/// ([`Boot::needs_mark`]): the hooks of bnt did not run there, so its gate is not alive. The terminal is stopped.
+fn no_mark(path: &Path, term: &str, max: Duration) -> Fail {
+    let _ = hc::kill_and_rm(path, term);
+    Fail::new(
+        Code::External,
+        format!(
+            "terminal {term} started, but the SessionStart hook of {BIN} did not run there within {} s, so its gate is not alive (the agent skips hooks the user has not trusted). The terminal was stopped",
+            max.as_secs()
+        ),
+        format!(
+            "check with {BIN} doctor, trust the {BIN} hooks in /hooks of codex, then run the same command again (it is written in the ledger)"
+        ),
+    )
 }
 
 /// The checks before worker (the lead, running, the task name, the length of the terminal name): (job, terminal name).

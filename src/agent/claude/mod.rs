@@ -287,6 +287,19 @@ pub fn launches_child(head: &str, words: &[String]) -> bool {
     head == EXE || words.iter().any(|w| w.starts_with(NPM_PACKAGE))
 }
 
+/// The target (`file_path`) of an Edit or Write call; None for another tool.
+pub fn write_targets(tool: &str, input: &Value) -> Option<Vec<String>> {
+    if !tools::WRITE_TOOLS.contains(&tool) {
+        return None;
+    }
+    let path = input
+        .get("tool_input")
+        .and_then(|t| t.get("file_path"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Some(vec![path.to_string()])
+}
+
 /// A line of only box-drawing characters (above and below Claude Code's input box).
 fn is_rule(line: &str) -> bool {
     let t = line.trim();

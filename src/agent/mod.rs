@@ -532,6 +532,16 @@ pub fn child_agent(head: &str, words: &[String]) -> Option<AgentKind> {
     })
 }
 
+/// The paths a tool call writes, when the tool is a file write tool of any kind (Claude Code's Edit and Write, Codex's
+/// apply_patch); None for other tools. Every kind is looked for, whatever runs the hook, so an input of either form is
+/// checked.
+pub fn write_targets(tool: &str, input: &Value) -> Option<Vec<String>> {
+    KINDS.iter().find_map(|k| match k {
+        AgentKind::Claude => claude::write_targets(tool, input),
+        AgentKind::Codex => codex::write_targets(tool, input),
+    })
+}
+
 /// The banto's built-in tools (an allowlist).
 pub fn banto_tools(kind: AgentKind) -> &'static [&'static str] {
     match kind {

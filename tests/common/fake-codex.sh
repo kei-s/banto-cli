@@ -4,6 +4,8 @@
 # fake-gh.sh. The answers come from the environment:
 #   FAKE_CODEX_LOGIN_EXIT  exit of `login status` (default 0; it prints nothing)
 #   FAKE_CODEX_HOOKS       the effective state of the hooks line of `features list` (default true)
+#   FAKE_CODEX_BNT         at a session start, play the SessionStart hook with this bnt (`bnt hook session-start`, as
+#                          the trusted plugin hook would); without it the hook does not run (an untrusted hook)
 # `plugin list` prints the plugin ids in codex-plugins (one per line); `plugin add <id>` adds one there after a
 # `plugin marketplace add <root>` of a root with .agents/plugins/marketplace.json. Any other call is a session start:
 # it writes its arguments one per line to codex-run.args and its environment to codex-run.env, then exits 0.
@@ -28,5 +30,8 @@ case "$1 $2" in
     echo "$3" >>"$D/codex-plugins" ;;
   *)
     for a in "$@"; do printf '%s\n' "$a"; done >"$D/codex-run.args"
-    env >"$D/codex-run.env" ;;
+    env >"$D/codex-run.env"
+    if [ -n "${FAKE_CODEX_BNT:-}" ]; then
+      printf '%s' '{"session_id":"codex-session-1","source":"startup"}' | "${FAKE_CODEX_BNT}" hook session-start >/dev/null 2>&1
+    fi ;;
 esac
