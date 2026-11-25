@@ -52,7 +52,7 @@ pub fn sequence(state: State, kind: crate::agent::AgentKind) -> Vec<u8> {
         "\x1b]{};state={}:app={}\x07",
         names::OSC_STATUS_CODE,
         state.word(),
-        crate::agent::osc_app(kind)
+        crate::agent::profile(kind).osc_app
     )
     .into_bytes()
 }

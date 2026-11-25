@@ -42,7 +42,8 @@ pub fn cwd_warning(root: &Path, cwd: &Path) -> Option<String> {
 
 /// The banto's home files ([`agent::BANTO`] has them).
 fn files() -> Res<HomeFiles> {
-    agent::home_files(agent::BANTO)
+    agent::profile(agent::BANTO)
+        .home_files
         .ok_or_else(|| Fail::internal("the banto's agent has no home files"))
 }
 

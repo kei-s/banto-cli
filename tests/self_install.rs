@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use banto_cli::agent::claude::{PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON, SETTINGS_JSON_REL};
-use banto_cli::agent::{AgentKind, place_moved_line};
+use banto_cli::agent::{AgentKind, profile};
 use banto_cli::bundle;
 use banto_cli::names::{
     BANTO_DOC, BIN, BIN_LINK_REL, DB_FILE, DOCS_DIR_REL, OLD_PLACE_REL, RELEASES_REL, ROLLBACK_REL,
@@ -667,7 +667,7 @@ fn install_moves_the_old_place() {
     assert_eq!((last[2].as_str(), last[3].as_str()), (v.as_str(), OLD));
     assert_eq!(
         out.lines().last(),
-        Some(place_moved_line(AgentKind::Claude)),
+        Some(profile(AgentKind::Claude).place_moved_line),
         "{out}"
     );
 }
@@ -719,7 +719,7 @@ fn install_with_only_user_files_left_does_not_move_again() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert_ne!(
         out.lines().last(),
-        Some(place_moved_line(AgentKind::Claude))
+        Some(profile(AgentKind::Claude).place_moved_line)
     );
     assert!(
         out.contains(&old.join("notes.md").display().to_string()),
@@ -742,7 +742,7 @@ fn second_install_after_the_move_moves_nothing() {
     assert!(!sb.home().join(OLD_PLACE_REL).exists());
     assert_ne!(
         out.lines().last(),
-        Some(place_moved_line(AgentKind::Claude))
+        Some(profile(AgentKind::Claude).place_moved_line)
     );
     assert_eq!(sb.current(), git_of_bnt());
 }

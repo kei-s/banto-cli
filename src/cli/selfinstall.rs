@@ -246,7 +246,7 @@ struct Places {
 }
 
 impl Places {
-    fn new(home: &Path, kind: AgentKind) -> Places {
+    fn new(home: &Path) -> Places {
         let rel = home.join(names::RELEASES_REL);
         let link = home.join(names::BIN_LINK_REL);
         let sdk_entry = home.join(names::SDK_HOST_REL);
@@ -255,7 +255,7 @@ impl Places {
             history: rel.join(names::RELEASES_HISTORY),
             stats_link: link.with_file_name(names::STATS_BIN),
             rollback: home.join(names::ROLLBACK_REL),
-            plugin_dir: home.join(agent::plugin_dir_rel(kind)),
+            plugin_dir: home.join(agent::PLUGIN_DIR_REL),
             docs: home.join(names::DOCS_DIR_REL),
             db: home.join(names::STATE_ROOT_REL).join(names::DB_FILE),
             old: home.join(names::OLD_PLACE_REL),
@@ -677,7 +677,7 @@ fn fake_env(d: &Path, prog: &Path, shell: &SlotShell, kind: AgentKind) -> Comman
         .env(env_var(names::CONFIG), names::CONFIG_NONE)
         .env(env_var(names::HC_BIN), d.join("hc"))
         .env(env_var(names::HC_CHECK_TIMEOUT_MS), FAKE_HC_CHECK_MS)
-        .env(env_var(agent::bin_var(kind)), d.join("true"))
+        .env(env_var(agent::profile(kind).bin_var), d.join("true"))
         .env(env_var("GH_BIN"), d.join("no-gh"))
         .env(env_var("HERDR_APP_BIN"), d.join("no-herdr-app"));
     match shell {
@@ -810,7 +810,7 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         None => std::env::current_exe()?,
     };
     let kind = crate::config::Config::load(env).agent_kind(env)?;
-    let p = Places::new(&home, kind);
+    let p = Places::new(&home);
     fs::create_dir_all(&p.rel)?;
     if let Some(d) = p.link.parent() {
         fs::create_dir_all(d)?;
@@ -932,13 +932,13 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         );
     }
     if plugin_changed && !moved {
-        println!("{}", agent::restart_line(run.kind));
+        println!("{}", agent::profile(run.kind).restart_line);
     }
     // 8. The post-install checks
     let checked = run.post_checks(&post_dir, sync_ng);
     // the last line: every running session still has the guides and hooks of the old place
     if moved {
-        println!("{}", agent::place_moved_line(run.kind));
+        println!("{}", agent::profile(run.kind).place_moved_line);
     }
     checked
 }
@@ -1271,7 +1271,7 @@ impl Run<'_> {
     fn smoke(&self, d: &Path, log: &Path, deadline: Instant) -> Res<Result<(), String>> {
         let h = d.join("home");
         // the places of the real HOME, under the throwaway HOME
-        let sm = Places::new(&h, self.kind);
+        let sm = Places::new(&h);
         log_line(
             log,
             &format!(
@@ -1357,13 +1357,14 @@ impl Run<'_> {
             &self
                 .stage
                 .join("plugin")
-                .join(agent::plugin_hooks_json(self.kind)),
+                .join(agent::profile(self.kind).plugin_hooks_json),
             &self.p.link,
         ) {
             return Ok(Err(why));
         }
         let cmds = match hook_paths(
-            &sm.plugin_dir.join(agent::plugin_hooks_json(self.kind)),
+            &sm.plugin_dir
+                .join(agent::profile(self.kind).plugin_hooks_json),
             &sm.link,
         ) {
             Ok(c) => c,
@@ -1565,7 +1566,7 @@ impl Run<'_> {
     /// is moved aside and comes back on failure). Returns whether its hooks.json changed.
     fn place_plugin(&self, guard: &mut Cleanup, moved: bool) -> Res<bool> {
         let staged = self.stage.join("plugin");
-        let hooks = agent::plugin_hooks_json(self.kind);
+        let hooks = agent::profile(self.kind).plugin_hooks_json;
         let changed =
             fs::read(self.p.plugin_dir.join(hooks)).ok() != fs::read(staged.join(hooks)).ok();
         let _ = fs::remove_dir_all(&guard.plugin_new);

@@ -159,11 +159,12 @@ pub fn answered_asks(
 }
 
 /// Whether the prompt is a system notice that Claude Code inserts (Stop hook feedback, task notices, …): true when it
-/// starts, after spaces, with one of [`crate::agent::system_notice_tags`]. The UserPromptSubmit input has no field for this,
+/// starts, after spaces, with one of [`crate::agent::Profile::system_notice_tags`]. The UserPromptSubmit input has no field for this,
 /// so the text decides. A prompt that only mentions a tag word is false.
 pub fn is_system_notice(prompt: &str) -> bool {
     let t = prompt.trim_start();
-    crate::agent::system_notice_tags(crate::agent::BANTO)
+    crate::agent::profile(crate::agent::BANTO)
+        .system_notice_tags
         .iter()
         .any(|tag| t.starts_with(tag))
 }
@@ -239,7 +240,7 @@ pub fn ask_answer(env: &Env, input: &Value) -> Res<()> {
     if input
         .get("tool_name")
         .and_then(Value::as_str)
-        .is_some_and(|t| t != crate::agent::ask_tool(crate::agent::BANTO))
+        .is_some_and(|t| t != crate::agent::profile(crate::agent::BANTO).ask_tool)
     {
         return Ok(());
     }
@@ -250,7 +251,7 @@ pub fn ask_answer(env: &Env, input: &Value) -> Res<()> {
     let Some(answers) = answers_of(input) else {
         return Err(Fail::internal(format!(
             "no answer of {} in the input or the transcript (tool_use_id {}). Not recorded",
-            crate::agent::ask_tool(crate::agent::BANTO),
+            crate::agent::profile(crate::agent::BANTO).ask_tool,
             tool_use_id.unwrap_or("none")
         )));
     };

@@ -127,18 +127,100 @@ pub fn caps(kind: AgentKind) -> Caps {
     }
 }
 
+/// The fixed values of a kind: names, texts and lists that bnt only passes on ([`profile`]).
+#[derive(Clone, Copy)]
+pub struct Profile {
+    /// the folder trust prompt
+    pub trust_prompt: TrustPrompt,
+    /// the banto home's files (None for a kind the banto does not run on, [`BANTO`])
+    pub home_files: Option<HomeFiles>,
+    /// the env suffix (after `BANTO_`) that names the agent's executable (an absolute path; tests put a fake there)
+    pub bin_var: &'static str,
+    /// the agent's own environment variables that a command bnt runs for the agent keeps (its settings folder)
+    pub config_vars: &'static [&'static str],
+    /// the plugin files, built into the binary (see [`crate::bundle`])
+    pub plugin_files: &'static [crate::bundle::File],
+    /// the hooks config inside the plugin root ([`PLUGIN_DIR_REL`]; its commands are `<bnt> hook <name>`)
+    pub plugin_hooks_json: &'static str,
+    /// the permission mode every agent bnt starts gets (shown in the start line of the SDK banto)
+    pub auto_mode: &'static str,
+    /// the environment variable that holds the conversation's session ID in the agent's Bash (None when the agent puts
+    /// none there: a role command then tells its session by the agent's pid, [`crate::context::resolve`])
+    pub session_id_var: Option<&'static str>,
+    /// the `app=` value of the status OSC that bnt writes for an agent that does not report itself
+    pub osc_app: &'static str,
+    /// the name of the agent's tool that asks the user with buttons
+    pub ask_tool: &'static str,
+    /// the tags at the head of the system notices the agent puts into a user prompt
+    pub system_notice_tags: &'static [&'static str],
+    /// the `hc keys` key that clears the agent's input box
+    pub clear_input_key: &'static str,
+    /// the banto's built-in tools (an allowlist)
+    pub banto_tools: &'static [&'static str],
+    /// the banto's tools whose target (`file_path`) is limited to the roots it may write
+    pub banto_write_tools: &'static [&'static str],
+    /// the line an install prints when the agent's hooks changed: how to make the running sessions read them
+    pub restart_line: &'static str,
+    /// the last line of an install that moved bnt's place: the running sessions still have the old guides and hooks
+    pub place_moved_line: &'static str,
+    /// how a user runs a block of shell lines from the agent's prompt (one sentence, for the questions that carry one)
+    pub run_by_hand_hint: &'static str,
+}
+
+/// The fixed values of a kind.
+pub fn profile(kind: AgentKind) -> &'static Profile {
+    match kind {
+        AgentKind::Claude => &Profile {
+            trust_prompt: claude::TRUST_PROMPT,
+            home_files: Some(claude::HOME_FILES),
+            bin_var: claude::BIN_VAR,
+            config_vars: &[claude::CONFIG_DIR_VAR],
+            plugin_files: claude::PLUGIN_FILES,
+            plugin_hooks_json: claude::PLUGIN_HOOKS_JSON,
+            auto_mode: claude::PERMISSION_MODE_AUTO,
+            session_id_var: Some(claude::SESSION_ID_VAR),
+            osc_app: claude::OSC_STATUS_APP,
+            ask_tool: claude::ASK_TOOL,
+            system_notice_tags: claude::SYSTEM_NOTICE_TAGS,
+            clear_input_key: claude::CLEAR_INPUT_KEY,
+            banto_tools: claude::tools::BANTO_TOOLS,
+            banto_write_tools: claude::tools::BANTO_WRITE_TOOLS,
+            restart_line: claude::RESTART_LINE,
+            place_moved_line: claude::PLACE_MOVED_LINE,
+            run_by_hand_hint: claude::RUN_BY_HAND_HINT,
+        },
+        AgentKind::Codex => &Profile {
+            trust_prompt: codex::TRUST_PROMPT,
+            // the banto does not run on codex
+            home_files: None,
+            bin_var: codex::BIN_VAR,
+            config_vars: &[codex::HOME_VAR],
+            plugin_files: codex::PLUGIN_FILES,
+            plugin_hooks_json: codex::PLUGIN_HOOKS_JSON,
+            auto_mode: codex::APPROVAL,
+            session_id_var: None,
+            osc_app: codex::OSC_STATUS_APP,
+            ask_tool: codex::ASK_TOOL,
+            system_notice_tags: &[],
+            clear_input_key: codex::CLEAR_INPUT_KEY,
+            banto_tools: &[],
+            banto_write_tools: &[],
+            restart_line: codex::RESTART_LINE,
+            place_moved_line: codex::PLACE_MOVED_LINE,
+            run_by_hand_hint: codex::RUN_BY_HAND_HINT,
+        },
+    }
+}
+
+/// The root of the plugin that carries the hooks of bnt, relative to `$HOME` (one plugin root carries the files of every
+/// kind).
+pub const PLUGIN_DIR_REL: &str = claude::PLUGIN_DIR_REL;
+
 /// The folder trust prompt of a kind: a text on its screen and the keys that answer "trust".
 #[derive(Debug, Clone, Copy)]
 pub struct TrustPrompt {
     pub mark: &'static str,
     pub keys: &'static [&'static str],
-}
-
-pub fn trust_prompt(kind: AgentKind) -> TrustPrompt {
-    match kind {
-        AgentKind::Claude => claude::TRUST_PROMPT,
-        AgentKind::Codex => codex::TRUST_PROMPT,
-    }
 }
 
 /// The files the agent reads by itself from the folder it starts in (the banto home writes `main`; bnt never writes
@@ -149,15 +231,6 @@ pub struct HomeFiles {
     pub local: &'static str,
     /// The text before a file name that makes the agent load that file (`@banto.md`).
     pub import: &'static str,
-}
-
-/// The banto home's files of a kind. None for a kind the banto does not run on ([`BANTO`]).
-pub fn home_files(kind: AgentKind) -> Option<HomeFiles> {
-    match kind {
-        AgentKind::Claude => Some(claude::HOME_FILES),
-        // the banto does not run on codex
-        AgentKind::Codex => None,
-    }
 }
 
 /// What a start asks of the agent: the SDK host (an SDK lead or the SDK banto), and the user's MCP servers or the
@@ -323,8 +396,8 @@ pub fn tool_vars() -> Vec<String> {
     KINDS
         .iter()
         .flat_map(|k| {
-            std::iter::once(names::env_var(bin_var(*k)))
-                .chain(config_vars(*k).iter().map(|v| v.to_string()))
+            std::iter::once(names::env_var(profile(*k).bin_var))
+                .chain(profile(*k).config_vars.iter().map(|v| v.to_string()))
         })
         .collect()
 }
@@ -339,44 +412,9 @@ pub fn role_model(kind: AgentKind, env: &Env, claude: impl FnOnce() -> String) -
     }
 }
 
-/// The env suffix (after `BANTO_`) that names the agent's executable (an absolute path; tests put a fake there).
-pub fn bin_var(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::BIN_VAR,
-        AgentKind::Codex => codex::BIN_VAR,
-    }
-}
-
-/// The agent's own environment variables that a command bnt runs for the agent keeps (its settings folder).
-pub fn config_vars(kind: AgentKind) -> &'static [&'static str] {
-    match kind {
-        AgentKind::Claude => &[claude::CONFIG_DIR_VAR],
-        AgentKind::Codex => &[codex::HOME_VAR],
-    }
-}
-
-/// The root of the plugin that carries the hooks of bnt, relative to `$HOME`.
-pub fn plugin_dir_rel(kind: AgentKind) -> &'static str {
-    match kind {
-        // one plugin root carries the files of every kind
-        AgentKind::Claude | AgentKind::Codex => claude::PLUGIN_DIR_REL,
-    }
-}
-
 /// The plugin files of every kind, built into the binary (see [`crate::bundle`]).
 pub fn plugin_files() -> impl Iterator<Item = &'static crate::bundle::File> {
-    KINDS.iter().flat_map(|k| match k {
-        AgentKind::Claude => claude::PLUGIN_FILES,
-        AgentKind::Codex => codex::PLUGIN_FILES,
-    })
-}
-
-/// The hooks config inside the plugin root (its commands are `<bnt> hook <name>`).
-pub fn plugin_hooks_json(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::PLUGIN_HOOKS_JSON,
-        AgentKind::Codex => codex::PLUGIN_HOOKS_JSON,
-    }
+    KINDS.iter().flat_map(|k| profile(*k).plugin_files)
 }
 
 /// The `K=V` items the `env` of a role terminal gets after the role's variables.
@@ -411,14 +449,6 @@ pub fn banto_args(kind: AgentKind, env: &Env) -> Res<Vec<String>> {
     }
 }
 
-/// The permission mode every agent bnt starts gets (shown in the start line of the SDK banto).
-pub fn auto_mode(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::PERMISSION_MODE_AUTO,
-        AgentKind::Codex => codex::APPROVAL,
-    }
-}
-
 /// When the banto's agent is not in the mode bnt starts it with, one sentence with the current mode and how to switch
 /// (from a hook input).
 pub fn banto_mode_warning(kind: AgentKind, input: &Value) -> Option<String> {
@@ -444,47 +474,16 @@ pub fn env_pid(kind: AgentKind, env: &Env) -> Option<u32> {
     }
 }
 
-/// The environment variable that holds the conversation's session ID in the agent's Bash (None when the agent puts none
-/// there: a role command then tells its session by the agent's pid, [`crate::context::resolve`]).
-pub fn session_id_var(kind: AgentKind) -> Option<&'static str> {
-    match kind {
-        AgentKind::Claude => Some(claude::SESSION_ID_VAR),
-        AgentKind::Codex => None,
-    }
-}
-
 /// The session ID in the agent's Bash or hook environment (None when the agent puts none there or it is not set).
 pub fn session_id(kind: AgentKind, env: &Env) -> Option<&str> {
-    env.get(session_id_var(kind)?)
+    env.get(profile(kind).session_id_var?)
 }
 
 /// Whether `k` is the session ID variable of any kind (it is not passed to SETUP and VERIFY).
 pub fn is_session_var(k: &str) -> bool {
-    KINDS.iter().any(|kind| session_id_var(*kind) == Some(k))
-}
-
-/// The `app=` value of the status OSC that bnt writes for an agent that does not report itself.
-pub fn osc_app(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::OSC_STATUS_APP,
-        AgentKind::Codex => codex::OSC_STATUS_APP,
-    }
-}
-
-/// The name of the agent's tool that asks the user with buttons.
-pub fn ask_tool(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::ASK_TOOL,
-        AgentKind::Codex => codex::ASK_TOOL,
-    }
-}
-
-/// The tags at the head of the system notices the agent puts into a user prompt.
-pub fn system_notice_tags(kind: AgentKind) -> &'static [&'static str] {
-    match kind {
-        AgentKind::Claude => claude::SYSTEM_NOTICE_TAGS,
-        AgentKind::Codex => &[],
-    }
+    KINDS
+        .iter()
+        .any(|kind| profile(*kind).session_id_var == Some(k))
 }
 
 /// Reads the input box from the agent's screen (`hc read`).
@@ -492,14 +491,6 @@ pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
     match kind {
         AgentKind::Claude => claude::input_box_state(screen),
         AgentKind::Codex => codex::input_box(screen),
-    }
-}
-
-/// The `hc keys` key that clears the agent's input box.
-pub fn clear_input_key(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::CLEAR_INPUT_KEY,
-        AgentKind::Codex => codex::CLEAR_INPUT_KEY,
     }
 }
 
@@ -608,23 +599,6 @@ pub fn write_targets(tool: &str, input: &Value) -> Option<Vec<String>> {
     })
 }
 
-/// The banto's built-in tools (an allowlist).
-pub fn banto_tools(kind: AgentKind) -> &'static [&'static str] {
-    match kind {
-        AgentKind::Claude => claude::tools::BANTO_TOOLS,
-        // the banto does not run on codex
-        AgentKind::Codex => &[],
-    }
-}
-
-/// The banto's tools whose target (`file_path`) is limited to the roots it may write.
-pub fn banto_write_tools(kind: AgentKind) -> &'static [&'static str] {
-    match kind {
-        AgentKind::Claude => claude::tools::BANTO_WRITE_TOOLS,
-        AgentKind::Codex => &[],
-    }
-}
-
 /// Whether the banto may use the tool (its built-in tools and the reading MCP tools it is allowed).
 pub fn banto_may_use(kind: AgentKind, tool: &str) -> bool {
     match kind {
@@ -639,30 +613,6 @@ pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
         AgentKind::Claude => tool.starts_with(claude::tools::DOCS_TOOL_PREFIX),
         // an --artifact job does not run on codex
         AgentKind::Codex => false,
-    }
-}
-
-/// The line an install prints when the agent's hooks changed: how to make the running sessions read them.
-pub fn restart_line(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::RESTART_LINE,
-        AgentKind::Codex => codex::RESTART_LINE,
-    }
-}
-
-/// The last line of an install that moved bnt's place: the running sessions still have the old guides and hooks.
-pub fn place_moved_line(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::PLACE_MOVED_LINE,
-        AgentKind::Codex => codex::PLACE_MOVED_LINE,
-    }
-}
-
-/// How a user runs a block of shell lines from the agent's prompt (one sentence, for the questions that carry one).
-pub fn run_by_hand_hint(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => claude::RUN_BY_HAND_HINT,
-        AgentKind::Codex => codex::RUN_BY_HAND_HINT,
     }
 }
 

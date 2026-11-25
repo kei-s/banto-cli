@@ -2431,7 +2431,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     println!(
         "Launched: the banto host (terminal {term}, conversation {sid}, cwd {}, permission mode {})",
         cwd.display(),
-        crate::agent::auto_mode(agent)
+        crate::agent::profile(agent).auto_mode
     );
     println!(
         "Note: do not run a bare claude -c in the same folder (another claude would continue this conversation and disagree with the host)"

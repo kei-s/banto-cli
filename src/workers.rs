@@ -578,7 +578,7 @@ impl Boot<'_> {
 
 /// Checks that the started agent is running: the SessionStart hook bound the bind (terms.session_id), or a state shows
 /// that is not the blocked of the trust prompt. When the trust prompt of the agent is up, it answers with `hc keys
-/// <terminal>` and the agent's keys ([`crate::agent::trust_prompt`]) only with `allow_trust`. When the added-folder
+/// <terminal>` and the agent's keys ([`crate::agent::Profile::trust_prompt`]) only with `allow_trust`. When the added-folder
 /// prompt is up (state null), it answers with `down enter` only when the folder on the screen is one of the `add_dirs`
 /// bnt passed (the path is checked on every send; any other is not answered and is told about at the timeout). An
 /// answered screen that stays is answered again (`should_answer`). When it cannot be confirmed within the limit:
@@ -596,7 +596,7 @@ pub fn wait_started(
     add_dirs: &[PathBuf],
 ) -> Res<Answered> {
     let term = boot.term;
-    let prompt = crate::agent::trust_prompt(boot.agent);
+    let prompt = crate::agent::profile(boot.agent).trust_prompt;
     let bound = |l: &mut Ledger| {
         l.read(|tx| crate::context::is_bound(tx, boot.bind))
             .unwrap_or(false)

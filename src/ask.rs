@@ -951,7 +951,7 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
             "the banto is not an Agent SDK conversation (a terminal banto has no cards, so no ask is put in the ledger)",
             format!(
                 "the terminal banto asks with {} (put the job name or #PR in the question)",
-                crate::agent::ask_tool(crate::agent::BANTO)
+                crate::agent::profile(crate::agent::BANTO).ask_tool
             ),
         ));
     }
@@ -966,7 +966,7 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
             ),
             format!(
                 "ask with {} (put the job name or #PR in the question)",
-                crate::agent::ask_tool(crate::agent::BANTO)
+                crate::agent::profile(crate::agent::BANTO).ask_tool
             ),
         ));
     }

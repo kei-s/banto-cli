@@ -192,8 +192,12 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         let _ = mcp_cli_mark(env, &cfg, input);
     }
     // the banto's tools are an allowlist. A listed tool whose target is not checked goes on without opening the ledger
-    if !(crate::agent::banto_tools(crate::agent::BANTO).contains(&tool)
-        && !crate::agent::banto_write_tools(crate::agent::BANTO).contains(&tool))
+    if !(crate::agent::profile(crate::agent::BANTO)
+        .banto_tools
+        .contains(&tool)
+        && !crate::agent::profile(crate::agent::BANTO)
+            .banto_write_tools
+            .contains(&tool))
         && matches!(find_leader(env)?, Some(Leader::Banto(_)))
         && let Some(reason) = banto_refuse(env, tool, input)
     {
@@ -358,7 +362,10 @@ fn banto_refuse(env: &Env, tool: &str, input: &Value) -> Option<String> {
             names::BIN
         ));
     }
-    if !crate::agent::banto_write_tools(crate::agent::BANTO).contains(&tool) {
+    if !crate::agent::profile(crate::agent::BANTO)
+        .banto_write_tools
+        .contains(&tool)
+    {
         return None;
     }
     let path = input

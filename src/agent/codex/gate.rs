@@ -230,9 +230,7 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
 /// (under `$CODEX_HOME/plugins/cache`), which only `plugin add` refreshes, so the add runs on every install. The user's
 /// hooks.json is not touched; codex writes the plugin's own lines in its config.toml.
 pub fn install_plugin(env: &Env, bin: &Path) -> Res<()> {
-    let root = env
-        .home()?
-        .join(super::super::plugin_dir_rel(super::super::AgentKind::Codex));
+    let root = env.home()?.join(super::super::PLUGIN_DIR_REL);
     if !root.join(super::PLUGIN_MARKETPLACE_JSON).is_file() {
         return Err(Fail::context(
             format!(

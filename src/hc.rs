@@ -547,7 +547,7 @@ pub fn read_screen(path: &Path, term: &str) -> Option<String> {
 }
 
 /// `hc keys <t> <key>` (with the agent's key that clears its input box to the start of the line,
-/// [`crate::agent::clear_input_key`]; the hc state does not change). True when pressed.
+/// [`crate::agent::Profile::clear_input_key`]; the hc state does not change). True when pressed.
 pub fn press(path: &Path, term: &str, key: &str) -> bool {
     call(path, &["keys", "--json", term, key], KEYS_TIMEOUT).is_ok_and(|c| c.code == Some(0))
 }

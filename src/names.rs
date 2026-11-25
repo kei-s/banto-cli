@@ -610,7 +610,7 @@ pub const SDK_HOST_REL: &str = ".local/share/banto/sdk-host/bin/bnt-sdk-host";
 pub const HOOK_SYNC_SETTINGS: &str = "sync-settings";
 
 /// The hook that keeps the banto's button answers (AskUserQuestion) in the ledger (`bnt hook <this>`; PostToolUse,
-/// matcher the agent's ask tool, [`crate::agent::ask_tool`]; people do not run it).
+/// matcher the agent's ask tool, [`crate::agent::Profile::ask_tool`]; people do not run it).
 pub const HOOK_ASK_ANSWER: &str = "ask-answer";
 
 /// The hook that keeps what the user says to the banto in the ledger (`bnt hook <this>`; UserPromptSubmit; people do

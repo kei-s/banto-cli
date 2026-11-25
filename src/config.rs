@@ -1080,7 +1080,7 @@ impl Config {
         } else {
             format!(
                 "ask the user with buttons ({}; put the job name or #PR in the question); when they press approve, answer with {BIN} post answer {id} --approve X, without --via (for a final, add --{} or --{})",
-                crate::agent::ask_tool(crate::agent::BANTO),
+                crate::agent::profile(crate::agent::BANTO).ask_tool,
                 names::WAIT_OK_FLAG,
                 names::NO_WAIT_FLAG
             )
@@ -1096,7 +1096,7 @@ impl Config {
             return format!(
                 "How to ask (config [ask]): for a question or final, put an ask in the ledger with {BIN} ask --ref <ID> and end the turn \
                  (do not use {}. bnt builds the question text, options and recommendation from the decisions. When the answer comes, {BIN} inbox shows a {BIN} post answer line)",
-                crate::agent::ask_tool(crate::agent::BANTO)
+                crate::agent::profile(crate::agent::BANTO).ask_tool
             );
         }
         let how = if self.ask_one_at_a_time(env) {

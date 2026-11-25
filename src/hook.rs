@@ -662,7 +662,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     };
     let env = match (
         input_str(input, "session_id"),
-        crate::agent::session_id_var(crate::agent::running(env)),
+        crate::agent::profile(crate::agent::running(env)).session_id_var,
     ) {
         (Some(sid), Some(var)) => env.with(var, sid),
         _ => env.clone(),

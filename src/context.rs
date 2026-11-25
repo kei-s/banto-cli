@@ -429,7 +429,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
             ));
         }
         let kind = crate::agent::running(env);
-        let binding = match (&t.session_id, crate::agent::session_id_var(kind)) {
+        let binding = match (&t.session_id, crate::agent::profile(kind).session_id_var) {
             (None, _) => Binding::Unbound("not bound by SessionStart".into()),
             (Some(bound), Some(var)) => match env.get(var) {
                 None => Binding::Unbound(format!("no {var}")),

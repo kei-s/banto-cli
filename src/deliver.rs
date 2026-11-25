@@ -637,7 +637,7 @@ fn send(
         Input::Draft => return Delivery::Draft { term },
         Input::OwnWake => {
             // send even when the keys cannot be pressed (it is only pasted after the leftover signal; no person's text mixes in)
-            let _ = hc::press(path, &term, crate::agent::clear_input_key(kind));
+            let _ = hc::press(path, &term, crate::agent::profile(kind).clear_input_key);
         }
         Input::Clear => {}
     }

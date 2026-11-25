@@ -480,7 +480,9 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     if sid.is_none() || pid.is_none() {
         println!(
             "Note: no {} or agent pid, so the watcher ({BIN} hook watch) does not run. Run it again from the agent's Bash",
-            crate::agent::session_id_var(crate::agent::BANTO).unwrap_or_default()
+            crate::agent::profile(crate::agent::BANTO)
+                .session_id_var
+                .unwrap_or_default()
         );
     }
     if let Some(p) = prev {

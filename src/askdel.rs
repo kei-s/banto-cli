@@ -336,7 +336,7 @@ pub fn question_body(job: &str, role: &Role, why: &str, targets: &[Target]) -> S
     s.push_str(&format!(
         "\nBlock for the user to run in a terminal or the UI's run (when choosing A. After it runs, the banto answers \"deleted\"). \
          {}:\n\n```sh\n",
-        crate::agent::run_by_hand_hint(crate::agent::BANTO)
+        crate::agent::profile(crate::agent::BANTO).run_by_hand_hint
     ));
     for t in targets {
         s.push_str(&format!(
