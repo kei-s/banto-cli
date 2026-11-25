@@ -1,103 +1,66 @@
 # banto-cli
 
-`bnt` is a single Rust binary: the ledger and command line for running many coding agents.
-Supported agents: Claude Code (others planned).
-The user talks only to one agent session, the banto. The banto hands each job to a lead; the lead splits it into
-tasks for workers (and reviewers) and asks the user, through the banto, only for judgments that are hard to undo, such
-as a merge or an install. The roles and words are in [docs/explanation/overview.md](docs/explanation/overview.md); the list of docs is
-[docs/README.md](docs/README.md).
+The ledger and command line (`bnt`) for running many coding agents on top of Claude Code.
 
-It has been checked on macOS only. The screen for answering questions is a separate app (the UI app);
-`bnt` works without it.
+## Highlights
 
-## What an install changes
-
-| what | how it changes | how to undo |
-|---|---|---|
-| `~/.claude/banto/` | `bin/bnt` (a symlink to a version), `bin/bnt-stats`, `bin/bnt-install` (only from source), `bin/bnt-rollback`, the guides (`*.md`), the Claude Code plugin with the `bnt` hooks (`plugin/`) and `sdk-host/` | `sh ~/.claude/banto/bin/bnt-rollback` goes back one version. To stop using banto, remove this folder and the plugin |
-| Claude Code plugins (user scope) | installs and enables the `banto` plugin, which carries the hooks (the watcher, session start, stop, pre-tool) | `claude plugin` can disable or remove it |
-| `~/.claude/settings.json` | removes `bnt` hooks written there by hand, because the plugin already runs them. Other hooks and keys stay | — |
-| `~/.local/share/banto/releases/` | the binary, guides and plugin of each version, and `history` (the record of installs and rollbacks) | old versions are pruned by the next install |
-| `~/.local/state/banto/` | the state root: the ledger `banto.db`, its backups and the jobs' worktrees (made by the first `bnt` command) | `bnt-rollback --restore <backup>` puts the ledger back from a backup |
-
-The places are fixed. Only the personal config looks at the environment: `BANTO_CONFIG`, else
-`$XDG_CONFIG_HOME/banto/config.toml`, else `~/.config/banto/config.toml`. Install does not touch the personal config.
-
-## What you need first
-
-| tool | used for | if missing |
-|---|---|---|
-| Herdr and `hc` | the terminals of the banto, leads, workers and reviewers (`hc run`). Looked for at `BANTO_HC_BIN`, then `hc_bin` in the config, then `~/.local/bin/hc`, then `hc` on `PATH` | jobs cannot start; `bnt doctor` reports NG |
-| Claude Code (`claude`), logged in | every role | starting a role fails |
-| `gh`, logged in (`gh auth status`) | PRs, merges, waiting for checks | `bnt pr`, `bnt merge` and `bnt sync` fail with exit 13 |
-| `git`, and a repository on GitHub with `origin` | worktrees and branches | jobs of that repository cannot start |
-| `node` 26.13.1 or later, with its `npm` next to it | `sdk-host` (the Agent SDK host; npm installs the SDK when you install `bnt`). Looked for at `BANTO_NODE_BIN`, then `mise which node`, then `node` on `PATH` | the install stops with `ng-build` |
-| [mise](https://mise.jdx.dev/) and Rust (only to build from source) | the pinned Rust and node (`mise.toml`) | the build fails |
-| `sqlite3` | the approval check of an install from source (`scripts/bnt-install`) and `bnt-rollback --restore` (or `BANTO_SQLITE3_BIN`) | they stop with a fix line (a first install and `bnt self install` need none) |
-
-If your login shell is fish, set `shell = "/bin/zsh"` (or bash) in the personal config: `bnt` starts terminals with
-`$SHELL -lic`.
+- You talk to one agent session, the banto. It hands each job to a lead, and the lead splits the job into tasks for
+  workers and reviewers.
+- Only judgments that are hard to undo (a merge, an install, publishing, deletion, billing) come to you, as a question
+  with options and a recommendation.
+- An approval is only an answer with `--approve`; an answer in words is not read as one.
+- One Rust binary and one SQLite ledger. Every message goes through the ledger, and a step that an agent could forget
+  is a command, a hook or a check.
+- An install can be undone: `bnt-rollback` puts back the previous version or a ledger backup.
 
 ## Getting started
 
-The release is for macOS on Apple silicon (aarch64-apple-darwin). Linux is not checked yet.
+1. Check that you have Herdr and `hc`, Claude Code, `gh` and `node` ([what you need first](docs/how-to/install.md#what-you-need-first)).
+2. Install the latest release with three lines of `sh` ([install](docs/how-to/install.md#install-the-first-time)).
+3. Run `~/.claude/banto/bin/bnt doctor` and follow the fix on any `NG:` line.
+4. Start the banto in a Herdr terminal and give it a job ([your first job](docs/tutorial/first-job.md)).
 
-1. Check the tools: `command -v hc`, `claude --version`, `gh auth status`, `node --version`. Each prints a path, a
-   version or "Logged in".
-2. Install for the first time (only when there is no ledger yet). The installer only downloads the archive, checks its
-   sha256 and puts `bnt` in a throwaway folder (it does not change `PATH` or your shell files); `bnt self install`
-   then installs it into `$HOME`:
+An install changes a few folders in your home; the list and how to undo each is in
+[what an install changes](docs/how-to/install.md#what-an-install-changes).
 
-   ```sh
-   d=$(mktemp -d)
-   curl -LsSf https://github.com/kei-s/banto-cli/releases/latest/download/banto-cli-installer.sh | BANTO_CLI_UNMANAGED_INSTALL="$d" sh
-   "$d/bnt" self install --first-install
-   ```
+## How it works
 
-   After the smoke test it prints `Installed: <hash> (previous version: none, smoke test OK, ...)` and then the
-   output of `bnt version`, `bnt doctor` and `bnt status --brief`.
+```mermaid
+flowchart LR
+  user((user)) <-->|"talks, answers, --approve"| banto
+  banto -->|start a job| lead
+  lead -->|brief| worker
+  worker -->|report| lead
+  lead -->|"REVIEW: yes"| reviewer
+  reviewer -->|VERDICT| lead
+  lead -->|"question, final"| banto
+  ledger[("ledger (banto.db)")] -.- banto & lead & worker & reviewer
+```
 
-   From source instead (needs mise and Rust):
+- Every message between the roles goes through the ledger; only `bnt` writes to it.
+- A judgment that is hard to undo goes up from the lead to the banto as a question, and the banto asks you.
+- A merge or an install goes on only after an answer with `--approve`.
 
-   ```sh
-   git clone https://github.com/kei-s/banto-cli.git && cd banto-cli
-   mise trust && mise install
-   mise run install -- --first-install
-   ```
+More: [banto at a glance](docs/explanation/overview.md).
 
-3. Check: `~/.claude/banto/bin/bnt doctor`. Follow the fix on any `NG:` line.
-4. Optional: write the personal config. Without one every default applies and every always-ask kind is asked.
+## When not to use banto
 
-   ```sh
-   mkdir -p ~/.config/banto && ~/.claude/banto/bin/bnt help config > ~/.config/banto/config.toml
-   ```
+- Your machine is not macOS on Apple silicon: the release is built only for it, and Linux is not checked.
+- You do not use Herdr: the banto, leads, workers and reviewers run in Herdr terminals.
+- Your agent is not Claude Code: other agents are planned, not supported.
+- The work is small enough for one agent session: a job adds a lead, a worktree and a ledger around it.
+- You need it checked on machines like yours: it has been run only on the author's machine so far.
 
-   `bnt doctor` shows the values it read; `bnt help config` and `bnt help ask-rules` explain the keys and the
-   always-ask kinds.
-5. Start the banto. Claude Code: in a Herdr terminal, start `claude --permission-mode auto` in the folder you use for
-   the banto and ask it to run `~/.claude/banto/bin/bnt banto register` (from claude's Bash tool, so that the
-   registration has claude's pid). It prints `Registered as the banto: terminal <name>. Unanswered: 0`. To talk to
-   the banto on the screen app instead, run `~/.claude/banto/bin/bnt banto start --sdk` from a shell.
+## Documentation
 
-Then talk to the banto about a job. If something does not work, `bnt help stuck`. All commands: `bnt help`; the steps
-of a phase: `bnt help <phase>`.
+The list of docs is [docs/README.md](docs/README.md):
 
-Not checked yet: these steps on a machine other than the author's, and the label `banto.role=banto` on the banto's
-terminal (`share/docs/banto.md`).
-
-## Install and rollback later
-
-- A newer release: make the update one job, and when the banto has answered it with `--approve install`, run the same
-  two lines with `"$d/bnt" self install --approved <message ID> --job <job>` (the answer is checked on a copy of the
-  ledger before anything switches).
-- From source: after the first install, a lead installs a merged change after the user approves it
-  (`--approve install`); the steps are `bnt help install`. To install your local HEAD: `mise run install` (`--dirty`
-  for uncommitted changes).
-- `scripts/bnt-install` builds in a throwaway worktree and switches only when the smoke test and the ledger copy check
-  pass; otherwise nothing changes.
-- `sh ~/.claude/banto/bin/bnt-rollback --list` shows the versions; `bnt-rollback` goes back one version, or to
-  `<hash>`. A ledger backup goes back with `--restore <backup>`, never with `cp`.
-- The details are in `bnt self install --help` and at the top of `scripts/bnt-install` and `scripts/bnt-rollback`.
+- Tutorial: [your first job](docs/tutorial/first-job.md)
+- How-to: [install](docs/how-to/install.md), [update and roll back](docs/how-to/update-and-rollback.md),
+  [answer and approve](docs/how-to/approve.md)
+- Reference: `bnt help`, [config](docs/reference/config.md), [machine codes](docs/reference/machine-codes.md),
+  [where the commands live](docs/reference/commands.md)
+- Explanation: [banto at a glance](docs/explanation/overview.md), [decision records](docs/decisions/)
 
 ## Development
 

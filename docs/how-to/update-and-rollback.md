@@ -1,0 +1,33 @@
+# Update and roll back
+
+How to install a newer version after the first install, and how to go back. The first install is in
+[install](install.md).
+
+## Install a newer release
+
+Make the update one job. When the banto has answered its question with `--approve install`, run the same lines as the
+first install, but end with the approved message and the job:
+
+```sh
+d=$(mktemp -d)
+curl -LsSf https://github.com/kei-s/banto-cli/releases/latest/download/banto-cli-installer.sh | BANTO_CLI_UNMANAGED_INSTALL="$d" sh
+"$d/bnt" self install --approved <message ID> --job <job>
+```
+
+The answer is checked on a copy of the ledger before anything switches.
+
+## Install from source
+
+After the first install, a lead installs a merged change after you approve it (`--approve install`); the lead's steps
+are `bnt help install`. To install your local HEAD yourself: `mise run install` (`--dirty` for uncommitted changes).
+
+`scripts/bnt-install` builds in a throwaway worktree and switches only when the smoke test and the ledger copy check
+pass; otherwise nothing changes.
+
+## Roll back
+
+- `sh ~/.claude/banto/bin/bnt-rollback --list` shows the versions.
+- `sh ~/.claude/banto/bin/bnt-rollback` goes back one version; `bnt-rollback <hash>` goes to that version.
+- A ledger backup goes back with `bnt-rollback --restore <backup>`, never with `cp`.
+
+The details are in `bnt self install --help` and at the top of `scripts/bnt-install` and `scripts/bnt-rollback`.
