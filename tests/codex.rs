@@ -18,8 +18,6 @@ use common::*;
 
 const SHORT: &str = "demox";
 const T: &str = "t1";
-const TEST_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
-
 /// One job (kind) with a bound lead, a registered banto, fake hc and fake codex, and `[agent] kind = "codex"` plus
 /// `extra` in the config
 fn lab(kind: &str, extra: &str) -> Sandbox {
@@ -64,13 +62,9 @@ fn codex_config(s: &Sandbox) -> std::path::PathBuf {
 /// The fakes (hc, codex, the settings folder of codex, the shell, PATH) and short waits. The fake codex plays the
 /// SessionStart hook of a trusted plugin
 fn wire<'a>(s: &Sandbox, c: &'a mut Command) -> &'a mut Command {
-    s.with_hc(c)
+    with_terminal(s.with_hc(c))
         .env("CODEX_HOME", s.dir.join(".codex"))
         .env("FAKE_CODEX_BNT", env!("CARGO_BIN_EXE_bnt"))
-        .env(names::env_var("SHELL"), "/bin/bash")
-        .env(names::env_var("TRUST_POLL_MS"), "50")
-        .env(names::env_var("TRUST_WAIT_MS"), "2000")
-        .env("PATH", TEST_PATH)
 }
 
 fn herd(s: &Sandbox) -> Command {
@@ -85,18 +79,11 @@ fn fore(s: &Sandbox) -> Command {
     c
 }
 
-fn write_brief(s: &Sandbox, task: &str) {
-    let d = s.root().join(names::JOBS_DIR).join(JOB).join("briefs");
-    fs::create_dir_all(&d).unwrap();
-    fs::write(
-        d.join(format!("{task}.md")),
-        "GOAL: make something\nSCOPE: src/\nACCEPTANCE:\n- it passes\nVERIFY: true\nSETUP: none\nREVIEW: no\n",
-    )
-    .unwrap();
-}
+/// The brief of the worker tests (VERIFY true, no setup, no review)
+const BRIEF: &str = "GOAL: make something\nSCOPE: src/\nACCEPTANCE:\n- it passes\nVERIFY: true\nSETUP: none\nREVIEW: no\n";
 
 fn start_worker(s: &Sandbox) -> Out {
-    write_brief(s, T);
+    s.write_brief(T, BRIEF);
     run(herd(s).args(["worker", T]), None)
 }
 
@@ -122,10 +109,6 @@ fn codex_env(s: &Sandbox) -> Vec<String> {
         .lines()
         .map(str::to_string)
         .collect()
-}
-
-fn has_pair(args: &[String], a: &str, b: &str) -> bool {
-    args.windows(2).any(|w| w[0] == a && w[1] == b)
 }
 
 /// A worker on codex: codex runs the hooks with approvals off and no OS sandbox (the gate is the pre-tool hook, as for
@@ -168,7 +151,7 @@ fn worker_on_codex_starts_codex_with_the_gate_flags() {
 #[test]
 fn worker_on_codex_without_the_start_mark_is_stopped() {
     let s = lab("scratch", "");
-    write_brief(&s, T);
+    s.write_brief(T, BRIEF);
     let mut c = herd(&s);
     c.env_remove("FAKE_CODEX_BNT")
         .env(names::env_var("TRUST_WAIT_MS"), "300")
@@ -196,7 +179,7 @@ fn worker_on_codex_at_an_unknown_blocked_screen_without_the_mark_is_stopped() {
         "Hooks need review\n  banto: PreToolUse\n> Review hooks\n",
     )
     .unwrap();
-    write_brief(&s, T);
+    s.write_brief(T, BRIEF);
     let mut c = herd(&s);
     c.env_remove("FAKE_CODEX_BNT")
         .env(names::env_var("TRUST_WAIT_MS"), "300")
@@ -223,7 +206,7 @@ fn worker_on_codex_at_the_folder_trust_prompt_answers_it_with_enter() {
         "  Folder access\n  /x/wt\n\n  Trust this folder? Codex can read, edit, and run files here.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n",
     )
     .unwrap();
-    write_brief(&s, T);
+    s.write_brief(T, BRIEF);
     let mut c = herd(&s);
     c.env_remove("FAKE_CODEX_BNT")
         .env(names::env_var("TRUST_WAIT_MS"), "300")
@@ -298,7 +281,7 @@ fn codex_role_does_not_start_while_the_gate_is_not_ready() {
     let s = lab("scratch", "");
     let pre = codex_config(&s);
     let worker = |env: &[(&str, &str)]| {
-        write_brief(&s, T);
+        s.write_brief(T, BRIEF);
         let mut c = herd(&s);
         c.envs(env.iter().copied()).args(["worker", T]);
         run(&mut c, None)

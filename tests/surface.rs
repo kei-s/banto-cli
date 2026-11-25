@@ -36,8 +36,7 @@ fn lab() -> Sandbox {
 }
 
 fn wire<'a>(s: &Sandbox, c: &'a mut Command) -> &'a mut Command {
-    s.with_hc(c)
-        .env(Tool::Claude.var(), s.dir.join("claude"))
+    s.with_claude(c)
         .env(Tool::SdkHost.var(), s.dir.join("bnt-sdk-host"))
 }
 
@@ -55,28 +54,6 @@ fn start_scratch(s: &Sandbox, extra: &[&str]) -> Out {
     run(&mut c, Some("first job"))
 }
 
-fn run_args(s: &Sandbox, n: usize) -> Vec<String> {
-    std::fs::read_to_string(s.dir.join(format!("hc-run.{n}.args")))
-        .unwrap_or_else(|_| panic!("hc run was not called a {n}th time: {:?}", s.hc_calls()))
-        .lines()
-        .map(str::to_string)
-        .collect()
-}
-
-fn has_pair(args: &[String], a: &str, b: &str) -> bool {
-    args.windows(2).any(|w| w[0] == a && w[1] == b)
-}
-
-fn job_name(s: &Sandbox) -> String {
-    s.db()
-        .query_row(
-            "SELECT name FROM jobs WHERE substr(name, 10)='alpha-x'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
 fn surface_of(s: &Sandbox, job: &str) -> String {
     s.db()
         .query_row(
@@ -92,9 +69,9 @@ fn surface_of(s: &Sandbox, job: &str) -> String {
 fn start_surface_sdk_launches_lead_host() {
     let s = lab();
     start_scratch(&s, &["--surface", "sdk"]).ok();
-    let name = job_name(&s);
+    let name = s.job_name("alpha-x");
     assert_eq!(surface_of(&s, &name), "sdk");
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     let host = a
         .iter()
         .position(|x| x == &s.dir.join("bnt-sdk-host").display().to_string())
@@ -141,7 +118,7 @@ fn start_surface_default_from_config() {
     let s = lab();
     s.write_config("[launch]\nsurface = \"sdk\"\n");
     start_scratch(&s, &[]).ok();
-    assert_eq!(surface_of(&s, &job_name(&s)), "sdk");
+    assert_eq!(surface_of(&s, &s.job_name("alpha-x")), "sdk");
 }
 
 /// The `--surface` of queue add is kept until start --from-queue.
@@ -156,18 +133,10 @@ fn queue_add_keeps_surface() {
     )
     .ok();
     run(banto_wired(&s).args(["start", "--from-queue", "1"]), None).ok();
-    assert_eq!(surface_of(&s, &job_name(&s)), "sdk");
+    assert_eq!(surface_of(&s, &s.job_name("alpha-x")), "sdk");
 }
 
-fn write_brief(dir: &Path) {
-    let d = dir.join("briefs");
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(
-        d.join(format!("{T}.md")),
-        "GOAL: build something\nSCOPE: src/\nACCEPTANCE:\n- it passes\nVERIFY: true\nSETUP: none\nFORBIDDEN: ~/.claude\nNOTES:\n- see\nREVIEW: no\n",
-    )
-    .unwrap();
-}
+const BRIEF: &str = "GOAL: build something\nSCOPE: src/\nACCEPTANCE:\n- it passes\nVERIFY: true\nSETUP: none\nFORBIDDEN: ~/.claude\nNOTES:\n- see\nREVIEW: no\n";
 
 /// A worker of a surface sdk job is a terminal claude (hc run starts claude directly; convs has no worker sdk row).
 #[test]
@@ -183,7 +152,7 @@ fn worker_stays_terminal_in_sdk_job() {
     s.db()
         .execute("UPDATE jobs SET surface='sdk' WHERE name=?1", [JOB])
         .unwrap();
-    write_brief(&s.root().join(names::JOBS_DIR).join(JOB));
+    s.write_brief(T, BRIEF);
     let mut c = s.lead();
     wire(&s, &mut c)
         .env(names::env_var("SHELL"), "/bin/bash")
@@ -191,7 +160,7 @@ fn worker_stays_terminal_in_sdk_job() {
         .env(names::env_var("TRUST_WAIT_MS"), "2000")
         .args(["worker", T]);
     run(&mut c, None).ok();
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     assert!(
         a.contains(&s.dir.join("claude").display().to_string()),
         "{a:?}"
@@ -432,7 +401,7 @@ fn reopen_sdk_restarts_host() {
     lead_conv(&s, HSID, 2, None, Some("lost"), None);
     s.set_status(HTERM, "finished");
     run(banto_wired(&s).args(["reopen", JOB]), None).ok();
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     let host = a
         .iter()
         .position(|x| x == &s.dir.join("bnt-sdk-host").display().to_string())
@@ -458,7 +427,7 @@ fn start_sdk_on_term_with_higher_closed_epoch_claims() {
         )
         .unwrap();
     start_scratch(&s, &["--surface", "sdk"]).ok();
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     let epoch = a
         .windows(2)
         .find(|w| w[0] == "--epoch")
@@ -487,5 +456,5 @@ fn start_sdk_on_term_with_higher_closed_epoch_claims() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(job, Some(job_name(&s)));
+    assert_eq!(job, Some(s.job_name("alpha-x")));
 }

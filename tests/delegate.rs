@@ -16,13 +16,6 @@ use common::*;
 
 const INT: &str = "banto/demo-x";
 
-fn path_var() -> String {
-    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .find(|d| d.join("git").is_file())
-        .expect("git is on PATH");
-    format!("{}:/usr/bin:/bin", git.display())
-}
-
 struct D {
     s: Sandbox,
 }
@@ -33,7 +26,7 @@ impl D {
         let s = Sandbox::seeded();
         let d = D { s };
         let repo = d.repo();
-        let p = path_var();
+        let p = path_with_git();
         init_repo(&d.s.dir, &p, &repo, "main");
         std::fs::write(repo.join("README.md"), "1\n").unwrap();
         git_in(&d.s.dir, &p, &repo, &["add", "."]);
@@ -75,7 +68,7 @@ impl D {
         run(
             self.s
                 .lead()
-                .env("PATH", path_var())
+                .env("PATH", path_with_git())
                 .args(["post", "question"]),
             Some(&body),
         )
@@ -90,7 +83,7 @@ impl D {
         run(
             self.s
                 .lead()
-                .env("PATH", path_var())
+                .env("PATH", path_with_git())
                 .args(["post", "final"]),
             Some(&body),
         )
@@ -99,7 +92,10 @@ impl D {
 
     /// The delegation lines of the banto's inbox.
     fn inbox_offers(&self) -> Vec<String> {
-        let o = run(self.s.banto().env("PATH", path_var()).arg("inbox"), None);
+        let o = run(
+            self.s.banto().env("PATH", path_with_git()).arg("inbox"),
+            None,
+        );
         o.ok();
         o.stdout
             .lines()
@@ -110,7 +106,7 @@ impl D {
 
     fn answer(&self, q: i64, kinds: &str) -> Out {
         run(
-            self.s.banto().env("PATH", path_var()).args([
+            self.s.banto().env("PATH", path_with_git()).args([
                 "post",
                 "answer",
                 &q.to_string(),
@@ -146,7 +142,7 @@ fn delegated_passes_only_inside_config_and_outside_core() {
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0]["via"], "delegated");
     assert_eq!(ev[0]["by"], "docs");
-    let head = git_in(&d.s.dir, &path_var(), &d.repo(), &["rev-parse", INT]);
+    let head = git_in(&d.s.dir, &path_with_git(), &d.repo(), &["rev-parse", INT]);
     assert_eq!(ev[0]["head"], head.as_str());
 
     // a kind the decision does not need (install is not in the delegation's approve either, so only that check fails)

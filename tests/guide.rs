@@ -1034,24 +1034,17 @@ fn next_without_role_is_exit_3() {
 
 // ---------------------------------------------------------------- queue and start --from-queue
 
-fn fake_claude(s: &Sandbox) {
-    let p = s.dir.join("claude");
-    std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-    make_executable(&p);
-}
-
 /// The banto with fake hc and claude
 fn fore(s: &Sandbox) -> Command {
     let mut c = s.banto();
-    s.with_hc(&mut c)
-        .env(names::env_var("CLAUDE_BIN"), s.dir.join("claude"));
+    s.with_claude(&mut c);
     c
 }
 
 fn queue_sandbox() -> Sandbox {
     let s = Sandbox::seeded();
     s.hc();
-    fake_claude(&s);
+    s.fake_claude();
     s
 }
 
@@ -1449,20 +1442,10 @@ mod flow {
 
     const SHORT: &str = "demox";
     const INT: &str = "banto/demo-x";
-    const TEST_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
-
-    fn wire<'a>(s: &Sandbox, c: &'a mut Command) -> &'a mut Command {
-        s.with_hc(c)
-            .env(names::env_var("CLAUDE_BIN"), s.dir.join("claude"))
-            .env(names::env_var("SHELL"), "/bin/bash")
-            .env(names::env_var("TRUST_POLL_MS"), "50")
-            .env(names::env_var("TRUST_WAIT_MS"), "2000")
-            .env("PATH", TEST_PATH)
-    }
 
     fn herd(s: &Sandbox) -> Command {
         let mut c = s.lead();
-        wire(s, &mut c);
+        s.wire(&mut c);
         c
     }
 
@@ -1482,7 +1465,7 @@ mod flow {
     fn lab() -> Sandbox {
         let s = Sandbox::new();
         s.hc();
-        fake_claude(&s);
+        s.fake_claude();
         run(s.banto().args(["banto", "register"]), None).ok();
         run(
             s.dev().args(["dev", "seed-job", JOB, "--kind", "repo"]),
@@ -1533,7 +1516,7 @@ mod flow {
             .env(names::env_var("TASK"), task)
             .env(names::env_var("BIND"), &bind)
             .env("CLAUDE_CODE_SESSION_ID", sid);
-        wire(s, &mut c);
+        s.wire(&mut c);
         c
     }
 
@@ -2203,13 +2186,11 @@ fn briefs_dir(s: &Sandbox) -> std::path::PathBuf {
 
 /// Writes a brief to briefs/<task>.md (WAVE optional)
 fn write_brief(s: &Sandbox, task: &str, wave: Option<i64>) {
-    let d = briefs_dir(s);
-    std::fs::create_dir_all(&d).unwrap();
     let mut b = "GOAL: something\nSCOPE: Paths: src/**\nACCEPTANCE:\n- passes\nVERIFY: mise run ci\nSETUP: none\nREVIEW: no\n".to_string();
     if let Some(w) = wave {
         b.push_str(&format!("WAVE: {w}\n"));
     }
-    std::fs::write(d.join(format!("{task}.md")), b).unwrap();
+    s.write_brief(task, &b);
 }
 
 fn drop_events(s: &Sandbox) -> Vec<String> {

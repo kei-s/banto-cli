@@ -1814,12 +1814,6 @@ fn askdel_events(s: &Sandbox) -> i64 {
         .unwrap()
 }
 
-fn message_count(s: &Sandbox) -> i64 {
-    s.db()
-        .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
-        .unwrap()
-}
-
 #[test]
 fn ask_delete_by_worker_posts_question_with_block_and_keeps_path() {
     let (s, target) = askdel_sandbox();
@@ -1890,7 +1884,7 @@ fn ask_delete_by_lead_quotes_single_quote_in_path() {
 fn ask_delete_refuses_bad_arguments_and_posts_nothing() {
     let (s, target) = askdel_sandbox();
     let t = target.to_str().unwrap().to_string();
-    let before = message_count(&s);
+    let before = s.message_count();
     let worker = || s.worker("ad", ASKDEL_WORKER_BIND, ASKDEL_WORKER_SID);
     // --why missing or empty
     ask_delete(&mut worker(), &[&t]).fails(2);
@@ -1916,12 +1910,12 @@ fn ask_delete_refuses_bad_arguments_and_posts_nothing() {
     let o = ask_delete(&mut worker(), &[root.to_str().unwrap(), "--why", "x"]);
     o.fails(2);
     assert!(o.stderr.contains("state root"), "{}", o.stderr);
-    assert_eq!(message_count(&s), before);
+    assert_eq!(s.message_count(), before);
     assert_eq!(askdel_events(&s), 0);
     assert!(target.join("a.bin").exists());
     // the banto cannot run it
     ask_delete(&mut s.banto(), &[&t, "--why", "x"]).fails(3);
-    assert_eq!(message_count(&s), before);
+    assert_eq!(s.message_count(), before);
 }
 
 #[test]
@@ -1934,14 +1928,14 @@ fn ask_delete_refuses_main_worktree_of_the_repo() {
         .expect("git is on PATH");
     let path = format!("{}:/usr/bin:/bin", git.display());
     init_repo(&s.dir, &path, &repo, "main");
-    let before = message_count(&s);
+    let before = s.message_count();
     let o = ask_delete(
         s.lead().current_dir(&repo).env("PATH", &path),
         &[".", "--why", "x"],
     );
     o.fails(2);
     assert!(o.stderr.contains("main worktree"), "{}", o.stderr);
-    assert_eq!(message_count(&s), before);
+    assert_eq!(s.message_count(), before);
     assert!(repo.join(".git").exists());
 }
 

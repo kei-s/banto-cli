@@ -21,12 +21,6 @@ const INT: &str = "banto/demo-x";
 
 const FAKE_GH: &str = include_str!("common/fake-gh.sh");
 
-fn git_dir() -> PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .find(|d| d.join("git").is_file())
-        .expect("git is on PATH")
-}
-
 struct Repo {
     s: Sandbox,
 }
@@ -88,7 +82,7 @@ impl Repo {
         );
         r.git(&r.dir(), &["init", "-q", "-b", "main", "repo"]);
         let repo = r.repo();
-        set_git_ident(&r.s.dir, &r.path_plain(), &repo);
+        set_git_ident(&r.s.dir, &path_with_git(), &repo);
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         r.git(&repo, &["add", "."]);
         r.git(&repo, &["commit", "-q", "-m", "init"]);
@@ -110,10 +104,6 @@ impl Repo {
             )
             .unwrap();
         r
-    }
-
-    fn path_plain(&self) -> String {
-        format!("{}:/usr/bin:/bin", git_dir().display())
     }
 
     fn path_wrapped(&self) -> String {
@@ -150,7 +140,7 @@ impl Repo {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let o = git_cmd(&self.s.dir, &self.path_plain())
+        let o = git_cmd(&self.s.dir, &path_with_git())
             .args(args)
             .current_dir(cwd)
             .output()
@@ -164,7 +154,7 @@ impl Repo {
     }
 
     fn git_ok(&self, cwd: &Path, args: &[&str]) -> bool {
-        git_cmd(&self.s.dir, &self.path_plain())
+        git_cmd(&self.s.dir, &path_with_git())
             .args(args)
             .current_dir(cwd)
             .output()
@@ -284,7 +274,7 @@ impl Repo {
     }
 
     fn remote_int(&self) -> Option<String> {
-        let o = git_cmd(&self.s.dir, &self.path_plain())
+        let o = git_cmd(&self.s.dir, &path_with_git())
             .args([
                 "rev-parse",
                 "--verify",
@@ -1243,7 +1233,7 @@ impl Repo {
 
     fn banto(&self) -> Command {
         let mut c = self.s.banto();
-        c.env("PATH", self.path_plain())
+        c.env("PATH", path_with_git())
             .env(names::env_var("HC_BIN"), self.s.dir.join("hc"));
         c
     }

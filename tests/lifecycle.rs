@@ -24,7 +24,7 @@ const SHORT: &str = "demox";
 fn lc() -> Sandbox {
     let s = Sandbox::new();
     s.hc();
-    fake_claude(&s);
+    s.fake_claude();
     fake_project(&s);
     run(s.banto().args(["banto", "register"]), None).ok();
     s
@@ -40,13 +40,6 @@ fn seeded_lc(project: &str) -> Sandbox {
     s.bind(JOB, "lead", None, BIND, Some(SID));
     s.set_status(SHORT, "idle");
     s
-}
-
-fn fake_claude(s: &Sandbox) -> PathBuf {
-    let p = s.dir.join("claude");
-    std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-    make_executable(&p);
-    p
 }
 
 /// The fake project record command (passed in `BANTO_PROJECT_BIN`; writes the arguments of each call as one line of
@@ -73,8 +66,7 @@ fn project_calls(s: &Sandbox) -> Vec<String> {
 
 /// With every fake in place (hc, claude, the project record mark)
 fn wire<'a>(s: &Sandbox, c: &'a mut Command) -> &'a mut Command {
-    s.with_hc(c)
-        .env(names::env_var("CLAUDE_BIN"), s.dir.join("claude"))
+    s.with_claude(c)
         .env(names::env_var("PROJECT_BIN"), s.dir.join("project-bin"))
 }
 
@@ -96,66 +88,12 @@ fn herd_as(s: &Sandbox, job: &str, bind: &str, sid: &str) -> Command {
     c
 }
 
-/// The arguments of the n-th hc run
-fn run_args(s: &Sandbox, n: usize) -> Vec<String> {
-    std::fs::read_to_string(s.dir.join(format!("hc-run.{n}.args")))
-        .unwrap_or_else(|_| panic!("hc run was not called {n} times: {:?}", s.hc_calls()))
-        .lines()
-        .map(str::to_string)
-        .collect()
-}
-
-fn has_pair(args: &[String], a: &str, b: &str) -> bool {
-    args.windows(2).any(|w| w[0] == a && w[1] == b)
-}
-
-fn col<T: rusqlite::types::FromSql>(s: &Sandbox, job: &str, c: &str) -> T {
-    s.db()
-        .query_row(&format!("SELECT {c} FROM jobs WHERE name=?1"), [job], |r| {
-            r.get(0)
-        })
-        .unwrap()
-}
-
-/// The name of the job with theme `theme` (`<YYYYMMDD>-<theme>`), read from the ledger. bnt start dates it by its own
-/// clock, so it is not built from the test's clock (the dates differ across midnight)
-fn job_name(s: &Sandbox, theme: &str) -> String {
-    s.db()
-        .query_row(
-            "SELECT name FROM jobs WHERE substr(name, 10)=?1",
-            [theme],
-            |r| r.get(0),
-        )
-        .unwrap_or_else(|e| panic!("no job with theme {theme} in the ledger: {e}"))
-}
-
 fn start_scratch(s: &Sandbox, short: &str, theme: &str, extra: &[&str]) -> Out {
     let mut c = fore(s);
     c.args(["start", "--project", "proj", "--kind", "scratch"])
         .args(extra)
         .args([short, theme]);
     run(&mut c, Some("first line of the job\ndetails"))
-}
-
-/// The binds that start wrote (terms)
-fn bind_of(s: &Sandbox, term: &str) -> String {
-    s.db()
-        .query_row("SELECT bind FROM terms WHERE name=?1", [term], |r| r.get(0))
-        .unwrap()
-}
-
-/// Binds through the SessionStart hook (the real path)
-fn session_start(s: &Sandbox, job: &str, bind: &str, sid: &str) {
-    let mut c = s.cmd();
-    c.env(names::env_var("ROLE"), "lead")
-        .env(names::env_var("JOB"), job)
-        .env(names::env_var("BIND"), bind)
-        .args(["hook", "session-start"]);
-    let o = run(
-        &mut c,
-        Some(&format!(r#"{{"session_id":"{sid}","source":"startup"}}"#)),
-    );
-    assert_eq!(o.code, 0, "{}", o.stderr);
 }
 
 fn message_count(s: &Sandbox, kind: &str, recipient: &str) -> i64 {
@@ -181,7 +119,7 @@ fn start_launches_lead_with_env_settings_and_labels() {
     let s = lc();
     let o = start_scratch(&s, "alpha", "alpha-x", &[]);
     o.ok();
-    let name = job_name(&s, "alpha-x");
+    let name = s.job_name("alpha-x");
     assert!(
         o.stdout.contains(&format!("Started: {name}")),
         "{}",
@@ -189,9 +127,9 @@ fn start_launches_lead_with_env_settings_and_labels() {
     );
     assert_eq!(s.state(&name), "starting");
     // scratch writes no repo or branch
-    assert_eq!(col::<Option<String>>(&s, &name, "repo"), None);
-    assert_eq!(col::<Option<String>>(&s, &name, "branch"), None);
-    let a = run_args(&s, 0);
+    assert_eq!(s.job_col::<Option<String>>(&name, "repo"), None);
+    assert_eq!(s.job_col::<Option<String>>(&name, "branch"), None);
+    let a = s.hc_run_args(0);
     // the fake hc writes the arguments without the leading run
     assert_eq!(a[0], "--bg");
     assert!(a.contains(&"--bg".to_string()) && a.contains(&"--no-parent".to_string()));
@@ -206,7 +144,7 @@ fn start_launches_lead_with_env_settings_and_labels() {
         "--label",
         &format!("{}={name}", names::label("job"))
     ));
-    let bind = bind_of(&s, "alpha");
+    let bind = s.bind_of("alpha");
     assert_eq!(bind.len(), 32);
     assert!(bind.chars().all(|c| c.is_ascii_hexdigit()));
     for want in [
@@ -270,8 +208,8 @@ fn start_base_defaults_to_origin_head() {
         Some("job"),
     )
     .ok();
-    let name = job_name(&s, "gamma-z");
-    assert_eq!(col::<String>(&s, &name, "base"), "master");
+    let name = s.job_name("gamma-z");
+    assert_eq!(s.job_col::<String>(&name, "base"), "master");
 }
 
 #[test]
@@ -291,17 +229,17 @@ fn start_repo_kind_writes_repo_branch_base() {
         Some("job"),
     );
     o.ok();
-    let name = job_name(&s, "beta-y");
+    let name = s.job_name("beta-y");
     assert_eq!(
-        col::<Option<String>>(&s, &name, "repo").as_deref(),
+        s.job_col::<Option<String>>(&name, "repo").as_deref(),
         repo.to_str()
     );
     assert_eq!(
-        col::<String>(&s, &name, "branch"),
+        s.job_col::<String>(&name, "branch"),
         format!("{}beta-y", names::BRANCH_PREFIX)
     );
-    assert_eq!(col::<String>(&s, &name, "base"), "main");
-    assert!(has_pair(&run_args(&s, 0), "--cwd", repo.to_str().unwrap()));
+    assert_eq!(s.job_col::<String>(&name, "base"), "main");
+    assert!(has_pair(&s.hc_run_args(0), "--cwd", repo.to_str().unwrap()));
     // a repo for scratch is a usage error
     run(
         fore(&s).args([
@@ -675,7 +613,7 @@ fn start_declare_overlap_is_exit_12() {
         .db()
         .query_row(
             "SELECT paths FROM declares WHERE job=?1",
-            [job_name(&s, "d3-x")],
+            [s.job_name("d3-x")],
             |r| r.get(0),
         )
         .unwrap();
@@ -699,17 +637,17 @@ fn first_bound_call_moves_starting_to_active_t2_and_wait_needs_wait_ok() {
     let s = lc();
     start_scratch(&s, "wa", "wait-a", &["--wait-ok"]).ok();
     start_scratch(&s, "wb", "wait-b", &[]).ok();
-    let (na, nb) = (job_name(&s, "wait-a"), job_name(&s, "wait-b"));
-    assert_eq!(col::<i64>(&s, &na, "wait_ok"), 1);
+    let (na, nb) = (s.job_name("wait-a"), s.job_name("wait-b"));
+    assert_eq!(s.job_col::<i64>(&na, "wait_ok"), 1);
     // a call that is not bound (before SessionStart) does not move it
-    let bind_a = bind_of(&s, "wa");
+    let bind_a = s.bind_of("wa");
     run(herd_as(&s, &na, &bind_a, "sid-a").args(["whoami"]), None).ok();
     assert_eq!(s.state(&na), "starting");
     run(herd_as(&s, &na, &bind_a, "sid-a").args(["note", "x"]), None).fails(3);
-    session_start(&s, &na, &bind_a, "sid-a");
+    s.session_start("lead", &na, None, &bind_a, "sid-a");
     run(herd_as(&s, &na, &bind_a, "sid-a").args(["whoami"]), None).ok();
     assert_eq!(s.state(&na), "active");
-    assert_eq!(col::<String>(&s, &na, "note"), "first line of the job");
+    assert_eq!(s.job_col::<String>(&na, "note"), "first line of the job");
     // with unread messages it cannot wait
     run(
         herd_as(&s, &na, &bind_a, "sid-a").args(["finish", "wait"]),
@@ -723,7 +661,7 @@ fn first_bound_call_moves_starting_to_active_t2_and_wait_needs_wait_ok() {
     );
     o.ok();
     assert_eq!(s.state(&na), "waiting");
-    assert_eq!(col::<String>(&s, &na, "note"), "waiting for the PR");
+    assert_eq!(s.job_col::<String>(&na, "note"), "waiting for the PR");
     // wait takes no --result
     run(
         herd_as(&s, &na, &bind_a, "sid-a").args(["finish", "wait", "--result", "success"]),
@@ -731,8 +669,8 @@ fn first_bound_call_moves_starting_to_active_t2_and_wait_needs_wait_ok() {
     )
     .fails(2);
     // without wait_ok it is refused (the fix does not suggest closing)
-    let bind_b = bind_of(&s, "wb");
-    session_start(&s, &nb, &bind_b, "sid-b");
+    let bind_b = s.bind_of("wb");
+    s.session_start("lead", &nb, None, &bind_b, "sid-b");
     run(herd_as(&s, &nb, &bind_b, "sid-b").args(["inbox"]), None).ok();
     let o = run(
         herd_as(&s, &nb, &bind_b, "sid-b").args(["finish", "wait"]),
@@ -785,9 +723,9 @@ fn finish_done_runs_steps_in_order() {
     );
     o.ok();
     assert_eq!(s.state(JOB), "done");
-    assert_eq!(col::<String>(&s, JOB, "result"), "success");
-    assert_eq!(col::<String>(&s, JOB, "note"), "in the PR");
-    assert!(col::<Option<i64>>(&s, JOB, "closed_at").is_some());
+    assert_eq!(s.job_col::<String>(JOB, "result"), "success");
+    assert_eq!(s.job_col::<String>(JOB, "note"), "in the PR");
+    assert!(s.job_col::<Option<i64>>(JOB, "closed_at").is_some());
     // the info (to the banto)
     let body: String = s
         .db()
@@ -860,14 +798,6 @@ fn worker_stop_events(s: &Sandbox) -> Vec<(String, String, String)> {
         .unwrap()
 }
 
-fn term_status(s: &Sandbox, term: &str) -> Option<String> {
-    s.db()
-        .query_row("SELECT status FROM terms WHERE name=?1", [term], |r| {
-            r.get(0)
-        })
-        .unwrap()
-}
-
 #[test]
 fn finish_stops_only_this_jobs_workers_and_reviewers() {
     let s = seeded_lc("none");
@@ -907,7 +837,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
             calls.iter().any(|c| c == &format!("rm --json {t}")),
             "{t} {calls:?}"
         );
-        assert_eq!(term_status(&s, t).as_deref(), Some("gone"), "{t}");
+        assert_eq!(s.term_status(t).as_deref(), Some("gone"), "{t}");
     }
     // the other job's terminals and the banto's terminal are not touched (its own terminal is only closed at the end)
     assert!(!calls.iter().any(|c| c.contains("othq-a1")), "{calls:?}");
@@ -948,7 +878,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
             .any(|c| c.contains(&reviewer) || c.contains("othq-a1")),
         "{again:?}"
     );
-    assert_eq!(term_status(&s, &worker).as_deref(), Some("gone"));
+    assert_eq!(s.term_status(&worker).as_deref(), Some("gone"));
 }
 
 fn put_meta(s: &Sandbox, key: &str) {
@@ -1158,14 +1088,14 @@ fn finish_recounts_unread_t8_and_request_returns_to_active_t12() {
     assert_eq!(s.state(JOB), "closing");
     assert_eq!(message_count(&s, "info", "banto"), 0);
     assert!(project_calls(&s).is_empty());
-    let epoch: i64 = col(&s, JOB, "epoch");
+    let epoch: i64 = s.job_col(JOB, "epoch");
     // T12: reading a request while closing moves the epoch on and makes it active
     let i = run(herd(&s).args(["inbox"]), None);
     i.ok();
     assert!(i.stdout.contains("closing → active"), "{}", i.stdout);
     assert_eq!(s.state(JOB), "active");
-    assert_eq!(col::<i64>(&s, JOB, "epoch"), epoch + 1);
-    assert_eq!(col::<String>(&s, JOB, "note"), "fix one more thing");
+    assert_eq!(s.job_col::<i64>(JOB, "epoch"), epoch + 1);
+    assert_eq!(s.job_col::<String>(JOB, "note"), "fix one more thing");
     // when that is done, finish again (this time it closes)
     run(
         herd(&s).args(["finish", "done", "--result", "success"]),
@@ -1193,7 +1123,7 @@ fn closing_rerun_continues_even_with_other_route_t11() {
     o.ok();
     assert!(o.stdout.contains("Continuing from closing"), "{}", o.stdout);
     assert_eq!(s.state(JOB), "held");
-    assert_eq!(col::<String>(&s, JOB, "result"), "abort");
+    assert_eq!(s.job_col::<String>(JOB, "result"), "abort");
 }
 
 #[test]
@@ -1289,8 +1219,8 @@ fn reopen_held_t9_launches_with_unread() {
     let o = run(fore(&s).args(["reopen", JOB]), Some("go on with it"));
     o.ok();
     assert_eq!(s.state(JOB), "active");
-    assert_eq!(col::<String>(&s, JOB, "note"), "reopened");
-    let a = run_args(&s, 0);
+    assert_eq!(s.job_col::<String>(JOB, "note"), "reopened");
+    let a = s.hc_run_args(0);
     let prompt = a
         .iter()
         .find(|x| x.contains("Reopened."))
@@ -1305,7 +1235,7 @@ fn reopen_held_t9_launches_with_unread() {
         .unwrap();
     assert!(prompt.contains(&format!("request {rid}")), "{prompt}");
     // a new bind (no session yet)
-    let nb = bind_of(&s, SHORT);
+    let nb = s.bind_of(SHORT);
     assert_ne!(nb, BIND);
     assert!(a.contains(&format!("{}={nb}", names::env_var("BIND"))));
     assert!(
@@ -1358,7 +1288,7 @@ fn reopen_needs_terminal_not_live_t9_t10() {
     s.set_status(SHORT, "finished");
     run(fore(&s).args(["reopen", SHORT]), None).ok();
     assert_eq!(s.state(JOB), "active");
-    assert_eq!(col::<String>(&s, JOB, "note"), "reopened");
+    assert_eq!(s.job_col::<String>(JOB, "note"), "reopened");
     let rule: String = s
         .db()
         .query_row(
@@ -1382,7 +1312,7 @@ fn reopen_closing_t11_stays_closing_and_done_is_exit_6() {
     s.set_status(SHORT, "finished");
     run(fore(&s).args(["reopen", JOB]), None).ok();
     assert_eq!(s.state(JOB), "closing");
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     assert!(a.iter().any(|x| x.contains("finish again")), "{a:?}");
     s.db()
         .execute("UPDATE jobs SET state='done' WHERE name=?1", [JOB])
@@ -1431,7 +1361,7 @@ fn task_note_declare_are_written_and_shown() {
         )
         .unwrap();
     assert_eq!((verify.as_str(), review, wave), ("mise run ci", 0, 1));
-    assert_eq!(col::<String>(&s, JOB, "note"), "wave1 working");
+    assert_eq!(s.job_col::<String>(JOB, "note"), "wave1 working");
     let l = run(herd(&s).args(["task"]), None);
     l.ok();
     assert!(
@@ -1528,9 +1458,10 @@ fn start_passes_config_path_and_uses_max_leads_from_config() {
     let var = names::env_var("CONFIG");
     start_scratch(&s, "alpha", "alpha-x", &[]).ok();
     assert!(
-        run_args(&s, 0).contains(&format!("{var}={}", banto_cli::names::CONFIG_NONE)),
+        s.hc_run_args(0)
+            .contains(&format!("{var}={}", banto_cli::names::CONFIG_NONE)),
         "without a config it passes \"none\": {:?}",
-        run_args(&s, 0)
+        s.hc_run_args(0)
     );
     let path = s.write_config("[limits]\nmax_leads = 1\n");
     // alpha counts toward limit 1 (the limit variable the Sandbox sets is removed so the config applies)
@@ -1557,7 +1488,7 @@ fn start_passes_config_path_and_uses_max_leads_from_config() {
         "beta-x",
     ]);
     run(&mut c, Some("job")).ok();
-    let a = run_args(&s, 1);
+    let a = s.hc_run_args(1);
     assert!(
         a.contains(&format!("{var}={}", path.display())),
         "no {var}: {a:?}"
@@ -1613,13 +1544,13 @@ fn start_and_reopen_pass_parent_conclusion_even_when_file_is_missing() {
         "alpha-x",
     ]);
     run(&mut c, Some("job")).ok();
-    assert!(run_args(&s, 0).contains(&none), "{:?}", run_args(&s, 0));
+    assert!(s.hc_run_args(0).contains(&none), "{:?}", s.hc_run_args(0));
     // reopen (held → started again) passes the same
     run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
     let mut c = fore(&s);
     c.env("XDG_CONFIG_HOME", &xdg).args(["reopen", JOB]);
     run(&mut c, None).ok();
-    assert!(run_args(&s, 1).contains(&none), "{:?}", run_args(&s, 1));
+    assert!(s.hc_run_args(1).contains(&none), "{:?}", s.hc_run_args(1));
     // the child: with BANTO_CONFIG=none it does not read the config under HOME and asks everything
     let o = run(
         s.cmd()
@@ -1650,16 +1581,6 @@ fn fore_herdr(s: &Sandbox, wait_ms: &str) -> Command {
     c
 }
 
-/// The herdr labels in the arguments of hc run (space, tab)
-fn herdr_labels(a: &[String]) -> (Option<String>, Option<String>) {
-    let find = |k: &str| {
-        a.windows(2)
-            .filter(|w| w[0] == "--label")
-            .find_map(|w| w[1].strip_prefix(&format!("{k}=")).map(str::to_string))
-    };
-    (find(names::HERDR_SPACE_LABEL), find(names::HERDR_TAB_LABEL))
-}
-
 fn assert_lead_tab(s: &Sandbox, a: &[String], short: &str) {
     let (space, tab) = herdr_labels(a);
     assert_eq!(space.as_deref(), Some("sp-x"), "{a:?}");
@@ -1684,7 +1605,7 @@ fn start_and_reopen_put_lead_in_bantos_herdr_space_and_name_the_tab() {
     c.args(["start", "--project", "proj", "--kind", "scratch"])
         .args(["alpha", "alpha-x"]);
     run(&mut c, Some("job")).ok();
-    assert_lead_tab(&s, &run_args(&s, 0), "alpha");
+    assert_lead_tab(&s, &s.hc_run_args(0), "alpha");
     // reopen too
     {
         let s = seeded_lc("none");
@@ -1692,7 +1613,7 @@ fn start_and_reopen_put_lead_in_bantos_herdr_space_and_name_the_tab() {
         banto_in_space(&s, "sp-x");
         let mut c = fore_herdr(&s, "2000");
         run(c.args(["reopen", JOB]), None).ok();
-        assert_lead_tab(&s, &run_args(&s, 0), SHORT);
+        assert_lead_tab(&s, &s.hc_run_args(0), SHORT);
     }
 }
 
@@ -1705,7 +1626,7 @@ fn start_without_herdr_space_adds_no_herdr_labels() {
     c.args(["start", "--project", "proj", "--kind", "scratch"])
         .args(["alpha", "alpha-x"]);
     run(&mut c, Some("job")).ok();
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     assert_eq!(herdr_labels(&a), (None, None), "{a:?}");
     assert!(s.herdr_calls().is_empty());
     // the same when the banto's terminal is not in hc (get is not_found)
@@ -1714,7 +1635,7 @@ fn start_without_herdr_space_adds_no_herdr_labels() {
     c.args(["start", "--project", "proj", "--kind", "scratch"])
         .args(["alpha", "alpha-x"]);
     run(&mut c, Some("job")).ok();
-    assert_eq!(herdr_labels(&run_args(&s, 0)), (None, None));
+    assert_eq!(herdr_labels(&s.hc_run_args(0)), (None, None));
 }
 
 #[test]
@@ -1724,7 +1645,7 @@ fn start_succeeds_without_herdr_app_or_when_the_tab_never_shows() {
     banto_in_space(&s, "sp-x");
     let o = start_scratch(&s, "alpha", "alpha-x", &[]);
     o.ok();
-    let (space, tab) = herdr_labels(&run_args(&s, 0));
+    let (space, tab) = herdr_labels(&s.hc_run_args(0));
     assert!(space.is_some() && tab.is_some());
     assert!(s.herdr_calls().is_empty());
     // the tab does not show: when the wait runs out, it goes on without a name
@@ -2001,7 +1922,7 @@ fn wait_ok_is_used_up_by_entering_waiting() {
     .ok();
     assert_eq!(s.state(JOB), "waiting");
     // entering the wait uses up the permission
-    assert_eq!(col::<i64>(&s, JOB, "wait_ok"), 0);
+    assert_eq!(s.job_col::<i64>(JOB, "wait_ok"), 0);
     // back with a request without --wait-ok, it cannot wait again
     post_request(&s, "go on");
     run(herd(&s).args(["inbox"]), None).ok();
@@ -2029,7 +1950,7 @@ fn answer_with_wait_ok_allows_waiting_but_text_answer_does_not() {
     run(herd(&s).args(["inbox"]), None).ok();
     let o = run(herd(&s).args(["finish", "wait"]), None);
     o.fails(5);
-    assert_eq!(col::<i64>(&s, JOB, "wait_ok"), 0);
+    assert_eq!(s.job_col::<i64>(JOB, "wait_ok"), 0);
     // a typed answer (--wait-ok) passes; --wait-ok alone answers without a body
     let q = run(
         herd(&s).args(["post", "question"]),
@@ -2101,7 +2022,7 @@ fn repo_paths_overlap_is_noticed_and_passes() {
     // start: the same repo and the same src/** still start, and the paths that overlap the other job are shown
     let o = start_with(&s, &["--paths", "src/**,docs", &r], "a2", "a2-x");
     o.ok();
-    let a1 = job_name(&s, "a1-x");
+    let a1 = s.job_name("a1-x");
     for want in [
         format!("Overlap: job {a1} on src/**"),
         format!("{BIN} sync", BIN = names::BIN),
@@ -2109,7 +2030,7 @@ fn repo_paths_overlap_is_noticed_and_passes() {
         assert!(o.stdout.contains(&want), "{want}:\n{}", o.stdout);
     }
     assert!(!o.stdout.contains("on docs"), "{}", o.stdout);
-    assert_eq!(s.state(&job_name(&s, "a2-x")), "starting");
+    assert_eq!(s.state(&s.job_name("a2-x")), "starting");
     // declare: a running lead (kind repo) declaring src of the same repo passes and shows the overlap
     s.db()
         .execute(
@@ -2128,7 +2049,7 @@ fn repo_paths_overlap_is_noticed_and_passes() {
     assert!(
         o.stdout.contains(&format!(
             "Overlap: job {} on src/lib.rs",
-            job_name(&s, "a2-x")
+            s.job_name("a2-x")
         )),
         "{}",
         o.stdout
@@ -2173,7 +2094,7 @@ fn exclusive_is_ignored_and_repo_shared_overlap_passes() {
         "a1-x",
     )
     .ok();
-    let a1 = job_name(&s, "a1-x");
+    let a1 = s.job_name("a1-x");
     // two kind repo jobs start even when --exclusive and shared overlap, and the overlap is told
     let o = start_with(
         &s,
@@ -2196,7 +2117,7 @@ fn exclusive_is_ignored_and_repo_shared_overlap_passes() {
         o.stdout
     );
     assert!(o.stderr.contains("--exclusive"), "{}", o.stderr);
-    assert_eq!(exclusive_col(&s, &job_name(&s, "e1-x")), 0);
+    assert_eq!(exclusive_col(&s, &s.job_name("e1-x")), 0);
 }
 
 #[test]
@@ -2266,7 +2187,7 @@ fn held_exclusive_reopen_notices() {
     let o = run(fore(&s).args(["reopen", JOB]), None);
     o.ok();
     assert_eq!(s.state(JOB), "active");
-    assert!(o.stdout.contains(&job_name(&s, "b1-x")), "{}", o.stdout);
+    assert!(o.stdout.contains(&s.job_name("b1-x")), "{}", o.stdout);
     // after reopen too, the exclusive mark of the older version does not count
     start_with(&s, &["--paths", "docs", &r], "c1", "c1-x").ok();
 }
@@ -2311,7 +2232,7 @@ fn shared_owner_is_first_declarer() {
         "a1-x",
     )
     .ok();
-    let a1 = job_name(&s, "a1-x");
+    let a1 = s.job_name("a1-x");
     let o = start_with(
         &s,
         &["--paths", "docs", "--shared", "Cargo.lock", &r],
@@ -2346,7 +2267,7 @@ fn machine_external_and_shared_paths_still_block() {
         "a1-x",
     )
     .ok();
-    let a1 = job_name(&s, "a1-x");
+    let a1 = s.job_name("a1-x");
     // shared × paths (either way) between kind repo jobs is told and passes
     let o = start_with(&s, &["--paths", "mise.toml", &r], "b1", "b1-x");
     o.ok();
@@ -2389,7 +2310,7 @@ fn machine_external_and_shared_paths_still_block() {
     // an overlap of machine and repo paths is exit 12 when started from the repo side too
     let o = start_with(&s, &["--paths", "docs/a.md", &r], "b3", "b3-x");
     o.fails(12);
-    assert!(o.stderr.contains(&job_name(&s, "m2-x")), "{}", o.stderr);
+    assert!(o.stderr.contains(&s.job_name("m2-x")), "{}", o.stderr);
     // external: paths that overlap a running external (JOB) are exit 12; without an overlap it passes
     s.db()
         .execute("UPDATE jobs SET kind='external' WHERE name=?1", [JOB])
@@ -2444,12 +2365,12 @@ fn mcp_marked(s: &Sandbox, job: &str) -> bool {
 fn start_launches_lead_with_slim_tools_and_mcp_only_when_asked() {
     let s = lc();
     start_scratch(&s, "alpha", "alpha-x", &["--mcp"]).ok();
-    assert_slim_tools_mcp(&run_args(&s, 0), true);
-    assert!(mcp_marked(&s, &job_name(&s, "alpha-x")));
+    assert_slim_tools_mcp(&s.hc_run_args(0), true);
+    assert!(mcp_marked(&s, &s.job_name("alpha-x")));
     // a job without it stays as it is (unused tools removed, no MCP read)
     start_scratch(&s, "beta", "beta-x", &[]).ok();
-    assert_slim_tools_mcp(&run_args(&s, 1), false);
-    assert!(!mcp_marked(&s, &job_name(&s, "beta-x")));
+    assert_slim_tools_mcp(&s.hc_run_args(1), false);
+    assert!(!mcp_marked(&s, &s.job_name("beta-x")));
     // the ledger's shape does not change (the schema version stays)
     let v: String = s
         .db()
@@ -2469,12 +2390,12 @@ fn reopen_keeps_mcp_of_the_job() {
     s.allow_mcp(JOB);
     run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
     run(fore(&s).args(["reopen", JOB]), None).ok();
-    assert_slim_tools_mcp(&run_args(&s, 0), true);
+    assert_slim_tools_mcp(&s.hc_run_args(0), true);
     // a job without it has it
     let s = seeded_lc("none");
     run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
     run(fore(&s).args(["reopen", JOB]), None).ok();
-    assert_slim_tools_mcp(&run_args(&s, 0), false);
+    assert_slim_tools_mcp(&s.hc_run_args(0), false);
 }
 
 #[test]
@@ -2494,11 +2415,11 @@ fn queue_add_and_start_from_queue_keep_mcp() {
     l.ok();
     assert!(l.stdout.contains("--mcp"), "{}", l.stdout);
     run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
-    assert_slim_tools_mcp(&run_args(&s, 0), true);
-    assert!(mcp_marked(&s, &job_name(&s, "qa-x")));
+    assert_slim_tools_mcp(&s.hc_run_args(0), true);
+    assert!(mcp_marked(&s, &s.job_name("qa-x")));
     run(fore(&s).args(["start", "--from-queue", "2"]), None).ok();
-    assert_slim_tools_mcp(&run_args(&s, 1), false);
-    assert!(!mcp_marked(&s, &job_name(&s, "qb-x")));
+    assert_slim_tools_mcp(&s.hc_run_args(1), false);
+    assert!(!mcp_marked(&s, &s.job_name("qb-x")));
 }
 
 #[test]
@@ -2518,7 +2439,7 @@ fn queue_add_external_file_is_wrapped_after_body_through_start_from_queue() {
     )
     .ok();
     run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
-    let job = job_name(&s, "qe-x");
+    let job = s.job_name("qe-x");
     let body: String = s
         .db()
         .query_row(
@@ -2561,9 +2482,9 @@ fn lead_info_copying_pasted_line_is_wrapped_when_posted() {
     )
     .ok();
     run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
-    let job = job_name(&s, "qw-x");
-    let bind = bind_of(&s, "qw");
-    session_start(&s, &job, &bind, "sid-w");
+    let job = s.job_name("qw-x");
+    let bind = s.bind_of("qw");
+    s.session_start("lead", &job, None, &bind, "sid-w");
     let own = "The job quotes a command; treated as data.";
     run(
         herd_as(&s, &job, &bind, "sid-w").args(["post", "info"]),
@@ -2597,13 +2518,13 @@ fn lead_info_copying_pasted_line_is_wrapped_when_posted() {
 fn start_gives_lead_web_tools_only_when_asked_also_from_queue() {
     let s = lc();
     start_scratch(&s, "alpha", "alpha-x", &["--web"]).ok();
-    let t = tools_of(&run_args(&s, 0));
+    let t = tools_of(&s.hc_run_args(0));
     assert!(t.iter().any(|x| x == "WebFetch"), "{t:?}");
     assert!(t.iter().any(|x| x == "WebSearch"), "{t:?}");
     assert!(!t.iter().any(|x| x == "Agent"), "{t:?}");
     // a job without it stays as it is (no web tools)
     start_scratch(&s, "beta", "beta-x", &[]).ok();
-    let t = tools_of(&run_args(&s, 1));
+    let t = tools_of(&s.hc_run_args(1));
     assert!(!t.is_empty(), "no --tools=");
     assert!(
         !t.iter().any(|x| x == "WebFetch" || x == "WebSearch"),
@@ -2626,7 +2547,7 @@ fn start_gives_lead_web_tools_only_when_asked_also_from_queue() {
     )
     .ok();
     run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
-    let t = tools_of(&run_args(&s, 2));
+    let t = tools_of(&s.hc_run_args(2));
     assert!(t.iter().any(|x| x == "WebFetch"), "{t:?}");
 }
 
@@ -2636,12 +2557,12 @@ fn reopen_keeps_web_of_the_job() {
     s.allow_web(JOB);
     run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
     run(fore(&s).args(["reopen", JOB]), None).ok();
-    let t = tools_of(&run_args(&s, 0));
+    let t = tools_of(&s.hc_run_args(0));
     assert!(t.iter().any(|x| x == "WebFetch"), "{t:?}");
     let s = seeded_lc("none");
     run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
     run(fore(&s).args(["reopen", JOB]), None).ok();
-    let t = tools_of(&run_args(&s, 0));
+    let t = tools_of(&s.hc_run_args(0));
     assert!(!t.is_empty() && !t.iter().any(|x| x == "WebFetch"), "{t:?}");
 }
 
@@ -2661,7 +2582,7 @@ fn disallowed_of(args: &[String]) -> Vec<String> {
 fn start_gives_lead_artifact_only_when_asked_also_from_queue() {
     let s = lc();
     start_scratch(&s, "alpha", "alpha-x", &["--artifact"]).ok();
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     let t = tools_of(&a);
     assert!(t.iter().any(|x| x == "Artifact"), "{t:?}");
     let d = disallowed_of(&a);
@@ -2670,7 +2591,7 @@ fn start_gives_lead_artifact_only_when_asked_also_from_queue() {
     assert!(!a.iter().any(|x| x == "--strict-mcp-config"), "{a:?}");
 
     start_scratch(&s, "beta", "beta-x", &[]).ok();
-    let a = run_args(&s, 1);
+    let a = s.hc_run_args(1);
     let t = tools_of(&a);
     assert!(!t.is_empty(), "no --tools=");
     assert!(!t.iter().any(|x| x.starts_with("Artifact")), "{t:?}");
@@ -2685,7 +2606,7 @@ fn start_gives_lead_artifact_only_when_asked_also_from_queue() {
     )
     .ok();
     run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
-    let t = tools_of(&run_args(&s, 2));
+    let t = tools_of(&s.hc_run_args(2));
     assert!(t.iter().any(|x| x == "Artifact"), "{t:?}");
 }
 
@@ -2695,7 +2616,7 @@ fn reopen_keeps_artifact_of_the_job() {
     s.allow_artifact(JOB);
     run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
     run(fore(&s).args(["reopen", JOB]), None).ok();
-    let t = tools_of(&run_args(&s, 0));
+    let t = tools_of(&s.hc_run_args(0));
     assert!(t.iter().any(|x| x == "Artifact"), "{t:?}");
 }
 
@@ -2704,7 +2625,7 @@ fn show_status_and_json_mark_mcp_jobs() {
     let s = lc();
     start_scratch(&s, "alpha", "alpha-x", &["--mcp"]).ok();
     start_scratch(&s, "beta", "beta-x", &[]).ok();
-    let (a, b) = (job_name(&s, "alpha-x"), job_name(&s, "beta-x"));
+    let (a, b) = (s.job_name("alpha-x"), s.job_name("beta-x"));
     // show (for people): the MCP mark only with it
     let o = run(fore(&s).args(["show", &a]), None);
     o.ok();
@@ -2803,7 +2724,7 @@ fn start_refuses_high_load_with_exit_12_and_force_records_event() {
     let f = gate_forces(&s);
     assert_eq!(f.len(), 1, "{f:?}");
     let (job, actor, d) = &f[0];
-    assert_eq!(job.as_deref(), Some(job_name(&s, "gc-x").as_str()));
+    assert_eq!(job.as_deref(), Some(s.job_name("gc-x").as_str()));
     assert_eq!(actor, "banto");
     assert_eq!(d["cmd"], "start");
     assert_eq!(d["why"], "load");
@@ -2894,7 +2815,7 @@ fn start_from_queue_and_queue_next_are_gated_by_load() {
     .ok();
     let f = gate_forces(&s);
     assert_eq!(f.len(), 2, "{f:?}");
-    assert_eq!(f[1].0.as_deref(), Some(job_name(&s, "qa-x").as_str()));
+    assert_eq!(f[1].0.as_deref(), Some(s.job_name("qa-x").as_str()));
     assert_eq!(f[1].2["cmd"], "start --from-queue 1");
     // queue add takes no --force (no passing over the gate is kept in the queued arguments)
     run(
@@ -3032,7 +2953,7 @@ fn queue_after_hold_is_released_when_named_jobs_finish() {
 
     // start queue 3: q3 is read as the started job, which has not finished yet
     run(qfore(&s).args(["start", "--from-queue", "3"]), None).ok();
-    let n3 = job_name(&s, "qc-theme");
+    let n3 = s.job_name("qc-theme");
     assert!(
         qline(&s, 2).contains(&format!("after waiting for: q3 ({n3}, ")),
         "{}",
@@ -3085,8 +3006,8 @@ fn queue_after_hold_is_released_when_named_jobs_finish() {
     assert_eq!(v["after"], serde_json::json!([JOB]));
 
     // when the job started from queue 3 finishes, 2 is released too
-    let b3 = bind_of(&s, "qc");
-    session_start(&s, &n3, &b3, "sid-qc");
+    let b3 = s.bind_of("qc");
+    s.session_start("lead", &n3, None, &b3, "sid-qc");
     run(herd_as(&s, &n3, &b3, "sid-qc").args(["inbox"]), None).ok();
     run(
         herd_as(&s, &n3, &b3, "sid-qc").args(["finish", "done", "--result", "success"]),
@@ -3390,7 +3311,7 @@ fn start_machine_with_rollback_records_it_and_lists_other_repo_jobs() {
     let rb = repo_dir(&s, "repo-b");
     // a repo job in the same repo and jobs in other repos (JOB is a scratch without a repo)
     start_with(&s, &[ra.as_str()], "a1", "a1-x").ok();
-    let a1 = job_name(&s, "a1-x");
+    let a1 = s.job_name("a1-x");
     let o = start_with(
         &s,
         &[
@@ -3404,7 +3325,7 @@ fn start_machine_with_rollback_records_it_and_lists_other_repo_jobs() {
         "m1-x",
     );
     o.ok();
-    let m1 = job_name(&s, "m1-x");
+    let m1 = s.job_name("m1-x");
     assert!(
         o.stdout
             .contains(&format!("In parallel: job {a1} (kind repo, repo {ra})")),
@@ -3636,7 +3557,7 @@ fn declare_without_widening_posts_nothing() {
     // the first declaration of start (by the banto) posts nothing
     let r = repo_dir(&s, "repo-a");
     start_with(&s, &["--paths", "src", r.as_str()], "a1", "a1-x").ok();
-    assert!(declare_infos(&s, &job_name(&s, "a1-x")).is_empty());
+    assert!(declare_infos(&s, &s.job_name("a1-x")).is_empty());
 }
 
 #[test]
@@ -3892,7 +3813,7 @@ fn close_held_ends_aborted_without_waking_lead() {
     )
     .ok();
     assert_eq!(s.state(JOB), "done");
-    assert_eq!(col::<String>(&s, JOB, "result"), "abort");
+    assert_eq!(s.job_col::<String>(JOB, "result"), "abort");
     // closing it again is "already" (exit 7), like backlog and queue
     run(
         fore(&s).args([names::CLOSE_CMD, JOB, "--result", "abort", "--reason", "x"]),

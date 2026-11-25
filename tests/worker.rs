@@ -21,27 +21,9 @@ const SHORT: &str = "demox";
 const T: &str = "t1";
 const WORKER_SID: &str = "session-worker-t1";
 const INT: &str = "banto/demo-x";
-const TEST_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
-
-fn fake_claude(s: &Sandbox) {
-    let p = s.dir.join("claude");
-    fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-    make_executable(&p);
-}
-
-/// The fakes (hc, claude, the shell, PATH) and short waits
-fn wire<'a>(s: &Sandbox, c: &'a mut Command) -> &'a mut Command {
-    s.with_hc(c)
-        .env(names::env_var("CLAUDE_BIN"), s.dir.join("claude"))
-        .env(names::env_var("SHELL"), "/bin/bash")
-        .env(names::env_var("TRUST_POLL_MS"), "50")
-        .env(names::env_var("TRUST_WAIT_MS"), "2000")
-        .env("PATH", TEST_PATH)
-}
-
 fn herd(s: &Sandbox) -> Command {
     let mut c = s.lead();
-    wire(s, &mut c);
+    s.wire(&mut c);
     c
 }
 
@@ -57,7 +39,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn lab(kind: &str) -> Sandbox {
     let s = Sandbox::new();
     s.hc();
-    fake_claude(&s);
+    s.fake_claude();
     run(s.banto().args(["banto", "register"]), None).ok();
     run(s.dev().args(["dev", "seed-job", JOB, "--kind", kind]), None).ok();
     s.bind(JOB, "lead", None, BIND, Some(SID));
@@ -123,80 +105,24 @@ fn brief(verify: &str, setup: &str, review: &str, model: Option<&str>) -> String
     b
 }
 
-fn write_brief(s: &Sandbox, task: &str, text: &str) {
-    let d = job_dir(s).join("briefs");
-    fs::create_dir_all(&d).unwrap();
-    fs::write(d.join(format!("{task}.md")), text).unwrap();
-}
-
-fn run_args(s: &Sandbox, n: usize) -> Vec<String> {
-    fs::read_to_string(s.dir.join(format!("hc-run.{n}.args")))
-        .unwrap_or_else(|_| panic!("hc run was not called {n} times: {:?}", s.hc_calls()))
-        .lines()
-        .map(str::to_string)
-        .collect()
-}
-
-fn run_count(s: &Sandbox) -> usize {
-    fs::read_dir(&s.dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().starts_with("hc-run."))
-        .count()
-}
-
-fn has_pair(args: &[String], a: &str, b: &str) -> bool {
-    args.windows(2).any(|w| w[0] == a && w[1] == b)
-}
-
-fn task_col<T: rusqlite::types::FromSql>(s: &Sandbox, task: &str, c: &str) -> T {
-    s.db()
-        .query_row(
-            &format!("SELECT {c} FROM tasks WHERE job=?1 AND task=?2"),
-            [JOB, task],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
 /// Starts a worker and binds it through the SessionStart hook (the real path); the bind comes from the ledger
 fn start_worker(s: &Sandbox, task: &str, b: &str) -> Out {
-    write_brief(s, task, b);
+    s.write_brief(task, b);
     run(herd(s).args(["worker", task]), None)
-}
-
-fn bind_of(s: &Sandbox, term: &str) -> String {
-    s.db()
-        .query_row("SELECT bind FROM terms WHERE name=?1", [term], |r| r.get(0))
-        .unwrap()
-}
-
-fn session_start(s: &Sandbox, role: &str, task: &str, bind: &str, sid: &str) {
-    let mut c = s.cmd();
-    c.env(names::env_var("ROLE"), role)
-        .env(names::env_var("JOB"), JOB)
-        .env(names::env_var("TASK"), task)
-        .env(names::env_var("BIND"), bind)
-        .args(["hook", "session-start"]);
-    let o = run(
-        &mut c,
-        Some(&format!(r#"{{"session_id":"{sid}","source":"startup"}}"#)),
-    );
-    assert_eq!(o.code, 0, "{}", o.stderr);
 }
 
 /// Starts a worker and makes a command of the worker bound with that bind
 fn bound_worker(s: &Sandbox, task: &str, sid: &str) -> Command {
     let term = format!("{SHORT}-{task}");
-    let bind = bind_of(s, &term);
-    session_start(s, "worker", task, &bind, sid);
+    let bind = s.bind_of(&term);
+    s.session_start("worker", JOB, Some(task), &bind, sid);
     let mut c = s.cmd();
     c.env(names::env_var("ROLE"), "worker")
         .env(names::env_var("JOB"), JOB)
         .env(names::env_var("TASK"), task)
         .env(names::env_var("BIND"), &bind)
         .env("CLAUDE_CODE_SESSION_ID", sid);
-    wire(s, &mut c);
+    s.wire(&mut c);
     c
 }
 
@@ -209,7 +135,7 @@ fn worker_prompt_embeds_brief_and_next_step() {
     let s = lab("repo");
     let b = "GOAL: a marked goal in the start text\nSCOPE: src/\nACCEPTANCE:\n- it passes\nVERIFY: echo ok\nREVIEW: no\n";
     start_worker(&s, T, b).ok();
-    let prompt = run_args(&s, 0).join("\n");
+    let prompt = s.hc_run_args(0).join("\n");
     assert!(
         prompt.contains("GOAL: a marked goal in the start text"),
         "{prompt}"
@@ -254,18 +180,18 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     );
     assert!(job_dir(&s).join("reports/t1.setup.log").is_file());
     // the brief was copied to tasks
-    assert_eq!(task_col::<String>(&s, T, "verify"), "echo ok");
+    assert_eq!(s.task_col::<String>(T, "verify"), "echo ok");
     assert_eq!(
-        task_col::<Option<String>>(&s, T, "setup").as_deref(),
+        s.task_col::<Option<String>>(T, "setup").as_deref(),
         Some("echo setup-ran > setup.txt")
     );
-    assert_eq!(task_col::<i64>(&s, T, "review"), 1);
-    assert_eq!(task_col::<String>(&s, T, "allow"), "src/");
-    assert_eq!(task_col::<String>(&s, T, "worker"), "demox-t1");
-    assert_eq!(task_col::<String>(&s, T, "wt"), w.display().to_string());
-    assert_eq!(task_col::<String>(&s, T, "branch"), "banto/demo-x--t1");
+    assert_eq!(s.task_col::<i64>(T, "review"), 1);
+    assert_eq!(s.task_col::<String>(T, "allow"), "src/");
+    assert_eq!(s.task_col::<String>(T, "worker"), "demox-t1");
+    assert_eq!(s.task_col::<String>(T, "wt"), w.display().to_string());
+    assert_eq!(s.task_col::<String>(T, "branch"), "banto/demo-x--t1");
     // the terminal, the bind and the arguments of hc run
-    let bind = bind_of(&s, "demox-t1");
+    let bind = s.bind_of("demox-t1");
     assert_eq!(bind.len(), 32);
     let role: String = s
         .db()
@@ -274,7 +200,7 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
         })
         .unwrap();
     assert_eq!(role, "worker:t1");
-    let a = run_args(&s, 0);
+    let a = s.hc_run_args(0);
     assert!(has_pair(&a, "--name", "demox-t1"), "{a:?}");
     assert!(has_pair(&a, "--cwd", &w.display().to_string()));
     for (k, v) in [("role", "worker"), ("job", JOB), ("task", T)] {
@@ -322,7 +248,7 @@ fn worker_brief_missing_or_malformed_is_exit_5() {
     let o = run(herd(&s).args(["worker", T]), None);
     o.fails(5);
     assert!(o.stderr.contains("no brief"), "{}", o.stderr);
-    write_brief(&s, T, "GOAL: x\nVERIFY: a\nb\nREVIEW: maybe\n");
+    s.write_brief(T, "GOAL: x\nVERIFY: a\nb\nREVIEW: maybe\n");
     let o = run(herd(&s).args(["worker", T]), None);
     o.fails(5);
     for want in [
@@ -340,7 +266,7 @@ fn worker_brief_missing_or_malformed_is_exit_5() {
         "{}",
         o.stderr
     );
-    assert_eq!(run_count(&s), 0);
+    assert_eq!(s.hc_run_count(), 0);
 }
 
 #[test]
@@ -353,10 +279,10 @@ fn worker_copies_wave_after_review_to_tasks_and_rejects_bad_wave() {
         &format!("{}WAVE: 2\n", brief("true", "none", "no", None)),
     )
     .ok();
-    assert_eq!(task_col::<Option<i64>>(&s, "a", "wave"), Some(2));
+    assert_eq!(s.task_col::<Option<i64>>("a", "wave"), Some(2));
     // without WAVE it stays NULL
     start_worker(&s, "b", &brief("true", "none", "no", None)).ok();
-    assert_eq!(task_col::<Option<i64>>(&s, "b", "wave"), None);
+    assert_eq!(s.task_col::<Option<i64>>("b", "wave"), None);
     // not an integer, 0, or a continued line are refused
     for (i, bad) in ["WAVE: abc\n", "WAVE: 0\n", "WAVE: 1\nmore\n"]
         .iter()
@@ -463,13 +389,13 @@ fn worker_refuses_later_wave_until_earlier_wave_merged() {
     let s = lab("repo");
     start_worker(&s, "a", &waved(1)).ok();
     ledger_task(&s, "b", 2);
-    assert_eq!(run_count(&s), 1);
+    assert_eq!(s.hc_run_count(), 1);
     // while a of wave 1 has not reported, b of wave 2 is not started (no worktree, terminal or events)
     let o = start_worker(&s, "b", &waved(2));
     o.fails(5);
     assert!(o.stderr.contains("a (wave 1)"), "{}", o.stderr);
     assert!(o.stderr.contains("task a --wave"), "{}", o.stderr);
-    assert_eq!(run_count(&s), 1);
+    assert_eq!(s.hc_run_count(), 1);
     assert!(!wt(&s, "b").exists());
     assert_eq!(worker_events(&s, "b"), 0);
     // after a reports and verify passes, it is still refused before the merge (a later wave is made from the
@@ -480,7 +406,7 @@ fn worker_refuses_later_wave_until_earlier_wave_merged() {
     o.fails(5);
     assert!(o.stderr.contains("a (wave 1)"), "{}", o.stderr);
     assert!(o.stderr.contains("merge"), "{}", o.stderr);
-    assert_eq!(run_count(&s), 1);
+    assert_eq!(s.hc_run_count(), 1);
     assert_eq!(worker_events(&s, "b"), 0);
     let n = lead_next(&s);
     assert!(n.contains("- b: later wave (now wave 1)"), "{n}");
@@ -491,7 +417,7 @@ fn worker_refuses_later_wave_until_earlier_wave_merged() {
     assert!(n.contains("wave 2"), "{n}");
     assert!(n.contains("- b: no worker yet"), "{n}");
     start_worker(&s, "b", &waved(2)).ok();
-    assert_eq!(run_count(&s), 2);
+    assert_eq!(s.hc_run_count(), 2);
     assert_eq!(worker_events(&s, "b"), 1);
     // a discarded task is not waited for: d of the same wave 2 is discarded before its report (removed_at is set).
     // After b is merged nothing is left to wait for, so e of wave 3 is not blocked (by worker or by next)
@@ -500,7 +426,7 @@ fn worker_refuses_later_wave_until_earlier_wave_merged() {
     mark_merged(&s, "b");
     s.set_status("demox-d", "finished");
     run(herd(&s).args(["cleanup", "--discard", "d"]), None).ok();
-    assert!(task_col::<Option<i64>>(&s, "d", "removed_at").is_some());
+    assert!(s.task_col::<Option<i64>>("d", "removed_at").is_some());
     ledger_task(&s, "e", 3);
     let n = lead_next(&s);
     assert!(n.contains("wave 3"), "{n}");
@@ -554,7 +480,7 @@ fn worker_wave_gate_scratch_waits_until_checked_like_next() {
         "{}",
         o.stdout
     );
-    assert_eq!(run_count(&s), 6);
+    assert_eq!(s.hc_run_count(), 6);
 }
 
 #[test]
@@ -564,9 +490,9 @@ fn worker_scratch_makes_folder_without_branch() {
     o.ok();
     assert!(o.stdout.contains("(branch none)"), "{}", o.stdout);
     assert!(wt(&s, T).is_dir());
-    assert_eq!(task_col::<Option<String>>(&s, T, "branch"), None);
+    assert_eq!(s.task_col::<Option<String>>(T, "branch"), None);
     assert!(has_pair(
-        &run_args(&s, 0),
+        &s.hc_run_args(0),
         "--cwd",
         &wt(&s, T).display().to_string()
     ));
@@ -662,7 +588,7 @@ fn worker_makes_integration_branch_from_local_base_with_warning() {
 #[test]
 fn worker_low_space_for_worktree_is_exit_11_and_makes_nothing() {
     let s = lab("repo");
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let mut c = herd(&s);
     c.env(names::env_var("WORKTREE_MIN_FREE_MB"), "100000000000")
         .args(["worker", T]);
@@ -670,7 +596,7 @@ fn worker_low_space_for_worktree_is_exit_11_and_makes_nothing() {
     o.fails(11);
     assert!(o.stderr.contains("a worktree needs"), "{}", o.stderr);
     assert!(!wt(&s, T).exists());
-    assert_eq!(run_count(&s), 0);
+    assert_eq!(s.hc_run_count(), 0);
     let n: i64 = s
         .db()
         .query_row("SELECT count(*) FROM tasks", [], |r| r.get(0))
@@ -776,7 +702,7 @@ fn worker_add_dir_dialog_for_other_folder_is_not_answered_and_times_out() {
     let other = s.dir.join("elsewhere");
     fs::create_dir_all(&other).unwrap();
     fs::write(s.dir.join("hc-run-screen"), add_dir_screen(&other)).unwrap();
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let mut c = herd(&s);
     c.env(names::env_var("TRUST_WAIT_MS"), "300")
         .args(["worker", T]);
@@ -846,7 +772,7 @@ fn boot_ops(s: &Sandbox, op: &str, bind: &str) -> i64 {
 }
 
 fn worker_short_wait(s: &Sandbox) -> Out {
-    write_brief(s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let mut c = herd(s);
     c.env(names::env_var("TRUST_WAIT_MS"), "300")
         .args(["worker", T]);
@@ -861,10 +787,10 @@ fn worker_not_confirmed_in_time_is_pending_and_later_binding_confirms() {
     fs::write(s.dir.join("hc-run-status"), "starting").unwrap();
     fs::write(s.dir.join("hc-run-screen"), "some screen\n").unwrap();
     worker_short_wait(&s).ok();
-    let bind = bind_of(&s, "demox-t1");
+    let bind = s.bind_of("demox-t1");
     assert_eq!(boot_ops(&s, names::OP_BOOT_PENDING, &bind), 1);
     assert_eq!(boot_ops(&s, names::OP_BOOT_CONFIRMED, &bind), 0);
-    session_start(&s, "worker", T, &bind, WORKER_SID);
+    s.session_start("worker", JOB, Some(T), &bind, WORKER_SID);
     assert_eq!(boot_ops(&s, names::OP_BOOT_CONFIRMED, &bind), 1);
 }
 
@@ -890,7 +816,7 @@ fn worker_bound_by_session_start_is_started_without_status() {
     fs::write(&p, script).unwrap();
     make_executable(&p);
     worker_short_wait(&s).ok();
-    let bind = bind_of(&s, "demox-t1");
+    let bind = s.bind_of("demox-t1");
     let sid: Option<String> = s
         .db()
         .query_row("SELECT session_id FROM terms WHERE bind=?1", [&bind], |r| {
@@ -917,8 +843,8 @@ fn worker_live_is_noop_and_gone_relaunches_reusing_worktree_without_setup() {
     let o = run(herd(&s).args(["worker", T]), None);
     o.ok();
     assert!(o.stdout.contains("Already awake"), "{}", o.stdout);
-    assert_eq!(run_count(&s), 1);
-    let first = bind_of(&s, "demox-t1");
+    assert_eq!(s.hc_run_count(), 1);
+    let first = s.bind_of("demox-t1");
     s.set_status("demox-t1", "finished");
     let o = run(herd(&s).args(["worker", T]), None);
     o.ok();
@@ -927,24 +853,24 @@ fn worker_live_is_noop_and_gone_relaunches_reusing_worktree_without_setup() {
         "{}",
         o.stdout
     );
-    assert_eq!(run_count(&s), 2);
+    assert_eq!(s.hc_run_count(), 2);
     // SETUP is done, so it does not run again; the bind is new
     assert_eq!(
         fs::read_to_string(wt(&s, T).join("count.txt")).unwrap(),
         "x\n"
     );
-    assert_ne!(bind_of(&s, "demox-t1"), first);
+    assert_ne!(s.bind_of("demox-t1"), first);
 }
 
 #[test]
 fn worker_setup_failure_is_exit_13_and_rerun_retries_setup() {
     let s = lab("scratch");
-    write_brief(&s, T, &brief("true", "echo boom; exit 4", "no", None));
+    s.write_brief(T, &brief("true", "echo boom; exit 4", "no", None));
     let o = run(herd(&s).args(["worker", T]), None);
     o.fails(13);
     assert!(o.stderr.contains("SETUP failed"), "{}", o.stderr);
-    assert_eq!(run_count(&s), 0);
-    write_brief(&s, T, &brief("true", "echo fixed > fixed.txt", "no", None));
+    assert_eq!(s.hc_run_count(), 0);
+    s.write_brief(T, &brief("true", "echo fixed > fixed.txt", "no", None));
     run(herd(&s).args(["worker", T]), None).ok();
     assert!(wt(&s, T).join("fixed.txt").is_file());
 }
@@ -952,9 +878,9 @@ fn worker_setup_failure_is_exit_13_and_rerun_retries_setup() {
 #[test]
 fn worker_only_from_lead_and_only_while_active() {
     let s = lab("scratch");
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let mut c = s.banto();
-    wire(&s, &mut c);
+    s.wire(&mut c);
     run(c.args(["worker", T]), None).fails(3);
     s.db()
         .execute(
@@ -977,18 +903,18 @@ fn child_claude_of_worker_cannot_write_exit_3() {
         .env(names::env_var("ROLE"), "worker")
         .env(names::env_var("JOB"), JOB)
         .env(names::env_var("TASK"), T)
-        .env(names::env_var("BIND"), bind_of(&s, "demox-t1"))
+        .env(names::env_var("BIND"), s.bind_of("demox-t1"))
         .env("CLAUDE_CODE_SESSION_ID", "session-child-of-worker");
-    wire(&s, &mut child);
+    s.wire(&mut child);
     let o = run(child.args(["report"]), None);
     o.fails(3);
     assert!(o.stderr.contains("child agent"), "{}", o.stderr);
     // the child cannot bind again through the worker's session-start either
-    session_start(
-        &s,
+    s.session_start(
         "worker",
-        T,
-        &bind_of(&s, "demox-t1"),
+        JOB,
+        Some(T),
+        &s.bind_of("demox-t1"),
         "session-child-of-worker",
     );
     run(d.args(["report"]), None).ok();
@@ -1022,7 +948,7 @@ fn report_posts_to_lead_with_sha_and_delivers() {
     assert_eq!(r[0].0, "worker:t1");
     assert_eq!(r[0].1, "lead");
     assert!(r[0].2.contains("STATUS: DONE") && r[0].2.contains("reports/t1.md"));
-    let sha: String = task_col(&s, T, "report_sha");
+    let sha: String = s.task_col(T, "report_sha");
     assert_eq!(
         sha,
         "95248ad3a8f612b85604b04aa849f21cfb390fe53c36f9c99981f46970cca0b8"
@@ -1059,8 +985,8 @@ fn report_with_file_and_held_is_exit_6_keeping_the_file_and_closing_posts() {
         .execute("UPDATE jobs SET state='held' WHERE name=?1", [JOB])
         .unwrap();
     fs::write(&f, "STATUS: DONE\n").unwrap();
-    let mut d = s.worker(T, &bind_of(&s, "demox-t1"), WORKER_SID);
-    wire(&s, &mut d);
+    let mut d = s.worker(T, &s.bind_of("demox-t1"), WORKER_SID);
+    s.wire(&mut d);
     let o = run(d.args(["report", "--file", &f.display().to_string()]), None);
     o.fails(6);
     assert!(f.is_file());
@@ -1187,8 +1113,8 @@ fn reviewer_report_refuses_missing_verdict_without_posting() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let bind = bind_of(&s, "demox-t1-reviewer");
-    session_start(&s, "reviewer", T, &bind, "session-reviewer");
+    let bind = s.bind_of("demox-t1-reviewer");
+    s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     let f = job_dir(&s).join("reports/t1.reviewer.md");
     let reviewer_report = || {
         run(
@@ -1227,8 +1153,8 @@ fn report_under(s: &Sandbox, fake: &FakeClaude) -> Out {
         format!("STATUS: DONE\nchild {}\n", fake.child),
     )
     .unwrap();
-    let mut d = s.worker(T, &bind_of(s, "demox-t1"), WORKER_SID);
-    wire(s, &mut d);
+    let mut d = s.worker(T, &s.bind_of("demox-t1"), WORKER_SID);
+    s.wire(&mut d);
     d.env("CLAUDE_PID", fake.pid().to_string());
     run(d.args(["report"]), None)
 }
@@ -1237,7 +1163,7 @@ fn report_under(s: &Sandbox, fake: &FakeClaude) -> Out {
 fn report_warns_and_records_stray_process_in_other_group_but_succeeds() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    session_start(&s, "worker", T, &bind_of(&s, "demox-t1"), WORKER_SID);
+    s.session_start("worker", JOB, Some(T), &s.bind_of("demox-t1"), WORKER_SID);
     let fake = FakeClaude::spawn(&s.dir, true, "sleep");
     let o = report_under(&s, &fake);
     o.ok();
@@ -1266,7 +1192,7 @@ fn report_warns_and_records_stray_process_in_other_group_but_succeeds() {
 fn report_is_quiet_without_stray_process() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    session_start(&s, "worker", T, &bind_of(&s, "demox-t1"), WORKER_SID);
+    s.session_start("worker", JOB, Some(T), &s.bind_of("demox-t1"), WORKER_SID);
     // a child in claude's group, caffeinate, or an MCP server is not counted as left over
     for (own, name) in [
         (false, "sleep"),
@@ -1294,8 +1220,8 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     start_worker(&s, T, &brief("true", "none", "yes", Some("sonnet"))).ok();
     let o = run(herd(&s).args(["reviewer", T]), None);
     o.ok();
-    let n = run_count(&s) - 1;
-    let a = run_args(&s, n);
+    let n = s.hc_run_count() - 1;
+    let a = s.hc_run_args(n);
     assert!(has_pair(&a, "--name", "demox-t1-reviewer"), "{a:?}");
     assert!(has_pair(&a, "--model", "opus"));
     assert!(has_pair(&a, "--cwd", &wt(&s, T).display().to_string()));
@@ -1324,10 +1250,10 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     let o = run(herd(&s).args(["reviewer", T]), None);
     o.ok();
     assert!(o.stdout.contains("Already awake"));
-    assert_eq!(run_count(&s), n + 1);
+    assert_eq!(s.hc_run_count(), n + 1);
     // the reviewer's report is reports/<task>.reviewer.md by default
-    let bind = bind_of(&s, "demox-t1-reviewer");
-    session_start(&s, "reviewer", T, &bind, "session-reviewer");
+    let bind = s.bind_of("demox-t1-reviewer");
+    s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     fs::write(job_dir(&s).join("reports/t1.reviewer.md"), "VERDICT: OK\n").unwrap();
     let mut v = s.cmd();
     v.env(names::env_var("ROLE"), "reviewer")
@@ -1335,13 +1261,13 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
         .env(names::env_var("TASK"), T)
         .env(names::env_var("BIND"), &bind)
         .env("CLAUDE_CODE_SESSION_ID", "session-reviewer");
-    wire(&s, &mut v);
+    s.wire(&mut v);
     run(v.args(["report"]), None).ok();
     let r = reports(&s);
     assert_eq!(r.last().unwrap().0, "reviewer:t1");
     assert!(r.last().unwrap().2.contains("VERDICT: OK"));
     // the reviewer's report does not change the worker's report_sha
-    assert_eq!(task_col::<Option<String>>(&s, T, "report_sha"), None);
+    assert_eq!(s.task_col::<Option<String>>(T, "report_sha"), None);
 }
 
 // ---------------------------------------------------------------- rework
@@ -1449,11 +1375,11 @@ fn rework_up_to_two_then_exit_5_and_worker_reads_it() {
         None,
     )
     .ok();
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 2);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 2);
     let o = run(herd(&s).args(["post", "rework", T]), Some("fix 3"));
     o.fails(5);
     assert!(o.stderr.contains("question"), "{}", o.stderr);
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 2);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 2);
     let n: i64 = s
         .db()
         .query_row(
@@ -1503,15 +1429,6 @@ fn rework_to_gone_worker_suggests_worker_not_reopen() {
         "{}",
         o.stderr
     );
-}
-
-/// terms.status in the ledger
-fn term_status(s: &Sandbox, term: &str) -> Option<String> {
-    s.db()
-        .query_row("SELECT status FROM terms WHERE name=?1", [term], |r| {
-            r.get(0)
-        })
-        .unwrap()
 }
 
 fn set_term_status(s: &Sandbox, term: &str, word: &str) {
@@ -1571,7 +1488,7 @@ fn show_and_status_do_not_say_working_for_finished_workers() {
     assert_eq!(json_term_status(terms, alive), "working", "{terms}");
     // the state is only read differently when shown; the ledger is not written (JSON only reads; the watcher and the
     // delivery copy states into the ledger)
-    assert_eq!(term_status(&s, gone).as_deref(), Some("working"));
+    assert_eq!(s.term_status(gone).as_deref(), Some("working"));
 
     // show (JSON and text) too
     let o = run(herd(&s).args(["show", JOB, "--json"]), None);
@@ -1618,7 +1535,7 @@ fn relaunched_worker_forgets_the_gone_status() {
     s.set_status("demox-t1", "finished");
     set_term_status(&s, "demox-t1", "gone");
     run(herd(&s).args(["worker", T]), None).ok();
-    assert_ne!(term_status(&s, "demox-t1").as_deref(), Some("gone"));
+    assert_ne!(s.term_status("demox-t1").as_deref(), Some("gone"));
 }
 
 #[test]
@@ -1636,25 +1553,25 @@ fn rework_answering_blocked_does_not_count() {
     let o = run(herd(&s).args(["post", "rework", T]), Some("answer 1"));
     o.ok();
     assert!(o.stdout.contains("answer to a question"), "{}", o.stdout);
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 0);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 0);
     // a rework to a DONE report is counted
     report("STATUS: DONE\n1\n");
     run(herd(&s).args(["post", "rework", T]), Some("fix 1")).ok();
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 1);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 1);
     report("STATUS: DONE\n2\n");
     run(herd(&s).args(["post", "rework", T]), Some("fix 2")).ok();
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 2);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 2);
     // after two real reworks, answers to BLOCKED still go (up to 3 answers; the 4th is exit 5)
     report("STATUS: needs_context\n3\n");
     run(herd(&s).args(["post", "rework", T]), Some("answer 2")).ok();
     report("STATUS: BLOCKED\n4\n");
     run(herd(&s).args(["post", "rework", T]), Some("answer 3")).ok();
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 2);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 2);
     report("STATUS: BLOCKED\n5\n");
     let o = run(herd(&s).args(["post", "rework", T]), Some("answer 4"));
     o.fails(5);
     assert!(o.stderr.contains("question"), "{}", o.stderr);
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 2);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 2);
     let n: i64 = s
         .db()
         .query_row(
@@ -1686,24 +1603,24 @@ fn rework_before_report_does_not_count_but_shares_answer_limit() {
         Some("more instructions 2"),
     )
     .ok();
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 0);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 0);
     // up to 3 together with the answers: an answer to BLOCKED is the 3rd, the 4th is exit 5 (read the instructions,
     // then report)
     run(bound_worker(&s, T, WORKER_SID).arg("inbox"), None).ok();
     fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: BLOCKED\n").unwrap();
     run(bound_worker(&s, T, WORKER_SID).args(["report"]), None).ok();
     run(herd(&s).args(["post", "rework", T]), Some("answer 1")).ok();
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 0);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 0);
     let o = run(herd(&s).args(["post", "rework", T]), Some("answer 2"));
     o.fails(5);
     assert!(o.stderr.contains("question"), "{}", o.stderr);
-    assert_eq!(task_col::<i64>(&s, T, "rework"), 0);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 0);
 }
 
 // ---------------------------------------------------------------- verify
 
 fn verify_rows(s: &Sandbox) -> (Option<i64>, Option<String>) {
-    (task_col(s, T, "verify_rc"), task_col(s, T, "verify_head"))
+    (s.task_col(T, "verify_rc"), s.task_col(T, "verify_head"))
 }
 
 fn runs(s: &Sandbox) -> i64 {
@@ -2248,12 +2165,12 @@ fn lead_bg_wait_reruns_worker_refused_by_load_gate_when_it_opens() {
             .env(names::env_var(names::DEV_LOADAVG_FILE), &load);
     };
     fs::write(&load, "30\n").unwrap();
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let mut c = herd(&s);
     gated(&mut c);
     run(c.args(["worker", T]), None).fails(12);
     assert_eq!(
-        run_count(&s),
+        s.hc_run_count(),
         0,
         "the worker refused by the gate made a terminal"
     );
@@ -2281,7 +2198,7 @@ fn lead_bg_wait_reruns_worker_refused_by_load_gate_when_it_opens() {
         panic!("it returned on a rerun that started: {}", o.stdout);
     }
     let mut b = s.banto();
-    wire(&s, &mut b);
+    s.wire(&mut b);
     run(b.args(["post", "request", JOB]), Some("a note")).ok();
     let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
@@ -2831,7 +2748,7 @@ fn verify_integration_runs_all_task_verifies_in_integration_worktree() {
         "{log}"
     );
     // the integration's result does not change tasks
-    assert_eq!(task_col::<Option<i64>>(&s, "a", "verify_rc"), None);
+    assert_eq!(s.task_col::<Option<i64>>("a", "verify_rc"), None);
     run(herd(&s).args(["verify", "--integration", "a"]), None).fails(2);
 }
 
@@ -3190,7 +3107,7 @@ fn wait_role_limits() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     let mut f = s.banto();
-    wire(&s, &mut f);
+    s.wire(&mut f);
     run(f.args(["wait", "--worker", T]), None).fails(2);
     // a worker cannot run --verify of another task (its own task it can; not started is exit 5)
     let mut d = bound_worker(&s, T, WORKER_SID);
@@ -3206,7 +3123,7 @@ fn wait_role_limits() {
     // the banto's wait is for messages to the banto
     run(herd(&s).args(["post", "info"]), Some("a notice")).ok();
     let mut f = s.banto();
-    wire(&s, &mut f);
+    s.wire(&mut f);
     let o = run(f.args(["wait", "--timeout", "5"]), None);
     o.ok();
     assert!(o.stdout.contains("info"), "{}", o.stdout);
@@ -3255,23 +3172,27 @@ fn wait_closes_read_transactions_so_checkpoint_completes() {
 fn worker_and_reviewer_use_config_models_and_refuse_broken_config() {
     let s = lab("repo");
     start_worker(&s, "a", &brief("true", "none", "no", None)).ok();
-    assert!(has_pair(&run_args(&s, 0), "--model", "sonnet"));
+    assert!(has_pair(&s.hc_run_args(0), "--model", "sonnet"));
     for (task, model, want) in [("b", None, "haiku"), ("c", Some("opus"), "opus")] {
-        write_brief(&s, task, &brief("true", "none", "no", model));
+        s.write_brief(task, &brief("true", "none", "no", model));
         let mut c = herd(&s);
         c.env(names::env_var("WORKER_MODEL"), "haiku")
             .args(["worker", task]);
         run(&mut c, None).ok();
-        assert!(has_pair(&run_args(&s, run_count(&s) - 1), "--model", want));
+        assert!(has_pair(
+            &s.hc_run_args(s.hc_run_count() - 1),
+            "--model",
+            want
+        ));
     }
-    let n0 = run_count(&s);
+    let n0 = s.hc_run_count();
     let cfg = s.dir.join("config.toml");
     fs::write(
         &cfg,
         "schema = 1\n[models]\nworker = \"haiku\"\nreviewer = \"sonnet\"\n[limits]\nworktree_min_free_mb = 4000000000\n",
     )
     .unwrap();
-    write_brief(&s, T, &brief("true", "none", "yes", None));
+    s.write_brief(T, &brief("true", "none", "yes", None));
     // the threshold from the config too (very large)
     let mut c = herd(&s);
     c.env(names::env_var("CONFIG"), &cfg).args(["worker", T]);
@@ -3284,14 +3205,14 @@ fn worker_and_reviewer_use_config_models_and_refuse_broken_config() {
     let mut c = herd(&s);
     c.env(names::env_var("CONFIG"), &cfg).args(["worker", T]);
     run(&mut c, None).ok();
-    assert!(has_pair(&run_args(&s, n0), "--model", "haiku"));
+    assert!(has_pair(&s.hc_run_args(n0), "--model", "haiku"));
     let mut c = herd(&s);
     c.env(names::env_var("CONFIG"), &cfg).args(["reviewer", T]);
     run(&mut c, None).ok();
-    assert!(has_pair(&run_args(&s, n0 + 1), "--model", "sonnet"));
+    assert!(has_pair(&s.hc_run_args(n0 + 1), "--model", "sonnet"));
     // a broken config starts nothing
     fs::write(&cfg, "schema = [\n").unwrap();
-    write_brief(&s, "t2", &brief("true", "none", "yes", None));
+    s.write_brief("t2", &brief("true", "none", "yes", None));
     let mut c = herd(&s);
     c.env(names::env_var("CONFIG"), &cfg).args(["worker", "t2"]);
     let o = run(&mut c, None);
@@ -3301,7 +3222,7 @@ fn worker_and_reviewer_use_config_models_and_refuse_broken_config() {
     c.env(names::env_var("CONFIG"), &cfg).args(["reviewer", T]);
     s.set_status("demox-t1-reviewer", "finished");
     run(&mut c, None).fails(5);
-    assert_eq!(run_count(&s), n0 + 2);
+    assert_eq!(s.hc_run_count(), n0 + 2);
 }
 
 // ---------------------------------------------------------------- consistency with merge
@@ -3363,7 +3284,7 @@ fn rework_after_merge_reopens_task_and_next_asks_verify_then_merge_again() {
     // a rework to a merged task → no longer merged, it waits for the worker's report (does not go on to the
     // integration check)
     run(herd(&s).args(["post", "rework", T]), Some("fix it")).ok();
-    assert_eq!(task_col::<Option<i64>>(&s, T, "merged_at"), None);
+    assert_eq!(s.task_col::<Option<i64>>(T, "merged_at"), None);
     // until the worker reads it, it waits as "not read" (merge is refused too)
     let n = lead_next(&s);
     assert!(n.contains(banto_cli::guide::UNREAD_WHY), "{n}");
@@ -3392,7 +3313,7 @@ fn rework_after_merge_reopens_task_and_next_asks_verify_then_merge_again() {
     let head = git(&w, &["rev-parse", "HEAD"]);
     let iw = job_dir(&s).join("wt").join("_integration");
     git(&iw, &["merge-base", "--is-ancestor", &head, "HEAD"]);
-    assert!(task_col::<Option<i64>>(&s, T, "merged_at").is_some());
+    assert!(s.task_col::<Option<i64>>(T, "merged_at").is_some());
     // after that, on to the integration check as before
     let n = lead_next(&s);
     assert!(n.contains("verify --integration"), "{n}");
@@ -3549,16 +3470,6 @@ fn setup_does_not_get_role_or_binding() {
 
 // ---------------------------------------------------------------- the Herdr app screen (the lead's tab, optional)
 
-/// The herdr labels in the arguments of hc run (space, tab)
-fn herdr_labels(a: &[String]) -> (Option<String>, Option<String>) {
-    let find = |k: &str| {
-        a.windows(2)
-            .filter(|w| w[0] == "--label")
-            .find_map(|w| w[1].strip_prefix(&format!("{k}=")).map(str::to_string))
-    };
-    (find(names::HERDR_SPACE_LABEL), find(names::HERDR_TAB_LABEL))
-}
-
 #[test]
 fn worker_and_reviewer_go_to_the_leads_workers_tab_and_name_it() {
     let s = lab("repo");
@@ -3570,15 +3481,15 @@ fn worker_and_reviewer_go_to_the_leads_workers_tab_and_name_it() {
         }),
     );
     let app = s.herdr_app();
-    write_brief(&s, T, &brief("true", "none", "yes", None));
+    s.write_brief(T, &brief("true", "none", "yes", None));
     let mut c = herd(&s);
     c.env(names::env_var("HERDR_APP_BIN"), &app);
     run(c.args(["worker", T]), None).ok();
     // a worker tab apart from the lead's tab (closing the lead's tab does not take it along), still without a parent
     let workers_tab = format!("tbbanto-demox-1{}", names::HERDR_WORKERS_TAB_SUFFIX);
     let want = (Some("sp-x".to_string()), Some(workers_tab.clone()));
-    let n = run_count(&s) - 1;
-    let a = run_args(&s, n);
+    let n = s.hc_run_count() - 1;
+    let a = s.hc_run_args(n);
     assert_eq!(herdr_labels(&a), want);
     assert!(a.iter().any(|x| x == "--no-parent"), "{a:?}");
     let rename = format!("do tab.rename --id {workers_tab} --name demox-workers");
@@ -3586,7 +3497,7 @@ fn worker_and_reviewer_go_to_the_leads_workers_tab_and_name_it() {
     let mut c = herd(&s);
     c.env(names::env_var("HERDR_APP_BIN"), &app);
     run(c.args(["reviewer", T]), None).ok();
-    let a = run_args(&s, run_count(&s) - 1);
+    let a = s.hc_run_args(s.hc_run_count() - 1);
     assert!(has_pair(&a, "--name", "demox-t1-reviewer"), "{a:?}");
     assert_eq!(herdr_labels(&a), want);
     assert!(a.iter().any(|x| x == "--no-parent"), "{a:?}");
@@ -3603,7 +3514,10 @@ fn worker_without_both_herdr_labels_on_lead_adds_none() {
         &serde_json::json!({ names::HERDR_SPACE_LABEL: "sp-x" }),
     );
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    assert_eq!(herdr_labels(&run_args(&s, run_count(&s) - 1)), (None, None));
+    assert_eq!(
+        herdr_labels(&s.hc_run_args(s.hc_run_count() - 1)),
+        (None, None)
+    );
 }
 
 // ---------------------------------------------------------------- a worker that went down (next, wait)
@@ -3649,7 +3563,7 @@ fn next_says_redispatch_when_worker_terminal_is_gone() {
         "{}",
         o.stdout
     );
-    assert_eq!(run_count(&s), 2);
+    assert_eq!(s.hc_run_count(), 2);
     let (out, _) = next_last(&s);
     assert!(out.contains("- t1: the worker is working"), "{out}");
     // a worker that went down after its report is not suggested for a restart
@@ -4037,7 +3951,7 @@ fn next_counts_idle_from_rework_not_from_old_status_at() {
     // the working state is copied to the ledger (counting can start again from when it went back to idle)
     s.set_status("demox-t1", "working");
     run(herd(&s).arg("next"), None).ok();
-    assert_eq!(term_status(&s, "demox-t1").as_deref(), Some("working"));
+    assert_eq!(s.term_status("demox-t1").as_deref(), Some("working"));
 }
 
 #[test]
@@ -4242,13 +4156,13 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     let s = lab("repo");
     start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let n = run_count(&s);
+    let n = s.hc_run_count();
     // a reviewer just started (idle) is not touched
     let o = run(herd(&s).args(["reviewer", T]), None);
     o.ok();
     assert!(o.stdout.contains("Already awake"), "{}", o.stdout);
     assert!(o.stdout.contains("--again"), "{}", o.stdout);
-    assert_eq!(run_count(&s), n);
+    assert_eq!(s.hc_run_count(), n);
     // --again: a cancelled reviewer (idle) is stopped and started again
     let o = run(herd(&s).args(["reviewer", T, "--again"]), None);
     o.ok();
@@ -4258,13 +4172,13 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
         "{}",
         o.stdout
     );
-    assert_eq!(run_count(&s), n + 1);
+    assert_eq!(s.hc_run_count(), n + 1);
     // a working reviewer is not touched, even with --again
     s.set_status("demox-t1-reviewer", "working");
     let o = run(herd(&s).args(["reviewer", T, "--again"]), None);
     o.ok();
     assert!(o.stdout.contains("working; nothing done"), "{}", o.stdout);
-    assert_eq!(run_count(&s), n + 1);
+    assert_eq!(s.hc_run_count(), n + 1);
     // the worker's report came after the reviewer started (after a rework): the earlier reviewer is stopped and
     // started again, even while it is working
     s.set_status("demox-t1-reviewer", "working");
@@ -4288,7 +4202,7 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
         o.stdout
     );
     assert!(o.stdout.contains("Launched: reviewer"), "{}", o.stdout);
-    assert_eq!(run_count(&s), n + 2);
+    assert_eq!(s.hc_run_count(), n + 2);
     assert!(
         fs::read_to_string(s.dir.join("hc-calls.log"))
             .unwrap()
@@ -4341,7 +4255,7 @@ fn strays_sandbox() -> Sandbox {
 
 fn fore(s: &Sandbox) -> Command {
     let mut c = s.banto();
-    wire(s, &mut c);
+    s.wire(&mut c);
     c
 }
 
@@ -4389,12 +4303,14 @@ fn status_does_not_warn_when_hc_does_not_answer() {
     let s = strays_sandbox();
     // no hc
     let mut c = s.banto();
-    wire(&s, &mut c).env(names::env_var("HC_BIN"), s.dir.join("no-hc"));
+    s.wire(&mut c)
+        .env(names::env_var("HC_BIN"), s.dir.join("no-hc"));
     let o = run(c.args(["status"]), None);
     o.ok();
     assert!(!o.stdout.contains("Stray workers"), "{}", o.stdout);
     let mut c = s.banto();
-    wire(&s, &mut c).env(names::env_var("HC_BIN"), s.dir.join("no-hc"));
+    s.wire(&mut c)
+        .env(names::env_var("HC_BIN"), s.dir.join("no-hc"));
     let o = run(c.args(["status", "--json"]), None);
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
     assert!(v["stray_workers"].is_null(), "{v}");
@@ -4504,7 +4420,7 @@ fn lab_nogit() -> Sandbox {
 /// Up to the worker's report (where next shows verify)
 fn nogit_reported(s: &Sandbox, verify: &str) {
     start_worker(s, T, &brief(verify, "none", "no", None)).ok();
-    assert_eq!(task_col::<Option<String>>(s, T, "branch"), None);
+    assert_eq!(s.task_col::<Option<String>>(T, "branch"), None);
     let mut d = bound_worker(s, T, WORKER_SID);
     fs::write(job_dir(s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
     run(d.args(["report"]), None).ok();
@@ -4526,7 +4442,7 @@ fn nogit_machine_worker_verify_merge_next_finish() {
     let s = lab_nogit();
     let repo = repo_dir(&s);
     let backup = job_dir(&s).join("backup").join(T);
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let o = run(herd(&s).args(["worker", T]), None);
     o.ok();
     assert!(
@@ -4538,11 +4454,11 @@ fn nogit_machine_worker_verify_merge_next_finish() {
     // integration branch is made
     assert!(backup.is_dir());
     assert!(has_pair(
-        &run_args(&s, 0),
+        &s.hc_run_args(0),
         "--add-dir",
         &repo.display().to_string()
     ));
-    assert_eq!(task_col::<Option<String>>(&s, T, "branch"), None);
+    assert_eq!(s.task_col::<Option<String>>(T, "branch"), None);
     // the worker's next says to change the repo directly and where the copy is, and does not mention commits to a
     // branch
     let mut d = bound_worker(&s, T, WORKER_SID);
@@ -4576,7 +4492,7 @@ fn nogit_machine_worker_verify_merge_next_finish() {
         "{}",
         o.stdout
     );
-    assert!(task_col::<Option<i64>>(&s, T, "merged_at").is_some());
+    assert!(s.task_col::<Option<i64>>(T, "merged_at").is_some());
     let ev = merge_events(&s);
     assert_eq!(ev.len(), 1);
     assert!(ev[0].contains(r#""nogit":true"#), "{ev:?}");
@@ -4632,7 +4548,7 @@ fn nogit_machine_merge_refuses_failed_or_stale_verify() {
     let o = run(herd(&s).args(["merge", T]), None);
     o.fails(5);
     assert!(o.stderr.contains("exit 3"), "{}", o.stderr);
-    assert!(task_col::<Option<i64>>(&s, T, "merged_at").is_none());
+    assert!(s.task_col::<Option<i64>>(T, "merged_at").is_none());
     assert!(merge_events(&s).is_empty());
     // when the worker reported again after a passed verify (fixed a rework), it is refused until verify runs again
     let s = lab_nogit();
@@ -4872,7 +4788,7 @@ fn wait_fails_with_reason_when_stdout_is_closed_pipe() {
     run(herd(&s).args(["post", "info"]), Some("a notice")).ok();
     let out = s.dir.join("wait-pipe.out");
     let mut f = s.banto();
-    wire(&s, &mut f);
+    s.wire(&mut f);
     f.args(["wait", "--timeout", "5"]);
     // `true` ends first, then wait writes (a pipe without a reader)
     let mut sh = in_shell(
@@ -4898,7 +4814,7 @@ fn wait_fails_with_reason_when_stdout_is_closed_pipe() {
 #[test]
 fn worker_prompt_drops_output_rule_when_narration_on() {
     let has_rule = |s: &Sandbox| {
-        run_args(s, run_count(s) - 1)
+        s.hc_run_args(s.hc_run_count() - 1)
             .iter()
             .any(|x| x.contains("No prose before or after tool calls"))
     };
@@ -4933,9 +4849,9 @@ fn worker_and_reviewer_launch_tools_follow_job_allows() {
             _ => {}
         }
         start_worker(&s, task, &brief("true", "none", "yes", None)).ok();
-        let worker = run_args(&s, run_count(&s) - 1);
+        let worker = s.hc_run_args(s.hc_run_count() - 1);
         run(herd(&s).args(["reviewer", task]), None).ok();
-        let reviewer = run_args(&s, run_count(&s) - 1);
+        let reviewer = s.hc_run_args(s.hc_run_count() - 1);
         assert!(
             reviewer.contains(&format!("{}=reviewer", names::env_var("ROLE"))),
             "{reviewer:?}"
@@ -4976,7 +4892,7 @@ fn report_refused_while_worker_has_unread_message_until_inbox() {
     assert!(o.stderr.contains("report again"), "{}", o.stderr);
     // the report is not recorded (neither the message nor report_sha)
     assert!(reports(&s).is_empty(), "{:?}", reports(&s));
-    assert_eq!(task_col::<Option<String>>(&s, T, "report_sha"), None);
+    assert_eq!(s.task_col::<Option<String>>(T, "report_sha"), None);
     // after reading, it can report
     run(bound_worker(&s, T, WORKER_SID).arg("inbox"), None).ok();
     run(bound_worker(&s, T, WORKER_SID).args(["report"]), None).ok();
@@ -5050,7 +4966,7 @@ fn worker_cmd(s: &Sandbox, role: &str, task: &str, bind: &str, sid: &str) -> Com
         .env(names::env_var("TASK"), task)
         .env(names::env_var("BIND"), bind)
         .env("CLAUDE_CODE_SESSION_ID", sid);
-    wire(s, &mut c);
+    s.wire(&mut c);
     c
 }
 
@@ -5058,14 +4974,14 @@ fn worker_cmd(s: &Sandbox, role: &str, task: &str, bind: &str, sid: &str) -> Com
 fn report_from_worker_before_relaunch_is_refused_as_old_attempt() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    let old_bind = bind_of(&s, "demox-t1");
+    let old_bind = s.bind_of("demox-t1");
     report_done(&s, T);
-    let sha0 = task_col::<Option<String>>(&s, T, "report_sha");
+    let sha0 = s.task_col::<Option<String>>(T, "report_sha");
     // rework → the worker went down and is started again (a new bind)
     run(herd(&s).args(["post", "rework", T]), Some("fix it")).ok();
     s.set_status("demox-t1", "finished");
     run(herd(&s).args(["worker", T]), None).ok();
-    assert_ne!(bind_of(&s, "demox-t1"), old_bind);
+    assert_ne!(s.bind_of("demox-t1"), old_bind);
     // the worker of the earlier attempt (still running) reports late → refused; the ledger does not change
     fs::write(
         job_dir(&s).join("reports/t1.md"),
@@ -5081,7 +4997,7 @@ fn report_from_worker_before_relaunch_is_refused_as_old_attempt() {
     assert!(o.stderr.contains("relaunched"), "{}", o.stderr);
     assert!(o.stderr.contains("end the turn"), "{}", o.stderr);
     assert_eq!(reports(&s).len(), 1);
-    assert_eq!(task_col::<Option<String>>(&s, T, "report_sha"), sha0);
+    assert_eq!(s.task_col::<Option<String>>(T, "report_sha"), sha0);
     // the worker of the current attempt can report after reading the rework
     run(
         bound_worker(&s, T, "session-worker-t1-2").arg("inbox"),
@@ -5095,7 +5011,7 @@ fn report_from_worker_before_relaunch_is_refused_as_old_attempt() {
     )
     .ok();
     assert_eq!(reports(&s).len(), 2);
-    assert_ne!(task_col::<Option<String>>(&s, T, "report_sha"), sha0);
+    assert_ne!(s.task_col::<Option<String>>(T, "report_sha"), sha0);
 }
 
 #[test]
@@ -5103,7 +5019,7 @@ fn report_after_rework_with_unchanged_file_is_refused_as_old_attempt() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     report_done(&s, T);
-    let sha0 = task_col::<Option<String>>(&s, T, "report_sha");
+    let sha0 = s.task_col::<Option<String>>(T, "report_sha");
     run(herd(&s).args(["post", "rework", T]), Some("fix it")).ok();
     run(bound_worker(&s, T, WORKER_SID).arg("inbox"), None).ok();
     // the rework was read, but the report file is as before the rework → refused as the report of an earlier attempt
@@ -5113,7 +5029,7 @@ fn report_after_rework_with_unchanged_file_is_refused_as_old_attempt() {
     assert!(o.stderr.contains("earlier attempt"), "{}", o.stderr);
     assert!(o.stderr.contains("rewrite"), "{}", o.stderr);
     assert_eq!(reports(&s).len(), 1);
-    assert_eq!(task_col::<Option<String>>(&s, T, "report_sha"), sha0);
+    assert_eq!(s.task_col::<Option<String>>(T, "report_sha"), sha0);
     // written again, it passes
     fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\nfixed\n").unwrap();
     run(bound_worker(&s, T, WORKER_SID).args(["report"]), None).ok();
@@ -5129,8 +5045,8 @@ fn reviewer_report_after_newer_worker_report_is_refused_as_old_attempt() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let reviewer_bind = bind_of(&s, "demox-t1-reviewer");
-    session_start(&s, "reviewer", T, &reviewer_bind, "session-reviewer");
+    let reviewer_bind = s.bind_of("demox-t1-reviewer");
+    s.session_start("reviewer", JOB, Some(T), &reviewer_bind, "session-reviewer");
     // move the time the reviewer started back (no rows in the same millisecond; no fixed sleep)
     s.db()
         .execute(
@@ -5156,9 +5072,15 @@ fn reviewer_report_after_newer_worker_report_is_refused_as_old_attempt() {
     assert!(!reports(&s).iter().any(|r| r.0 == "reviewer:t1"));
     // the reviewer started again (the current attempt) can report
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let reviewer_bind2 = bind_of(&s, "demox-t1-reviewer");
+    let reviewer_bind2 = s.bind_of("demox-t1-reviewer");
     assert_ne!(reviewer_bind2, reviewer_bind);
-    session_start(&s, "reviewer", T, &reviewer_bind2, "session-reviewer-2");
+    s.session_start(
+        "reviewer",
+        JOB,
+        Some(T),
+        &reviewer_bind2,
+        "session-reviewer-2",
+    );
     run(
         worker_cmd(&s, "reviewer", T, &reviewer_bind2, "session-reviewer-2").args(["report"]),
         None,
@@ -5172,9 +5094,9 @@ fn worker_cannot_report_for_another_task() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     start_worker(&s, "t2", &brief("true", "none", "no", None)).ok();
-    let b1 = bind_of(&s, "demox-t1");
-    let b2 = bind_of(&s, "demox-t2");
-    session_start(&s, "worker", "t2", &b2, "session-worker-t2");
+    let b1 = s.bind_of("demox-t1");
+    let b2 = s.bind_of("demox-t2");
+    s.session_start("worker", JOB, Some("t2"), &b2, "session-worker-t2");
     fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
     // the worker of t2 setting BANTO_TASK to t1 is refused: it differs from the bind's ledger row (worker:t2)
     let o = run(
@@ -5184,7 +5106,7 @@ fn worker_cannot_report_for_another_task() {
     o.fails(3);
     assert!(o.stderr.contains("worker:t2"), "{}", o.stderr);
     // borrowing t1's bind does not let it write: it is not the session of t1's terminal
-    session_start(&s, "worker", T, &b1, WORKER_SID);
+    s.session_start("worker", JOB, Some(T), &b1, WORKER_SID);
     let o = run(
         worker_cmd(&s, "worker", T, &b1, "session-worker-t2").args(["report"]),
         None,
@@ -5205,7 +5127,7 @@ fn worker_cannot_report_for_another_task() {
     let r = reports(&s);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].0, "worker:t2");
-    assert_eq!(task_col::<Option<String>>(&s, T, "report_sha"), None);
+    assert_eq!(s.task_col::<Option<String>>(T, "report_sha"), None);
 }
 
 // ---------------------------------------------------------------- origin/<base> at the start of an attempt
@@ -5391,8 +5313,8 @@ fn cleanup_task_stops_its_reviewer_too() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let bind = bind_of(&s, "demox-t1-reviewer");
-    session_start(&s, "reviewer", T, &bind, "session-reviewer");
+    let bind = s.bind_of("demox-t1-reviewer");
+    s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     fs::write(job_dir(&s).join("reports/t1.reviewer.md"), "VERDICT: OK\n").unwrap();
     run(
         worker_cmd(&s, "reviewer", T, &bind, "session-reviewer").args(["report"]),
@@ -5400,11 +5322,8 @@ fn cleanup_task_stops_its_reviewer_too() {
     )
     .ok();
     run(herd(&s).args(["cleanup", T]), None).ok();
-    assert_eq!(term_status(&s, "demox-t1").as_deref(), Some("gone"));
-    assert_eq!(
-        term_status(&s, "demox-t1-reviewer").as_deref(),
-        Some("gone")
-    );
+    assert_eq!(s.term_status("demox-t1").as_deref(), Some("gone"));
+    assert_eq!(s.term_status("demox-t1-reviewer").as_deref(), Some("gone"));
 }
 
 // ---------------------------------------------------------------- the readers of the JSON version
@@ -5615,7 +5534,7 @@ fn worker_gated(s: &Sandbox, load: &str, need_mb: &str, extra: &[&str]) -> Out {
 #[test]
 fn worker_refuses_high_load_with_exit_12_and_force_records_event() {
     let s = lab("repo");
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let o = worker_gated(&s, "20.0", "0", &[]);
     o.fails(12);
     assert!(o.stderr.contains("load average 20.00"), "{}", o.stderr);
@@ -5627,7 +5546,7 @@ fn worker_refuses_high_load_with_exit_12_and_force_records_event() {
         o.stderr
     );
     assert!(!wt(&s, T).exists());
-    assert_eq!(run_count(&s), 0);
+    assert_eq!(s.hc_run_count(), 0);
     worker_gated(&s, "20.0", "0", &["--force"]).ok();
     assert!(wt(&s, T).exists());
     let f = gate_forces(&s);
@@ -5644,7 +5563,7 @@ fn worker_refuses_high_load_with_exit_12_and_force_records_event() {
 #[test]
 fn worker_low_space_force_passes_and_records_event() {
     let s = lab("repo");
-    write_brief(&s, T, &brief("true", "none", "no", None));
+    s.write_brief(T, &brief("true", "none", "no", None));
     let o = worker_gated(&s, "0.5", "100000000000", &[]);
     o.fails(11);
     assert!(o.stderr.contains("a worktree needs"), "{}", o.stderr);
@@ -5754,7 +5673,7 @@ fn worker_refuses_verify_that_hides_exit_code_in_a_pipe() {
             "{verify}: {}",
             o.stderr
         );
-        assert_eq!(run_count(&s), 0, "{verify}");
+        assert_eq!(s.hc_run_count(), 0, "{verify}");
     }
     // with pipefail, without a pipe, with ||, and a | inside quotes pass
     for verify in [
@@ -5808,7 +5727,7 @@ fn brief_nonzero_line_is_read_and_shown_in_worker_and_verify_summary() {
     let o = start_worker(&s, T, &with_nonzero("true", Some("ignore")));
     o.fails(5);
     assert!(o.stderr.contains("NONZERO"), "{}", o.stderr);
-    assert_eq!(run_count(&s), 0);
+    assert_eq!(s.hc_run_count(), 0);
 }
 
 /// Makes pitfalls.md of the project record, newer than the brief
@@ -5837,7 +5756,7 @@ fn worker_warns_when_pitfalls_is_newer_and_notes_do_not_mention_it() {
         ("- copied 3 of pitfalls.md", 0),
     ] {
         let s = lab("scratch");
-        write_brief(&s, T, &brief_with("true", "none", notes));
+        s.write_brief(T, &brief_with("true", "none", notes));
         newer_pitfalls(&s);
         let o = run(herd(&s).args(["worker", T]), None);
         o.ok();
@@ -5965,7 +5884,7 @@ fn nogit_machine_worker_backup_skips_files_over_the_size_limit() {
     let s = lab_nogit();
     let repo = repo_dir(&s);
     fs::write(repo.join("big.bin"), vec![b'x'; 100]).unwrap();
-    write_brief(&s, T, &scope_brief("config.toml, big.bin"));
+    s.write_brief(T, &scope_brief("config.toml, big.bin"));
     let mut c = herd(&s);
     c.env(names::env_var(names::NOGIT_BACKUP_MAX), "50")
         .args(["worker", T]);
@@ -6080,7 +5999,8 @@ fn mcp_check_failed_server_asks_and_blocks_worker() {
     assert_eq!(v["servers"]["aws-mcp"]["errorCode"], "TOOLS_LIST_FAILED");
     start_worker(&s, "a", &brief("true", "none", "no", None)).fails(5);
     run(
-        wire(&s, &mut s.banto()).args(["post", "answer", &q.to_string(), "--choice", "1=2"]),
+        s.wire(&mut s.banto())
+            .args(["post", "answer", &q.to_string(), "--choice", "1=2"]),
         Some("falling back to the CLI is fine"),
     )
     .ok();

@@ -309,15 +309,6 @@ fn start_cmd(s: &Sandbox) -> std::process::Command {
     c
 }
 
-/// The arguments the fake hc's run wrote (the first call).
-fn run_args(s: &Sandbox) -> Vec<String> {
-    std::fs::read_to_string(s.dir.join("hc-run.0.args"))
-        .expect("hc run was called")
-        .lines()
-        .map(str::to_string)
-        .collect()
-}
-
 /// The value after the argument `name` (the host's arguments come after `--`, so the first one after `--`).
 fn arg_after(args: &[String], name: &str) -> Option<String> {
     let host = args.iter().position(|a| a.ends_with("bnt-sdk-host"))?;
@@ -352,7 +343,7 @@ fn banto_start_sdk_launches_host_with_session_id() {
     // the claude that registered has ended (a register over a live one is refused, so the ledger pid is pointed away)
     set_term_pid(&s, BANTO_TERM, dead_pid());
     run(&mut start_cmd(&s), None).ok();
-    let args = run_args(&s);
+    let args = s.hc_run_args(0);
     let sid = arg_after(&args, "--session-id").expect("has --session-id");
     // UUID v4 (8-4-4-4-12 hex, version digit 4, variant digit 8 to b)
     let parts: Vec<&str> = sid.split('-').collect();
@@ -433,7 +424,7 @@ fn banto_start_sdk_uses_cwd_from_config_and_always_auto() {
         work.display()
     ));
     run(&mut start_cmd(&s), None).ok();
-    let args = run_args(&s);
+    let args = s.hc_run_args(0);
     assert_eq!(arg_after(&args, "--cwd"), Some(work.display().to_string()));
     assert_eq!(
         arg_after(&args, "--permission-mode").as_deref(),
@@ -458,7 +449,7 @@ fn banto_start_sdk_uses_cwd_from_config_and_always_auto() {
     let here = d.dir.join("here");
     std::fs::create_dir_all(&here).unwrap();
     run(start_cmd(&d).current_dir(&here), None).ok();
-    let args = run_args(&d);
+    let args = d.hc_run_args(0);
     let home = d.root().join("banto/home");
     assert!(home.join("CLAUDE.md").is_file());
     assert_eq!(arg_after(&args, "--cwd"), Some(home.display().to_string()));
@@ -495,14 +486,6 @@ fn claimed_banto(s: &Sandbox, sock: &std::path::Path) {
     .ok();
 }
 
-fn term_status(s: &Sandbox, term: &str) -> Option<String> {
-    s.db()
-        .query_row("SELECT status FROM terms WHERE name=?1", [term], |r| {
-            r.get(0)
-        })
-        .unwrap()
-}
-
 /// `sdk state` writes convs and terms.status, and only when idle hands undelivered messages for the banto to the host.
 #[test]
 fn sdk_state_updates_terms_status_and_delivers_when_idle() {
@@ -512,14 +495,14 @@ fn sdk_state_updates_terms_status_and_delivers_when_idle() {
     let id = s.insert_message("question", "lead", "banto", "note");
 
     run(s.cmd().args(["sdk", "state", TERM, "working"]), None).ok();
-    assert_eq!(term_status(&s, TERM).as_deref(), Some("working"));
+    assert_eq!(s.term_status(TERM).as_deref(), Some("working"));
     assert_eq!(conv_state(&s, TERM).as_deref(), Some("working"));
     assert!(h.inputs().is_empty());
     assert_eq!(s.delivery_count(id, Some("sent")), 0);
 
     let o = run(s.cmd().args(["sdk", "state", TERM, "idle"]), None);
     o.ok();
-    assert_eq!(term_status(&s, TERM).as_deref(), Some("idle"));
+    assert_eq!(s.term_status(TERM).as_deref(), Some("idle"));
     let inputs = h.inputs();
     assert_eq!(inputs.len(), 1, "{inputs:?}");
     assert!(
@@ -614,7 +597,7 @@ fn banto_start_sdk_uses_banto_space() {
         s.set_labels(t, &serde_json::json!({ (names::HERDR_SPACE_LABEL): sp }));
     }
     run(c.env("HC_TERMINAL_ID", "term-shell-b"), None).ok();
-    let args = run_args(&s);
+    let args = s.hc_run_args(0);
     assert!(
         args.iter()
             .any(|a| a == &format!("{}=space-a", names::HERDR_SPACE_LABEL)),
@@ -730,7 +713,7 @@ fn relaunch_flow(working: bool) {
     let new_sid = rows[1].0.clone();
     assert_ne!(new_sid, CONV_SID);
     assert_eq!((rows[1].1, rows[1].2.as_deref()), (2, None));
-    let args = run_args(&s);
+    let args = s.hc_run_args(0);
     assert_eq!(arg_after(&args, "--session-id"), Some(new_sid.clone()));
     assert_eq!(arg_after(&args, "--epoch").as_deref(), Some("2"));
     assert_eq!(arg_after(&args, "--term").as_deref(), Some(TERM));
@@ -849,7 +832,7 @@ fn sdk_banto_handoff_holds_until_first_prompt_and_carries_unprocessed() {
             .exists()),
         "the host starts again"
     );
-    let args = run_args(&s);
+    let args = s.hc_run_args(0);
     assert_eq!(arg_after(&args, "--hold").as_deref(), Some("handoff"));
     assert!(
         arg_after(&args, "--hold-ttl-ms")
@@ -976,7 +959,7 @@ fn sdk_lead_gets_artifact_only_when_asked() {
             Some("job that builds"),
         )
         .ok();
-        let t = tools_of(&run_args(&s));
+        let t = tools_of(&s.hc_run_args(0));
         assert!(!t.is_empty(), "no --tools=");
         assert_eq!(t.iter().any(|x| x == "Artifact"), artifact, "{t:?}");
     }

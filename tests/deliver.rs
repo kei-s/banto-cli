@@ -46,14 +46,6 @@ fn deliveries(s: &Sandbox, id: i64) -> Vec<(Option<String>, String)> {
         .collect()
 }
 
-fn term_status(s: &Sandbox, term: &str) -> Option<String> {
-    s.db()
-        .query_row("SELECT status FROM terms WHERE name=?1", [term], |r| {
-            r.get(0)
-        })
-        .unwrap()
-}
-
 #[test]
 fn idle_is_sent_with_if_idle_and_recorded() {
     let s = Sandbox::seeded();
@@ -83,7 +75,7 @@ fn idle_is_sent_with_if_idle_and_recorded() {
         deliveries(&s, id),
         vec![(Some("idle".into()), "sent".into())]
     );
-    assert_eq!(term_status(&s, LEAD_TERM).as_deref(), Some("idle"));
+    assert_eq!(s.term_status(LEAD_TERM).as_deref(), Some("idle"));
 }
 
 #[test]

@@ -30,16 +30,6 @@ const FAKE_GH: &str = include_str!("common/fake-gh.sh");
 /// parent when hc-parent-bad exists), and gets while it is live return that. Everything else goes to the fake hc
 const HC_WRAP: &str = include_str!("common/hc-wrap.sh");
 
-fn git_dir() -> PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .find(|d| d.join("git").is_file())
-        .expect("git on PATH")
-}
-
-fn path_var() -> String {
-    format!("{}:/usr/bin:/bin", git_dir().display())
-}
-
 struct Repo {
     s: Sandbox,
 }
@@ -82,7 +72,7 @@ impl Repo {
         r.git(&r.dir(), &["init", "-q", "-b", "main", "repo"]);
         let repo = r.repo();
         // bnt merge commits need it (CI's ubuntu cannot guess and refuses with empty ident)
-        set_git_ident(&r.s.dir, &path_var(), &repo);
+        set_git_ident(&r.s.dir, &path_with_git(), &repo);
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         r.git(&repo, &["add", "."]);
         r.git(&repo, &["commit", "-q", "-m", "init"]);
@@ -179,7 +169,7 @@ impl Repo {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        let o = git_cmd(&self.s.dir, &path_var())
+        let o = git_cmd(&self.s.dir, &path_with_git())
             .args(args)
             .current_dir(cwd)
             .output()
@@ -193,7 +183,7 @@ impl Repo {
     }
 
     fn git_ok(&self, cwd: &Path, args: &[&str]) -> bool {
-        git_cmd(&self.s.dir, &path_var())
+        git_cmd(&self.s.dir, &path_with_git())
             .args(args)
             .current_dir(cwd)
             .status()
@@ -324,7 +314,7 @@ impl Repo {
 
     fn lead(&self) -> Command {
         let mut c = self.s.lead();
-        c.env("PATH", path_var())
+        c.env("PATH", path_with_git())
             .env(names::env_var("HC_BIN"), self.s.dir.join("hc-flow"))
             .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"));
         c
@@ -649,7 +639,7 @@ fn merge_only_by_lead() {
     let r = Repo::new();
     r.task("t1", "b.txt", "b\n");
     let mut c = r.s.banto();
-    c.env("PATH", path_var());
+    c.env("PATH", path_with_git());
     run(c.args(["merge", "t1"]), None).fails(3);
 }
 
@@ -678,7 +668,7 @@ fn cleanup_sweep_done_sweeps_only_closed_jobs() {
     std::fs::write(old.join("src.rs"), "x").unwrap();
     cargo_target(&old);
     let mut c = r.s.banto();
-    c.env("PATH", path_var());
+    c.env("PATH", path_with_git());
     run(c.args(["cleanup", "--sweep-done"]), None).ok();
     assert!(!old.join("target").exists());
     assert!(old.join("src.rs").is_file());
@@ -2049,7 +2039,7 @@ fn automerge_delegated_is_bound_to_approved_head() {
     let ask = || run(r.lead().args(["post", "question"]), Some(body)).message_id();
     let answer = |q: i64| {
         run(
-            r.s.banto().env("PATH", path_var()).args([
+            r.s.banto().env("PATH", path_with_git()).args([
                 "post",
                 "answer",
                 &q.to_string(),
@@ -2419,7 +2409,7 @@ fn banto_install_skip(r: &Repo, sha: &str) -> Out {
     let mut c = Command::new(env!("CARGO_BIN_EXE_bnt"));
     c.env_clear()
         .env("HOME", &r.s.dir)
-        .env("PATH", path_var())
+        .env("PATH", path_with_git())
         .env("LANG", "ja_JP.UTF-8")
         .env("TMPDIR", &r.s.dir)
         // a path that does not exist: an install must not reach a real codex on PATH

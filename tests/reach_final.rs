@@ -14,8 +14,6 @@ use banto_cli::names;
 use common::*;
 
 const INT: &str = "banto/demo-x";
-const TEST_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
-
 fn git(dir: &Path, args: &[&str]) -> String {
     let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
     a.extend_from_slice(args);

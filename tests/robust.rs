@@ -40,12 +40,6 @@ fn unread(s: &Sandbox) -> i64 {
         .unwrap()
 }
 
-fn message_count(s: &Sandbox) -> i64 {
-    s.db()
-        .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
-        .unwrap()
-}
-
 // ---- free space --------------------------------------------------------------------------------------------------
 
 /// A limit far too high (100 TB).
@@ -55,7 +49,7 @@ const HUGE_MB: &str = "100000000";
 fn low_space_refuses_writes_with_exit_11_and_keeps_reads() {
     let s = Sandbox::seeded();
     run(s.lead().args(["post", "info"]), Some("earlier note")).ok();
-    let before = message_count(&s);
+    let before = s.message_count();
     let var = names::env_var("MIN_FREE_MB");
 
     // a write: nothing is written, exit 11 and a fix
@@ -70,13 +64,13 @@ fn low_space_refuses_writes_with_exit_11_and_keeps_reads() {
         "{}",
         o.stderr
     );
-    assert_eq!(message_count(&s), before, "nothing was written");
+    assert_eq!(s.message_count(), before, "nothing was written");
     let o = run(
         s.banto().env(&var, HUGE_MB).args(["post", "request", JOB]),
         Some("full"),
     );
     o.fails(11);
-    assert_eq!(message_count(&s), before);
+    assert_eq!(s.message_count(), before);
 
     // reads are not stopped
     run(s.banto().env(&var, HUGE_MB).args(["status"]), None).ok();
@@ -97,7 +91,7 @@ fn low_space_refuses_writes_with_exit_11_and_keeps_reads() {
 
     // with the limit back it writes (default 100 MB; this machine has more free space)
     run(s.lead().args(["post", "info"]), Some("note while full")).ok();
-    assert_eq!(message_count(&s), before + 1);
+    assert_eq!(s.message_count(), before + 1);
 
     // a lead that just started (starting) can read without enough space; T2 (starting to active) cannot be written, so it waits for the next call
     let (sjob, sbind, ssid) = ("20261116-start", "bind-start", "sid-start");

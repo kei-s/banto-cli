@@ -34,6 +34,45 @@ pub fn doc_files() -> Vec<&'static str> {
         .collect()
 }
 
+/// A fixed PATH for the terminal tests (the shell that hc run starts), so the developer's PATH does not leak in.
+pub const TEST_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+
+/// The waits and the shell of the terminal tests: VERIFY and the terminal run `/bin/bash`, the trust prompt is polled
+/// fast and given up soon, and PATH is [`TEST_PATH`].
+pub fn with_terminal(c: &mut Command) -> &mut Command {
+    c.env(names::env_var("SHELL"), "/bin/bash")
+        .env(names::env_var("TRUST_POLL_MS"), "50")
+        .env(names::env_var("TRUST_WAIT_MS"), "2000")
+        .env("PATH", TEST_PATH)
+}
+
+/// Whether `a` is followed by `b` somewhere in `args`.
+pub fn has_pair(args: &[String], a: &str, b: &str) -> bool {
+    args.windows(2).any(|w| w[0] == a && w[1] == b)
+}
+
+/// The values of the Herdr labels (space, tab) in the arguments of an `hc run`.
+pub fn herdr_labels(a: &[String]) -> (Option<String>, Option<String>) {
+    let find = |k: &str| {
+        a.windows(2)
+            .filter(|w| w[0] == "--label")
+            .find_map(|w| w[1].strip_prefix(&format!("{k}=")).map(str::to_string))
+    };
+    (find(names::HERDR_SPACE_LABEL), find(names::HERDR_TAB_LABEL))
+}
+
+/// The folder of git on the PATH of the test run.
+pub fn git_dir() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .find(|d| d.join("git").is_file())
+        .expect("git is on PATH")
+}
+
+/// A PATH with git, /usr/bin and /bin only.
+pub fn path_with_git() -> String {
+    format!("{}:/usr/bin:/bin", git_dir().display())
+}
+
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// How long to watch for "does not wake" after the watcher subscribed to hc events. On the first events line the
@@ -446,6 +485,126 @@ impl Sandbox {
     /// Points the command at the fake hc ([`Sandbox::hc`]).
     pub fn with_hc<'a>(&self, c: &'a mut Command) -> &'a mut Command {
         use_tool(c, Tool::Hc, self.dir.join("hc"))
+    }
+
+    /// A claude that does nothing (`<dir>/claude`, exit 0), for the terminals that hc run starts.
+    pub fn fake_claude(&self) -> PathBuf {
+        let p = self.dir.join("claude");
+        std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        make_executable(&p);
+        p
+    }
+
+    /// Points the command at the fake hc and the claude of [`Sandbox::fake_claude`].
+    pub fn with_claude<'a>(&self, c: &'a mut Command) -> &'a mut Command {
+        use_tool(self.with_hc(c), Tool::Claude, self.dir.join("claude"))
+    }
+
+    /// Every fake of a terminal test: hc and claude ([`Sandbox::with_claude`]) and the shell, waits and PATH of
+    /// [`with_terminal`].
+    pub fn wire<'a>(&self, c: &'a mut Command) -> &'a mut Command {
+        with_terminal(self.with_claude(c))
+    }
+
+    /// The arguments of the n-th `hc run` of the fake hc (from 0).
+    pub fn hc_run_args(&self, n: usize) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join(format!("hc-run.{n}.args")))
+            .unwrap_or_else(|_| panic!("hc run was not called {n} times: {:?}", self.hc_calls()))
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// How many times the fake hc's `hc run` was called.
+    pub fn hc_run_count(&self) -> usize {
+        std::fs::read_dir(&self.dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("hc-run."))
+            .count()
+    }
+
+    /// terms.status of terminal `term`.
+    pub fn term_status(&self, term: &str) -> Option<String> {
+        self.db()
+            .query_row("SELECT status FROM terms WHERE name=?1", [term], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    /// The bind of terminal `term` (terms.bind).
+    pub fn bind_of(&self, term: &str) -> String {
+        self.db()
+            .query_row("SELECT bind FROM terms WHERE name=?1", [term], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// The name of the job with theme `theme` (`<YYYYMMDD>-<theme>`), read from the ledger. bnt start dates it by its
+    /// own clock, so it is not built from the test's clock (the dates differ across midnight).
+    pub fn job_name(&self, theme: &str) -> String {
+        self.db()
+            .query_row(
+                "SELECT name FROM jobs WHERE substr(name, 10)=?1",
+                [theme],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|e| panic!("no job with theme {theme} in the ledger: {e}"))
+    }
+
+    /// Column `c` of job `job`.
+    pub fn job_col<T: rusqlite::types::FromSql>(&self, job: &str, c: &str) -> T {
+        self.db()
+            .query_row(&format!("SELECT {c} FROM jobs WHERE name=?1"), [job], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    /// Column `c` of task `task` of [`JOB`].
+    pub fn task_col<T: rusqlite::types::FromSql>(&self, task: &str, c: &str) -> T {
+        self.db()
+            .query_row(
+                &format!("SELECT {c} FROM tasks WHERE job=?1 AND task=?2"),
+                [JOB, task],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The number of messages of every job.
+    pub fn message_count(&self) -> i64 {
+        self.db()
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Writes brief `text` of task `task` of [`JOB`] (`briefs/<task>.md` in the job folder).
+    pub fn write_brief(&self, task: &str, text: &str) {
+        let d = self
+            .root()
+            .join(names::JOBS_DIR)
+            .join(JOB)
+            .join(names::BRIEFS_DIR);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{task}.md")), text).unwrap();
+    }
+
+    /// Binds a terminal through the SessionStart hook (the real path): role `role` of job `job` (and task `task`) with
+    /// bind `bind` gets session `sid`.
+    pub fn session_start(&self, role: &str, job: &str, task: Option<&str>, bind: &str, sid: &str) {
+        let mut c = self.cmd();
+        c.env(names::env_var("ROLE"), role)
+            .env(names::env_var("JOB"), job)
+            .env(names::env_var("BIND"), bind);
+        if let Some(t) = task {
+            c.env(names::env_var("TASK"), t);
+        }
+        let o = run(
+            c.args(["hook", "session-start"]),
+            Some(&format!(r#"{{"session_id":"{sid}","source":"startup"}}"#)),
+        );
+        assert_eq!(o.code, 0, "{}", o.stderr);
     }
 
     /// Makes the command log each redelivery child it starts and ends to `redeliver.log` (a dev build switch).

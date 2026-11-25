@@ -63,16 +63,6 @@ pub struct World {
     pub vars: BTreeMap<&'static str, String>,
 }
 
-fn git_dir() -> PathBuf {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .find(|d| d.join("git").is_file())
-        .expect("git is on PATH")
-}
-
-pub fn path_var() -> String {
-    format!("{}:/usr/bin:/bin", git_dir().display())
-}
-
 fn fmt_out(o: &Out) -> String {
     format!(
         "exit {}\nstdout:\n{}\nstderr:\n{}",
@@ -109,7 +99,7 @@ impl World {
         };
         let repo = w.repo();
         let origin = w.origin();
-        init_repo(&w.s.dir, &path_var(), &repo, "main");
+        init_repo(&w.s.dir, &path_with_git(), &repo, "main");
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         w.git(&repo, &["add", "."]);
         w.git(&repo, &["commit", "-q", "-m", "init"]);
@@ -205,7 +195,7 @@ impl World {
             .current_dir(cwd)
             .env("HOME", &self.s.dir)
             .env("TZ", TEST_TZ)
-            .env("PATH", path_var())
+            .env("PATH", path_with_git())
             // the load average of the machine must not change the result
             .env(names::env_var(names::LOAD_MAX), "1000000")
             // a fake hc slowed by the load of the machine must not fail the start check (as in Sandbox::cmd)
@@ -277,7 +267,7 @@ impl World {
 
     /// A git run by the test itself (the ident comes from the repository's local config).
     pub fn git(&self, cwd: &Path, args: &[&str]) -> String {
-        git_in(&self.s.dir, &path_var(), cwd, args)
+        git_in(&self.s.dir, &path_with_git(), cwd, args)
     }
 
     /// Takes the terminal of the last `run` of the fake hc as `who` and binds it with the real SessionStart hook.

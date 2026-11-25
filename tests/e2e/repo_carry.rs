@@ -21,7 +21,7 @@ fn main_advances(w: &mut World) {
             &other.display().to_string(),
         ],
     );
-    crate::common::set_git_ident(&w.s.dir, &crate::stage::path_var(), &other);
+    crate::common::set_git_ident(&w.s.dir, &crate::common::path_with_git(), &other);
     std::fs::write(other.join("c.txt"), "c\n").unwrap();
     w.git(&other, &["add", "."]);
     w.git(&other, &["commit", "-q", "-m", "add c.txt (another PR)"]);
@@ -55,7 +55,7 @@ fn sync_after_approval(w: &mut World) {
         w.fail("sync did not push the synced head to origin");
     }
     let other = w.vars["other"].clone();
-    let contains = crate::common::git_cmd(&w.s.dir, &crate::stage::path_var())
+    let contains = crate::common::git_cmd(&w.s.dir, &crate::common::path_with_git())
         .arg("-C")
         .arg(w.origin())
         .args(["merge-base", "--is-ancestor", &other, &head])
