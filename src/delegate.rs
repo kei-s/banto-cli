@@ -7,9 +7,9 @@
 //! 2. X is in the "Approval" of a decision of the message being answered
 //! 3. Not after a conflict: no events `automerge` op=refuse why=head-changed after the job's last approval (unless the
 //!    message being answered is a new question posted after that refusal)
-//! 4. The integration diff (base…the integration head) does not touch the approval core ([`CORE_PATHS`]). The repo is
-//!    told by its content, not its owner: the `[package] name` of the root Cargo.toml, else the
-//!    folder name ([`repo_id`])
+//! 4. The integration diff (base…the integration head) does not touch the approval core: [`CORE_PATHS`] and the
+//!    `core` of the element that passed. The repo of [`CORE_PATHS`] is told by its content, not its owner: the
+//!    `[package] name` of the root Cargo.toml, else the folder name ([`repo_id`])
 //!
 //! Any miss fails with exit 5. For a merge passed by delegation, the head kept in the approval's events is the head at
 //! approval time; `automerge enable` and the re-entry of sync carry it to the current head the same way as a button
@@ -29,11 +29,12 @@ use crate::message::MessageRow;
 use crate::names::{self, BIN};
 use crate::records::JobFull;
 
-/// The approval core, per repo. When the integration diff of a delegation touches any of it, the delegation does not
-/// pass (ask with buttons). The key is the repo name without the owner; [`repo_id`] tells the repo by its content, so a
-/// fork, another owner or another folder name still matches. An element is a path inside the repo or `<dir>/**` (all
-/// below it). For banto-cli: the files that read or make approvals or check roles (the coverage test in
-/// tests/delegate.rs stops a missing `src/` file), and the approval sections of install and the shipped guides.
+/// The built-in approval core, per repo (other repos, such as the UI app, give theirs in `core` of `[[delegate]]`).
+/// When the integration diff of a delegation touches any of it, the delegation does not pass (ask with buttons). The
+/// key is the repo name without the owner; [`repo_id`] tells the repo by its content, so a fork, another owner or
+/// another folder name still matches. An element is a path inside the repo or `<dir>/**` (all below it). For
+/// banto-cli: the files that read or make approvals or check roles (the coverage test in tests/delegate.rs stops a
+/// missing `src/` file), and the approval sections of install and the shipped guides.
 /// Each core `src/<name>.rs` is listed with `src/<name>/**`, so that splitting a file into `src/<name>/` (for example
 /// `src/cli/post.rs`) does not silently take it out of the core. The new layers `src/store/` (the ledger SQL) and
 /// `src/wake/` (delivery and wake) are core from the start.
@@ -244,19 +245,18 @@ pub fn is_core_pattern(pattern: &str, path: &str) -> bool {
     }
 }
 
-/// The paths of the diff that touch the repo's core (empty for an unknown repo).
-pub fn core_hits(repo: &Path, files: &[String]) -> Vec<String> {
-    let Some(id) = repo_id(repo) else {
-        return Vec::new();
-    };
-    let pats = CORE_PATHS
-        .iter()
-        .find(|(i, _)| *i == id)
-        .map(|(_, p)| *p)
-        .unwrap_or(&[]);
+/// The paths of the diff that touch the repo's built-in core ([`CORE_PATHS`]; none for an unknown repo) or one of
+/// `extra` (the `core` of the delegation element).
+pub fn core_hits(repo: &Path, files: &[String], extra: &[String]) -> Vec<String> {
+    let built_in = repo_id(repo)
+        .and_then(|id| CORE_PATHS.iter().find(|(i, _)| *i == id))
+        .map_or(&[][..], |(_, p)| *p);
     files
         .iter()
-        .filter(|f| pats.iter().any(|p| is_core_pattern(p, f)))
+        .filter(|f| {
+            built_in.iter().any(|p| is_core_pattern(p, f))
+                || extra.iter().any(|p| is_core_pattern(p, f))
+        })
         .cloned()
         .collect()
 }
@@ -311,6 +311,8 @@ pub fn changed_paths(repo: &Path, base: &str, branch: &str) -> Result<Vec<String
 pub struct Input {
     /// the name of the element that passed the check
     pub name: String,
+    /// the `core` of that element
+    pub core: Vec<String>,
     pub repo: Option<PathBuf>,
     /// the integration diff (the reason when it cannot be read)
     pub changed: Result<Vec<String>, String>,
@@ -375,7 +377,7 @@ pub fn check_answer(
             "cannot read the integration diff ({why}), so cannot check the delegation. Ask with buttons"
         ))
     })?;
-    let hits = core_hits(repo, files);
+    let hits = core_hits(repo, files, &input.core);
     if !hits.is_empty() {
         return Err(refuse(format!(
             "paths not passed by delegation: {}. Ask with buttons",
@@ -480,7 +482,7 @@ pub fn recheck_carried(cfg: &Config, r: &JobFull, today: &str) -> Result<(), Str
             e.describe()
         )
     })?;
-    let input = gather(r, name);
+    let input = gather(cfg, r, name);
     let Some(repo) = input.repo.as_deref() else {
         return Err(
             "the job has no repo (cannot check the core paths of the delegated approval)".into(),
@@ -490,7 +492,7 @@ pub fn recheck_carried(cfg: &Config, r: &JobFull, today: &str) -> Result<(), Str
         .changed
         .as_ref()
         .map_err(|why| format!("cannot read the integration diff ({why})"))?;
-    let hits = core_hits(repo, files);
+    let hits = core_hits(repo, files, &input.core);
     if hits.is_empty() {
         Ok(())
     } else {
@@ -503,7 +505,7 @@ pub fn recheck_carried(cfg: &Config, r: &JobFull, today: &str) -> Result<(), Str
 
 /// Reads the job's integration diff into the delegation input (name is the element that passed the check; post answer
 /// and inbox use it).
-pub fn gather(r: &JobFull, name: String) -> Input {
+pub fn gather(cfg: &Config, r: &JobFull, name: String) -> Input {
     let changed = match crate::flow::git_target(r) {
         Ok((repo, branch)) => {
             let base = r
@@ -514,8 +516,15 @@ pub fn gather(r: &JobFull, name: String) -> Input {
         }
         Err(f) => Err(f.msg),
     };
+    let core = cfg
+        .delegates()
+        .iter()
+        .find(|d| d.name == name)
+        .map(|d| d.core.clone())
+        .unwrap_or_default();
     Input {
         name,
+        core,
         repo: r.repo.as_deref().map(PathBuf::from),
         changed,
     }
@@ -559,7 +568,7 @@ pub fn offer_line(l: &mut Ledger, cfg: &Config, m: &MessageRow, today: &str) -> 
         .find(|d| d.name == name)?
         .until
         .clone();
-    let input = gather(&r, name);
+    let input = gather(cfg, &r, name);
     l.read(|tx| check_answer(tx, &r.name, m.id, &pts, &kinds, &input))
         .ok()?;
     Some(format!(
@@ -668,11 +677,12 @@ mod tests {
         assert_eq!(
             core_hits(
                 &cli,
-                &files(&["README.md", "src/delegate.rs", "sdk-host/a/b.ts"])
+                &files(&["README.md", "src/delegate.rs", "sdk-host/a/b.ts"]),
+                &[]
             ),
             files(&["src/delegate.rs", "sdk-host/a/b.ts"])
         );
-        assert!(core_hits(&cli, &files(&["sdk-hostx/a.ts", "docs/x.md"])).is_empty());
+        assert!(core_hits(&cli, &files(&["sdk-hostx/a.ts", "docs/x.md"]), &[]).is_empty());
         let _ = std::fs::remove_dir_all(cli.parent().unwrap().parent().unwrap());
     }
 
@@ -683,7 +693,7 @@ mod tests {
             "alice/my-bnt",
             &[("Cargo.toml", "[package]\nname = \"banto-cli\"\n")],
         );
-        let hits = core_hits(&r, &["src/delegate.rs".to_string()]);
+        let hits = core_hits(&r, &["src/delegate.rs".to_string()], &[]);
         let _ = std::fs::remove_dir_all(r.parent().unwrap().parent().unwrap());
         assert_eq!(hits, vec!["src/delegate.rs".to_string()]);
     }
@@ -704,7 +714,7 @@ mod tests {
             "README.md",
         ]
         .map(String::from);
-        let hits = core_hits(&r, &files);
+        let hits = core_hits(&r, &files, &[]);
         let _ = std::fs::remove_dir_all(r.parent().unwrap().parent().unwrap());
         assert_eq!(
             hits,

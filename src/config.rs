@@ -320,13 +320,16 @@ pub struct Delegate {
     pub until: String,
     /// why it is delegated
     pub why: String,
+    /// more approval core paths of the repos (`<path>` or `<dir>/**`, relative to the repo; optional): a diff that
+    /// touches one is not passed by this element, on top of [`crate::delegate::CORE_PATHS`]
+    pub core: Vec<String>,
 }
 
 /// The approval kinds delegation may give (discard throws work away, so it is never delegated).
 pub const DELEGATE_APPROVALS: &[&str] = &["pr", "merge", "install"];
 
-/// The keys of `[[delegate]]` (all required except jobs).
-const DELEGATE_KEYS: &[&str] = &["name", "approve", "repos", "jobs", "until", "why"];
+/// The keys of `[[delegate]]` (all required except jobs and core).
+const DELEGATE_KEYS: &[&str] = &["name", "approve", "repos", "jobs", "until", "why", "core"];
 
 /// The keys of `[[guard]]` (all required except why).
 const GUARD_KEYS: &[&str] = &["category", "tools", "match", "why"];
@@ -2125,8 +2128,8 @@ impl Reader<'_> {
                     .collect()
             };
             let mut bad: Vec<(Range<usize>, String, String)> = Vec::new();
-            let (mut approve, mut repos, mut jobs, mut until, mut why) =
-                (None, None, None, None, None);
+            let (mut approve, mut repos, mut jobs, mut until, mut why, mut core) =
+                (None, None, None, None, None, Vec::new());
             for (ek, ev) in tb.iter() {
                 let key: &str = ek.get_ref();
                 let span = ev.span();
@@ -2204,6 +2207,23 @@ impl Reader<'_> {
                             )),
                         }
                     }
+                    "core" => match strs(ev) {
+                        Some(v) => match v.iter().find(|x| x.starts_with('/')) {
+                            Some(x) => bad.push((
+                                span,
+                                format!("{x} in core is not a path relative to the repo"),
+                                "write it as core = [\"src/approval.go\", \"internal/answer/**\"]"
+                                    .into(),
+                            )),
+                            None => core = v,
+                        },
+                        None => bad.push((
+                            span,
+                            "core is not an array of strings".into(),
+                            "write it as core = [\"src/approval.go\", \"internal/answer/**\"]"
+                                .into(),
+                        )),
+                    },
                     "why" => match ev.get_ref() {
                         DeValue::String(s) if !s.trim().is_empty() => why = Some(s.to_string()),
                         _ => bad.push((
@@ -2222,7 +2242,9 @@ impl Reader<'_> {
             let missing: Vec<&str> = DELEGATE_KEYS
                 .iter()
                 .copied()
-                .filter(|key| *key != "jobs" && !tb.iter().any(|(ek, _)| ek.get_ref() == key))
+                .filter(|key| {
+                    !["jobs", "core"].contains(key) && !tb.iter().any(|(ek, _)| ek.get_ref() == key)
+                })
                 .collect();
             if !missing.is_empty() {
                 bad.push((
@@ -2255,6 +2277,7 @@ impl Reader<'_> {
                 jobs,
                 until,
                 why,
+                core,
             });
         }
         out

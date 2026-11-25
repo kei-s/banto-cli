@@ -393,7 +393,7 @@ fn post_answer_do(
             let name =
                 crate::delegate::matches(&cfg, &r.name, repo, &ks, &crate::delegate::today())
                     .map_err(|e| crate::delegate::no_match_fail(&r.name, kinds, &e))?;
-            Some(crate::delegate::gather(r, name))
+            Some(crate::delegate::gather(&cfg, r, name))
         }
         _ => None,
     };

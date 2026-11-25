@@ -121,6 +121,8 @@ scripts/check-guide-*.sh release
 docs/guide-reasons-baseline.txt release
 # the layers check has no test; mise run lint runs it
 scripts/check-layers.sh none
+# the banned words check has no test; mise run lint runs it
+scripts/check-banned-words.sh none
 docs/layers-baseline.txt none
 # tests/json.rs checks the codes of machine-codes.md; tests/docs.rs the names, paths and commands of every doc
 docs/machine-codes.md json docs

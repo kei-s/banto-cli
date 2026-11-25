@@ -62,5 +62,6 @@ The step for each phase comes from `bnt next` (from the caller's role and the le
 ## Approval delegation and the approval core
 
 An approval can be delegated within a range set by `[[delegate]]` in the config (`--via delegated`). Even then, `bnt`
-refuses when the integration diff touches the approval core (the files that handle approvals; `delegate::CORE_PATHS`).
-That table knows only banto-cli, so in any other repository nothing protects the core: delegate only there.
+refuses when the integration diff touches the approval core (the files that handle approvals). The built-in table
+`delegate::CORE_PATHS` knows only banto-cli. For another repository, such as the UI app, the `[[delegate]]` element
+lists that repository's core in `core`; without it nothing protects the core there.

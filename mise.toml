@@ -53,9 +53,13 @@ run = [
 ]
 
 [tasks.lint]
-description = "All lints: lint-rust, lint-sh, lint-guide and the spelling check (typos)"
+description = "All lints: lint-rust, lint-sh, lint-guide, the spelling check (typos) and the banned words check"
 depends = ["lint-rust", "lint-sh", "lint-guide"]
-run = "typos"
+run = [
+  "typos",
+  # the tracked files and their paths hold none of the words that must not appear in the repository, in any case
+  "sh scripts/check-banned-words.sh",
+]
 
 [tasks.test]
 description = "Run the tests with cargo-nextest"

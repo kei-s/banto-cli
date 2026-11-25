@@ -185,6 +185,23 @@ fn delegated_refuses_diff_touching_core() {
     assert!(d.approve_events().is_empty());
 }
 
+/// The `core` of the element is core on top of the built-in table (how a repo without one, such as the UI app, is
+/// guarded).
+#[test]
+fn delegated_refuses_diff_touching_element_core() {
+    let d = D::new(&["README.md", "docs/x.md"]);
+    d.s.write_config(&format!(
+        "[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"{}\"]\nuntil = 2099-12-31\nwhy = \"test\"\ncore = [\"docs/**\"]\n",
+        d.repo().display()
+    ));
+    let q = d.ask("merge");
+    let o = d.answer(q, "merge");
+    o.fails(15);
+    assert!(o.stderr.contains("docs/x.md"), "{}", o.stderr);
+    assert!(!o.stderr.contains("README.md"), "{}", o.stderr);
+    assert!(d.approve_events().is_empty());
+}
+
 /// A final message inside a delegation shows the delegation line in the inbox (its name and end date).
 #[test]
 fn inbox_offers_delegate_for_final_inside_range() {

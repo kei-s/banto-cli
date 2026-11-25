@@ -86,7 +86,7 @@ schema = 1
 
 # Approval delegation (what bnt post answer <ID> --approve X --via delegated lets through). One per item.
 # Delegation is refused when the integration diff touches the approval core or after a conflict. Only banto-cli has a built-in core table
-# (delegating in other repos leaves the core unguarded. Use delegation only in banto-cli)
+# (for another repo, such as the UI app, list its core in core; without it the core of that repo is unguarded)
 # [[delegate]]
 # name = "docs"                         # name kept as by of approve in events
 # approve = ["merge"]                   # merge, install, pr (not discard)
@@ -94,6 +94,7 @@ schema = 1
 # jobs = ["20260101-example"]           # optional. Job names as they are (no glob)
 # until = 2026-12-31                    # until this day (inclusive)
 # why = "docs-only jobs"                # reason for the delegation
+# core = ["internal/answer/**"]         # optional. More core paths of the repos (<path> or <dir>/**, relative to the repo)
 
 # Approval gate (bnt hook pre-tool). One per item. Default none, which stops nothing.
 # If the job has no approval for the category of the first rule that matches from the top (--approve <category>), workers, reviewers and leads are stopped,
