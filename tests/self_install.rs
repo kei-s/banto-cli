@@ -615,10 +615,10 @@ fn bundle_list_matches_the_tree() {
         walk(&root, r, &mut tree);
     }
     tree.sort();
-    let mut list: Vec<String> = bundle::FILES.iter().map(|f| f.path.to_string()).collect();
+    let mut list: Vec<String> = bundle::files().map(|f| f.path.to_string()).collect();
     list.sort();
     assert_eq!(list, tree);
-    for f in bundle::FILES {
+    for f in bundle::files() {
         let exec = fs::metadata(root.join(f.path))
             .unwrap()
             .permissions()

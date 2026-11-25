@@ -46,5 +46,6 @@ The checks that `mise run lint` runs besides clippy and shellcheck:
 - `scripts/check-guide-reasons.sh`: the bullets without a reason in the "Don't" sections of `share/docs/*.md`, per
   guide, must not exceed `docs/contributing/guide-reasons-baseline.txt`.
 - `scripts/check-layers.sh`: the uses of the entry layer (`cli`, `hook`, `guide`) from the rest of `src/` must not
-  exceed `docs/contributing/layers-baseline.txt`.
+  exceed `docs/contributing/layers-baseline.txt`, and no file under `src/` outside `src/agent/` may use
+  `agent::claude` (the rest of the crate calls the functions of `src/agent/mod.rs`).
 - `scripts/test-changed --check-map` (in `lint-sh`): the map of `mise run test-changed` covers every file in `src/`.

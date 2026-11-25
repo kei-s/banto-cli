@@ -20,14 +20,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::agent::claude::{CONFIG_DIR_VAR, PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON};
+use crate::agent::{self, AgentKind};
 use crate::bundle;
 use crate::ctx::Args;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res, install_panic_fix, print_fail_as};
 use crate::guide::{
     INSTALL_APPROVED, INSTALL_EXIT_CHECK, INSTALL_EXIT_MAJOR, INSTALL_FIRST, INSTALL_JOB,
-    INSTALL_LOCK_WAIT_MS, INSTALL_RESTART_LINE, INSTALL_SKIP_CONTAINED,
+    INSTALL_LOCK_WAIT_MS, INSTALL_SKIP_CONTAINED,
 };
 use crate::names::{self, BIN, env_var};
 use crate::{GIT_HASH, PKG_VERSION};
@@ -244,7 +244,7 @@ struct Places {
 }
 
 impl Places {
-    fn new(home: &Path) -> Places {
+    fn new(home: &Path, kind: AgentKind) -> Places {
         let rel = home.join(names::RELEASES_REL);
         let link = home.join(names::BIN_LINK_REL);
         let sdk_entry = home.join(names::SDK_HOST_REL);
@@ -253,7 +253,7 @@ impl Places {
             history: rel.join(names::RELEASES_HISTORY),
             stats_link: link.with_file_name(names::STATS_BIN),
             rollback: home.join(names::ROLLBACK_REL),
-            plugin_dir: home.join(PLUGIN_DIR_REL),
+            plugin_dir: home.join(agent::plugin_dir_rel(kind)),
             docs: home.join(names::DOCS_DIR_REL),
             db: home.join(names::STATE_ROOT_REL).join(names::DB_FILE),
             // <sdk-host>/bin/bnt-sdk-host
@@ -305,6 +305,8 @@ impl Drop for Cleanup {
 /// One install: the places, the version and what history gets.
 struct Run<'a> {
     p: Places,
+    /// The agent whose plugin and settings the install changes (`[agent] kind`)
+    kind: AgentKind,
     env: &'a Env,
     opts: &'a Opts,
     /// The version name (releases/<this>): `--name`, or the short git hash of the build
@@ -448,8 +450,7 @@ struct Shipped(Vec<ShippedFile>);
 impl Shipped {
     fn built_in() -> Shipped {
         Shipped(
-            bundle::FILES
-                .iter()
+            bundle::files()
                 .map(|f| ShippedFile {
                     path: f.path.to_string(),
                     text: f.text.to_string(),
@@ -504,8 +505,7 @@ impl Shipped {
         add(bundle::ROLLBACK.path)?;
         add(bundle::FAKE_HC.path)?;
         // the guides may differ between versions; every other file of the bundle is there
-        if let Some(f) = bundle::FILES
-            .iter()
+        if let Some(f) = bundle::files()
             .filter(|f| !f.path.starts_with(bundle::DOCS_DIR))
             .find(|f| !out.iter().any(|o| o.path == f.path))
         {
@@ -530,10 +530,10 @@ impl Shipped {
             .ok_or_else(|| Fail::internal(format!("no {path} to install")))
     }
 
-    /// Writes the files under `dir` into `to`, with `@HOME@` in the plugin's hooks.json replaced by `home`.
+    /// Writes the files under `dir` into `to`, with `@HOME@` in the plugin's files replaced by `home`.
     fn write(&self, dir: &str, to: &Path, home: &Path) -> Res<()> {
         for (rest, f) in self.under(dir) {
-            let text = if dir == bundle::PLUGIN_DIR && rest == PLUGIN_HOOKS_JSON {
+            let text = if dir == bundle::PLUGIN_DIR {
                 f.text.replace("@HOME@", &home.display().to_string())
             } else {
                 f.text.clone()
@@ -662,7 +662,7 @@ enum SlotShell<'a> {
 }
 
 /// A clean environment with the fakes of the folder `d` (made by [`fake_dir`]).
-fn fake_env(d: &Path, prog: &Path, shell: &SlotShell) -> Command {
+fn fake_env(d: &Path, prog: &Path, shell: &SlotShell, kind: AgentKind) -> Command {
     let mut c = Command::new(prog);
     c.env_clear()
         .env("HOME", d.join("home"))
@@ -670,7 +670,7 @@ fn fake_env(d: &Path, prog: &Path, shell: &SlotShell) -> Command {
         .env(env_var(names::ROOT), d.join("root"))
         .env(env_var(names::CONFIG), names::CONFIG_NONE)
         .env(env_var(names::HC_BIN), d.join("hc"))
-        .env(env_var("CLAUDE_BIN"), d.join("true"))
+        .env(env_var(agent::bin_var(kind)), d.join("true"))
         .env(env_var("GH_BIN"), d.join("no-gh"))
         .env(env_var("HERDR_APP_BIN"), d.join("no-herdr-app"));
     match shell {
@@ -802,7 +802,8 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         Some(b) => b.clone(),
         None => std::env::current_exe()?,
     };
-    let p = Places::new(&home);
+    let kind = crate::config::Config::load(env).agent_kind(env)?;
+    let p = Places::new(&home, kind);
     fs::create_dir_all(&p.rel)?;
     if let Some(d) = p.link.parent() {
         fs::create_dir_all(d)?;
@@ -842,6 +843,7 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
 
     let mut run = Run {
         p,
+        kind,
         env,
         opts,
         hash,
@@ -880,7 +882,7 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         run.cur_or("none")
     );
     if plugin_changed {
-        println!("{INSTALL_RESTART_LINE}");
+        println!("{}", agent::restart_line(run.kind));
     }
     // 8. The post-install checks
     run.post_checks(&post_dir, sync_ng)
@@ -1214,7 +1216,7 @@ impl Run<'_> {
     fn smoke(&self, d: &Path, log: &Path, deadline: Instant) -> Res<Result<(), String>> {
         let h = d.join("home");
         // the places of the real HOME, under the throwaway HOME
-        let sm = Places::new(&h);
+        let sm = Places::new(&h, self.kind);
         log_line(
             log,
             &format!(
@@ -1260,7 +1262,7 @@ impl Run<'_> {
         log_line(log, "== version --json (schema is M.N)")?;
         let vj = d.join("version.json");
         if !step(
-            fake_env(d, &sm.link, &SlotShell::Fixed).args(["version", "--json"]),
+            fake_env(d, &sm.link, &SlotShell::Fixed, self.kind).args(["version", "--json"]),
             Some(&vj),
             None,
         )? || !schema_ok(&vj)
@@ -1272,7 +1274,7 @@ impl Run<'_> {
         }
         log_line(log, "== status (throwaway BANTO_ROOT)")?;
         if !step(
-            fake_env(d, &sm.link, &SlotShell::Fixed).arg("status"),
+            fake_env(d, &sm.link, &SlotShell::Fixed, self.kind).arg("status"),
             None,
             None,
         )? {
@@ -1287,7 +1289,7 @@ impl Run<'_> {
         )?;
         let sj = d.join("stats.json");
         if !step(
-            fake_env(d, &sm.stats_link, &SlotShell::Fixed).arg("--json"),
+            fake_env(d, &sm.stats_link, &SlotShell::Fixed, self.kind).arg("--json"),
             Some(&sj),
             None,
         )? || !schema_ok(&sj)
@@ -1297,12 +1299,18 @@ impl Run<'_> {
         log_line(log, "== plugin hooks.json commands")?;
         // every hook in the staged plugin (the real HOME) is the absolute path of bin/bnt after the install
         if let Err(why) = hook_paths(
-            &self.stage.join("plugin").join(PLUGIN_HOOKS_JSON),
+            &self
+                .stage
+                .join("plugin")
+                .join(agent::plugin_hooks_json(self.kind)),
             &self.p.link,
         ) {
             return Ok(Err(why));
         }
-        let cmds = match hook_paths(&sm.plugin_dir.join(PLUGIN_HOOKS_JSON), &sm.link) {
+        let cmds = match hook_paths(
+            &sm.plugin_dir.join(agent::plugin_hooks_json(self.kind)),
+            &sm.link,
+        ) {
             Ok(c) => c,
             Err(why) => return Ok(Err(why)),
         };
@@ -1318,7 +1326,7 @@ impl Run<'_> {
         for c in &uniq {
             log_line(log, &format!("-- {c}"))?;
             if !step(
-                fake_env(d, Path::new("/bin/sh"), &SlotShell::Fixed).args(["-c", c]),
+                fake_env(d, Path::new("/bin/sh"), &SlotShell::Fixed, self.kind).args(["-c", c]),
                 None,
                 Some(&input),
             )? {
@@ -1336,7 +1344,11 @@ impl Run<'_> {
         ] {
             log_line(log, &format!("== slot ({what})"))?;
             if !step(
-                fake_env(d, &sm.link, &shell).args(["slot", "--", r#"echo "shell: $0""#]),
+                fake_env(d, &sm.link, &shell, self.kind).args([
+                    "slot",
+                    "--",
+                    r#"echo "shell: $0""#,
+                ]),
                 None,
                 None,
             )? {
@@ -1399,7 +1411,7 @@ impl Run<'_> {
         let log = self.tmp.join("ledger.log");
         let (o, e) = to_log(&log)?;
         if !run_until(
-            fake_env(&copy, &self.stage.join(BIN), &SlotShell::Fixed).arg("status"),
+            fake_env(&copy, &self.stage.join(BIN), &SlotShell::Fixed, self.kind).arg("status"),
             None,
             o,
             e,
@@ -1484,11 +1496,11 @@ impl Run<'_> {
         c.env_clear()
             .env("HOME", &self.p.home)
             .env("PATH", self.env.get("PATH").unwrap_or("/usr/bin:/bin"));
-        for k in [
-            "LANG".to_string(),
-            env_var("CLAUDE_BIN"),
-            CONFIG_DIR_VAR.to_string(),
-        ] {
+        let own = agent::config_vars(self.kind).iter().map(|v| v.to_string());
+        for k in ["LANG".to_string(), env_var(agent::bin_var(self.kind))]
+            .into_iter()
+            .chain(own)
+        {
             if let Some(v) = self.env.get(&k) {
                 c.env(&k, v);
             }
@@ -1500,7 +1512,7 @@ impl Run<'_> {
     /// is moved aside and comes back on failure). Returns whether its hooks.json changed.
     fn place_plugin(&self, guard: &mut Cleanup) -> Res<bool> {
         let staged = self.stage.join("plugin");
-        let hooks = PLUGIN_HOOKS_JSON;
+        let hooks = agent::plugin_hooks_json(self.kind);
         let changed =
             fs::read(self.p.plugin_dir.join(hooks)).ok() != fs::read(staged.join(hooks)).ok();
         let _ = fs::remove_dir_all(&guard.plugin_new);

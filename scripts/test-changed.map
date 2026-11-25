@@ -79,6 +79,8 @@ src/events.rs guide message
 src/sha.rs worker
 # the Claude Code settings and plugin: bnt self install calls it, doctor shows the difference
 src/agent/claude/settings.rs ledger release config
+# the conversation log of Claude Code: bnt mcp check and the button answers of the approval ledger
+src/agent/claude/transcript.rs worker guide message hooks delegate
 # the agent boundary: launch, hooks, the gate, delivery and the config read it
 src/agent/* cli lifecycle hooks worker sdk surface pretool deliver config
 src/askdel.rs message cli

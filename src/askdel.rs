@@ -333,10 +333,11 @@ pub fn question_body(job: &str, role: &Role, why: &str, targets: &[Target]) -> S
     for t in targets {
         s.push_str(&format!("- {}: {}\n", t.path.display(), size_label(t.kib)));
     }
-    s.push_str(
+    s.push_str(&format!(
         "\nBlock for the user to run in a terminal or the UI's run (when choosing A. After it runs, the banto answers \"deleted\"). \
-         In a Claude Code prompt, add ! at the head of each line:\n\n```sh\n",
-    );
+         {}:\n\n```sh\n",
+        crate::agent::run_by_hand_hint(crate::agent::RUNNING)
+    ));
     for t in targets {
         s.push_str(&format!(
             "rm -rf -- {}\n",

@@ -4,8 +4,8 @@
 //! [`answered_asks`] for the ledger asks that the ui answered).
 //!
 //! - Nothing is written outside the banto's session ([`context::banto_session`])
-//! - The answers are read from `tool_response.answers`, then `tool_input.answers`, then `toolUseResult.answers` of the
-//!   same `tool_use_id` in the transcript (from the end, up to the limit of [`handoff::scan_tail`]). When none has
+//! - The answers are read from `tool_response.answers`, then `tool_input.answers`, then the answers of the same
+//!   `tool_use_id` in the transcript ([`crate::agent::ask_answers_in_transcript`]). When none has
 //!   them, nothing is written and it fails (the hook entry turns that into one incident line and exits 0)
 //! - System notices that are not the user's words ([`is_system_notice`]) are not recorded, and [`since`] does not return
 //!   them
@@ -20,7 +20,6 @@ use serde_json::{Map, Value, json};
 use crate::context;
 use crate::env::Env;
 use crate::error::{Fail, Res};
-use crate::handoff;
 use crate::ledger::Ledger;
 use crate::message;
 use crate::names;
@@ -228,27 +227,6 @@ fn pairs(v: Option<&Value>) -> Option<Vec<Answer>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// `toolUseResult.answers` of the tool_result line of `tool_use_id` in the transcript (read from the end).
-fn answers_in_transcript(path: &Path, id: &str) -> Option<Vec<Answer>> {
-    let pat = id.as_bytes();
-    handoff::scan_tail(path, |line| {
-        if pat.is_empty() || !line.windows(pat.len()).any(|w| w == pat) {
-            return None;
-        }
-        let v: Value = serde_json::from_slice(line).ok()?;
-        let hit = v
-            .get("message")?
-            .get("content")?
-            .as_array()?
-            .iter()
-            .any(|b| b.get("tool_use_id").and_then(Value::as_str) == Some(id));
-        if !hit {
-            return None;
-        }
-        pairs(v.get("toolUseResult")?.get("answers"))
-    })
-}
-
 /// Reads the answers from the input in three steps.
 pub fn answers_of(input: &Value) -> Option<Vec<Answer>> {
     pairs(input.get("tool_response").and_then(|r| r.get("answers")))
@@ -256,7 +234,10 @@ pub fn answers_of(input: &Value) -> Option<Vec<Answer>> {
         .or_else(|| {
             let id = str_of(input, "tool_use_id")?;
             let path = str_of(input, "transcript_path")?;
-            answers_in_transcript(Path::new(path), id)
+            pairs(
+                crate::agent::ask_answers_in_transcript(crate::agent::RUNNING, Path::new(path), id)
+                    .as_ref(),
+            )
         })
 }
 

@@ -140,11 +140,6 @@ pub const INSTALL_EXIT_CHECK: i32 = 5;
 /// (the major gate of `bnt self install`; it does not switch).
 pub const INSTALL_EXIT_MAJOR: i32 = 6;
 
-/// The line install prints when the plugin's hooks.json changed (also on the first install): a running agent reads the
-/// plugin hooks only when it starts or on /reload-plugins (which Remote Control cannot run). The lead copies it into its
-/// info.
-pub const INSTALL_RESTART_LINE: &str = "Next: the bnt plugin hooks changed. A running claude reads them only when it starts or on /reload-plugins: restart the running banto (on the Mac, end its claude and start it again, or run /reload-plugins in it)";
-
 /// The default ms `bnt self install` waits for the lock (`BANTO_INSTALL_LOCK_WAIT_MS` replaces it).
 pub const INSTALL_LOCK_WAIT_MS: u64 = 3_600_000;
 

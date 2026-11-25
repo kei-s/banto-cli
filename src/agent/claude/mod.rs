@@ -8,6 +8,7 @@
 
 pub mod settings;
 pub mod tools;
+pub mod transcript;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,6 +25,8 @@ use super::InputBox;
 
 /// The default place of claude, relative to `$HOME` (`BANTO_CLAUDE_BIN` → PATH → this).
 pub const BIN_REL: &str = ".local/bin/claude";
+/// The env suffix of the place of claude (`BANTO_CLAUDE_BIN`; an absolute path; tests put a fake there).
+pub const BIN_VAR: &str = "CLAUDE_BIN";
 /// The name of the claude executable on PATH.
 const EXE: &str = "claude";
 
@@ -54,6 +57,12 @@ pub const PLUGIN_MARKETPLACE: &str = "banto";
 /// The plugin root, relative to `$HOME`. Passed with `--plugin-dir` to the claude of each role. It has no bin/,
 /// because a plugin's bin/ goes on the PATH of every claude.
 pub const PLUGIN_DIR_REL: &str = ".claude/banto/plugin";
+/// The files of the plugin (`share/plugin/` in the repository), built into the binary.
+pub const PLUGIN_FILES: &[crate::bundle::File] = &[
+    crate::bundle::embed!("share/plugin/.claude-plugin/marketplace.json", false),
+    crate::bundle::embed!("share/plugin/.claude-plugin/plugin.json", false),
+    crate::bundle::embed!("share/plugin/hooks/hooks.json", false),
+];
 /// The claude argument that passes the plugin root (the SDK host copies it into the Agent SDK `plugins`).
 pub const PLUGIN_DIR_ARG: &str = "--plugin-dir";
 /// The hooks config inside the plugin root (share/plugin/ in the repository).
@@ -106,18 +115,26 @@ pub const SYSTEM_NOTICE_TAGS: &[&str] = &["<task-notification>", "<system-remind
 /// The `hc keys` key that clears Claude Code's input box to the start of the line.
 pub const CLEAR_INPUT_KEY: &str = "ctrl+u";
 
+/// The line `bnt self install` prints when the plugin's hooks.json changed (also on the first install): a running
+/// claude reads the plugin hooks only when it starts or on /reload-plugins (which Remote Control cannot run). The lead
+/// copies it into its info.
+pub const RESTART_LINE: &str = "Next: the bnt plugin hooks changed. A running claude reads them only when it starts or on /reload-plugins: restart the running banto (on the Mac, end its claude and start it again, or run /reload-plugins in it)";
+
+/// How a user runs a block of shell lines from the agent's prompt (`bnt ask-delete`).
+pub const RUN_BY_HAND_HINT: &str = "In a Claude Code prompt, add ! at the head of each line";
+
 /// The npm package of Claude Code (a child claude started with npx and the like).
 const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
 
 /// The absolute path of claude (`BANTO_CLAUDE_BIN`, else claude on PATH, else `$HOME/.local/bin/claude`); exit 13 when
 /// there is none.
 pub fn bin(env: &Env) -> Res<PathBuf> {
-    if let Some(p) = env.banto("CLAUDE_BIN") {
+    if let Some(p) = env.banto(BIN_VAR) {
         let p = PathBuf::from(p);
         if !p.is_absolute() {
             return Err(Fail::usage(
-                format!("{} is not an absolute path", names::env_var("CLAUDE_BIN")),
-                format!("put an absolute path in {}", names::env_var("CLAUDE_BIN")),
+                format!("{} is not an absolute path", names::env_var(BIN_VAR)),
+                format!("put an absolute path in {}", names::env_var(BIN_VAR)),
             ));
         }
         if p.is_file() {
@@ -142,7 +159,7 @@ pub fn bin(env: &Env) -> Res<PathBuf> {
         format!(
             "install claude (on PATH or at $HOME/{}). For tests, put a fake in {}",
             BIN_REL,
-            names::env_var("CLAUDE_BIN")
+            names::env_var(BIN_VAR)
         ),
     ))
 }

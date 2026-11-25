@@ -8,6 +8,7 @@
 
 pub mod claude;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -59,10 +60,53 @@ pub enum InputBox {
     Unreadable(String),
 }
 
+/// The MCP state of one server in a session ([`mcp_states`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpState {
+    Ok,
+    Failed(Option<String>),
+    Pending,
+}
+
 /// The absolute path of the agent's executable; exit 13 when there is none.
 pub fn bin(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     match kind {
         AgentKind::Claude => claude::bin(env),
+    }
+}
+
+/// The env suffix (after `BANTO_`) that names the agent's executable (an absolute path; tests put a fake there).
+pub fn bin_var(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => claude::BIN_VAR,
+    }
+}
+
+/// The agent's own environment variables that a command bnt runs for the agent keeps (its settings folder).
+pub fn config_vars(kind: AgentKind) -> &'static [&'static str] {
+    match kind {
+        AgentKind::Claude => &[claude::CONFIG_DIR_VAR],
+    }
+}
+
+/// The root of the plugin that carries the hooks of bnt, relative to `$HOME`.
+pub fn plugin_dir_rel(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => claude::PLUGIN_DIR_REL,
+    }
+}
+
+/// The plugin files of every kind, built into the binary (see [`crate::bundle`]).
+pub fn plugin_files() -> impl Iterator<Item = &'static crate::bundle::File> {
+    KINDS.iter().flat_map(|k| match k {
+        AgentKind::Claude => claude::PLUGIN_FILES,
+    })
+}
+
+/// The hooks config inside the plugin root (its commands are `<bnt> hook <name>`).
+pub fn plugin_hooks_json(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => claude::PLUGIN_HOOKS_JSON,
     }
 }
 
@@ -172,6 +216,52 @@ pub fn projects_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     }
 }
 
+/// The conversation record of a session under `root` ([`projects_dir`]) for the work folder `cwd`: the record of `sid`
+/// when it is known, otherwise the newest one changed after `since` (epoch ms).
+pub fn locate_transcript(
+    kind: AgentKind,
+    root: &Path,
+    cwd: &Path,
+    sid: Option<&str>,
+    since: i64,
+) -> Option<PathBuf> {
+    match kind {
+        AgentKind::Claude => claude::transcript::locate(root, cwd, sid, since),
+    }
+}
+
+/// The last MCP state per server from the text of a conversation record (None when it has no MCP lines). `required`
+/// are the server names the config asks for (they name the tools of a server).
+pub fn mcp_states(
+    kind: AgentKind,
+    text: &str,
+    required: &[String],
+) -> Option<BTreeMap<String, McpState>> {
+    match kind {
+        AgentKind::Claude => claude::transcript::judge(text, required),
+    }
+}
+
+/// The reason line in the MCP logs under `logs` ([`mcp_log_dir`]) why session `sid` cannot use `server`, if any.
+pub fn mcp_log_reason(
+    kind: AgentKind,
+    logs: &Path,
+    cwd: &Path,
+    server: &str,
+    sid: &str,
+) -> Option<String> {
+    match kind {
+        AgentKind::Claude => claude::transcript::log_reason(logs, cwd, server, sid),
+    }
+}
+
+/// The answers (question → chosen label) of the ask tool call `tool_use_id` in the conversation record `path`.
+pub fn ask_answers_in_transcript(kind: AgentKind, path: &Path, tool_use_id: &str) -> Option<Value> {
+    match kind {
+        AgentKind::Claude => claude::transcript::ask_answers(path, tool_use_id),
+    }
+}
+
 /// The root of the agent's MCP logs.
 pub fn mcp_log_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     match kind {
@@ -225,6 +315,20 @@ pub fn banto_may_use(kind: AgentKind, tool: &str) -> bool {
 pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
     match kind {
         AgentKind::Claude => tool.starts_with(claude::tools::DOCS_TOOL_PREFIX),
+    }
+}
+
+/// The line an install prints when the agent's hooks changed: how to make the running sessions read them.
+pub fn restart_line(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => claude::RESTART_LINE,
+    }
+}
+
+/// How a user runs a block of shell lines from the agent's prompt (one sentence, for the questions that carry one).
+pub fn run_by_hand_hint(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => claude::RUN_BY_HAND_HINT,
     }
 }
 

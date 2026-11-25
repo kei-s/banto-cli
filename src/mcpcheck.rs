@@ -1,8 +1,7 @@
 //! `bnt mcp check`: for an --mcp job, checks from the conversation log whether the MCP tools work in the lead's session.
 //!
-//! - It reads only the lines `attachment.type == "deferred_tools_delta"` of Claude Code's conversation log
-//!   (`~/.claude/projects/<cwd with every character other than letters and digits turned into ->/<sessionId>.jsonl`).
-//!   `Successfully connected` and `"hasTools":true` also show up on failed attempts, so they are not used
+//! - The agent's conversation record and MCP logs are read through [`crate::agent`] (`locate_transcript`, `mcp_states`,
+//!   `mcp_log_reason`)
 //! - The result is one line of events [`names::MCP_CHECK_EVENT`]. When a server does not work, it builds a fixed
 //!   question to the banto (kind [`names::ROUTINE_MCP_LOAD`]). The answer 2 (falling back to the CLI is fine) is kept by
 //!   [`note_answer`] in [`names::MCP_FALLBACK_EVENT`] inside `post answer`
@@ -27,102 +26,10 @@ use crate::names::{self, BIN};
 use crate::records;
 use crate::timefmt;
 
+use crate::agent::McpState as State;
+
 /// The interval of rereads while waiting (it rereads only when the log file's modification time changed).
 const POLL: Duration = Duration::from_millis(500);
-/// The limit of the reason line, in characters.
-const REASON_CHARS: usize = 200;
-/// The error texts in the MCP log that count as the reason.
-const REASON_MARKS: &[&str] = &[
-    "Failed to fetch tools",
-    "Connection failed",
-    "timed out",
-    "timeout",
-];
-
-/// The state of one server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum State {
-    Ok,
-    Failed(Option<String>),
-    Pending,
-}
-
-/// The folder name Claude Code gives to the conversation log (characters other than letters and digits become `-`).
-pub fn project_dir_name(cwd: &Path) -> String {
-    cwd.to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
-/// The server's name inside tool names (characters other than letters, digits, `_` and `-` become `_`; for example
-/// `claude.ai Claude Docs` → `claude_ai_Claude_Docs`).
-fn tool_key(server: &str) -> String {
-    server
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-fn strs(v: &Value) -> Vec<String> {
-    v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The last state per server from the text of the conversation log (read in time order). None without any
-/// `deferred_tools_delta` line.
-pub fn judge(text: &str, required: &[String]) -> Option<BTreeMap<String, State>> {
-    let mut st: BTreeMap<String, State> = BTreeMap::new();
-    let mut seen = false;
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let a = &v["attachment"];
-        if a["type"].as_str() != Some("deferred_tools_delta") {
-            continue;
-        }
-        seen = true;
-        let pending = strs(&a["pendingMcpServers"]);
-        for s in &pending {
-            st.insert(s.clone(), State::Pending);
-        }
-        for n in strs(&a["addedNames"]) {
-            let Some(rest) = n.strip_prefix("mcp__") else {
-                continue;
-            };
-            let known = st
-                .keys()
-                .chain(required.iter())
-                .find(|k| rest.starts_with(&format!("{}__", tool_key(k))))
-                .cloned();
-            let name = known.unwrap_or_else(|| rest.split("__").next().unwrap_or(rest).to_string());
-            if !pending.contains(&name) {
-                st.insert(name, State::Ok);
-            }
-        }
-        if let Some(f) = a["failedMcpServers"].as_array() {
-            for x in f {
-                if let Some(name) = x["name"].as_str() {
-                    let c = x["errorCode"].as_str().map(str::to_string);
-                    st.insert(name.to_string(), State::Failed(c));
-                }
-            }
-        }
-    }
-    seen.then_some(st)
-}
 
 /// The states of the servers to check (only `required` when given; a server not in the log is waiting).
 fn targets(st: &BTreeMap<String, State>, required: &[String]) -> BTreeMap<String, State> {
@@ -133,92 +40,6 @@ fn targets(st: &BTreeMap<String, State>, required: &[String]) -> BTreeMap<String
         .iter()
         .map(|r| (r.clone(), st.get(r).cloned().unwrap_or(State::Pending)))
         .collect()
-}
-
-/// The candidate folders of the conversation log (cwd as it is, and with symlinks resolved).
-fn transcript_dirs(root: &Path, cwd: &Path) -> Vec<PathBuf> {
-    let mut v = vec![root.join(project_dir_name(cwd))];
-    if let Ok(c) = cwd.canonicalize() {
-        let d = root.join(project_dir_name(&c));
-        if !v.contains(&d) {
-            v.push(d);
-        }
-    }
-    v
-}
-
-/// The conversation log file: the file of the sessionId when it is known, otherwise the newest jsonl modified after
-/// `since` (when the lead started).
-fn locate(root: &Path, cwd: &Path, sid: Option<&str>, since: i64) -> Option<PathBuf> {
-    let dirs = transcript_dirs(root, cwd);
-    if let Some(sid) = sid {
-        return dirs
-            .iter()
-            .map(|d| d.join(format!("{sid}.jsonl")))
-            .find(|p| p.is_file());
-    }
-    let mut best: Option<(i64, PathBuf)> = None;
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(m) = crate::sys::mtime_ms(&p) else {
-                continue;
-            };
-            if m < since {
-                continue;
-            }
-            if best.as_ref().is_none_or(|(b, _)| m > *b) {
-                best = Some((m, p));
-            }
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
-/// The reason line from the MCP log why the session cannot use it (None when none).
-fn log_reason(root: &Path, cwd: &Path, server: &str, sid: &str) -> Option<String> {
-    let mut names = vec![server.to_string()];
-    let dashed = project_dir_name(Path::new(server));
-    if !names.contains(&dashed) {
-        names.push(dashed);
-    }
-    for d in transcript_dirs(root, cwd) {
-        for n in &names {
-            let dir = d.join(format!("mcp-logs-{n}"));
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            files.sort();
-            for f in files {
-                let Ok(text) = std::fs::read_to_string(&f) else {
-                    continue;
-                };
-                for line in text.lines() {
-                    let Ok(v) = serde_json::from_str::<Value>(line) else {
-                        continue;
-                    };
-                    if v["sessionId"].as_str() != Some(sid) {
-                        continue;
-                    }
-                    let Some(e) = v["error"].as_str() else {
-                        continue;
-                    };
-                    if REASON_MARKS.iter().any(|m| e.contains(m)) {
-                        let one = e.split_whitespace().collect::<Vec<_>>().join(" ");
-                        return Some(records::first_line(&one, REASON_CHARS));
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 /// The sessionId of the lead's conversation and when it started (terms).
@@ -648,8 +469,16 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
     let mut found: Option<(PathBuf, Option<BTreeMap<String, State>>)> = None;
     loop {
         let at = match (sid.as_deref(), src.since) {
-            (Some(_), _) => locate(&projects, cwd, sid.as_deref(), 0),
-            (None, Some(since)) => locate(&projects, cwd, None, since),
+            (Some(_), _) => crate::agent::locate_transcript(
+                crate::agent::RUNNING,
+                &projects,
+                cwd,
+                sid.as_deref(),
+                0,
+            ),
+            (None, Some(since)) => {
+                crate::agent::locate_transcript(crate::agent::RUNNING, &projects, cwd, None, since)
+            }
             (None, None) => None,
         };
         if let Some(p) = at {
@@ -658,7 +487,10 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
             if changed {
                 last_m = Some((p.clone(), m));
                 let text = std::fs::read_to_string(&p).unwrap_or_default();
-                found = Some((p, judge(&text, &required)));
+                found = Some((
+                    p,
+                    crate::agent::mcp_states(crate::agent::RUNNING, &text, &required),
+                ));
             }
         }
         let done = match &found {
@@ -691,7 +523,9 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
             };
             let reason = match (state, sid.as_deref()) {
                 ("ok", _) | (_, None) => None,
-                (_, Some(sid)) => log_reason(&logs, cwd, &name, sid),
+                (_, Some(sid)) => {
+                    crate::agent::mcp_log_reason(crate::agent::RUNNING, &logs, cwd, &name, sid)
+                }
             };
             rows.push(Row {
                 name,
@@ -771,25 +605,4 @@ pub fn check(l: &mut Ledger, env: &Env, job: &str, src: &Source) -> Res<Outcome>
         transcript,
         projects,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn judge_reads_failed_pending_and_added() {
-        let text = [
-            r#"{"attachment":{"type":"deferred_tools_delta","pendingMcpServers":["aws-mcp","claude.ai Claude Docs"],"failedMcpServers":[]}}"#,
-            r#"{"attachment":{"type":"deferred_tools_delta","addedNames":["mcp__claude_ai_Claude_Docs__search"],"pendingMcpServers":["aws-mcp"]}}"#,
-            r#"{"attachment":{"type":"deferred_tools_delta","pendingMcpServers":[],"failedMcpServers":[{"name":"aws-mcp","errorCode":"TOOLS_LIST_FAILED"}]}}"#,
-        ]
-        .join("\n");
-        let st = judge(&text, &[]).unwrap();
-        assert_eq!(
-            st.get("aws-mcp"),
-            Some(&State::Failed(Some("TOOLS_LIST_FAILED".into())))
-        );
-        assert_eq!(st.get("claude.ai Claude Docs"), Some(&State::Ok));
-    }
 }

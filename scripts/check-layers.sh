@@ -12,6 +12,9 @@
 #   the other bin that start with `banto_cli::`.
 # More than the baseline, or a new pair, fails and prints the lines; fewer also fails and says to lower the baseline
 # (so that the ratchet does not loosen when someone forgets). It reads the whole current files (no git).
+# It also checks the agent boundary (docs/decisions/20261125-hc-core-only.md): no file under src/ outside src/agent/
+# names `agent::claude` (or `claude` inside `agent::{...}` on one line) on a line that is not a comment. The rest of
+# the crate goes through the functions of src/agent/mod.rs. Tests may name it (they hold the fakes of the agent).
 # Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
 set -eu
 
@@ -120,8 +123,22 @@ done <<EOF
 ${diff}
 EOF
 
+# The agent boundary: "file:line: text" of each use of agent::claude outside src/agent/
+leaks=$(find src -type f -name '*.rs' | LC_ALL=C sort | awk 'index($0, "src/agent/") != 1' | while read -r f; do
+  grep -nE 'agent::(claude([^A-Za-z0-9_]|$)|[{]([^}]*[^A-Za-z0-9_])?claude([^A-Za-z0-9_]|$))' "${f}" \
+    | grep -vE '^[0-9]+:[ 	]*//' | sed "s|^|${f}:|" || true
+done)
+if [ -n "${leaks}" ]; then
+  failed=1
+  {
+    echo "${name}: these lines outside src/agent/ use the Claude Code adapter (agent::claude) directly:"
+    printf '%s\n' "${leaks}" | sed 's/^/  /'
+    echo "Fix: add a function to src/agent/mod.rs that matches on the AgentKind, and call it instead"
+  } >&2
+fi
+
 if [ "${failed}" -ne 0 ]; then
   exit 1
 fi
 total=$(printf '%s\n' "${now}" | awk 'NF >= 3 { s += $3 } END { print s + 0 }')
-echo "${name}: passed (the lower layer uses the entry layer in ${total} places in all, the same as ${baseline})"
+echo "${name}: passed (the lower layer uses the entry layer in ${total} places in all, the same as ${baseline}; no agent::claude outside src/agent/)"
