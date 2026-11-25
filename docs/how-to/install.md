@@ -8,7 +8,7 @@ version later, or to go back, see [update and roll back](update-and-rollback.md)
 | tool | used for | if missing |
 |---|---|---|
 | `hc` ([herdr-core](https://herdr.dev/core/)) | the terminals of the banto, leads, workers and reviewers (`hc run`). Looked for at `BANTO_HC_BIN`, then `hc_bin` in the config, then `~/.local/bin/hc`, then `hc` on `PATH` | jobs cannot start; `bnt doctor` reports NG |
-| a supported coding agent: Claude Code (`claude`), logged in | every role | starting a role fails |
+| a supported coding agent: Claude Code (`claude`), logged in | every role (the banto always; the others unless `[agent] kind = "codex"`, [run the roles on Codex CLI](codex.md)) | starting a role fails |
 | `gh`, logged in (`gh auth status`) | PRs, merges, waiting for checks | `bnt pr`, `bnt merge` and `bnt sync` fail with exit 13 |
 | `git`, and a repository on GitHub with `origin` | worktrees and branches | jobs of that repository cannot start |
 | `node` 26.13.1 or later, with its `npm` next to it | `sdk-host` (the Agent SDK host; npm installs the SDK when you install `bnt`). Looked for at `BANTO_NODE_BIN`, then `mise which node`, then `node` on `PATH` | the install stops with `ng-build` |

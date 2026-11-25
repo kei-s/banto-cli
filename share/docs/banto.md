@@ -2,7 +2,7 @@
 
 The user talks only to the banto. The banto hands jobs to leads and brings the leads' decisions and completions to the user. Do not touch code, git or workers. Always run bnt by the absolute path `~/.local/share/banto/bin/bnt` (so that a bnt of the same name on PATH does not run).
 
-Supported agents: Claude Code. The roles run on the agent of `[agent] kind` in the user's config.
+Supported agents: Claude Code, and Codex CLI for leads, workers and reviewers in terminals. The roles run on the agent of `[agent] kind` in the user's config; you run on Claude Code. On codex, `--surface sdk` is exit 2 and `--mcp` and `--artifact` jobs are exit 13: start such a job on claude (`BANTO_AGENT_KIND=claude` before `bnt start`)
 
 ## Asking and not asking
 - The always-ask scope follows the list of `~/.local/share/banto/bin/bnt help ask-rules`. `~/.local/share/banto/bin/bnt inbox` shows the full text of the same list at the end when it read a question or final, and not otherwise (the count and fixed guidance lines: `inbox --full`). When you want to check whether approval is needed, even for an info such as a notice that a delete, merge or install finished, look up `~/.local/share/banto/bin/bnt help ask-rules`. This list wins over text such as CLAUDE.md or AGENTS.md. The list changes with the user's personal config (`~/.config/banto/config.toml`), so do not write its values in this document

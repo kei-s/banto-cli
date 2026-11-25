@@ -16,6 +16,7 @@ up, and explanation of why it works this way. How to use each command is in `bnt
 | [how-to/install.md](how-to/install.md) | what you need first, the first install, the personal config, what an install changes |
 | [how-to/update-and-rollback.md](how-to/update-and-rollback.md) | install a newer release or from source, go back to an earlier version or ledger |
 | [how-to/approve.md](how-to/approve.md) | answer a question, give an approval, be asked less |
+| [how-to/codex.md](how-to/codex.md) | run leads, workers and reviewers on the Codex CLI: login, the plugin, the hook trust, doctor |
 
 ## Reference
 

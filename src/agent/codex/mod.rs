@@ -132,8 +132,8 @@ pub fn role_env(env: &Env) -> Vec<String> {
 }
 
 /// The codex arguments after the start text: model, sandbox and approvals, hooks, the tools the hook does not see, the
-/// trust of the work folder and extra folders. Never `--dangerously-bypass-hook-trust`: the hooks run only when the user
-/// trusted them, and [`gate::ready`] checks that before the start.
+/// trust of the work folder and extra folders. Never the flag that bypasses the hook trust: the hooks run only when the
+/// user trusted them, and [`gate::ready`] checks that before the start.
 pub fn role_args(env: &Env, l: &Launch) -> Res<Vec<String>> {
     let mut a: Vec<String> = Vec::new();
     if let Some(m) = Config::load(env).codex_model(env) {

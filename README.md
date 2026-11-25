@@ -3,7 +3,9 @@
 A chief of staff for your coding agents: you talk to one agent, the banto, and the agents pass work to each other
 through `bnt` commands instead of conversations, which keeps the token overhead small.
 
-Supported agents: Claude Code. The terminals come from `hc` (herdr-core); the Herdr app is not needed.
+Supported agents: Claude Code, and Codex CLI for leads, workers and reviewers in terminals
+([run the roles on Codex CLI](docs/how-to/codex.md)); the banto runs on Claude Code. The terminals come from `hc`
+(herdr-core); the Herdr app is not needed.
 
 ## Highlights
 
@@ -70,7 +72,7 @@ The list of docs is [docs/README.md](docs/README.md):
 
 - Tutorial: [your first job](docs/tutorial/first-job.md)
 - How-to: [install](docs/how-to/install.md), [update and roll back](docs/how-to/update-and-rollback.md),
-  [answer and approve](docs/how-to/approve.md)
+  [answer and approve](docs/how-to/approve.md), [run the roles on Codex CLI](docs/how-to/codex.md)
 - Reference: `bnt help`, [config](docs/reference/config.md), [machine codes](docs/reference/machine-codes.md),
   [where the commands live](docs/reference/commands.md)
 - Explanation: [banto at a glance](docs/explanation/overview.md), [decision records](docs/decisions/)

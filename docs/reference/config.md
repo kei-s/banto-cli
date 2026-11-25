@@ -11,3 +11,14 @@ The keys, their meaning and their defaults are not copied here:
 - `share/config.example.toml` (the template with comments; `bnt help config` prints a short version)
 - `bnt help ask-rules` (the always-ask kinds that `[ask]` can remove)
 - `bnt doctor` (the values it read, and NG with a line number for an unknown key)
+
+## The agent
+
+`[agent]` says what the roles run on:
+
+- `kind` (`BANTO_AGENT_KIND`): `claude` (Claude Code; the default) or `codex` (the Codex CLI, for leads, workers and
+  reviewers in terminals). The banto runs on Claude Code either way.
+- `codex_model` (`BANTO_CODEX_MODEL`): the model of the roles on codex, passed as `--model`. Without it (or empty),
+  codex's own default. `[models]` is for Claude Code only.
+
+Setting up codex: [run the roles on Codex CLI](../how-to/codex.md).

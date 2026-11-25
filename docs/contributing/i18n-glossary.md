@@ -59,11 +59,11 @@ config key, and the role is still called the banto.
 
 | | |
 |---|---|
-| Meaning | the coding agent that runs the banto, leads, workers and reviewers; only Claude Code is supported |
-| Code identifiers | `agent`, `AgentKind`, `src/agent/` (`agent::claude` for Claude Code) |
-| Stored values | the kind word `claude` |
-| Config | `[agent] kind` |
-| Environment | `BANTO_AGENT_KIND` |
+| Meaning | the coding agent that runs the banto, leads, workers and reviewers: Claude Code, or the Codex CLI for leads, workers and reviewers in terminals |
+| Code identifiers | `agent`, `AgentKind`, `src/agent/` (`agent::claude` for Claude Code, `agent::codex` for the Codex CLI) |
+| Stored values | the kind words `claude`, `codex` |
+| Config | `[agent] kind`, `[agent] codex_model` |
+| Environment | `BANTO_AGENT_KIND` (the kind of the roles a command starts), `BANTO_AGENT` (the kind of the agent in a role terminal, set by `bnt`), `BANTO_CODEX_MODEL`, `BANTO_CODEX_BIN` |
 | JSON keys | `agent_kind` (`bnt help config --json`) |
 | Screen words | the agent, an agent session (general text); Claude Code (a step or a name that is Claude Code's own) |
 
