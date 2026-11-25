@@ -252,6 +252,8 @@ impl Sandbox {
         // The load gate and the lead limit depend on the machine by default; tests of them override these
         c.env(names::env_var(names::LOAD_MAX), "1000000");
         c.env(names::env_var("MAX_LEADS"), "4");
+        // The hc start check waits long, so a fake hc slowed by a busy machine does not fail the test
+        c.env(names::env_var(names::HC_CHECK_TIMEOUT_MS), "30000");
         no_ident_guess(&mut c);
         c
     }

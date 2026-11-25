@@ -664,6 +664,9 @@ enum SlotShell<'a> {
     Login(&'a str),
 }
 
+/// The wait of the hc start check with the fake hc (ms): a busy machine during the install must not fail the check.
+const FAKE_HC_CHECK_MS: &str = "30000";
+
 /// A clean environment with the fakes of the folder `d` (made by [`fake_dir`]).
 fn fake_env(d: &Path, prog: &Path, shell: &SlotShell, kind: AgentKind) -> Command {
     let mut c = Command::new(prog);
@@ -673,6 +676,7 @@ fn fake_env(d: &Path, prog: &Path, shell: &SlotShell, kind: AgentKind) -> Comman
         .env(env_var(names::ROOT), d.join("root"))
         .env(env_var(names::CONFIG), names::CONFIG_NONE)
         .env(env_var(names::HC_BIN), d.join("hc"))
+        .env(env_var(names::HC_CHECK_TIMEOUT_MS), FAKE_HC_CHECK_MS)
         .env(env_var(agent::bin_var(kind)), d.join("true"))
         .env(env_var("GH_BIN"), d.join("no-gh"))
         .env(env_var("HERDR_APP_BIN"), d.join("no-herdr-app"));
@@ -1807,6 +1811,7 @@ impl Run<'_> {
             c.args(args)
                 .env(env_var(names::ROOT), post.join("root"))
                 .env(env_var(names::HC_BIN), post.join("hc"))
+                .env(env_var(names::HC_CHECK_TIMEOUT_MS), FAKE_HC_CHECK_MS)
                 .env(env_var("GH_BIN"), post.join("no-gh"))
                 .env(env_var("HERDR_APP_BIN"), post.join("no-herdr-app"));
             let (o, e) = if prog == self.p.stats_link {

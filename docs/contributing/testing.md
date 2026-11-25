@@ -24,7 +24,8 @@ The rules are in the Tests section of `AGENTS.md`. This file says how the integr
 - `TZ` fixed to one zone; expected times are written in that zone (`TEST_TZ_OFFSET_MS`)
 - the fake tools below, pointed at paths in the sandbox (or at paths that do not exist), so a test that forgets a
   fake cannot reach the real tool on `PATH`
-- fixed values for the settings that depend on the machine (the load gate, the lead limit)
+- fixed values for the settings that depend on the machine (the load gate, the lead limit), and a long wait for the
+  hc start check (`BANTO_HC_CHECK_TIMEOUT_MS=30000`), so a fake hc slowed by a busy machine does not fail a test
 - `GIT_CONFIG_*` that stops git from guessing a name and email; test repositories set them locally (`init_repo`)
 
 `Sandbox::seeded()` adds one job, its bound lead and a registered banto. `banto()`, `lead()`, `worker()` and `dev()`

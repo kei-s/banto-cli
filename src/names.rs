@@ -85,6 +85,10 @@ pub const HC: &str = "hc";
 /// `$HOME/<HC_BIN_REL>` when it exists → [`HC`] on PATH.
 pub const HC_BIN: &str = "HC_BIN";
 
+/// The env suffix of the limit, in milliseconds, of the hc start check (`hc --version` and `hc schema`; default
+/// `hc::HC_TIMEOUT`). A test hook: the shared test setup sets a long value so a fake hc slowed by load does not fail.
+pub const HC_CHECK_TIMEOUT_MS: &str = "HC_CHECK_TIMEOUT_MS";
+
 /// The top-level config key of the place of hc (an absolute path or one that starts with `~/`).
 pub const CONFIG_KEY_HC_BIN: &str = "hc_bin";
 

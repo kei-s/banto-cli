@@ -24,8 +24,11 @@ pub const FIX_RUNNING: &str = "check that hc answers (hc ls)";
 /// Where hc (herdr-core) comes from (the fix line when it is missing or broken).
 const HC_SITE: &str = "https://herdr.dev/core/";
 
-/// The time limit of an hc call.
-pub const HC_TIMEOUT: Duration = Duration::from_secs(2);
+/// The time limit of the start check (`hc --version` and `hc schema`); `BANTO_HC_CHECK_TIMEOUT_MS` replaces it
+/// ([`check_timeout`]). The check runs once per real file and mtime of hc, so the long limit matters only when hc
+/// really hangs; it is the same 10 s as [`RUN_TIMEOUT`] and [`KEYS_TIMEOUT`], because the check runs right after hc
+/// is replaced, often on a busy machine, and a false refusal stops every command.
+pub const HC_TIMEOUT: Duration = Duration::from_secs(10);
 /// What the schema methods need (send is `send` or `terminal.send`).
 pub const REQUIRED_SUBSCRIBE: &str = "events.subscribe";
 pub const SEND_METHODS: &[&str] = &["send", "terminal.send"];
@@ -136,7 +139,14 @@ fn not_hc(path: &Path, real: &Path, why: &str) -> Fail {
     )
 }
 
-fn run(path: &Path, arg: &str) -> Res<String> {
+/// The limit of the start check: `BANTO_HC_CHECK_TIMEOUT_MS` (an integer of 1 or more), else [`HC_TIMEOUT`].
+fn check_timeout(env: &Env) -> Duration {
+    env.banto_num::<u64>(names::HC_CHECK_TIMEOUT_MS)
+        .filter(|&ms| ms > 0)
+        .map_or(HC_TIMEOUT, Duration::from_millis)
+}
+
+fn run(path: &Path, arg: &str, limit: Duration) -> Res<String> {
     let mut child = Command::new(path)
         .arg(arg)
         .stdin(Stdio::null())
@@ -163,16 +173,12 @@ fn run(path: &Path, arg: &str) -> Res<String> {
         if let Some(st) = child.try_wait()? {
             break st;
         }
-        if start.elapsed() > HC_TIMEOUT {
+        if start.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Fail::new(
                 Code::External,
-                format!(
-                    "{} {arg} did not return within {:?}",
-                    path.display(),
-                    HC_TIMEOUT
-                ),
+                format!("{} {arg} did not return within {limit:?}", path.display()),
                 FIX_RUNNING,
             ));
         }
@@ -214,14 +220,14 @@ pub fn check(ledger: &mut Ledger, env: &Env) -> Res<HcInfo> {
     {
         return Ok(info.clone());
     }
-    let info = check_uncached(ledger, &path)?;
+    let info = check_uncached(ledger, &path, check_timeout(env))?;
     if let Ok(mut g) = CHECKED.lock() {
         *g = Some(info.clone());
     }
     Ok(info)
 }
 
-fn check_uncached(ledger: &mut Ledger, path: &Path) -> Res<HcInfo> {
+fn check_uncached(ledger: &mut Ledger, path: &Path, limit: Duration) -> Res<HcInfo> {
     let real = std::fs::canonicalize(path).map_err(|_| {
         Fail::context(
             format!("no hc: {}", path.display()),
@@ -254,7 +260,7 @@ fn check_uncached(ledger: &mut Ledger, path: &Path) -> Res<HcInfo> {
             cached: true,
         });
     }
-    let version = run(path, "--version")?.trim().to_string();
+    let version = run(path, "--version", limit)?.trim().to_string();
     if !version.starts_with("hc ") {
         return Err(not_hc(
             path,
@@ -262,7 +268,7 @@ fn check_uncached(ledger: &mut Ledger, path: &Path) -> Res<HcInfo> {
             &format!("--version does not start with \"hc \" ({version})"),
         ));
     }
-    let schema = run(path, "schema")?;
+    let schema = run(path, "schema", limit)?;
     let methods =
         schema_methods(&schema).ok_or_else(|| not_hc(path, &real, "schema is not OpenRPC JSON"))?;
     if !methods.iter().any(|m| m == REQUIRED_SUBSCRIBE) {
