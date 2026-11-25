@@ -22,7 +22,7 @@ use crate::hc;
 use crate::launch::{self, Launch};
 use crate::ledger::Ledger;
 use crate::message::{self, MessageKind, Posted};
-use crate::messageview::{print_post, worker_inbox};
+use crate::messageview::{inbox_bodies, inbox_tail, print_post};
 use crate::names::{self, BIN, NEXT_MARK};
 use crate::records;
 use crate::reportdoc;
@@ -1558,11 +1558,27 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 .collect();
             out.push(format!("Got: {} unread ({})", u.len(), items.join(", ")));
             if lead {
-                let (body, _) = worker_inbox(&mut l, &ctx, false)?;
+                // marked read only after the bodies were written: when stdout fails, the messages stay unread for the
+                // next inbox, Stop and delivery. One that came after the peek is not marked (it was not shown)
+                let mut res = l.read(|tx| message::inbox_peek(tx, &ctx))?;
                 out.push(format!(
                     "Message bodies (same as {BIN} inbox; marked as read):"
                 ));
-                out.push(body.trim_end().to_string());
+                out.push(inbox_bodies(&res).trim_end().to_string());
+                emit_reason(&out)?;
+                out.clear();
+                match l.write(|tx| message::inbox_mark(tx, &ctx, &res.shown)) {
+                    Ok(t) => {
+                        res.transitions = t;
+                        res.read_unrecorded = false;
+                    }
+                    Err(f) if f.code == Code::Full => {}
+                    Err(f) => return Err(f),
+                }
+                let tail = inbox_tail(&res, false);
+                if !tail.is_empty() {
+                    out.push(tail.trim_end().to_string());
+                }
             }
             out.extend(hand(format!("read it with {BIN} inbox")));
             Ok(())

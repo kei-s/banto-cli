@@ -1973,22 +1973,65 @@ pub fn done_bundled(conn: &Connection, ctx: &Ctx) -> Res<Vec<i64>> {
 /// The write side of inbox (picks what to show, sets read and done and makes the transitions).
 pub fn inbox_claim(conn: &Connection, ctx: &Ctx) -> Res<InboxResult> {
     let role = ctx.require_writer()?.clone();
-    let addr = role.addr();
-    let job = if role == Role::Banto {
+    let (shown, deferred) = inbox_pick(conn, &role, ctx)?;
+    let transitions = inbox_mark(conn, ctx, &shown)?;
+    Ok(InboxResult {
+        shown,
+        deferred,
+        transitions,
+        read_unrecorded: false,
+    })
+}
+
+/// Only the display, without writing: for a full disk, and for a lead's wait that marks read only after the bodies were
+/// written to stdout ([`inbox_mark`]).
+pub fn inbox_peek(conn: &Connection, ctx: &Ctx) -> Res<InboxResult> {
+    let role = ctx.role.clone().ok_or_else(|| {
+        Fail::context(
+            "the role is not resolved",
+            format!("check with {BIN} whoami"),
+        )
+    })?;
+    let (shown, deferred) = inbox_pick(conn, &role, ctx)?;
+    Ok(InboxResult {
+        shown,
+        deferred,
+        transitions: vec![],
+        read_unrecorded: true,
+    })
+}
+
+/// The unread messages inbox shows to `role` now, and how many wait for the next time.
+fn inbox_pick(conn: &Connection, role: &Role, ctx: &Ctx) -> Res<(Vec<Shown>, i64)> {
+    let job = if *role == Role::Banto {
         None
     } else {
         Some(ctx.job_name()?.to_string())
     };
-    let (shown, deferred) = fit(conn, &role, select_unread(conn, &addr, job.as_deref())?)?;
+    fit(
+        conn,
+        role,
+        select_unread(conn, &role.addr(), job.as_deref())?,
+    )
+}
+
+/// Marks `shown` read (and done by kind) and makes the transitions of reading them. A message that is no longer unread
+/// (another inbox took it, or it was withdrawn) is left as it is.
+pub fn inbox_mark(conn: &Connection, ctx: &Ctx, shown: &[Shown]) -> Res<Vec<String>> {
+    let role = ctx.require_writer()?.clone();
+    let addr = role.addr();
     let now = timefmt::now_ms();
     let mut transitions = Vec::new();
-    for s in &shown {
+    for s in shown {
         let m = &s.message;
         let done = m.kind.done_on_read();
-        conn.execute(
-            "UPDATE messages SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END WHERE id=?3",
+        let n = conn.execute(
+            "UPDATE messages SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END WHERE id=?3 AND read_at IS NULL",
             params![now, done, m.id],
         )?;
+        if n == 0 {
+            continue;
+        }
         event(
             conn,
             Some(&m.job),
@@ -2000,38 +2043,7 @@ pub fn inbox_claim(conn: &Connection, ctx: &Ctx) -> Res<InboxResult> {
             transitions.extend(lead_read_effects(conn, m, &addr)?);
         }
     }
-    Ok(InboxResult {
-        shown,
-        deferred,
-        transitions,
-        read_unrecorded: false,
-    })
-}
-
-/// Only the display, when nothing can be written (a full disk).
-pub fn inbox_peek(conn: &Connection, ctx: &Ctx) -> Res<InboxResult> {
-    let role = ctx.role.clone().ok_or_else(|| {
-        Fail::context(
-            "the role is not resolved",
-            format!("check with {BIN} whoami"),
-        )
-    })?;
-    let job = if role == Role::Banto {
-        None
-    } else {
-        Some(ctx.job_name()?.to_string())
-    };
-    let (shown, deferred) = fit(
-        conn,
-        &role,
-        select_unread(conn, &role.addr(), job.as_deref())?,
-    )?;
-    Ok(InboxResult {
-        shown,
-        deferred,
-        transitions: vec![],
-        read_unrecorded: true,
-    })
+    Ok(transitions)
 }
 
 /// The transitions caused by the lead reading a message.

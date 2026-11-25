@@ -4810,6 +4810,33 @@ fn wait_fails_with_reason_when_stdout_is_closed_pipe() {
     );
 }
 
+/// A lead's wait that cannot write the body to stdout leaves the message unread: the next inbox shows the request
+#[test]
+fn lead_wait_keeps_message_unread_when_stdout_is_closed() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let mut b = s.banto();
+    s.wire(&mut b);
+    run(b.args(["post", "request", JOB]), Some("the request mark")).ok();
+    let out = s.dir.join("lead-wait-pipe.out");
+    let mut f = herd(&s);
+    f.args(["wait", "--timeout", "5"]);
+    let mut sh = in_shell(
+        &f,
+        "{ sleep 0.3; \"$@\" 2>\"$OUT.err\"; echo \"rc=$?\" >\"$OUT\"; } | true",
+        &out,
+    );
+    run(&mut sh, None).ok();
+    let rc = fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        rc.trim(),
+        format!("rc={}", banto_cli::error::Code::External.exit())
+    );
+    let o = run(herd(&s).args(["inbox"]), None);
+    o.ok();
+    assert!(o.stdout.contains("the request mark"), "{}", o.stdout);
+}
+
 /// With `[output] narration = true` the worker's start text has no output rule (the sentence added by default)
 #[test]
 fn worker_prompt_drops_output_rule_when_narration_on() {
