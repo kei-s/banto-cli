@@ -88,18 +88,27 @@ pub const HC_BIN: &str = "HC_BIN";
 /// The top-level config key of the place of hc (an absolute path or one that starts with `~/`).
 pub const CONFIG_KEY_HC_BIN: &str = "hc_bin";
 
-/// Where the role guides go, relative to `$HOME`.
-pub const DOCS_DIR_REL: &str = ".claude/banto";
+/// bnt's place, relative to `$HOME`: the role guides (`*.md`), `bin/`, `plugin/`, `sdk-host/` and `releases/`
+/// (docs/decisions/20261125-place-local-share.md).
+pub const DOCS_DIR_REL: &str = ".local/share/banto";
+
+/// bnt's place before it moved to [`DOCS_DIR_REL`], relative to `$HOME`. Only the move reads it: bnt self install
+/// takes out what bnt made there, and doctor reports NG while the folder is left. No symlink is made.
+pub const OLD_PLACE_REL: &str = ".claude/banto";
 
 /// The internal command that installs the plugin in the user scope (`bnt hook <this>`). bnt self install and bnt-rollback
 /// call it; people do not.
 pub const HOOK_INSTALL_PLUGIN: &str = "install-plugin";
 
+/// The argument of `bnt hook install-plugin` when bnt's place moved ([`OLD_PLACE_REL`] was there): the agent's record of
+/// the plugin still names the old root, so it is put in again from the new one.
+pub const HOOK_PLUGIN_MOVED: &str = "--moved";
+
 /// The symlink to the current binary, relative to `$HOME`.
-pub const BIN_LINK_REL: &str = ".claude/banto/bin/bnt";
+pub const BIN_LINK_REL: &str = ".local/share/banto/bin/bnt";
 
 /// The rollback script, relative to `$HOME`.
-pub const ROLLBACK_REL: &str = ".claude/banto/bin/bnt-rollback";
+pub const ROLLBACK_REL: &str = ".local/share/banto/bin/bnt-rollback";
 
 /// Where each release's binary goes, relative to `$HOME` (`<releases>/<hash>/bnt`).
 pub const RELEASES_REL: &str = ".local/share/banto/releases";
@@ -600,7 +609,7 @@ pub const SURFACE: &str = "SURFACE";
 
 /// The entry point of the Agent SDK host, relative to `$HOME` (bnt self install places it; tests replace it with
 /// `BANTO_SDK_HOST_BIN`).
-pub const SDK_HOST_REL: &str = ".claude/banto/sdk-host/bin/bnt-sdk-host";
+pub const SDK_HOST_REL: &str = ".local/share/banto/sdk-host/bin/bnt-sdk-host";
 
 /// The internal command that removes the hooks of `bnt` from settings.json (`bnt hook <this>`; bnt self install and
 /// bnt-rollback call it; people do not).

@@ -581,7 +581,7 @@ fn put_link(s: &Sandbox, target: &std::path::Path) {
 #[test]
 fn session_start_checks_that_the_linked_banto_is_real() {
     let s = unbound();
-    // ~/.claude/banto/bin/bnt is missing
+    // ~/.local/share/banto/bin/bnt is missing
     let c = context_of(&session_start(&s, "S1", "startup", None)).expect("tells about it");
     assert!(c.contains(names::BIN_LINK_REL), "{c}");
     // it points at itself (the real one)
@@ -2356,7 +2356,7 @@ fn sync_settings_follows_claude_config_dir() {
     std::fs::write(
         cc.join("settings.json"),
         format!(
-            r#"{{"hooks": {{"Stop": [{{"hooks": [{{"type": "command", "command": "{home}/.claude/banto/bin/bnt hook stop"}}]}}]}}}}"#
+            r#"{{"hooks": {{"Stop": [{{"hooks": [{{"type": "command", "command": "{home}/.local/share/banto/bin/bnt hook stop"}}]}}]}}}}"#
         ),
     )
     .unwrap();

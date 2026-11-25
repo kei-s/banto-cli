@@ -6,7 +6,7 @@ installed `bnt` ([install](../how-to/install.md)) and a repository on GitHub tha
 ## 1. Check the install
 
 ```sh
-~/.claude/banto/bin/bnt doctor
+~/.local/share/banto/bin/bnt doctor
 ```
 
 It shows what it found: the config, the always-ask kinds, the limits. Follow the fix on any `NG:` line before you go
@@ -21,14 +21,14 @@ agent. With Claude Code:
 claude --permission-mode auto
 ```
 
-Ask it to run `~/.claude/banto/bin/bnt banto register` (from its Bash tool, so that the registration has the pid of
+Ask it to run `~/.local/share/banto/bin/bnt banto register` (from its Bash tool, so that the registration has the pid of
 the agent). It prints:
 
 ```text
 Registered as the banto: terminal <name>. Unanswered: 0
 ```
 
-To talk to the banto on the UI app instead, run `~/.claude/banto/bin/bnt banto start --sdk` from a shell. `bnt` works
+To talk to the banto on the UI app instead, run `~/.local/share/banto/bin/bnt banto start --sdk` from a shell. `bnt` works
 without the UI app.
 
 ## 3. Give it a job
@@ -44,7 +44,7 @@ for an approval; choose the option that approves it. Only that is read as an app
 
 ## 5. Read the result
 
-When the job is done, the banto tells you the result in one sentence. `~/.claude/banto/bin/bnt status --brief` shows
+When the job is done, the banto tells you the result in one sentence. `~/.local/share/banto/bin/bnt status --brief` shows
 the jobs and their state.
 
 ## Next

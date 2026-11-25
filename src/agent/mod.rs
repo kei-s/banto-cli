@@ -325,6 +325,13 @@ pub fn restart_line(kind: AgentKind) -> &'static str {
     }
 }
 
+/// The last line of an install that moved bnt's place: the running sessions still have the old guides and hooks.
+pub fn place_moved_line(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => claude::PLACE_MOVED_LINE,
+    }
+}
+
 /// How a user runs a block of shell lines from the agent's prompt (one sentence, for the questions that carry one).
 pub fn run_by_hand_hint(kind: AgentKind) -> &'static str {
     match kind {

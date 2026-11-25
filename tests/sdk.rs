@@ -396,7 +396,12 @@ fn banto_start_sdk_launches_host_with_session_id() {
     );
     assert_eq!(
         arg_after(&args, "--plugin-dir"),
-        Some(s.dir.join(".claude/banto/plugin").display().to_string())
+        Some(
+            s.dir
+                .join(".local/share/banto/plugin")
+                .display()
+                .to_string()
+        )
     );
     let dash = args.iter().rposition(|a| a == "--").unwrap();
     assert_eq!(args[dash + 1], s.dir.join("claude").display().to_string());

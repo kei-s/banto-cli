@@ -448,11 +448,17 @@ mod tests {
         assert_eq!(r.globs, ["a/**", "b"]);
         assert!(r.unmatched.is_empty());
         // Words that do not look like paths (non-ASCII, spaces, absolute, ~, ..) are unmatched.
-        let r = path_rule("Paths: src/**, 日本語の語, ~/.claude/banto, /etc/x, ../up, a b");
+        let r = path_rule("Paths: src/**, 日本語の語, ~/.local/share/banto, /etc/x, ../up, a b");
         assert_eq!(r.globs, ["src/**"]);
         assert_eq!(
             r.unmatched,
-            ["日本語の語", "~/.claude/banto", "/etc/x", "../up", "a b"]
+            [
+                "日本語の語",
+                "~/.local/share/banto",
+                "/etc/x",
+                "../up",
+                "a b"
+            ]
         );
     }
 

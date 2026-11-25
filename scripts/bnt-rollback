@@ -7,17 +7,18 @@
 #   bnt-rollback --restore <backup>    restore the ledger from backup/<backup> with the .restore of sqlite3 (a cp of a
 #                                      live database can copy half a write). sqlite3 is BANTO_SQLITE3_BIN, then
 #                                      sqlite3 on PATH
-# A rollback switches the symlinks (bin/bnt, and bin/bnt-stats when the version has it), ~/.claude/banto/*.md and the
-# plugin saved under releases/<hash>/, then installs the plugin and removes the bnt hooks from settings.json with the
+# A rollback switches the symlinks (bin/bnt, and bin/bnt-stats when the version has it), ~/.local/share/banto/*.md and
+# the plugin saved under releases/<hash>/, then installs the plugin and removes the bnt hooks from settings.json with the
 # restored bnt. When the hook step fails the rollback is still done (a warning and exit 5).
+# It refuses (exit 1, nothing switched) a version from before bnt moved to ~/.local/share/banto.
 # The guides become the set of the restored version: names that some version shipped (releases/*/docs/) and the
 # restored one does not are removed; a *.md the user put there is kept.
 # The history format is in src/cli/selfinstall.rs (bnt self install). A rollback line has pos=<line of the version it went back to> in its
 # note, so that the next rollback with no argument goes on from there.
 set -eu
 rel="$HOME/.local/share/banto/releases"
-link="$HOME/.claude/banto/bin/bnt"
-stats_link="$HOME/.claude/banto/bin/bnt-stats"
+link="$HOME/.local/share/banto/bin/bnt"
+stats_link="$HOME/.local/share/banto/bin/bnt-stats"
 state="$HOME/.local/state/banto"
 die() { echo "bnt-rollback: $*" >&2; exit 1; }
 # The lookup of sqlite3: prints the path and returns 0, or prints the reason with a fix and returns 1
@@ -63,8 +64,8 @@ if [ "${1:-}" = --restore ]; then
 fi
 
 history="$rel/history"
-docs="$HOME/.claude/banto"
-plugin_dir="$HOME/.claude/banto/plugin"
+docs="$HOME/.local/share/banto"
+plugin_dir="$HOME/.local/share/banto/plugin"
 cur=$(basename "$(dirname "$(readlink "$link" 2>/dev/null || echo ./x)")")
 
 if [ "${1:-}" = --list ]; then
@@ -112,6 +113,13 @@ else
     break
   done
   [ -n "$to" ] || die "nothing to go back to (history has no version before the current ${cur} that passed the smoke test and is still in releases). See bnt-rollback --list and pass a hash (ls ${rel})"
+fi
+
+# A version from before bnt moved to ~/.local/share/banto expects ~/.claude/banto, which the move removed: its guides,
+# hooks and plugin would not be found. Refuse before anything switches (docs/decisions/20261125-place-local-share.md).
+# The saved hooks.json of a version tells its place (none saved: older still)
+if ! grep -q -F "${HOME}/.local/share/banto/bin/bnt hook " "$rel/$to/plugin/hooks/hooks.json" 2>/dev/null; then
+  die "${to} is from before bnt moved to ~/.local/share/banto (it expects ~/.claude/banto, which is gone), so it would run without its guides and hooks. Nothing was switched (current version: ${cur}). To go back to it, follow \"Go back to a version from before the move\" in docs/how-to/update-and-rollback.md"
 fi
 
 ln -sfn "$rel/$to/bnt" "$link"

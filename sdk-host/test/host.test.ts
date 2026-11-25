@@ -371,11 +371,11 @@ test('banto host runs sdk tick on its timer while idle', async (t) => {
 });
 
 test('claude --tools and --plugin-dir map to options.tools and options.plugins', async (t) => {
-  const r = rig({ claudeArgs: ['--plugin-dir', '/h/.claude/banto/plugin', '--tools=Bash,Read,AskUserQuestion', '--permission-mode', 'auto'] });
+  const r = rig({ claudeArgs: ['--plugin-dir', '/h/.local/share/banto/plugin', '--tools=Bash,Read,AskUserQuestion', '--permission-mode', 'auto'] });
   t.after(r.cleanup);
   const o = (await r.queried).params.options;
   assert.deepEqual(o.tools, ['Bash', 'Read', 'AskUserQuestion']);
-  assert.deepEqual(o.plugins, [{ type: 'local', path: '/h/.claude/banto/plugin' }]);
+  assert.deepEqual(o.plugins, [{ type: 'local', path: '/h/.local/share/banto/plugin' }]);
   assert.equal(o.permissionMode, 'auto');
   assert.equal(o.extraArgs, undefined);
 });

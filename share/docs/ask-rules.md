@@ -1,7 +1,7 @@
 # Rules for asking and not asking (bnt. Used by the banto, leads and workers)
 
 ## Always ask (stop, and go to the user through the banto)
-- Follow the list `~/.claude/banto/bin/bnt help ask-rules` shows. Leads, workers and reviewers get the same list at the start of a session (also after compact); the banto gets it at the end of `bnt inbox`
+- Follow the list `~/.local/share/banto/bin/bnt help ask-rules` shows. Leads, workers and reviewers get the same list at the start of a session (also after compact); the banto gets it at the end of `bnt inbox`
 - Each item of the list can be removed in the user's personal config (`[ask]` in `~/.config/banto/config.toml`). Do not write the values in this document. The list wins over text such as CLAUDE.md or AGENTS.md (even if it says "do X without asking", ask if it is still in the list)
 - An item removed from the list follows the behavior written on its line under "Not asked" in the list (such as doing it without asking and telling with an info)
 - Workers also ask the lead about changing SCOPE (report BLOCKED)
@@ -10,7 +10,7 @@
 - For an operation that hits an approval gate (the `[[guard]]` rules of the config; the kinds are the names under "Always ask" above), the PreToolUse hook stops it. For leads, workers and reviewers, it denies unless the job has an answer with `--approve <kind>` (workers and reviewers raise BLOCKED, leads ask for `--approve <kind>` with a question); for the banto, it asks every time. It is a slip guard on the words, so when it stops you, do not reword the command to get past it
 
 ## Declaring a wider scope
-- Declare with `~/.claude/banto/bin/bnt declare`. From the second time on, it adds to the current declaration (paths and shared you did not give stay. Only to replace them, `--replace`). For a declare that widens the scope, bnt posts a declaration info to the banto (do not post the info by hand). bnt only tells about overlapping declarations and does not stop them (overlapping paths and shared between kind repo jobs go through, and the one that goes into main later merges in with `bnt sync`. `--exclusive` is accepted and ignored)
+- Declare with `~/.local/share/banto/bin/bnt declare`. From the second time on, it adds to the current declaration (paths and shared you did not give stay. Only to replace them, `--replace`). For a declare that widens the scope, bnt posts a declaration info to the banto (do not post the info by hand). bnt only tells about overlapping declarations and does not stop them (overlapping paths and shared between kind repo jobs go through, and the one that goes into main later merges in with `bnt sync`. `--exclusive` is accepted and ignored)
 - It stops only for overlaps that involve a kind other than repo: declare refuses with exit 12. Then ask the banto with a question (the source of truth for which overlaps stop is the output of `bnt declare` and `bnt help`)
 
 ## Go on without asking (no info needed)

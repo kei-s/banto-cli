@@ -56,7 +56,7 @@ pub const PLUGIN_NAME: &str = "banto";
 pub const PLUGIN_MARKETPLACE: &str = "banto";
 /// The plugin root, relative to `$HOME`. Passed with `--plugin-dir` to the claude of each role. It has no bin/,
 /// because a plugin's bin/ goes on the PATH of every claude.
-pub const PLUGIN_DIR_REL: &str = ".claude/banto/plugin";
+pub const PLUGIN_DIR_REL: &str = ".local/share/banto/plugin";
 /// The files of the plugin (`share/plugin/` in the repository), built into the binary.
 pub const PLUGIN_FILES: &[crate::bundle::File] = &[
     crate::bundle::embed!("share/plugin/.claude-plugin/marketplace.json", false),
@@ -77,7 +77,7 @@ pub const PLUGIN_SCOPE: &str = "user";
 /// bnt self install removes them from here with `bnt hook sync-settings`, and doctor checks none are left.
 pub const SETTINGS_JSON_REL: &str = ".claude/settings.json";
 /// The env that moves the Claude Code settings folder. Only when it is absolute, [`SETTINGS_FILE`] under it is used
-/// instead of [`SETTINGS_JSON_REL`]. The place of `bnt` itself (`~/.claude/banto`) does not move.
+/// instead of [`SETTINGS_JSON_REL`]. The place of `bnt` itself (`~/.local/share/banto`) does not move.
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// The name of settings.json inside the Claude Code settings folder.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -119,6 +119,9 @@ pub const CLEAR_INPUT_KEY: &str = "ctrl+u";
 /// claude reads the plugin hooks only when it starts or on /reload-plugins (which Remote Control cannot run). The lead
 /// copies it into its info.
 pub const RESTART_LINE: &str = "Next: the bnt plugin hooks changed. A running claude reads them only when it starts or on /reload-plugins: restart the running banto (on the Mac, end its claude and start it again, or run /reload-plugins in it)";
+
+/// The last line `bnt self install` prints when it moved bnt's place from `~/.claude/banto` to `~/.local/share/banto`.
+pub const PLACE_MOVED_LINE: &str = "Next: bnt moved from ~/.claude/banto to ~/.local/share/banto, and every running claude still has the guides and hooks of ~/.claude/banto, which is gone: restart the running banto, leads and workers (end each claude and start it again; /reload-plugins reloads only the hooks, not the guides)";
 
 /// How a user runs a block of shell lines from the agent's prompt (`bnt ask-delete`).
 pub const RUN_BY_HAND_HINT: &str = "In a Claude Code prompt, add ! at the head of each line";

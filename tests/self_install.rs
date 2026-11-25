@@ -13,11 +13,12 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use banto_cli::agent::claude::{PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON};
+use banto_cli::agent::claude::{PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON, SETTINGS_JSON_REL};
+use banto_cli::agent::{AgentKind, place_moved_line};
 use banto_cli::bundle;
 use banto_cli::names::{
-    BIN, BIN_LINK_REL, DB_FILE, DOC_FILES, DOCS_DIR_REL, RELEASES_REL, ROLLBACK_REL, SDK_HOST_REL,
-    STATE_ROOT_REL, env_var,
+    BIN, BIN_LINK_REL, DB_FILE, DOC_FILES, DOCS_DIR_REL, OLD_PLACE_REL, RELEASES_REL, ROLLBACK_REL,
+    SDK_HOST_REL, STATE_ROOT_REL, env_var,
 };
 
 const REAL_BNT: &str = env!("CARGO_BIN_EXE_bnt");
@@ -234,6 +235,78 @@ impl Sandbox {
             "2026-11-01T00:00:00+0900\tinstall\t{name}\t-\tok\t-\tseeded\t-\n"
         ));
         fs::write(h, t).unwrap();
+    }
+
+    /// bnt's place before the move (~/.claude/banto) as an install of version `name` from before it left it: the
+    /// binary links, bnt-rollback, the guides, the plugin (its hooks at the old place) and the sdk-host entry, with the
+    /// plugin installed from the old root in the fake claude. The version in releases has the same plugin, as it saved
+    /// it then
+    fn seed_old_place(&self, name: &str) {
+        self.seed_version(name);
+        let old = self.home().join(OLD_PLACE_REL);
+        let dir = self.rel().join(name);
+        let hooks = fs::read_to_string(src_dir().join("share/plugin").join(PLUGIN_HOOKS_JSON))
+            .unwrap()
+            .replace(
+                "@HOME@/.local/share/banto/",
+                &format!("{}/.claude/banto/", self.home().display()),
+            );
+        fs::create_dir_all(&old).unwrap();
+        for p in [dir.join("plugin"), old.join("plugin")] {
+            let _ = fs::remove_dir_all(&p);
+            common::copy_tree(&src_dir().join("share/plugin"), &p);
+            fs::write(p.join(PLUGIN_HOOKS_JSON), &hooks).unwrap();
+        }
+        fs::create_dir_all(old.join("bin")).unwrap();
+        std::os::unix::fs::symlink(dir.join(BIN), old.join("bin").join(BIN)).unwrap();
+        std::os::unix::fs::symlink(dir.join(BIN), old.join("bin/bnt-stats")).unwrap();
+        fs::write(old.join("bin/bnt-rollback"), "#!/bin/sh\nexit 1\n").unwrap();
+        for f in DOC_FILES {
+            fs::copy(dir.join("docs").join(f), old.join(f)).unwrap();
+        }
+        fs::create_dir_all(old.join("sdk-host/bin")).unwrap();
+        fs::write(old.join("sdk-host/bin/bnt-sdk-host"), "#!/bin/sh\nexit 1\n").unwrap();
+        // the version in the new place is not there yet: only the old place has its parts
+        let _ = fs::remove_file(self.link());
+        for f in DOC_FILES {
+            let _ = fs::remove_file(self.home().join(DOCS_DIR_REL).join(f));
+        }
+        let _ = fs::remove_dir_all(self.home().join(PLUGIN_DIR_REL));
+        fs::write(self.root.join("claude-plugin-installed"), "banto@banto\n").unwrap();
+        fs::write(
+            self.root.join("claude-marketplace"),
+            format!("{}\n", old.join("plugin").display()),
+        )
+        .unwrap();
+    }
+
+    /// The paths under `dir` (files and symlinks), relative to it, sorted; empty when it is missing
+    fn tree(dir: &Path) -> Vec<String> {
+        fn walk(d: &Path, rel: &str, out: &mut Vec<String>) {
+            let Ok(rd) = fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let n = e.file_name().into_string().unwrap();
+                let r = if rel.is_empty() {
+                    n.clone()
+                } else {
+                    format!("{rel}/{n}")
+                };
+                if e.file_type().unwrap().is_dir() {
+                    walk(&e.path(), &r, out);
+                } else {
+                    out.push(r);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, "", &mut out);
+        out.sort();
+        out
+    }
+
+    /// The calls of the fake claude so far
+    fn claude_calls(&self) -> String {
+        fs::read_to_string(self.root.join("claude-calls.log")).unwrap_or_default()
     }
 
     /// Adds a job with the real bnt in the default root of the throwaway HOME (makes the ledger)
@@ -528,6 +601,119 @@ fn major_up_is_refused_while_other_jobs_are_open() {
     assert_eq!(sb.snapshot(), snap);
     sb.no_agent_calls("major");
     assert_eq!(sb.last().1, "ng-major");
+}
+
+/// An install over the place from before the move (~/.claude/banto) puts everything in ~/.local/share/banto, removes
+/// the old folder, puts the plugin in again from the new root, takes the bnt hooks of the old place out of
+/// settings.json, keeps the previous version in history, and ends with the line to restart the running sessions
+#[test]
+fn install_moves_the_old_place() {
+    let sb = Sandbox::new();
+    sb.seed_old_place(OLD);
+    let settings = sb.home().join(SETTINGS_JSON_REL);
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let old_hook = format!("{}/.claude/banto/bin/bnt hook stop", sb.home().display());
+    fs::write(
+        &settings,
+        format!(
+            r#"{{"hooks": {{"Stop": [{{"hooks": [{{"type": "command", "command": "{old_hook}"}}, {{"type": "command", "command": "my-hook"}}]}}]}}}}"#
+        ),
+    )
+    .unwrap();
+    let out = ok(&sb.install(&["--first-install"]));
+    let v = git_of_bnt();
+    assert_eq!(sb.current(), v);
+    assert!(!sb.home().join(OLD_PLACE_REL).exists());
+    assert_eq!(
+        fs::read(sb.home().join(DOCS_DIR_REL).join(DOC_FILES[0])).unwrap(),
+        fs::read(src_dir().join("share/docs").join(DOC_FILES[0])).unwrap()
+    );
+    // the marketplace was taken out and added again from the new root
+    let calls = sb.claude_calls();
+    assert!(calls.contains("plugin marketplace remove banto"), "{calls}");
+    assert_eq!(
+        fs::read_to_string(sb.root.join("claude-marketplace"))
+            .unwrap()
+            .trim(),
+        sb.home().join(PLUGIN_DIR_REL).display().to_string()
+    );
+    let after = fs::read_to_string(&settings).unwrap();
+    assert!(!after.contains(&old_hook), "{after}");
+    assert!(after.contains("my-hook"), "{after}");
+    let last = sb.history().pop().unwrap();
+    assert_eq!((last[2].as_str(), last[3].as_str()), (v.as_str(), OLD));
+    assert_eq!(
+        out.lines().last(),
+        Some(place_moved_line(AgentKind::Claude)),
+        "{out}"
+    );
+}
+
+/// The move removes only what bnt made in the old place: a file the user put there stays, the install says so, and
+/// doctor of the post-install checks reports NG for the folder (exit 5)
+#[test]
+fn move_keeps_what_bnt_did_not_make() {
+    let sb = Sandbox::new();
+    sb.seed_old_place(OLD);
+    let old = sb.home().join(OLD_PLACE_REL);
+    fs::write(old.join("notes.md"), "mine\n").unwrap();
+    fs::write(old.join("bin/my-tool"), "mine\n").unwrap();
+    let o = sb.install(&["--first-install"]);
+    assert_eq!(
+        o.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(sb.current(), git_of_bnt());
+    assert_eq!(Sandbox::tree(&old), ["bin/my-tool", "notes.md"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains(&old.join("notes.md").display().to_string()),
+        "{out}"
+    );
+}
+
+/// After the move, the next install has nothing to move: it does not take the marketplace out again, makes no old
+/// folder and does not end with the move line
+#[test]
+fn second_install_after_the_move_moves_nothing() {
+    let sb = Sandbox::new();
+    sb.seed_old_place(OLD);
+    ok(&sb.install(&["--first-install"]));
+    fs::remove_file(sb.root.join("claude-calls.log")).unwrap();
+    let out = ok(&sb.install(&["--first-install", "--force"]));
+    let calls = sb.claude_calls();
+    assert!(!calls.contains("marketplace remove"), "{calls}");
+    assert!(!sb.home().join(OLD_PLACE_REL).exists());
+    assert_ne!(
+        out.lines().last(),
+        Some(place_moved_line(AgentKind::Claude))
+    );
+    assert_eq!(sb.current(), git_of_bnt());
+}
+
+/// bnt-rollback refuses a version from before the move (its saved hooks run ~/.claude/banto/bin/bnt, which is gone):
+/// exit 1 and nothing switched
+#[test]
+fn rollback_to_a_version_from_before_the_move_is_refused() {
+    let sb = Sandbox::new();
+    sb.seed_old_place(OLD);
+    ok(&sb.install(&["--first-install"]));
+    let before = sb.snapshot();
+    let o = sb.rollback(&[OLD]);
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    assert_eq!(sb.snapshot(), before);
+    assert_eq!(sb.current(), git_of_bnt());
+    assert!(!sb.home().join(OLD_PLACE_REL).exists());
+    // with no argument it finds the same version and refuses it too
+    assert_eq!(sb.rollback(&[]).status.code(), Some(1));
+    assert_eq!(sb.snapshot(), before);
 }
 
 /// bnt-rollback (written by the install) goes back to the version before, with its guides

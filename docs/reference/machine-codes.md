@@ -195,7 +195,7 @@ Source: `src/message.rs` `code_of`. Today the only source of a code is a routine
 
 ### Exit codes
 
-The full table for `bnt self install` and `bnt-rollback` (`scripts/bnt-rollback`, installed as `~/.claude/banto/bin/bnt-rollback`). Where the meaning is the same as bnt's [Exit codes](#exit-codes), the number is the same (the lock is `14`); the others are the install's own numbers, not bnt's meanings.
+The full table for `bnt self install` and `bnt-rollback` (`scripts/bnt-rollback`, installed as `~/.local/share/banto/bin/bnt-rollback`). Where the meaning is the same as bnt's [Exit codes](#exit-codes), the number is the same (the lock is `14`); the others are the install's own numbers, not bnt's meanings.
 
 | code | command | meaning |
 |---|---|---|

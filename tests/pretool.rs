@@ -326,11 +326,11 @@ fn banto_commands_pass_for_worker_and_reviewer() {
     let f = farm();
     let home = f.s.dir.display().to_string();
     for cmd in [
-        "~/.claude/banto/bin/bnt report".to_string(),
-        "~/.claude/banto/bin/bnt next".to_string(),
-        format!("{home}/.claude/banto/bin/bnt merge t1"),
+        "~/.local/share/banto/bin/bnt report".to_string(),
+        "~/.local/share/banto/bin/bnt next".to_string(),
+        format!("{home}/.local/share/banto/bin/bnt merge t1"),
         "bnt wait --timeout 1800".to_string(),
-        "cat r.md | ~/.claude/banto/bin/bnt post rework t1".to_string(),
+        "cat r.md | ~/.local/share/banto/bin/bnt post rework t1".to_string(),
     ] {
         assert_eq!(bash(&f, WORKER_PID, &cmd, &f.wt), None, "{cmd}");
         assert_eq!(bash(&f, REVIEWER_PID, &cmd, &f.wt), None, "{cmd}");
@@ -690,7 +690,7 @@ fn heavy_cmds_unwrapped_are_denied_for_worker_and_reviewer_with_the_wrapped_form
             match bash(&f, pid, cmd, &f.wt) {
                 None => wrong.push(format!("should stop: {cmd}")),
                 Some(r) => {
-                    let want = format!("~/.claude/banto/bin/bnt slot -- {shown}");
+                    let want = format!("~/.local/share/banto/bin/bnt slot -- {shown}");
                     if !r.contains(&want) || !r.contains(names::BIN) {
                         wrong.push(format!("wrong fix: {cmd}\n  {r}"));
                     }
@@ -714,10 +714,10 @@ fn wrapped_or_quoted_heavy_cmds_pass() {
     let mut wrong = Vec::new();
     for cmd in [
         "bnt slot -- mise run ci".to_string(),
-        "~/.claude/banto/bin/bnt slot -- mise run ci".to_string(),
-        "~/.claude/banto/bin/bnt slot -- 'mise run ci'".to_string(),
-        "~/.claude/banto/bin/bnt slot -- mise run ci 2>&1 | tail -20".to_string(),
-        format!("{home}/.claude/banto/bin/bnt slot -- cargo nextest run -p x"),
+        "~/.local/share/banto/bin/bnt slot -- mise run ci".to_string(),
+        "~/.local/share/banto/bin/bnt slot -- 'mise run ci'".to_string(),
+        "~/.local/share/banto/bin/bnt slot -- mise run ci 2>&1 | tail -20".to_string(),
+        format!("{home}/.local/share/banto/bin/bnt slot -- cargo nextest run -p x"),
         "cd src && bnt slot -- 'mise run test'".to_string(),
         "grep 'mise run ci' file".to_string(),
         "echo \"mise run test\"".to_string(),
@@ -746,7 +746,7 @@ fn task_verify_unwrapped_is_denied_and_only_as_a_whole() {
     set_verify(&f.s, "t1", "make check");
     let r = bash(&f, WORKER_PID, "make check 2>&1 | tail", &f.wt).expect("VERIFY is stopped");
     assert!(
-        r.contains("~/.claude/banto/bin/bnt slot -- make check"),
+        r.contains("~/.local/share/banto/bin/bnt slot -- make check"),
         "{r}"
     );
     assert!(bash(&f, REVIEWER_PID, "cd src && make check", &f.wt).is_some());
@@ -911,13 +911,13 @@ fn lead_banto_wait_in_background_is_denied_with_run_in_background() {
     let mut wrong = Vec::new();
     for (cmd, shown) in [
         (
-            "~/.claude/banto/bin/bnt wait --timeout 1800 &".to_string(),
-            "~/.claude/banto/bin/bnt wait --timeout 1800".to_string(),
+            "~/.local/share/banto/bin/bnt wait --timeout 1800 &".to_string(),
+            "~/.local/share/banto/bin/bnt wait --timeout 1800".to_string(),
         ),
         ("bnt wait &".to_string(), "bnt wait".to_string()),
         (
-            format!("{home}/.claude/banto/bin/bnt wait --verify t1 &"),
-            format!("{home}/.claude/banto/bin/bnt wait --verify t1"),
+            format!("{home}/.local/share/banto/bin/bnt wait --verify t1 &"),
+            format!("{home}/.local/share/banto/bin/bnt wait --verify t1"),
         ),
         (
             "echo a; bnt wait --timeout 60 > /dev/null 2>&1 & echo b".to_string(),
@@ -940,7 +940,7 @@ fn lead_banto_wait_in_background_is_denied_with_run_in_background() {
     }
     for cmd in [
         "bnt wait",
-        "~/.claude/banto/bin/bnt wait --timeout 1800",
+        "~/.local/share/banto/bin/bnt wait --timeout 1800",
         "bnt wait && echo x",
         "bnt wait --timeout 60 2>&1 | tail",
         "bnt wait &> log",
@@ -1384,7 +1384,7 @@ fn banto_role_assignment_is_denied_for_banto_claudes() {
         "cd /tmp && export BANTO_ROLE=ui",
     ];
     let pass = [
-        "grep -rn BANTO_ROLE ~/.claude/banto",
+        "grep -rn BANTO_ROLE ~/.local/share/banto",
         "echo 'BANTO_ROLE=ui bnt ask answer a1' | head",
         "env -u BANTO_ROLE bnt status",
         "bnt status",

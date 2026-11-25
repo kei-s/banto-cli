@@ -252,7 +252,7 @@ fn doctor_ng_when_banto_hooks_left_in_settings() {
     let home = s.dir.display().to_string();
     std::fs::create_dir_all(s.dir.join(".claude")).unwrap();
     let settings = format!(
-        r#"{{"hooks": {{"PreToolUse": [{{"matcher": "Bash", "hooks": [{{"type": "command", "command": "{home}/.claude/banto/bin/bnt hook pre-tool"}}]}}]}}}}"#
+        r#"{{"hooks": {{"PreToolUse": [{{"matcher": "Bash", "hooks": [{{"type": "command", "command": "{home}/.local/share/banto/bin/bnt hook pre-tool"}}]}}]}}}}"#
     );
     std::fs::write(s.dir.join(claude::SETTINGS_JSON_REL), settings).unwrap();
     let mut c = s.cmd();
@@ -324,7 +324,7 @@ fn doctor_warns_when_path_banto_is_not_self() {
     assert!(o.stdout.contains("(same file as"), "{}", o.stdout);
 }
 
-/// When the first bnt on PATH and the installed one (~/.claude/banto/bin/bnt) differ in `version --json`, doctor
+/// When the first bnt on PATH and the installed one (~/.local/share/banto/bin/bnt) differ in `version --json`, doctor
 /// warns (same exit) and session-start adds a line to the context. The same version stays quiet, even on another path.
 #[test]
 fn path_banto_version_mismatch_is_warned() {

@@ -20,6 +20,11 @@ case "$1 $2 $3" in
     [ -f "$4/.claude-plugin/marketplace.json" ] || { echo "Invalid marketplace source format" >&2; exit 1; }
     echo "$4" >"$D/claude-marketplace"
     echo "Successfully added marketplace: banto" ;;
+  "plugin marketplace remove")
+    # like Claude Code, removing the marketplace also removes the plugin installed from it
+    [ -f "$D/claude-marketplace" ] || { echo "Marketplace '$4' not found" >&2; exit 1; }
+    rm -f "$D/claude-marketplace" "$st"
+    echo "Successfully removed marketplace: $4" ;;
   "plugin install "*)
     [ -f "$D/claude-marketplace" ] || { echo "Plugin $3 not found in any marketplace" >&2; exit 1; }
     echo "$3" >"$st"

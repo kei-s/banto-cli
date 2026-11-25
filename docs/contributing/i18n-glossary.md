@@ -19,7 +19,7 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | Ledger tables and columns | none |
 | JSON keys | `name: "banto-cli"`, `bin: "bnt"` (values, not keys) |
 | Screen words | `bnt` for the command; `bnt: <reason>` and `Fix: <fix>` on stderr |
-| Files and modules | state `~/.local/state/banto/`; config `~/.config/banto/config.toml` (or `$XDG_CONFIG_HOME/banto/`); guides `~/.claude/banto/`; binary link `~/.claude/banto/bin/bnt`; releases `~/.local/share/banto/releases/` |
+| Files and modules | state `~/.local/state/banto/`; config `~/.config/banto/config.toml` (or `$XDG_CONFIG_HOME/banto/`); guides `~/.local/share/banto/`; binary link `~/.local/share/banto/bin/bnt`; releases `~/.local/share/banto/releases/` |
 | Environment | prefix `BANTO_`: `BANTO_ROOT`, `BANTO_CONFIG`, `BANTO_DEV`, `BANTO_ROLE`, `BANTO_JOB`, `BANTO_TASK`, `BANTO_HC_BIN`, … |
 
 The UI is a separate screen app in its own repository. Text calls it "the UI" or "the UI app" (`the UI's cursor`), so

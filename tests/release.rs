@@ -1014,10 +1014,17 @@ fn install_sh_passes_first_install_to_gate() {
 #[test]
 fn first_install_seeds_history_with_the_linked_version() {
     let sb = Sandbox::new();
-    // An install without history: only releases/<hash>/bnt and the symlink
+    // An install without history: only releases/<hash>/bnt, its plugin (of the current place) and the symlink
     let d = sb.rel().join("old0001");
-    fs::create_dir_all(&d).unwrap();
+    fs::create_dir_all(d.join("plugin/hooks")).unwrap();
     fs::copy(REAL_BNT, d.join(BIN)).unwrap();
+    fs::write(
+        d.join("plugin/hooks/hooks.json"),
+        fs::read_to_string(src_dir().join("share/plugin/hooks/hooks.json"))
+            .unwrap()
+            .replace("@HOME@", &sb.home().display().to_string()),
+    )
+    .unwrap();
     fs::create_dir_all(sb.link().parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(d.join(BIN), sb.link()).unwrap();
     let h = sb.commit();
@@ -1533,7 +1540,7 @@ fn script_paths_match_names_rs() {
     assert!(src_dir().join("scripts/bnt-rollback").is_file());
 }
 
-/// install puts the plugin at ~/.claude/banto/plugin with @HOME@ in hooks.json replaced by the absolute $HOME
+/// install puts the plugin at ~/.local/share/banto/plugin with @HOME@ in hooks.json replaced by the absolute $HOME
 #[test]
 fn install_places_plugin_hooks_with_absolute_banto_path() {
     let sb = Sandbox::new();
@@ -1561,7 +1568,7 @@ fn install_places_plugin_hooks_with_absolute_banto_path() {
         fs::read_to_string(sb.home().join(plugin_hooks_rel())).unwrap(),
         text
     );
-    let leftovers: Vec<_> = fs::read_dir(sb.home().join(".claude/banto"))
+    let leftovers: Vec<_> = fs::read_dir(sb.home().join(".local/share/banto"))
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| {
@@ -1595,8 +1602,8 @@ fn install_installs_plugin_and_removes_banto_hooks_from_settings() {
             r#"{{"model": "opus", "hooks": {{
   "PreToolUse": [{{"matcher": "Bash", "hooks": [
     {{"type": "command", "command": "{h}/.claude/hooks/git-guard.py"}},
-    {{"type": "command", "command": "{h}/.claude/banto/bin/bnt hook pre-tool"}}]}}],
-  "Stop": [{{"hooks": [{{"type": "command", "command": "{h}/.claude/banto/bin/bnt hook stop", "timeout": 5}}]}}]
+    {{"type": "command", "command": "{h}/.local/share/banto/bin/bnt hook pre-tool"}}]}}],
+  "Stop": [{{"hooks": [{{"type": "command", "command": "{h}/.local/share/banto/bin/bnt hook stop", "timeout": 5}}]}}]
 }}}}"#
         ),
     )
@@ -1639,7 +1646,7 @@ fn rollback_removes_banto_hooks_from_settings() {
             r#"{{"hooks": {{
   "PreToolUse": [{{"matcher": "Bash", "hooks": [
     {{"type": "command", "command": "{h}/.claude/hooks/git-guard.py"}},
-    {{"type": "command", "command": "{h}/.claude/banto/bin/bnt hook pre-tool"}}]}}]
+    {{"type": "command", "command": "{h}/.local/share/banto/bin/bnt hook pre-tool"}}]}}]
 }}}}"#
         ),
     )
@@ -1696,7 +1703,7 @@ fn install_places_stats_bin_and_rollback_drops_it() {
     assert!(fs::symlink_metadata(&stats_link).is_err());
 }
 
-/// install puts the guides of share/docs in ~/.claude/banto/; the list in names.rs and share/docs agree
+/// install puts the guides of share/docs in ~/.local/share/banto/; the list in names.rs and share/docs agree
 #[test]
 fn install_places_docs_listed_in_names_rs() {
     let mut on_disk: Vec<String> = fs::read_dir(src_dir().join("share/docs"))
@@ -1771,7 +1778,7 @@ fn install_leaves_existing_personal_config_untouched() {
     assert_eq!(names.len(), 1, "{names:?}");
 }
 
-/// When the number of guides changes between versions, ~/.claude/banto/*.md is the set of guides of that version.
+/// When the number of guides changes between versions, ~/.local/share/banto/*.md is the set of guides of that version.
 /// A *.md that no version shipped (the user put it there) is kept
 #[test]
 fn docs_set_follows_version_and_keeps_user_md() {

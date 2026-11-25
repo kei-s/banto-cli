@@ -12,9 +12,8 @@
 #      it builds and copies bnt and bnt-stats out. --bin <built bnt> skips the build (for tests). A failed build adds an
 #      ng-build line to releases/history (the format of src/cli/selfinstall.rs), so that bnt next tells it.
 #   2'. A commit from before this script ran `bnt self install --repo` (its bnt has no --repo) is refused here (exit 1):
-#      install.sh cannot install it. Go back to such a version with ~/.claude/banto/bin/bnt-rollback. After going back
-#      to it, the install line that its bnt next prints (the script of that time under ~/.claude/banto/bin/, which an
-#      install removes) no longer works: install from a newer checkout with this script.
+#      install.sh cannot install it. Such a commit is also from before bnt moved to ~/.local/share/banto: go back to it
+#      as docs/how-to/update-and-rollback.md says ("Go back to a version from before the move").
 #   3. `bnt self install --repo <this repository> --sha <full SHA> --tree <the built tree> --name <version name>` of the
 #      built bnt, run in the built tree (so `mise which node` reads the mise.toml of that commit), with the approval
 #      arguments. Its exit code is the exit code of this script.
@@ -36,9 +35,12 @@ record_ng_build() {
   rel="$HOME/.local/share/banto/releases"
   history="${rel}/history"
   cur=
-  if [ -L "$HOME/.claude/banto/bin/bnt" ]; then
-    cur=$(basename "$(dirname "$(readlink "$HOME/.claude/banto/bin/bnt")")")
-  fi
+  # the link of the old place when bnt has not moved from ~/.claude/banto yet (bnt self install moves it)
+  for l in "$HOME/.local/share/banto/bin/bnt" "$HOME/.claude/banto/bin/bnt"; do
+    if [ -z "${cur}" ] && [ -L "$l" ]; then
+      cur=$(basename "$(dirname "$(readlink "$l")")")
+    fi
+  done
   mkdir -p "${rel}"
   if [ ! -f "${history}" ]; then
     {
@@ -169,7 +171,7 @@ if [ -n "${build_lock}" ]; then
 fi
 # 2'. The built bnt must take the arguments below
 if ! "${tmp}/bin/bnt" self install --help 2>/dev/null </dev/null | grep -q -e '--repo <dir>'; then
-  die "${name} is a commit from before install.sh ran bnt self install --repo, so install.sh cannot install it (nothing was switched). To go back to an older version, use sh ~/.claude/banto/bin/bnt-rollback"
+  die "${name} is a commit from before install.sh ran bnt self install --repo, so install.sh cannot install it (nothing was switched). To go back to an older version, use sh ~/.local/share/banto/bin/bnt-rollback (a version from before the move to ~/.local/share/banto: docs/how-to/update-and-rollback.md)"
 fi
 
 # 3. bnt self install of the built bnt

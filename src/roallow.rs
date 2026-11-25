@@ -589,7 +589,7 @@ fn fold(c: &StrictCmd, n_assign: usize, piped: bool, st: &mut State, ctx: &Ctx) 
     Ok(())
 }
 
-/// Whether the first word is the path of the production bnt binary (`~/.claude/banto/bin/bnt`, or an absolute path under
+/// Whether the first word is the path of the production bnt binary (`~/.local/share/banto/bin/bnt`, or an absolute path under
 /// HOME).
 fn is_banto_bin(head: &str, home: Option<&Path>) -> bool {
     head.strip_prefix("~/") == Some(names::BIN_LINK_REL)
@@ -1120,7 +1120,7 @@ mod tests {
             ("cd ~/src/github.com/example/app && sed -n 1053,1110p src/flow.rs".into(), v, true),
             ("cd ~/src/github.com/example/web && git show origin/main:CLAUDE.md | cat -n".into(), v, true),
             (r"grep -n 'R6\|accountInfo' research-sdk.md | cut -c1-400".into(), v, true),
-            ("~/.claude/banto/bin/bnt queue list --all --json | head -c 20000; date".into(), v, true),
+            ("~/.local/share/banto/bin/bnt queue list --all --json | head -c 20000; date".into(), v, true),
             (r#"gh api repos/o/r/readme -H "Accept: application/vnd.github.raw" 2>&1 | head -250"#.into(), v, true),
             (format!("wc -l {r}/reports/plan/*.md"), v, true),
             ("git -C ~/src/github.com/example/app log --oneline -3".into(), v, true),
@@ -1128,11 +1128,11 @@ mod tests {
             (format!("bnt slot -- {v} > {r}/reports/x.worker-verify.log 2>&1; bnt report --verify-log {r}/reports/x.worker-verify.log"), v, true),
             (format!("S={sp}; cat $S/a.md | head"), v, true),
             ("R=/home/user/src/github.com/example/app; git -C $R show origin/main:src/launch.rs".into(), v, true),
-            (r#"~/.claude/banto/bin/bnt inbox; echo "rc=$?""#.into(), v, true),
+            (r#"~/.local/share/banto/bin/bnt inbox; echo "rc=$?""#.into(), v, true),
             ("git show origin/main:src/workers.rs | sed -n '405,420p;471,520p'".into(), v, true),
             ("sed -n '/^### M1/,/^### M5/p' review.md".into(), v, true),
             ("git --no-optional-locks show 20d2218:CLAUDE.md | nl -ba | sed -n 20,125p".into(), v, true),
-            ("~/.claude/banto/bin/bnt inbox".into(), v, true),
+            ("~/.local/share/banto/bin/bnt inbox".into(), v, true),
             ("gh api repos/o/r/readme --jq .content | base64 -d | head -50".into(), v, true),
             ("which rg".into(), v, true),
             (format!("mkdir -p {r}/reports/sdk && ls {r}/reports/sdk"), v, true),
@@ -1144,7 +1144,7 @@ mod tests {
             (r#"sqlite3 -readonly x.db "select writefile('/tmp/a','x')""#.into(), v, false),
             ("mkdir -p ~/src/x".into(), v, false),
             (format!("python3 -I {sp}/edit1.py"), v, false),
-            ("for m in 102 104; do ~/.claude/banto/bin/bnt show $m | head -30; done".into(), v, false),
+            ("for m in 102 104; do ~/.local/share/banto/bin/bnt show $m | head -30; done".into(), v, false),
             ("S(){ git show origin/main:$1; }; S src/workercmd.rs | sed -n 119,311p".into(), v, false),
             (r#"echo "$(stat -f '%Sm' a.md)""#.into(), v, false),
             (r#"sed -n 540,720p guide.rs | awk '{print NR+539": "$0}'"#.into(), v, false),

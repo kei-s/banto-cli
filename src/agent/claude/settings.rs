@@ -1,10 +1,11 @@
 //! Takes bnt's hooks out of the personal `~/.claude/settings.json` and leaves them to the user-scope Claude Code plugin
-//! (`~/.claude/banto/plugin`). bnt self install installs the plugin with `bnt hook install-plugin` ([`cmd_install_plugin`]),
+//! (`~/.local/share/banto/plugin`). bnt self install installs the plugin with `bnt hook install-plugin` ([`cmd_install_plugin`]),
 //! then removes the hooks with `bnt hook sync-settings` ([`cmd_sync`]); `bnt doctor` checks that none are left and that
 //! the plugin is enabled. The same command in the plugin and in settings.json runs twice (the plugin's copy is not
 //! merged with it).
 //!
-//! "bnt's hooks" are the handlers whose command starts with `<HOME>/.claude/banto/bin/bnt hook `. Only those are removed;
+//! "bnt's hooks" are the handlers whose command starts with `<HOME>/.local/share/banto/bin/bnt hook ` (or, from before
+//! bnt moved, `<HOME>/.claude/banto/bin/bnt hook `). Only those are removed;
 //! other handlers and the keys outside hooks keep their values and their order (the Map of serde_json does not keep the
 //! order, and its preserve_order feature changes Cargo.lock, so the order-keeping value type [`J`] lives here). Whether
 //! the plugin is enabled comes from `claude plugin list --json` (the documented output);
@@ -144,9 +145,27 @@ impl Serialize for J {
     }
 }
 
-/// The head of the command of bnt's hooks (`<HOME>/.claude/banto/bin/bnt hook `).
+/// The head of the command of bnt's hooks (`<HOME>/.local/share/banto/bin/bnt hook `).
 fn banto_prefix(home: &Path) -> String {
     format!("{}/{} hook ", home.display(), names::BIN_LINK_REL)
+}
+
+/// The heads of bnt's hooks that [`plan`] takes out of settings.json: [`banto_prefix`], and the same under bnt's place
+/// before it moved ([`names::OLD_PLACE_REL`]), whose binary the move removes.
+fn settings_heads(home: &Path) -> Vec<String> {
+    vec![
+        banto_prefix(home),
+        format!(
+            "{}/{}/bin/{BIN} hook ",
+            home.display(),
+            names::OLD_PLACE_REL
+        ),
+    ]
+}
+
+/// The rest of the command `c` after the head in `heads` it starts with.
+fn after_head<'a>(c: &'a str, heads: &[String]) -> Option<&'a str> {
+    heads.iter().find_map(|h| c.strip_prefix(h.as_str()))
 }
 
 /// settings.json with bnt's hooks taken out.
@@ -178,7 +197,7 @@ fn parse(text: &str, what: &str) -> Res<J> {
 type Key = (String, String, String);
 
 /// bnt's handlers in hooks, as (heading, handler).
-fn banto_handlers(hooks: &[(String, J)], prefix: &str) -> Vec<(Key, serde_json::Value)> {
+fn banto_handlers(hooks: &[(String, J)], heads: &[String]) -> Vec<(Key, serde_json::Value)> {
     let mut out = Vec::new();
     for (ev, groups) in hooks {
         let J::Arr(groups) = groups else { continue };
@@ -191,7 +210,7 @@ fn banto_handlers(hooks: &[(String, J)], prefix: &str) -> Vec<(Key, serde_json::
                 if let Some(c) = h
                     .get("command")
                     .and_then(J::as_str)
-                    .filter(|c| c.starts_with(prefix))
+                    .filter(|c| after_head(c, heads).is_some())
                 {
                     out.push(((ev.clone(), matcher.to_string(), c.to_string()), h.loose()));
                 }
@@ -201,29 +220,25 @@ fn banto_handlers(hooks: &[(String, J)], prefix: &str) -> Vec<(Key, serde_json::
     out
 }
 
-fn is_banto(h: &J, prefix: &str) -> bool {
+fn is_banto(h: &J, heads: &[String]) -> bool {
     h.get("command")
         .and_then(J::as_str)
-        .is_some_and(|c| c.starts_with(prefix))
+        .is_some_and(|c| after_head(c, heads).is_some())
 }
 
 /// Takes bnt's handlers out of a group. A group that becomes empty is None (a group with nothing to take out stays as
 /// it is).
-fn strip_group(g: &J, prefix: &str) -> Option<J> {
+fn strip_group(g: &J, heads: &[String]) -> Option<J> {
     let J::Obj(m) = g else {
         return Some(g.clone());
     };
     let Some(J::Arr(hs)) = g.get("hooks") else {
         return Some(g.clone());
     };
-    if !hs.iter().any(|h| is_banto(h, prefix)) {
+    if !hs.iter().any(|h| is_banto(h, heads)) {
         return Some(g.clone());
     }
-    let kept: Vec<J> = hs
-        .iter()
-        .filter(|h| !is_banto(h, prefix))
-        .cloned()
-        .collect();
+    let kept: Vec<J> = hs.iter().filter(|h| !is_banto(h, heads)).cloned().collect();
     if kept.is_empty() {
         return None;
     }
@@ -240,8 +255,8 @@ fn strip_group(g: &J, prefix: &str) -> Option<J> {
     Some(J::Obj(m))
 }
 
-fn label(k: &Key, prefix: &str) -> String {
-    let sub = k.2.strip_prefix(prefix).unwrap_or(&k.2);
+fn label(k: &Key, heads: &[String]) -> String {
+    let sub = after_head(&k.2, heads).unwrap_or(&k.2);
     if k.1.is_empty() {
         format!("{BIN} hook {sub} in {}", k.0)
     } else {
@@ -251,7 +266,7 @@ fn label(k: &Key, prefix: &str) -> String {
 
 /// The form of settings.json (None when there is none) with bnt's hooks taken out. Fails when it cannot be read.
 pub fn plan(settings: Option<&str>, home: &Path) -> Res<Plan> {
-    let prefix = banto_prefix(home);
+    let heads = settings_heads(home);
     let rel = super::SETTINGS_FILE;
     let none = Plan {
         write: None,
@@ -273,9 +288,9 @@ pub fn plan(settings: Option<&str>, home: &Path) -> Res<Plan> {
             return Err(bad(format!("hooks.{ev} in {rel} is not an array")));
         }
     }
-    let diffs: Vec<String> = banto_handlers(&have, &prefix)
+    let diffs: Vec<String> = banto_handlers(&have, &heads)
         .iter()
-        .map(|(k, _)| label(k, &prefix))
+        .map(|(k, _)| label(k, &heads))
         .collect();
     if diffs.is_empty() {
         return Ok(none);
@@ -286,7 +301,7 @@ pub fn plan(settings: Option<&str>, home: &Path) -> Res<Plan> {
         let J::Arr(groups) = v else { unreachable!() };
         let gs: Vec<J> = groups
             .iter()
-            .filter_map(|g| strip_group(g, &prefix))
+            .filter_map(|g| strip_group(g, &heads))
             .collect();
         if gs.is_empty() && !groups.is_empty() {
             continue;
@@ -508,8 +523,24 @@ fn plugin_state(env: &Env) -> Res<PluginState> {
 /// with the plugin; people do not run it. Does nothing when the plugin is enabled at user scope. When it is not
 /// installed, runs `claude plugin marketplace add <root> --scope user` and `claude plugin install banto@banto --scope
 /// user`; when it is installed but disabled, `claude plugin enable`. Fails when it is still not enabled after that.
+///
+/// With `--moved` (bnt's place moved, so the marketplace still names the old root), it first runs `claude plugin
+/// marketplace remove banto` (which also removes the plugin installed from it), then adds the marketplace from the new
+/// root and installs the plugin, whatever the list said.
 pub fn cmd_install_plugin(rest: &[String], env: &Env) -> Res<()> {
-    no_args(rest, &format!("{BIN} hook {}", names::HOOK_INSTALL_PLUGIN))?;
+    let usage = format!(
+        "{BIN} hook {} [{}]",
+        names::HOOK_INSTALL_PLUGIN,
+        names::HOOK_PLUGIN_MOVED
+    );
+    let moved = match rest {
+        [] => false,
+        [a] if a == names::HOOK_PLUGIN_MOVED => true,
+        _ => {
+            no_args(rest, &usage)?;
+            false
+        }
+    };
     let root = env.home()?.join(super::PLUGIN_DIR_REL);
     if !root.join(super::PLUGIN_MARKETPLACE_JSON).is_file() {
         return Err(Fail::context(
@@ -524,18 +555,29 @@ pub fn cmd_install_plugin(rest: &[String], env: &Env) -> Res<()> {
     let c = super::bin(env)?;
     let id = plugin_id();
     let scope = super::PLUGIN_SCOPE;
-    match parse_plugin_list(&claude(&c, &["plugin", "list", "--json"])?)? {
-        PluginState::Enabled => {
-            println!("The {BIN} plugin {id} is enabled at {scope} scope (nothing run)");
-            return Ok(());
-        }
-        PluginState::Disabled => {
-            claude(&c, &["plugin", "enable", &id, "--scope", scope])?;
-        }
-        PluginState::Missing => {
-            let r = root.display().to_string();
-            claude(&c, &["plugin", "marketplace", "add", &r, "--scope", scope])?;
-            claude(&c, &["plugin", "install", &id, "--scope", scope])?;
+    if moved {
+        let r = root.display().to_string();
+        // it fails when there is no such marketplace, which is the state this step wants
+        let _ = claude(
+            &c,
+            &["plugin", "marketplace", "remove", super::PLUGIN_MARKETPLACE],
+        );
+        claude(&c, &["plugin", "marketplace", "add", &r, "--scope", scope])?;
+        claude(&c, &["plugin", "install", &id, "--scope", scope])?;
+    } else {
+        match parse_plugin_list(&claude(&c, &["plugin", "list", "--json"])?)? {
+            PluginState::Enabled => {
+                println!("The {BIN} plugin {id} is enabled at {scope} scope (nothing run)");
+                return Ok(());
+            }
+            PluginState::Disabled => {
+                claude(&c, &["plugin", "enable", &id, "--scope", scope])?;
+            }
+            PluginState::Missing => {
+                let r = root.display().to_string();
+                claude(&c, &["plugin", "marketplace", "add", &r, "--scope", scope])?;
+                claude(&c, &["plugin", "install", &id, "--scope", scope])?;
+            }
         }
     }
     match parse_plugin_list(&claude(&c, &["plugin", "list", "--json"])?)? {
@@ -770,10 +812,11 @@ mod tests {
             panic!("no hooks")
         };
         let prefix = banto_prefix(Path::new(HOME));
-        let mut got: Vec<(String, String, String)> = banto_handlers(hooks, &prefix)
-            .into_iter()
-            .map(|((ev, m, c), _)| (ev, m, c.strip_prefix(&prefix).unwrap().to_string()))
-            .collect();
+        let mut got: Vec<(String, String, String)> =
+            banto_handlers(hooks, std::slice::from_ref(&prefix))
+                .into_iter()
+                .map(|((ev, m, c), _)| (ev, m, c.strip_prefix(&prefix).unwrap().to_string()))
+                .collect();
         got.sort();
         let mut want: Vec<(String, String, String)> = [
             ("SessionStart", "", "session-start"),
@@ -797,10 +840,10 @@ mod tests {
   "hooks": {
     "PreToolUse": [{"matcher": "Bash", "hooks": [
       {"type": "command", "command": "/h/.claude/hooks/git-guard.py"},
-      {"type": "command", "command": "/h/.claude/banto/bin/bnt hook pre-tool"}]}],
+      {"type": "command", "command": "/h/.local/share/banto/bin/bnt hook pre-tool"}]}],
     "Stop": [
-      {"hooks": [{"type": "command", "command": "/h/.claude/banto/bin/bnt hook watch", "async": true, "asyncRewake": true, "timeout": 86400}]},
-      {"hooks": [{"type": "command", "command": "/h/.claude/banto/bin/bnt hook stop", "timeout": 5}]}],
+      {"hooks": [{"type": "command", "command": "/h/.local/share/banto/bin/bnt hook watch", "async": true, "asyncRewake": true, "timeout": 86400}]},
+      {"hooks": [{"type": "command", "command": "/h/.local/share/banto/bin/bnt hook stop", "timeout": 5}]}],
     "Notification": []
   },
   "model": "opus"

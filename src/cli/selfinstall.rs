@@ -241,6 +241,8 @@ struct Places {
     sdk_dir: PathBuf,
     sdk_entry: PathBuf,
     history: PathBuf,
+    /// bnt's place before it moved ([`names::OLD_PLACE_REL`]); only the move reads it
+    old: PathBuf,
 }
 
 impl Places {
@@ -256,6 +258,7 @@ impl Places {
             plugin_dir: home.join(agent::plugin_dir_rel(kind)),
             docs: home.join(names::DOCS_DIR_REL),
             db: home.join(names::STATE_ROOT_REL).join(names::DB_FILE),
+            old: home.join(names::OLD_PLACE_REL),
             // <sdk-host>/bin/bnt-sdk-host
             sdk_dir: sdk_entry
                 .parent()
@@ -822,11 +825,21 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
     crate::slot::catch_signals();
     take_lock(&p.rel.join(".install.lock"), env, &mut guard)?;
 
-    let cur = fs::read_link(&p.link).ok().and_then(|t| {
-        t.parent()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy().into_owned())
-    });
+    // the current version: where the symlink points (before the move, the symlink of the old place)
+    let old_link = p.old.join(
+        names::BIN_LINK_REL
+            .strip_prefix(names::DOCS_DIR_REL)
+            .unwrap_or_default()
+            .trim_start_matches('/'),
+    );
+    let cur = fs::read_link(&p.link)
+        .or_else(|_| fs::read_link(&old_link))
+        .ok()
+        .and_then(|t| {
+            t.parent()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+        });
 
     // the throwaway places (smoke test, ledger copy), under TMPDIR
     let tmp_root = env
@@ -864,14 +877,27 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
     // 5. The ledger copy and the approval and major gates
     let (note, post_dir) = run.ledger_gates()?;
     check_signal()?;
+    // bnt's place moved when the old one is still there (anything at that path, even a symlink)
+    let moved = fs::symlink_metadata(&run.p.old).is_ok();
     // 5'. The plugin
-    let plugin_changed = run.place_plugin(&mut guard)?;
+    let plugin_changed = run.place_plugin(&mut guard, moved)?;
     check_signal()?;
     // 6. Switch
     let sync_ng = run.switch()?;
+    // 6'. Take what bnt made out of the old place
+    let left = if moved {
+        run.retire_old_place()?
+    } else {
+        Vec::new()
+    };
+    let moved_note = if moved {
+        format!(", moved from ~/{}", names::OLD_PLACE_REL)
+    } else {
+        String::new()
+    };
     let note = match &opts.source {
-        Source::Release => format!("release {PKG_VERSION}, {note}{sdk_note}"),
-        Source::Commit { .. } => format!("{note}{sdk_note}"),
+        Source::Release => format!("release {PKG_VERSION}, {note}{sdk_note}{moved_note}"),
+        Source::Commit { .. } => format!("{note}{sdk_note}{moved_note}"),
     };
     run.record("ok", &note)?;
     // 7. Prune
@@ -881,11 +907,28 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
         run.hash,
         run.cur_or("none")
     );
-    if plugin_changed {
+    if !left.is_empty() {
+        let shown: Vec<String> = left.iter().map(|p| p.display().to_string()).collect();
+        println!(
+            "Left in {} (bnt did not make these, so they were not removed): {}",
+            run.p.old.display(),
+            shown.join(", ")
+        );
+        println!(
+            "Fix: move what you need out of {old}, then remove it (rm -r {old}); {BIN} doctor reports NG while it is there",
+            old = run.p.old.display()
+        );
+    }
+    if plugin_changed && !moved {
         println!("{}", agent::restart_line(run.kind));
     }
     // 8. The post-install checks
-    run.post_checks(&post_dir, sync_ng)
+    let checked = run.post_checks(&post_dir, sync_ng);
+    // the last line: every running session still has the guides and hooks of the old place
+    if moved {
+        println!("{}", agent::place_moved_line(run.kind));
+    }
+    checked
 }
 
 fn take_lock(lock: &Path, env: &Env, guard: &mut Cleanup) -> Res<()> {
@@ -1510,7 +1553,7 @@ impl Run<'_> {
 
     /// Step 5': Put the plugin at ~/PLUGIN_DIR_REL and install it in the user scope with the new version (the plugin before
     /// is moved aside and comes back on failure). Returns whether its hooks.json changed.
-    fn place_plugin(&self, guard: &mut Cleanup) -> Res<bool> {
+    fn place_plugin(&self, guard: &mut Cleanup, moved: bool) -> Res<bool> {
         let staged = self.stage.join("plugin");
         let hooks = agent::plugin_hooks_json(self.kind);
         let changed =
@@ -1528,12 +1571,12 @@ impl Run<'_> {
             guard.plugin_old = Some(old);
         }
         fs::rename(&guard.plugin_new, &self.p.plugin_dir)?;
-        let ok = self
-            .agent_env(&self.stage.join(BIN))
-            .args(["hook", names::HOOK_INSTALL_PLUGIN])
-            .stdin(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let mut c = self.agent_env(&self.stage.join(BIN));
+        c.args(["hook", names::HOOK_INSTALL_PLUGIN]);
+        if moved {
+            c.arg(names::HOOK_PLUGIN_MOVED);
+        }
+        let ok = c.stdin(Stdio::null()).status().is_ok_and(|s| s.success());
         if !ok {
             let _ = fs::remove_dir_all(&self.p.plugin_dir);
             if let Some(old) = guard.plugin_old.take() {
@@ -1626,6 +1669,75 @@ impl Run<'_> {
             names::HOOK_SYNC_SETTINGS
         );
         Ok(Some(names::HOOK_SYNC_SETTINGS.to_string()))
+    }
+
+    /// Step 6': bnt's place moved from [`names::OLD_PLACE_REL`] to [`names::DOCS_DIR_REL`], and the switch put every
+    /// part in the new place. Removes from the old place only what bnt made there (the binary links, bnt-rollback, the
+    /// guides some version shipped, the plugin, the sdk-host entry, and their leftovers of a stopped install), then the
+    /// folders that became empty. Returns what is left: bnt did not make it, so it is not removed. A symlink or a file
+    /// at the old path is left as it is.
+    fn retire_old_place(&self) -> Res<Vec<PathBuf>> {
+        let old = &self.p.old;
+        if !fs::symlink_metadata(old)?.is_dir() {
+            return Ok(vec![old.clone()]);
+        }
+        // the parts, relative to the place (the same names as in the new place)
+        let rel = |p: &Path| -> PathBuf {
+            p.strip_prefix(self.p.home.join(names::DOCS_DIR_REL))
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
+        };
+        let mut made: Vec<PathBuf> = [
+            &self.p.link,
+            &self.p.stats_link,
+            &self.p.rollback,
+            &self.p.plugin_dir,
+            &self.p.sdk_entry,
+        ]
+        .iter()
+        .map(|p| rel(p))
+        .collect();
+        made.push(rel(&self.p.rollback).with_file_name(format!("{BIN}-install")));
+        // the guides of this version and those that some version shipped (releases/*/docs/)
+        let mut guides: Vec<String> = self
+            .files
+            .under(bundle::DOCS_DIR)
+            .map(|(n, _)| n.to_string())
+            .collect();
+        for e in fs::read_dir(&self.p.rel)?.flatten() {
+            for f in fs::read_dir(e.path().join("docs"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                guides.push(f.file_name().to_string_lossy().into_owned());
+            }
+        }
+        made.extend(
+            guides
+                .iter()
+                .filter(|n| n.ends_with(".md"))
+                .map(PathBuf::from),
+        );
+        // a part, or what a stopped install left next to it (<part>.tmp.<pid>, <part>.new.<pid>, <part>.old.<pid>)
+        let is_made = |r: &Path| {
+            made.iter().any(|m| {
+                r == m
+                    || (r.parent() == m.parent()
+                        && r.file_name().zip(m.file_name()).is_some_and(|(a, b)| {
+                            let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+                            [".tmp.", ".new.", ".old."]
+                                .iter()
+                                .any(|s| a.starts_with(&format!("{b}{s}")))
+                        }))
+            })
+        };
+        let mut left = Vec::new();
+        retire_walk(old, Path::new(""), &is_made, &mut left)?;
+        if fs::read_dir(old)?.next().is_none() {
+            fs::remove_dir(old)?;
+        }
+        Ok(left)
     }
 
     /// Step 7: Keep the 5 newest (mtime order), this version, the recent versions of history (the 5 last ok install and
@@ -1726,6 +1838,41 @@ impl Run<'_> {
             ),
         ))
     }
+}
+
+/// Removes the entries of `dir` (at `rel` under the old place) that `is_made`, goes into the other folders, and removes
+/// a folder that became empty. What is kept goes to `left`.
+fn retire_walk(
+    dir: &Path,
+    rel: &Path,
+    is_made: &dyn Fn(&Path) -> bool,
+    left: &mut Vec<PathBuf>,
+) -> Res<()> {
+    let mut names: Vec<_> = fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    names.sort();
+    for n in names {
+        let p = dir.join(&n);
+        let r = rel.join(&n);
+        let meta = fs::symlink_metadata(&p)?;
+        if is_made(&r) {
+            if meta.is_dir() {
+                fs::remove_dir_all(&p)?;
+            } else {
+                fs::remove_file(&p)?;
+            }
+        } else if meta.is_dir() {
+            retire_walk(&p, &r, is_made, left)?;
+            if fs::read_dir(&p)?.next().is_none() {
+                fs::remove_dir(&p)?;
+            }
+        } else {
+            left.push(p);
+        }
+    }
+    Ok(())
 }
 
 /// Points the symlink `link` at `to` (a new link renamed over the old one).

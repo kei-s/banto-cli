@@ -1862,7 +1862,7 @@ pub fn new_uuid() -> Res<String> {
     ))
 }
 
-/// The absolute path of the host's entry (`BANTO_SDK_HOST_BIN`, else `$HOME/.claude/banto/sdk-host/bin/bnt-sdk-host`).
+/// The absolute path of the host's entry (`BANTO_SDK_HOST_BIN`, else `$HOME/.local/share/banto/sdk-host/bin/bnt-sdk-host`).
 /// exit 13 when missing.
 pub fn host_bin(env: &Env) -> Res<PathBuf> {
     let var = names::env_var("SDK_HOST_BIN");

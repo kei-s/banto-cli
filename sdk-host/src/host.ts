@@ -26,7 +26,7 @@ const SDK_DIR = 'sdk';
 const SDK_SOCK_EXT = '.sock';
 /** The bnt the host runs (BANTO_BIN, else $HOME/<BIN_LINK_REL>) */
 const BIN_ENV = 'BANTO_BIN';
-const BIN_LINK_REL = '.claude/banto/bin/bnt';
+const BIN_LINK_REL = '.local/share/banto/bin/bnt';
 /** The mark in the env of claude that it runs on the SDK */
 const SURFACE_ENV = 'BANTO_SURFACE';
 const SURFACE_SDK = 'sdk';

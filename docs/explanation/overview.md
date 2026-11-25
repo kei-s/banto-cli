@@ -2,7 +2,7 @@
 
 What `bnt` is, its roles and words, and the flow of one job. How to install it is in [install](../how-to/install.md);
 the diagram of the roles is "How it works" in the [README](../../README.md#how-it-works). The source of truth for how
-to use it is `bnt help` and the guides it ships (`share/docs/*.md`; after an install they are in `~/.claude/banto/`).
+to use it is `bnt help` and the guides it ships (`share/docs/*.md`; after an install they are in `~/.local/share/banto/`).
 
 ## What it is
 

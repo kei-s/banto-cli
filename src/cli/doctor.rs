@@ -56,6 +56,7 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
             names::BIN_LINK_REL
         ),
     }
+    doctor_old_place(env, &mut ng);
     doctor_config(env, &mut ng);
     let cfg = Config::load(env);
     let agent = match cfg.agent_kind(env) {
@@ -231,6 +232,22 @@ fn doctor_space_breakdown(l: &mut Ledger, env: &Env, root: &Path) -> String {
     format!(
         "Space breakdown: {sweep} MB removable by {BIN} cleanup --sweep-done (build output in closed jobs' workspaces), backup {backup} MB, releases {releases} MB (without the current version)"
     )
+}
+
+/// NG while bnt's place from before the move ([`names::OLD_PLACE_REL`]) is there: a session or a script that still names
+/// it would run what is left there, and the move only removes what bnt made.
+fn doctor_old_place(env: &Env, ng: &mut Vec<String>) {
+    let Ok(home) = env.home() else { return };
+    let old = home.join(names::OLD_PLACE_REL);
+    if fs::symlink_metadata(&old).is_ok() {
+        ng.push(format!(
+            "{} is left from before {BIN} moved to ~/{} (fix: run {BIN} self install again, which removes what {BIN} \
+             made there; then move what you need out of it and remove it, rm -r {})",
+            old.display(),
+            names::DOCS_DIR_REL,
+            old.display()
+        ));
+    }
 }
 
 /// The config line of doctor. Unknown IDs and keys, a different schema and broken TOML are NG; removing an ID that

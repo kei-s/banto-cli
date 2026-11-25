@@ -5,12 +5,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook session-start",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook session-start",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook watch",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook watch",
             "async": true,
             "asyncRewake": true,
             "timeout": 86400
@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook pre-tool",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook pre-tool",
             "timeout": 10
           }
         ]
@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook ask-answer",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook ask-answer",
             "timeout": 10
           }
         ]
@@ -47,7 +47,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook user-prompt",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook user-prompt",
             "timeout": 10
           }
         ]
@@ -58,12 +58,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook stop",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook stop",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "@HOME@/.claude/banto/bin/bnt hook watch",
+            "command": "@HOME@/.local/share/banto/bin/bnt hook watch",
             "async": true,
             "asyncRewake": true,
             "timeout": 86400

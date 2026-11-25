@@ -270,7 +270,7 @@ fn claim_pending_banto(env: &Env, input: &Value) -> Option<(String, PathBuf)> {
 }
 
 /// SessionStart binds the input session_id in terms (startup binds only unbound ones; clear, compact and resume bind
-/// again only from the same terminal). It also checks that ~/.claude/banto/bin/bnt is the real bnt and tells through
+/// again only from the same terminal). It also checks that ~/.local/share/banto/bin/bnt is the real bnt and tells through
 /// additionalContext when not, and adds a line when the version of the first bnt on PATH differs from production
 /// ([`path_bnt`]). Leads, workers and reviewers also get the merged always-ask list. An agent without a role (the banto)
 /// only looks at waking up again ([`crate::handoff::wake`]).
@@ -412,7 +412,7 @@ pub fn doctor_tools(ng: &mut Vec<String>) {
     }
 }
 
-/// Whether `~/.claude/banto/bin/bnt`, which the guides call, is the real bnt (name, bin and the schema major of
+/// Whether `~/.local/share/banto/bin/bnt`, which the guides call, is the real bnt (name, bin and the schema major of
 /// `version --json`).
 pub fn identity_problem(env: &Env) -> Option<String> {
     let link: PathBuf = env.home().ok()?.join(names::BIN_LINK_REL);

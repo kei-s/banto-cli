@@ -54,14 +54,14 @@ in `bnt self install --help` and at the top of `scripts/install.sh`.
 
 ## Check the install
 
-Run `~/.claude/banto/bin/bnt doctor`. Follow the fix on any `NG:` line.
+Run `~/.local/share/banto/bin/bnt doctor`. Follow the fix on any `NG:` line.
 
 ## Write the personal config
 
 This is optional. Without a config every default applies and every always-ask kind is asked.
 
 ```sh
-mkdir -p ~/.config/banto && ~/.claude/banto/bin/bnt help config > ~/.config/banto/config.toml
+mkdir -p ~/.config/banto && ~/.local/share/banto/bin/bnt help config > ~/.config/banto/config.toml
 ```
 
 `bnt doctor` shows the values it read. The keys are in the [config reference](../reference/config.md).
@@ -70,10 +70,10 @@ mkdir -p ~/.config/banto && ~/.claude/banto/bin/bnt help config > ~/.config/bant
 
 | what | how it changes | how to undo |
 |---|---|---|
-| `~/.claude/banto/` | `bin/bnt` (a symlink to a version), `bin/bnt-stats`, `bin/bnt-rollback`, the guides (`*.md`), the Claude Code plugin with the `bnt` hooks (`plugin/`) and `sdk-host/` | `sh ~/.claude/banto/bin/bnt-rollback` goes back one version. To stop using banto, remove this folder and the plugin |
+| `~/.local/share/banto/` | `bin/bnt` (a symlink to a version), `bin/bnt-stats`, `bin/bnt-rollback`, the guides (`*.md`), the Claude Code plugin with the `bnt` hooks (`plugin/`), `sdk-host/`, and `releases/`: the binary, guides and plugin of each version and `history` (the record of installs and rollbacks) | `sh ~/.local/share/banto/bin/bnt-rollback` goes back one version; old versions are pruned by the next install. To stop using banto, remove this folder and the plugin |
+| `~/.claude/banto/` | the place of versions before the move: an install removes what `bnt` made there ([move from ~/.claude/banto](update-and-rollback.md#move-from-claudebanto)) | — |
 | Claude Code plugins (user scope) | installs and enables the `banto` plugin, which carries the hooks (the watcher, session start, stop, pre-tool) | `claude plugin` can disable or remove it |
 | `~/.claude/settings.json` | removes `bnt` hooks written there by hand, because the plugin already runs them. Other hooks and keys stay | — |
-| `~/.local/share/banto/releases/` | the binary, guides and plugin of each version, and `history` (the record of installs and rollbacks) | old versions are pruned by the next install |
 | `~/.local/state/banto/` | the state root: the ledger `banto.db`, its backups and the jobs' worktrees (made by the first `bnt` command) | `bnt-rollback --restore <backup>` puts the ledger back from a backup |
 
 The places are fixed. Only the personal config looks at the environment: `BANTO_CONFIG`, else

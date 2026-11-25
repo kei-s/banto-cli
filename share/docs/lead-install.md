@@ -1,6 +1,6 @@
 # lead: production install (the bnt repository. After the merge)
 
-Read this in the install and installed phases of `~/.claude/banto/bin/bnt next`. For the steps (approval, the commands to run, what to do for each exit code, when to stop), read `~/.claude/banto/bin/bnt help install` and `~/.claude/banto/bin/bnt help installed` (bnt holds the source of truth). The core is `~/.claude/banto/lead.md`.
+Read this in the install and installed phases of `~/.local/share/banto/bin/bnt next`. For the steps (approval, the commands to run, what to do for each exit code, when to stop), read `~/.local/share/banto/bin/bnt help install` and `~/.local/share/banto/bin/bnt help installed` (bnt holds the source of truth). The core is `~/.local/share/banto/lead.md`.
 
 - The lead who merged (you) runs it. Do not make the banto run it, and do not ask the banto to
 - The info after installing (body in the User language; command names and versions stay as they are): write the installed version and the previous version, and the results of `version`, `doctor` and `status --brief` that the install showed, in one info. If it skipped (the stderr line `bnt self install: skip <hash>`; the current version already had it), that one line and the version that had it. For exit 5, also write which was nonzero and the end of the output, and ask whether to roll back in a separate question

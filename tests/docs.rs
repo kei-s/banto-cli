@@ -271,7 +271,7 @@ fn problems(file: &str, text: &str, help: &Help) -> Vec<String> {
             {
                 bad.push(format!("{file}:{line}: no such path: {sp}"));
             }
-            // `bnt <command> [<subcommand>]`, also after a path (`~/.claude/banto/bin/bnt doctor`)
+            // `bnt <command> [<subcommand>]`, also after a path (`~/.local/share/banto/bin/bnt doctor`)
             for words in bnt_commands(sp) {
                 // a line that bnt prints starts with a label that ends in a colon (`bnt free slot: ...`)
                 if words.iter().take(2).any(|x| x.ends_with(':')) {
@@ -323,7 +323,7 @@ fn a_doc_that_names_what_is_gone_fails() {
         "See `tests/no-such-test.rs`.",
         "Run `bnt gone <task>`.",
         "Run `bnt help nope`.",
-        "```sh\n~/.claude/banto/bin/bnt removed\n```",
+        "```sh\n~/.local/share/banto/bin/bnt removed\n```",
         "Run `x 2>&1; bnt gone`.",
         "```sh\n$ bnt vanished\n```",
         "Run `bnt post gone`.",
