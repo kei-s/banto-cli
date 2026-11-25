@@ -1299,6 +1299,63 @@ pub fn answerer(ctx: &Ctx, approve: bool, wait_ok: bool) -> Res<&Role> {
     Ok(role)
 }
 
+/// The wait choice of `post answer` (`--wait-ok` or `--no-wait`). The banto's answer to a final must carry one of
+/// them. The ledger keeps only `wait_ok`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitChoice {
+    /// Neither flag.
+    Unset,
+    /// `--wait-ok`: the lead may wait once.
+    Ok,
+    /// `--no-wait`: no permission to wait (stored the same as [`WaitChoice::Unset`]).
+    No,
+}
+
+impl WaitChoice {
+    /// The choice from the two flags. Both at once is exit 5 (reason wait-choice).
+    pub fn from_flags(wait_ok: bool, no_wait: bool) -> Res<Self> {
+        match (wait_ok, no_wait) {
+            (true, true) => Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "--{} and --{} were both given",
+                    names::WAIT_OK_FLAG,
+                    names::NO_WAIT_FLAG
+                ),
+                format!(
+                    "give only one: --{} (the lead may wait) or --{} (it may not)",
+                    names::WAIT_OK_FLAG,
+                    names::NO_WAIT_FLAG
+                ),
+            )
+            .with_reason(Reason::WaitChoice)),
+            (true, false) => Ok(WaitChoice::Ok),
+            (false, true) => Ok(WaitChoice::No),
+            (false, false) => Ok(WaitChoice::Unset),
+        }
+    }
+
+    pub fn wait_ok(self) -> bool {
+        self == WaitChoice::Ok
+    }
+}
+
+/// The tail of a `post answer` line for a message of kind `kind`: ` <--wait-ok|--no-wait>` for a final, else empty.
+/// Run as is, `<` and `|` are a syntax error in bash and zsh, so nothing runs until the banto keeps one flag (a bare
+/// `--wait-ok|--no-wait` would pipe and post `--wait-ok`).
+pub fn wait_choice_hint(kind: MessageKind) -> String {
+    match kind {
+        MessageKind::Final => format!(" <--{}|--{}>", names::WAIT_OK_FLAG, names::NO_WAIT_FLAG),
+        MessageKind::Question
+        | MessageKind::Info
+        | MessageKind::Request
+        | MessageKind::Answer
+        | MessageKind::Report
+        | MessageKind::Rework
+        | MessageKind::Stop => String::new(),
+    }
+}
+
 /// post answer <ID> of the banto or the UI (ui without --approve or --wait-ok). Returns the result, the warnings for
 /// stderr, and the decided route of the approval (None when it is not an approval; a rerun gets the route of the earlier
 /// record).
@@ -1309,15 +1366,20 @@ pub fn post_answer(
     body: &str,
     choice: Option<&BTreeMap<u32, u32>>,
     grant: Option<&Grant>,
-    wait_ok: bool,
+    wait: WaitChoice,
 ) -> Res<(PostResult, Vec<String>, Option<String>)> {
+    let wait_ok = wait.wait_ok();
     let approve = grant.map(|g| g.kinds);
     let role = answerer(ctx, approve.is_some(), wait_ok)?;
     body_check(body)?;
     if body.trim().is_empty() && choice.is_none() && approve.is_none() && !wait_ok {
         return Err(Fail::usage(
             "empty body (and no --choice, --approve or --wait-ok)",
-            format!("pass the body on stdin (e.g. echo go ahead | {BIN} post answer {orig_id})"),
+            format!(
+                "pass the body on stdin (e.g. echo go ahead | {BIN} post answer {orig_id}; for a final, add --{} or --{})",
+                names::WAIT_OK_FLAG,
+                names::NO_WAIT_FLAG
+            ),
         ));
     }
     let orig = get_message(conn, orig_id)?.ok_or_else(|| {
@@ -1404,6 +1466,24 @@ pub fn post_answer(
         )
         .with_reason(Reason::MessageDone));
     }
+    // The banto answers a final with a typed wait choice ("wait" in text is not permission). The screen (ui) cannot give
+    // --wait-ok, so its answer needs no choice. After the withdrawn, answered and done checks, whose fix comes first.
+    if orig.kind == MessageKind::Final && wait == WaitChoice::Unset && ctx.role != Some(Role::Ui) {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "message {orig_id} is a final: say whether the lead may wait (--{} or --{})",
+                names::WAIT_OK_FLAG,
+                names::NO_WAIT_FLAG
+            ),
+            format!(
+                "add --{w} to let the lead wait for the next request ({BIN} post answer {orig_id} --{w}), or --{n} if not ({BIN} post answer {orig_id} --{n})",
+                w = names::WAIT_OK_FLAG,
+                n = names::NO_WAIT_FLAG
+            ),
+        )
+        .with_reason(Reason::WaitChoice));
+    }
     let pts: Vec<decisions::Decision> = orig
         .decisions
         .as_deref()
@@ -1411,7 +1491,7 @@ pub fn post_answer(
         .transpose()?
         .unwrap_or_default();
     // ui does not answer first a decision that needs an approval (the banto could no longer answer it with --approve)
-    ctx.refuse_ui_needs_approval(orig_id, &pts)?;
+    ctx.refuse_ui_needs_approval(orig_id, orig.kind, &pts)?;
     let job = must_job(conn, &orig.job)?;
     require_open(&job)?;
     if let Some(g) = grant

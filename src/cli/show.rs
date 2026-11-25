@@ -58,7 +58,7 @@ fn show_answer_line(target: Option<&str>, sel: &str, json: bool, env: &Env) -> R
                 ),
             )
         })?;
-    let line = answer_line(id, &pts, &choice)?;
+    let line = answer_line(id, m.kind, &pts, &choice)?;
     if json {
         let mut v = head;
         v.insert("line".into(), serde_json::json!(line));

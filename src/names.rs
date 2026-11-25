@@ -977,6 +977,12 @@ pub const EXTERNAL_RECORD_DIR: &str = "external";
 /// and added after the body).
 pub const EXTERNAL_FILE_FLAG: &str = "external-file";
 
+/// The flag that lets the lead wait once (`post answer`, `post request`, `start`; the ledger column `wait_ok`).
+pub const WAIT_OK_FLAG: &str = "wait-ok";
+/// The flag of `post answer` that says the lead may not wait (the banto's answer to a final needs this or
+/// [`WAIT_OK_FLAG`]).
+pub const NO_WAIT_FLAG: &str = "no-wait";
+
 /// The mark of the second line of a failure (the head of the line after `bnt: <reason>` on stderr).
 pub const FIX_MARK: &str = "Fix: ";
 /// The head of the next-step line.

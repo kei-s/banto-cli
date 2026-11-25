@@ -43,12 +43,14 @@ pub struct Unrelayed {
     pub ask: i64,
     pub message: i64,
     pub job: String,
+    /// The ref message's kind (a final needs `<--wait-ok|--no-wait>` in the line)
+    pub kind: crate::message::MessageKind,
 }
 
 /// Answered asks of the banto whose ref message has no answer yet and whose job is open (oldest first)
 pub fn unrelayed(conn: &Connection) -> Res<Vec<Unrelayed>> {
     let mut st = conn.prepare(&format!(
-        "SELECT a.id, m.id, m.job FROM asks a
+        "SELECT a.id, m.id, m.job, m.kind FROM asks a
            JOIN messages m ON m.id = a.ref
            JOIN jobs r ON r.name = m.job
          WHERE a.state='{}' AND a.asker=?1 AND NOT {}
@@ -62,6 +64,7 @@ pub fn unrelayed(conn: &Connection) -> Res<Vec<Unrelayed>> {
                 ask: r.get(0)?,
                 message: r.get(1)?,
                 job: r.get(2)?,
+                kind: r.get(3)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -143,11 +146,12 @@ pub fn reason(list: &[Unrelayed]) -> String {
     )];
     for u in list {
         out.push(format!(
-            "- {} (job {}, message {}) was answered by the user but not relayed. Run {BIN} post answer {} ...",
+            "- {} (job {}, message {}) was answered by the user but not relayed. Run {BIN} post answer {} ...{}",
             ask::fmt_id(u.ask),
             u.job,
             u.message,
-            u.message
+            u.message,
+            crate::message::wait_choice_hint(u.kind)
         ));
     }
     out.join("\n")

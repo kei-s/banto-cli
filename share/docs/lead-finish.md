@@ -5,6 +5,7 @@ Read this in the final-ready, awaiting-final, waiting, closing, installed and ba
 ## Waiting
 - Wait for the banto's next request without closing the job (`~/.local/share/banto/bin/bnt finish wait`) only after receiving a start, request or answer with `--wait-ok`. The permission is used up by one wait
 - Without the permission, ask with a question. The banto allows it with `bnt post answer <ID> --wait-ok` (a text answer "you may wait" is not read as the permission)
+- The banto's answer to a final says by type whether you may wait: `--wait-ok` (wait with `finish wait`) or `--no-wait` (close as the answer says). With `--wait-ok`, the header of the answer in inbox has `wait-ok`
 
 ## What goes in the records (at the end of a job)
 - The result of the job stays in the notice of `~/.local/share/banto/bin/bnt finish` and the ledger's events (`~/.local/share/banto/bin/bnt help finish`). The lead writes what follows. Do not make a pitfalls.md in the workspace

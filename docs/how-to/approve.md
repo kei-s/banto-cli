@@ -15,9 +15,10 @@ The UI app can answer too, but it cannot give an approval.
 ## Give an approval
 
 A merge, an install, a PR or a discard needs an approval. Only an answer with `--approve` is read as one, for example
-`bnt post answer <ID> --approve merge,install`; "yes, merge it" in words is not. When `bnt` cannot tie the answer to
-the job, it refuses with exit 15 and a reason word ([machine codes](../reference/machine-codes.md)), and the banto asks
-again.
+`bnt post answer <ID> --approve merge,install --no-wait`; "yes, merge it" in words is not. When `bnt` cannot tie the
+answer to the job, it refuses with exit 15 and a reason word ([machine codes](../reference/machine-codes.md)), and the
+banto asks again. An answer to a final also says whether the lead may wait for a next request: `--wait-ok` or
+`--no-wait` (without one, exit 5).
 
 ## Be asked less
 

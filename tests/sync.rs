@@ -706,6 +706,7 @@ fn sync_then_final_approval_enables_automerge_on_synced_head() {
             "1=1",
             "--approve",
             "merge",
+            "--no-wait",
         ]),
         Some("merge it"),
     );
@@ -1257,6 +1258,7 @@ impl Repo {
                 "merge",
                 "--via",
                 "delegated",
+                "--no-wait",
             ]),
             Some("go on"),
         )

@@ -37,6 +37,7 @@ A list of the rules, saying whether bnt stops each one with a mechanism or only 
 | The approval routes are only a button, words the user wrote on their own, and delegation | banto | Enforced | `bnt post answer --approve` checks against the approval ledger, and exits 15 (`no-approval-path`) if none matches. If `--via delegated` is outside the delegation, exit 15 (`outside-delegation`) | — |
 | The screen does not give approval or permission to wait | screen (ui) | Enforced | `bnt post answer` refuses `--approve` and `--wait-ok` with exit 15 (`ui-grant`) | — |
 | Wait only after receiving `--wait-ok` | lead | Enforced | `bnt finish wait` exits 5 | — |
+| Answer a final with a typed wait choice (`--wait-ok` or `--no-wait`; "wait" in text is not permission) | banto | Enforced | `bnt post answer` to a final without either, or with both, exits 5 (`wait-choice`) and posts nothing. The screen (ui) needs neither | — |
 | Do not start a task of a later wave early | lead | Enforced | `bnt worker` exits 5 (makes neither a worktree nor a terminal) | — |
 | Rework up to twice, and answers and instructions before the report up to three times in all | lead | Enforced | `bnt post rework` exits 5 | — |
 | Do not report with unread messages left, and write a STATUS line (reviewers: VERDICT) in the report | worker, reviewer | Enforced | `bnt report` exits 5 | — |

@@ -168,6 +168,7 @@ fn final_then_answer_returns_to_active_t3_t4() {
             "1=2",
             "--approve",
             "pr",
+            "--no-wait",
         ]),
         Some("with Plan B"),
     );
@@ -183,6 +184,61 @@ fn final_then_answer_returns_to_active_t3_t4() {
     assert_eq!(s.state(JOB), "active");
     // an answer is done once read
     assert!(message_col::<Option<i64>>(&s, aid, "done_at").is_some());
+}
+
+/// The banto's answer to a final needs --wait-ok or --no-wait (both are refused for any message); the screen's answer
+/// needs neither.
+#[test]
+fn banto_answer_to_final_needs_one_wait_choice() {
+    let s = Sandbox::seeded();
+    let answer = |id: i64, extra: &[&str]| {
+        run(
+            s.banto()
+                .args(["post", "answer", &id.to_string(), "--json"])
+                .args(extra),
+            Some("close it"),
+        )
+    };
+    let json = |o: &Out| -> serde_json::Value { serde_json::from_str(o.stdout.trim()).unwrap() };
+    let reason = |o: &Out| json(o)["reason"].as_str().unwrap().to_string();
+    let posted = |o: &Out| json(o)["message"].as_i64().unwrap();
+    // both are refused for a question too
+    let q = post_lead(&s, "question", &decisions_body(1, false)).message_id();
+    let before = counts(&s);
+    let o = answer(q, &["--wait-ok", "--no-wait"]);
+    o.fails(5);
+    assert_eq!(reason(&o), "wait-choice");
+    assert_eq!(counts(&s), before);
+    answer(q, &[]).ok();
+    lead_inbox(&s);
+
+    let f = post_lead(&s, "final", &decisions_body(1, true)).message_id();
+    let before = counts(&s);
+    for extra in [&[][..], &["--wait-ok", "--no-wait"][..]] {
+        let o = answer(f, extra);
+        o.fails(5);
+        assert_eq!(reason(&o), "wait-choice", "{extra:?}");
+        assert_eq!(counts(&s), before, "{extra:?}");
+    }
+    let o = answer(f, &["--no-wait"]);
+    o.ok();
+    assert_eq!(message_col::<i64>(&s, posted(&o), "wait_ok"), 0);
+    lead_inbox(&s);
+
+    let f = post_lead(&s, "final", &decisions_body(2, true)).message_id();
+    let o = answer(f, &["--wait-ok"]);
+    o.ok();
+    assert_eq!(message_col::<i64>(&s, posted(&o), "wait_ok"), 1);
+    lead_inbox(&s);
+
+    // the screen answers a final with neither
+    let f = post_lead(&s, "final", &decisions_body(3, true)).message_id();
+    let o = run(
+        ui(&s).args(["post", "answer", &f.to_string(), "--json"]),
+        Some("close it"),
+    );
+    o.ok();
+    assert_eq!(message_col::<i64>(&s, posted(&o), "wait_ok"), 0);
 }
 
 #[test]
@@ -548,8 +604,14 @@ fn empty_body_answers_with_different_choice_or_approve_are_kept() {
     let f = post_lead(&s, "final", &decisions_body(1, true)).message_id();
     s.approve_button(JOB);
     let a3 = run(
-        s.banto()
-            .args(["post", "answer", &f.to_string(), "--approve", "pr"]),
+        s.banto().args([
+            "post",
+            "answer",
+            &f.to_string(),
+            "--approve",
+            "pr",
+            "--no-wait",
+        ]),
         Some(""),
     );
     a3.ok();
@@ -1122,7 +1184,7 @@ fn ui_answer_refused_when_decision_needs_approval() {
         let o = run(
             s.with_hc(
                 s.banto()
-                    .args(["post", "answer", &qs, "--approve", "merge"]),
+                    .args(["post", "answer", &qs, "--approve", "merge", "--no-wait"]),
             ),
             Some("merge it"),
         );

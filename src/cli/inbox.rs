@@ -235,8 +235,9 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
                 declare = true;
             }
         }
-        let mut next =
-            format!("{BIN} post answer <ID> for a question or final, {BIN} done <ID> for an info");
+        let mut next = format!(
+            "{BIN} post answer <ID> for a question or final (a final also needs --wait-ok or --no-wait), {BIN} done <ID> for an info"
+        );
         if declare {
             next.push_str(&format!(
                 " (a declaration info: answer continue, or hold and end, with {BIN} post answer <ID>, then done)"

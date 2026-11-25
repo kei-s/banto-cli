@@ -64,7 +64,7 @@ impl PostKind {
 
 pub(super) fn cmd_post(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} post question|final | info [--wake] [--declare|--decided [--defer]] | answer <ID> [--choice 1=2] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok] [--json] | request <job> [--wait-ok] [--external-file <path>] | stop <job> (body on stdin. --external-file: text the user pasted, wrapped as external text and appended after the body)",
+        "{BIN} post question|final | info [--wake] [--declare|--decided [--defer]] | answer <ID> [--choice 1=2] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait (required for a final)] [--json] | request <job> [--wait-ok] [--external-file <path>] | stop <job> (body on stdin. --external-file: text the user pasted, wrapped as external text and appended after the body)",
         ap = message::APPROVE_USAGE
     );
     let Some((word, rest)) = rest.split_first() else {
@@ -356,7 +356,7 @@ fn post_answer_do(
     let a = Args::parse(
         args,
         &["choice", "approve", "via", "said"],
-        &["wait-ok", "json"],
+        &[names::WAIT_OK_FLAG, names::NO_WAIT_FLAG, "json"],
         usage,
     )?;
     let [id] = a.pos.as_slice() else {
@@ -373,7 +373,9 @@ fn post_answer_do(
     let l = led.insert(l);
     // message::answerer is the one place that checks the role; it is called here first too, to refuse before the body and
     // git are read
-    message::answerer(&ctx, approve.is_some(), a.has("wait-ok"))?;
+    message::answerer(&ctx, approve.is_some(), a.has(names::WAIT_OK_FLAG))?;
+    let wait =
+        message::WaitChoice::from_flags(a.has(names::WAIT_OK_FLAG), a.has(names::NO_WAIT_FLAG))?;
     // the head of the integration branch for the approval events (git runs outside the ledger transaction)
     let job_full = match approve {
         Some(_) => l.read(|tx| {
@@ -409,15 +411,7 @@ fn post_answer_do(
     });
     let body = read_body()?;
     let (r, warns, via) = l.write(|tx| {
-        message::post_answer(
-            tx,
-            &ctx,
-            id,
-            &body,
-            choice.as_ref(),
-            grant.as_ref(),
-            a.has("wait-ok"),
-        )
+        message::post_answer(tx, &ctx, id, &body, choice.as_ref(), grant.as_ref(), wait)
     })?;
     for w in &warns {
         eprintln!("{w}");

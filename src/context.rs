@@ -251,6 +251,7 @@ impl Ctx {
     pub fn refuse_ui_needs_approval(
         &self,
         message_id: i64,
+        kind: crate::message::MessageKind,
         pts: &[crate::decisions::Decision],
     ) -> Res<()> {
         if self.role != Some(Role::Ui) {
@@ -271,7 +272,10 @@ impl Ctx {
                 need.join("; "),
                 Role::Ui.kind()
             ),
-            format!("answer from the banto's terminal with {BIN} post answer {message_id} --approve <kind> (ask with the buttons and put the job name or #PR in the question)"),
+            format!(
+                "answer from the banto's terminal with {BIN} post answer {message_id} --approve <kind>{} (ask with the buttons and put the job name or #PR in the question)",
+                crate::message::wait_choice_hint(kind)
+            ),
         )
         .with_reason(crate::error::Reason::NeedsApproval))
     }

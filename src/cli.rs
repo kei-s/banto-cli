@@ -47,8 +47,9 @@ Commands:
   post question|info|final            lead → banto (body on stdin)
   post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
   post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
-  post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok] [--json]
+  post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait] [--json]
                                       banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause and resume
+                                      An answer to a final needs --wait-ok (the lead may wait once) or --no-wait (it may not); without one, or with both, exit 5 (reason wait-choice. The screen needs neither)
                                       bnt decides the approval route by checking the ledger (you need not write --via). button: after the message was
                                       posted, the banto's session got a button answer, and the question text or the answer names the job
                                       (#PR number, job name, theme, short, q<queueID>). text: --said is the part of the user's later message
@@ -153,7 +154,9 @@ Commands:
                                       the whole body. For terminals, hc shows a finished terminal as gone. --no-hc does not call hc and shows the ledger as is)
   show <message ID> --answer-line <decision>=<option>,… [--json]
                                       build the post answer line from the options chosen for a question or final (--approve is the option's
-                                      --approve X, or the approval it needs, of the decision where the recommendation was chosen. No --via. The body is not built.                                      Put printf '%s' '<answer text>' | in front and run it. --json is JSON with one key, line)
+                                      --approve X, or the approval it needs, of the decision where the recommendation was chosen. No --via. The body is not built.
+                                      For a final the line ends with <--wait-ok|--no-wait>; replace it with one of them (as is, it does not run).
+                                      Put printf '%s' '<answer text>' | in front and run it. --json is JSON with one key, line)
   status [--brief] [--json [--all [--done-since <ms>]] [--with-body]] [--no-hc]
                                       the overall state (--all also shows finished jobs, up to {done}. --done-since shows jobs
                                       closed at or after the epoch ms without cutting by count. --with-body puts the body in open_messages. --no-hc does not call hc).

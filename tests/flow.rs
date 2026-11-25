@@ -2649,6 +2649,7 @@ fn one_answer_approves_merge_and_install() {
             &fid.to_string(),
             "--approve",
             "merge,install",
+            "--no-wait",
         ]),
         Some(""),
     );

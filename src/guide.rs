@@ -427,7 +427,8 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
 3. Close as the answer says: cat notice.md | {BIN} finish done|hold --result success|failure|abort (success and failure warn on records not written)
    If it goes on (wait for the banto's next request), {BIN} finish wait. Waiting is allowed only after a start, request or answer
    with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission.
-   Without permission, ask with a question; the banto answers with {BIN} post answer <ID> --wait-ok)
+   Without permission, ask with a question; the banto answers with {BIN} post answer <ID> --wait-ok.
+   The banto answers a final with --wait-ok (you may wait) or --no-wait (close as the answer says))
 4. With unread messages it cannot close (exit 5). Read with {BIN} inbox first
 5. If it stopped halfway (closing), run the same {BIN} finish again (continues)
 6. Do not write project records anywhere else. The job result stays in the ledger events

@@ -141,6 +141,7 @@ impl From<Code> for u8 {
 /// | outside-delegation | 15 | false | false | an answer by the delegation route outside the delegation |
 /// | ui-grant | 15 | false | false | ui gave `--approve` or `--wait-ok` |
 /// | choice-mismatch | 5 | false | false | `--choice` does not fit the decision |
+/// | wait-choice | 5 | false | false | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer) |
 /// | declare-needs-answer | 5 | — | — | a `bnt done` failure (not in the post answer JSON): a declare info has no answer (a held job's may be done without one) |
 /// | usage, context, guard, too-large, full, lock, later, internal, error | 2, 3, 5, 8, 11, 14, 16, 1, other | false | false | none of the above (from the exit code) |
 ///
@@ -181,6 +182,8 @@ pub enum Reason {
     OutsideDelegation,
     /// `post answer` from the ui role with `--approve` or `--wait-ok` (only the banto gives them). exit 15
     UiGrant,
+    /// `post answer`: the banto answered a final with neither `--wait-ok` nor `--no-wait`, or both were given. exit 5
+    WaitChoice,
     /// `post rework`: the limit of answers to questions and instructions before the report is reached. exit 5
     AnswerLimit,
     // The words of failures that carry no reason, from the exit code (`Fail::reason`).
@@ -227,6 +230,7 @@ impl Reason {
             Reason::NoApprovalPath => "no-approval-path",
             Reason::OutsideDelegation => "outside-delegation",
             Reason::UiGrant => "ui-grant",
+            Reason::WaitChoice => "wait-choice",
             Reason::AnswerLimit => "answer-limit",
             Reason::Usage => "usage",
             Reason::Context => "context",

@@ -581,11 +581,12 @@ pub fn offer_line(l: &mut Ledger, cfg: &Config, m: &MessageRow, today: &str) -> 
     l.read(|tx| check_answer(tx, &r.name, m.id, &pts, &kinds, &input, ""))
         .ok()?;
     Some(format!(
-        "{}{} (until {until}): {BIN} post answer {} --approve {} --via delegated",
+        "{}{} (until {until}): {BIN} post answer {} --approve {} --via delegated{}",
         names::DELEGATE_MARK,
         input.name,
         m.id,
-        kinds.join(",")
+        kinds.join(","),
+        crate::message::wait_choice_hint(m.kind)
     ))
 }
 

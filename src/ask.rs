@@ -811,7 +811,7 @@ pub fn inbox_lines(conn: &Connection, asks: &[Ask]) -> Res<Vec<String>> {
         if choice.is_empty() {
             continue;
         }
-        if let Ok(line) = answer_line(id, &pts, &choice) {
+        if let Ok(line) = answer_line(id, m.kind, &pts, &choice) {
             out.push(format!(
                 "  {}printf '%s' '<answer text>' | {line}",
                 names::NEXT_MARK
@@ -1281,11 +1281,12 @@ fn answer_do(
 }
 
 /// Builds the banto's `post answer` line from the options `choice` chosen in the decisions `pts` of message `id`
-/// (without `--via`; no body). The approval comes from [`crate::decisions::answer_approvals`]. A choice out of range, or
+/// (without `--via`; no body; a final ends with ` <--wait-ok|--no-wait>`). The approval comes from [`crate::decisions::answer_approvals`]. A choice out of range, or
 /// discard chosen together with another, is exit 2. Used by `show --answer-line` and by the line of an answered ask in
 /// inbox ([`crate::ask::inbox_lines`]).
 pub(crate) fn answer_line(
     id: i64,
+    kind: message::MessageKind,
     pts: &[crate::decisions::Decision],
     choice: &std::collections::BTreeMap<u32, u32>,
 ) -> Res<String> {
@@ -1313,5 +1314,7 @@ pub(crate) fn answer_line(
     if !approve.is_empty() {
         line.push_str(&format!(" --approve {}", approve.join(",")));
     }
+    // a final needs a typed wait choice; the banto keeps one of the two
+    line.push_str(&message::wait_choice_hint(kind));
     Ok(line)
 }

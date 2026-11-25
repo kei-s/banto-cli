@@ -1079,8 +1079,10 @@ impl Config {
             )
         } else {
             format!(
-                "ask the user with buttons ({}; put the job name or #PR in the question); when they press approve, answer with {BIN} post answer {id} --approve X, without --via",
-                crate::agent::ask_tool(crate::agent::BANTO)
+                "ask the user with buttons ({}; put the job name or #PR in the question); when they press approve, answer with {BIN} post answer {id} --approve X, without --via (for a final, add --{} or --{})",
+                crate::agent::ask_tool(crate::agent::BANTO),
+                names::WAIT_OK_FLAG,
+                names::NO_WAIT_FLAG
             )
         }
     }

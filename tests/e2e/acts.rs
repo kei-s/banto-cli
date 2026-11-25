@@ -202,11 +202,12 @@ pub fn approve(w: &mut World) {
     answer(w, &["--approve", "merge"]);
 }
 
-/// The banto answers the final with option 1 (`extra` is --approve and the like).
+/// The banto answers the final with option 1 (`extra` is --approve and the like; no scenario tries a wait, so
+/// `--no-wait`).
 pub fn answer(w: &mut World, extra: &[&str]) {
     w.bnt(Who::Banto, &["inbox"], None);
     let id = w.vars["final"].clone();
-    let mut args = vec!["post", "answer", &id, "--choice", "1=1"];
+    let mut args = vec!["post", "answer", &id, "--choice", "1=1", "--no-wait"];
     args.extend(extra);
     w.bnt(Who::Banto, &args, Some("go with A\n"));
 }
