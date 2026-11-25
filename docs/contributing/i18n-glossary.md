@@ -51,6 +51,10 @@ only the one role. Some names that cover workers and reviewers together say work
 
 Allowed: `watchdog` (not the role word).
 
+"Chief of staff" says what the banto does (the README and `docs/explanation/overview.md`: "the banto, which plays
+the chief of staff"). It is not a role word: it is not a stored value, an identifier, a screen word of `bnt` or a
+config key, and the role is still called the banto.
+
 ### Agent
 
 | | |

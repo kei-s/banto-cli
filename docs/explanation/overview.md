@@ -7,13 +7,40 @@ to use it is `bnt help` and the guides it ships (`share/docs/*.md`; after an ins
 ## What it is
 
 A ledger and a command line (`bnt`) for running many coding agent sessions and handing work to them. Supported
-agents: Claude Code (others planned; `[agent] kind` selects the agent). The user talks only to the banto. The banto
-passes a job to a lead; the lead splits the job into tasks, has workers do them, and takes the result through
-integration, PR, merge and install. Only judgments that are hard to undo (merge, install,
-publishing, deletion, billing and the like) go to the user.
+agents: Claude Code (others planned; `[agent] kind` selects the agent). Two ideas shape it: the chief of staff model,
+and agents that work together through commands, which keeps the token overhead small.
 
-Every exchange goes through the ledger (SQLite). A step that would break if an agent forgot it is a `bnt` command, a
-hook or a check, not prose (see "Deterministic first" in [AGENTS.md](../../AGENTS.md)).
+### The chief of staff model
+
+The user talks only to the banto, which plays the chief of staff. The banto passes a job to a lead; the lead splits
+the job into tasks, has workers do them, and takes the result through integration, PR, merge and install. Only
+judgments that are hard to undo (merge, install, publishing, deletion, billing and the like) go to the user, as a
+question with options and a recommendation, and only an answer with `--approve` is read as an approval.
+
+### Agents work together through commands
+
+The agents do not read each other's conversations or screens. Every exchange is a `bnt` command that reads or writes
+the ledger (SQLite), and each agent gets only what its role needs:
+
+- A message is a row in the ledger. The agent it is for gets one short line typed into its terminal
+  (`bnt new message: question 12. Read it with bnt inbox`) and reads the messages sent to it with `bnt inbox`. An
+  info that does not need the banto at once does not wake it; the next `bnt inbox` shows such infos as one line.
+- A worker's start text holds its brief and its next step, so it starts without reading anything else; its guide
+  (`worker.md`) is for when it is in doubt. A reviewer's start text holds the brief and what to review.
+- A worker answers with a report of fixed sections (STATUS, VERIFY, ASSUMED, CONCERNS, QUESTION).
+  `bnt report --verify-log` writes the exit code and the end of the VERIFY log into it, so the worker does not copy
+  the log.
+- A lead starts from its core guide (`lead.md`) and its inbox. `bnt next` answers with a `Phase:` line, a few lines
+  of grounds and one `Next:` line, and names the guide of a phase (such as `lead-merge.md`) only when that phase
+  starts.
+- `bnt wait` returns when something the agent waits for happens (a message, a change on a worker's terminal, the end
+  of a verify), so an agent does not read a terminal's screen to see whether a worker has finished.
+
+So the context of each agent holds its own work and short `bnt` outputs, not the conversations of the other roles.
+The token use has not been measured; this is what each agent reads, not a measured saving.
+
+A step that would break if an agent forgot it is a `bnt` command, a hook or a check, not prose (see "Deterministic
+first" in [AGENTS.md](../../AGENTS.md)).
 
 ## Roles
 

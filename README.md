@@ -1,17 +1,25 @@
 # banto-cli
 
-The ledger and command line (`bnt`) for running many coding agents on top of Claude Code.
+A chief of staff for your coding agents on Claude Code: you talk to one agent, the banto, and the agents pass work
+to each other through `bnt` commands instead of conversations, which keeps the token overhead small.
 
 ## Highlights
 
-- You talk to one agent session, the banto. It hands each job to a lead, and the lead splits the job into tasks for
-  workers and reviewers.
-- Only judgments that are hard to undo (a merge, an install, publishing, deletion, billing) come to you, as a question
-  with options and a recommendation.
-- An approval is only an answer with `--approve`; an answer in words is not read as one.
-- One Rust binary and one SQLite ledger. Every message goes through the ledger, and a step that an agent could forget
-  is a command, a hook or a check.
-- An install can be undone: `bnt-rollback` puts back the previous version or a ledger backup.
+- **The chief of staff model.** You talk only to the banto, which plays the chief of staff. It hands each job to a
+  lead, and the lead splits the job into tasks for workers and reviewers.
+  - Only judgments that are hard to undo (a merge, an install, publishing, deletion, billing) come to you, as a
+    question with options and a recommendation.
+  - An approval is only an answer with `--approve`; an answer in words is not read as one.
+  - An install can be undone: `bnt-rollback` puts back the previous version or a ledger backup.
+- **Small token overhead.** The agents pass work through `bnt` commands and the ledger, not through transcripts or
+  screens, so no agent's context fills up with the other roles' conversations.
+  - A message is a row in the ledger. The agent it is for gets one short line,
+    `bnt new message: question 12. Read it with bnt inbox`, and reads only the messages sent to it.
+  - A worker starts with its brief and its next step in the start text. It answers with a report of fixed sections
+    (STATUS, VERIFY, ASSUMED, CONCERNS, QUESTION), and `bnt` writes the VERIFY result into it.
+  - `bnt next` answers with a `Phase:` line, a few lines of grounds and one `Next:` line. A lead reads the guide of a
+    phase only when `bnt next` names it.
+  - One Rust binary and one SQLite ledger. A step that an agent could forget is a command, a hook or a check.
 
 ## Getting started
 
