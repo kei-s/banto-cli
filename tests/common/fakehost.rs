@@ -9,17 +9,14 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 /// A unix socket the test listens on, placed right under the temp directory so the path fits the sun_path limit.
-#[allow(dead_code)]
 pub struct Sock {
     pub path: PathBuf,
     pub _l: UnixListener,
 }
 
 /// Keeps socket paths apart between tests that run side by side in one process.
-#[allow(dead_code)]
 static SOCK_SEQ: AtomicU32 = AtomicU32::new(0);
 
-#[allow(dead_code)]
 impl Sock {
     pub fn listen() -> Sock {
         Sock::at(&std::env::temp_dir().join(format!(
@@ -45,14 +42,12 @@ impl Drop for Sock {
 }
 
 /// Called on `POST /close` (a test that plays a claude that stopped).
-#[allow(dead_code)]
 pub type OnClose = Box<dyn FnMut() + Send>;
 
 /// The fake host. `GET /state` is idle (working with `busy`); `POST /input` keeps the body and answers 202; `GET
 /// /events` with `pass` sends one input_passed line (chunked) for the last input_id and closes. `POST /close` counts,
 /// calls `on_close`, answers 200 with `close_reply` (default `{"ok":true}`), removes the socket and ends. `POST /hold`
 /// keeps the body in `holds` and answers 200.
-#[allow(dead_code)]
 pub struct FakeHost {
     pub path: PathBuf,
     pub inputs: Arc<Mutex<Vec<Value>>>,
@@ -65,7 +60,6 @@ pub struct FakeHost {
     th: Option<std::thread::JoinHandle<()>>,
 }
 
-#[allow(dead_code)]
 impl FakeHost {
     pub fn start(pass: bool) -> FakeHost {
         FakeHost::serve(Sock::listen(), pass, None)

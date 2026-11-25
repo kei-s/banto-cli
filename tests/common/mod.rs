@@ -1,7 +1,8 @@
 //! Shared parts of the integration tests. Every command starts from `Command::env_clear()` with a throwaway HOME and
 //! state root, and external tools are fakes ([`Tool`]).
-//! Each test binary compiles this module and uses a different part of it, so `#[allow(dead_code)]` is on each helper
-//! that some binary leaves unused (not on the whole module). A helper no binary uses is deleted.
+//! Each test binary compiles this module and uses a different part of it, so dead code is allowed once for the module.
+
+#![allow(dead_code)]
 
 pub mod fakehost;
 
@@ -14,27 +15,19 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use banto_cli::agent::claude;
 use banto_cli::names;
 
-#[allow(dead_code)]
 pub const JOB: &str = "20261116-demo-x";
 /// The TZ of the `bnt` children. `env_clear` drops TZ, and then macOS falls back to /etc/localtime while CI's ubuntu
 /// uses UTC. Expected times are written in this zone; build time strings in a test with [`TEST_TZ_OFFSET_MS`].
-#[allow(dead_code)]
 pub const TEST_TZ: &str = "Asia/Tokyo";
-#[allow(dead_code)]
 pub const TEST_TZ_OFFSET_MS: i64 = 9 * 3600 * 1000;
-#[allow(dead_code)]
 pub const BIND: &str = "bind-lead-0001";
-#[allow(dead_code)]
 pub const SID: &str = "session-lead-1";
-#[allow(dead_code)]
 pub const BANTO_TERM: &str = "term-banto-1";
 /// The banto's claude session (`bnt banto register` stores it and the watcher compares it).
-#[allow(dead_code)]
 pub const BANTO_SID: &str = "session-banto-1";
 
 /// The file names of the guides that ship (the built-in files under `bundle::DOCS_DIR`; an install writes them under
 /// `DOCS_DIR_REL`).
-#[allow(dead_code)]
 pub fn doc_files() -> Vec<&'static str> {
     banto_cli::bundle::files()
         .filter_map(|f| f.path.strip_prefix(banto_cli::bundle::DOCS_DIR))
@@ -46,13 +39,11 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 /// How long to watch for "does not wake" after the watcher subscribed to hc events. On the first events line the
 /// watcher reads the ledger again and, if it wakes, waits the settle time (100 ms in tests) and exits 2; this is long
 /// enough for that one round.
-#[allow(dead_code)]
 pub const QUIET_AFTER_LISTEN_MS: u64 = 600;
 
 /// The external tools that tests replace with fakes. [`Tool::var`] is the one place that names the environment
 /// variable through which `bnt` finds each of them.
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub enum Tool {
     Hc,
     Gh,
@@ -76,19 +67,16 @@ impl Tool {
 }
 
 /// Points a command at a fake tool.
-#[allow(dead_code)]
 pub fn use_tool(c: &mut Command, tool: Tool, path: impl AsRef<OsStr>) -> &mut Command {
     c.env(tool.var(), path)
 }
 
-#[allow(dead_code)]
 pub struct Out {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
 }
 
-#[allow(dead_code)]
 impl Out {
     pub fn ok(&self) -> &Self {
         assert_eq!(
@@ -134,7 +122,6 @@ const GIT_EMAIL: &str = "test@example.invalid";
 /// Do not let git guess a name and email (`user.useConfigOnly=true` through the environment; the throwaway HOME has
 /// no global config). macOS git guesses from the host name and passes, while CI's ubuntu refuses with `empty ident
 /// name`; with this, a test repository without an ident fails locally too. The git that `bnt` starts inherits it.
-#[allow(dead_code)]
 pub fn no_ident_guess(c: &mut Command) -> &mut Command {
     c.env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "user.useConfigOnly")
@@ -145,7 +132,6 @@ pub fn no_ident_guess(c: &mut Command) -> &mut Command {
 /// with the length of a `sleep` (a slow next command under load still finds it running). If the test fails without
 /// the signal and the throwaway root is removed, the folder of `go` is gone and the wait stops (no VERIFY child is
 /// left behind).
-#[allow(dead_code)]
 pub fn verify_until(go: &Path, then: &str) -> String {
     let dir = go.parent().expect("the signal file has a parent");
     format!(
@@ -156,7 +142,6 @@ pub fn verify_until(go: &Path, then: &str) -> String {
 }
 
 /// A git run directly by a test (HOME and PATH only, no system config, no guessed ident).
-#[allow(dead_code)]
 pub fn git_cmd(home: &Path, path: &str) -> Command {
     let mut c = Command::new("git");
     c.env_clear()
@@ -168,7 +153,6 @@ pub fn git_cmd(home: &Path, path: &str) -> Command {
 }
 
 /// Runs `git -C <dir> <args…>`, checks that it passed and returns stdout without surrounding spaces.
-#[allow(dead_code)]
 pub fn git_in(home: &Path, path: &str, dir: &Path, args: &[&str]) -> String {
     let o = git_cmd(home, path)
         .arg("-C")
@@ -186,7 +170,6 @@ pub fn git_in(home: &Path, path: &str, dir: &Path, args: &[&str]) -> String {
 
 /// Makes a test repository with a local name and email: `bnt merge` commits with the repository's ident, so a
 /// repository made without one fails.
-#[allow(dead_code)]
 pub fn init_repo(home: &Path, path: &str, dir: &Path, branch: &str) {
     std::fs::create_dir_all(dir).unwrap();
     git_in(home, path, dir, &["init", "-q", "-b", branch]);
@@ -194,7 +177,6 @@ pub fn init_repo(home: &Path, path: &str, dir: &Path, branch: &str) {
 }
 
 /// Sets a local name and email in a repository (for clones, which do not get them from [`init_repo`]).
-#[allow(dead_code)]
 pub fn set_git_ident(home: &Path, path: &str, dir: &Path) {
     git_in(home, path, dir, &["config", "user.name", GIT_NAME]);
     git_in(home, path, dir, &["config", "user.email", GIT_EMAIL]);
@@ -210,7 +192,6 @@ impl Drop for Sandbox {
     }
 }
 
-#[allow(dead_code)]
 impl Sandbox {
     pub fn new() -> Sandbox {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -355,21 +336,17 @@ impl Sandbox {
 
 /// The fake codex (login status, features list, the plugin commands and a session start; fake-codex.sh says what it
 /// answers).
-#[allow(dead_code)]
 pub const FAKE_CODEX: &str = include_str!("fake-codex.sh");
 
 /// The fake herdr-app. `ls` lists the tabs in `<dir>/herdr-tabs` (the fake hc's `run` adds one when it gets both
 /// Herdr app labels); `do …` appends its arguments to `herdr-calls.log`.
-#[allow(dead_code)]
 pub const FAKE_HERDR_APP: &str = include_str!("fake-herdr-app.sh");
 
 /// The fake hc (send, get, events and the rest; the states it knows are listed in fake-hc.sh). The fakes find their
 /// directory from their own path and do not embed the Sandbox path: macOS checks a new executable by its content on
 /// the first exec, so a script whose text changed with every test would wait about 0.2 s each time.
-#[allow(dead_code)]
 pub const FAKE_HC: &str = include_str!("fake-hc.sh");
 
-#[allow(dead_code)]
 impl Sandbox {
     /// Puts the fake hc and returns its path.
     pub fn hc(&self) -> PathBuf {
@@ -694,7 +671,6 @@ impl Sandbox {
 /// Replaces the state file `<dir>/<name>` that a fake reads: written under another name (`.<name>.tmp`, which the
 /// fakes' `*` does not match) and renamed, so the reader sees the old or the new content and never a cut file (an
 /// empty status word would read as "status unknown").
-#[allow(dead_code)]
 pub fn swap_in(dir: &Path, name: &str, body: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let tmp = dir.join(format!(".{name}.tmp"));
@@ -704,7 +680,6 @@ pub fn swap_in(dir: &Path, name: &str, body: &str) {
 
 /// Waits until the ms clock (`timefmt::now_ms`, the ledger's clock) is past `ms` and returns the new time. It ends as
 /// soon as the clock moves (not a fixed sleep), so records written after it are later than `ms`.
-#[allow(dead_code)]
 pub fn clock_past(ms: i64) -> i64 {
     assert!(
         ms < banto_cli::timefmt::now_ms() + 60_000,
@@ -719,7 +694,6 @@ pub fn clock_past(ms: i64) -> i64 {
     }
 }
 
-#[allow(dead_code)]
 impl Sandbox {
     /// Waits until the clock is past the newest record of the ledger (`events.at`, `messages.created_at`), so what is
     /// written next is ordered after it.
@@ -737,7 +711,6 @@ impl Sandbox {
 }
 
 /// A child process (the watcher) that is killed when dropped.
-#[allow(dead_code)]
 pub struct Bg {
     pub child: Option<std::process::Child>,
 }
@@ -751,7 +724,6 @@ impl Drop for Bg {
     }
 }
 
-#[allow(dead_code)]
 impl Bg {
     pub fn spawn(c: &mut Command, stdin: &str) -> Bg {
         c.stdout(Stdio::piped())
@@ -789,7 +761,6 @@ impl Bg {
 
 /// Writes the body to the child's stdin and closes it. A child that ended before reading (BrokenPipe) is fine: the
 /// test judges by its exit code and output, and under load a hook can end in a panic before it reads stdin.
-#[allow(dead_code)]
 pub fn write_stdin(child: &mut std::process::Child, body: &str) {
     let mut i = child.stdin.take().expect("stdin is piped");
     match i.write_all(body.as_bytes()) {
@@ -799,7 +770,6 @@ pub fn write_stdin(child: &mut std::process::Child, body: &str) {
     }
 }
 
-#[allow(dead_code)]
 pub fn make_executable(p: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let mut perm = std::fs::metadata(p).unwrap().permissions();
@@ -810,7 +780,6 @@ pub fn make_executable(p: &Path) {
 /// Runs the command with the given stdin (a socket, a file, …). When it has not ended after `max`, the child is
 /// stopped and the test fails, so a command that waits on stdin does not stop the suite (a passing run returns as
 /// soon as it ends).
-#[allow(dead_code)]
 pub fn run_stdin(c: &mut Command, stdin: Stdio, max: std::time::Duration) -> Out {
     c.stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(stdin);
     let mut bg = Bg {
@@ -821,7 +790,6 @@ pub fn run_stdin(c: &mut Command, stdin: Stdio, max: std::time::Duration) -> Out
 }
 
 /// Runs the command; stdin is null when `stdin` is None (a command that takes no body).
-#[allow(dead_code)]
 pub fn run(c: &mut Command, stdin: Option<&str>) -> Out {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     c.stdin(if stdin.is_some() {
@@ -842,7 +810,6 @@ pub fn run(c: &mut Command, stdin: Option<&str>) -> Out {
 }
 
 /// A body with `n` well-formed decisions (and the history section when `history`).
-#[allow(dead_code)]
 pub fn decisions_body(n: usize, history: bool) -> String {
     let mut s = String::from("Background\n\n");
     for i in 1..=n {
@@ -857,7 +824,6 @@ pub fn decisions_body(n: usize, history: bool) -> String {
 }
 
 /// The tools of the `--tools=a,b` argument of claude (one argument; empty when there is none).
-#[allow(dead_code)]
 pub fn tools_of(args: &[String]) -> Vec<String> {
     args.iter()
         .find_map(|a| a.strip_prefix("--tools="))
@@ -868,7 +834,6 @@ pub fn tools_of(args: &[String]) -> Vec<String> {
 /// Fixes the load gate (load average and free space for the worktree) through the test switches. `load` is the load
 /// average (not a number = cannot be read), `need_mb` the free space a worktree needs. The limit is fixed at 20
 /// because the default comes from the CPU count.
-#[allow(dead_code)]
 pub fn gate_env<'a>(c: &'a mut Command, load: &str, need_mb: &str) -> &'a mut Command {
     c.env(names::env_var(names::LOAD_MAX), "20")
         .env(names::env_var(names::DEV), "1")
@@ -897,7 +862,6 @@ fn fake_claude_plugin_as(dir: &Path, name: &str, installed: bool) -> PathBuf {
 }
 
 /// Sets the claude pid of terminal `term` in the ledger (the value session-start stores), to point it at a fake.
-#[allow(dead_code)]
 pub fn set_term_pid(s: &Sandbox, term: &str, pid: u32) {
     s.db()
         .execute(
@@ -910,7 +874,6 @@ pub fn set_term_pid(s: &Sandbox, term: &str, pid: u32) {
 /// Checks that the `hc run` arguments of a launch drop the unused tools and keep MCP closed unless the job allows it.
 /// The dropped tools are one argument (`--disallowedTools=a,b`) without Agent, Read, Bash, Edit or Write. With `mcp`
 /// (a `start --mcp` job) there is no `--strict-mcp-config` and `mcp__*` is not dropped; without it, both are there.
-#[allow(dead_code)]
 pub fn assert_slim_tools_mcp(args: &[String], mcp: bool) {
     use banto_cli::agent::claude::tools::{DISALLOWED_TOOLS, DISALLOWED_TOOLS_OPT, STRICT_MCP_OPT};
     assert_eq!(
@@ -961,7 +924,6 @@ pub fn assert_slim_tools_mcp(args: &[String], mcp: bool) {
     }
 }
 
-#[allow(dead_code)]
 impl Sandbox {
     /// Writes the event that `start --<flag>` writes to allow a tool group (`ev` is `MCP_EVENT`, `WEB_EVENT` or
     /// `ARTIFACT_EVENT`), for a seeded job.
@@ -988,7 +950,6 @@ impl Sandbox {
 }
 
 /// The records of going past the load gate with `--force` (events `note` with `op=gate-force`): (job, actor, data).
-#[allow(dead_code)]
 pub fn gate_forces(s: &Sandbox) -> Vec<(Option<String>, String, serde_json::Value)> {
     let db = s.db();
     let mut st = db
@@ -1012,7 +973,6 @@ pub fn gate_forces(s: &Sandbox) -> Vec<(Option<String>, String, serde_json::Valu
 
 /// A prepared directory that [`template`] returns. While it is held, it holds a shared lock (LOCK_SH), so a builder
 /// (LOCK_EX) cannot delete it as an old key. Read it as a `Path` and drop it after copying.
-#[allow(dead_code)]
 pub struct Template {
     dir: PathBuf,
     _lock: std::fs::File,
@@ -1033,7 +993,6 @@ impl std::ops::Deref for Template {
 ///
 /// A new `key` (usually [`run_key`]) builds again and deletes the old keys of the same name. Copy the content to a
 /// throwaway root with [`copy_tree`]; do not change the prepared directory.
-#[allow(dead_code)]
 pub fn template(name: &str, key: u64, build: impl FnOnce(&Path)) -> Template {
     use std::os::fd::AsRawFd;
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bnt-tpl");
@@ -1079,7 +1038,6 @@ pub fn template(name: &str, key: u64, build: impl FnOnce(&Path)) -> Template {
 }
 
 /// Copies `from` to `to` with `cp -Rp` (keeps mtimes; symlinks stay symlinks). `to` must not exist.
-#[allow(dead_code)]
 pub fn copy_tree(from: &Path, to: &Path) {
     assert!(!to.exists(), "target exists: {}", to.display());
     let o = Command::new("cp")
@@ -1100,7 +1058,6 @@ pub fn copy_tree(from: &Path, to: &Path) {
 
 /// The mark of this test run (the nextest run ID; outside nextest, this process's pid). As the key of [`template`], it
 /// builds the prepared directories again for each run.
-#[allow(dead_code)]
 pub fn run_key() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1113,7 +1070,6 @@ pub fn run_key() -> u64 {
 
 /// Copies the Sandbox that `build` makes into a prepared directory once per run ([`template`]) and returns a Sandbox
 /// made from that copy, with the absolute dir of the original Sandbox (the caller fixes the paths that moved).
-#[allow(dead_code)]
 pub fn cached_sandbox(name: &str, build: impl FnOnce() -> Sandbox) -> (Sandbox, String) {
     let tpl = template(name, run_key(), |dst| {
         let s = build();
@@ -1140,7 +1096,6 @@ pub fn cached_sandbox(name: &str, build: impl FnOnce() -> Sandbox) -> (Sandbox, 
 }
 
 /// Sets the modified time of a file in UNIX seconds (to order times without a fixed sleep).
-#[allow(dead_code)]
 pub fn set_mtime(path: &Path, secs: u64) {
     std::fs::OpenOptions::new()
         .write(true)
@@ -1151,14 +1106,12 @@ pub fn set_mtime(path: &Path, secs: u64) {
 }
 
 /// 2000-01-01 00:00:00 UTC (older than the start of any job).
-#[allow(dead_code)]
 pub const OLD_MTIME: u64 = 946_684_800;
 
 /// A fake claude (a perl parent that waits) and its one child (`sleep 600` exec'd under the name `argv0`). With
 /// `own_group` the child moves to its own process group (setpgrp), otherwise it stays in the parent's. The parent
 /// starts in its own process group, like the real claude. Dropping it stops the child, waits for the parent to reap
 /// it and exit, and checks that the child is gone (it never stops processes by name).
-#[allow(dead_code)]
 pub struct FakeClaude {
     pub bg: Bg,
     pub child: u32,
@@ -1166,7 +1119,6 @@ pub struct FakeClaude {
 
 /// The perl parent (arguments: mark file, own group or not, child name). The child writes the mark after setpgrp and
 /// before exec.
-#[allow(dead_code)]
 const FAKE_CLAUDE_PL: &str = r#"
 my ($f, $own, $name) = @ARGV;
 my $p = fork();
@@ -1180,7 +1132,6 @@ if ($p == 0) {
 waitpid($p, 0);
 "#;
 
-#[allow(dead_code)]
 impl FakeClaude {
     pub fn spawn(dir: &Path, own_group: bool, argv0: &str) -> FakeClaude {
         use std::os::unix::process::CommandExt;
@@ -1246,7 +1197,6 @@ impl Drop for FakeClaude {
 }
 
 /// The command of a pid (empty when there is no such process).
-#[allow(dead_code)]
 pub fn ps_command(pid: u32) -> String {
     let o = Command::new("/bin/ps")
         .env_clear()
@@ -1259,7 +1209,6 @@ pub fn ps_command(pid: u32) -> String {
 }
 
 /// The data of the events where report recorded processes left behind (`note` with `op` = `OP_STRAY_PROC`).
-#[allow(dead_code)]
 pub fn stray_events(s: &Sandbox) -> Vec<serde_json::Value> {
     let db = s.db();
     let mut st = db
