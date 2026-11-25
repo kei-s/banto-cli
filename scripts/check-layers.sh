@@ -13,8 +13,9 @@
 # More than the baseline, or a new pair, fails and prints the lines; fewer also fails and says to lower the baseline
 # (so that the ratchet does not loosen when someone forgets). It reads the whole current files (no git).
 # It also checks the agent boundary (docs/decisions/20261125-hc-core-only.md): no file under src/ outside src/agent/
-# names `agent::claude` (or `claude` inside `agent::{...}` on one line) on a line that is not a comment. The rest of
-# the crate goes through the functions of src/agent/mod.rs. Tests may name it (they hold the fakes of the agent).
+# names `agent::claude` (or `claude` inside `agent::{...}`, also in a use that spans lines) on a line that is not a
+# comment. The rest of the crate goes through the functions of src/agent/mod.rs. Tests may name it (they hold the
+# fakes of the agent).
 # Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
 set -eu
 
@@ -125,8 +126,15 @@ EOF
 
 # The agent boundary: "file:line: text" of each use of agent::claude outside src/agent/
 leaks=$(find src -type f -name '*.rs' | LC_ALL=C sort | awk 'index($0, "src/agent/") != 1' | while read -r f; do
-  grep -nE 'agent::(claude([^A-Za-z0-9_]|$)|[{]([^}]*[^A-Za-z0-9_])?claude([^A-Za-z0-9_]|$))' "${f}" \
-    | grep -vE '^[0-9]+:[ 	]*//' | sed "s|^|${f}:|" || true
+  # "line:text" of each line that is not a comment, with a use that spans lines (rustfmt's grouped form) joined into
+  # the line where it starts
+  awk '
+    /^[ \t]*\/\// { next }
+    buf != "" { buf = buf " " $0; if (index($0, ";")) { print start ":" buf; buf = "" } next }
+    /^[ \t]*(pub(\([a-z]+\))? )?use / && !index($0, ";") { buf = $0; start = FNR; next }
+    { print FNR ":" $0 }
+  ' "${f}" | grep -E '^[0-9]+:.*agent::(claude([^A-Za-z0-9_]|$)|[{]([^}]*[^A-Za-z0-9_])?claude([^A-Za-z0-9_]|$))' \
+    | sed "s|^|${f}:|" || true
 done)
 if [ -n "${leaks}" ]; then
   failed=1

@@ -877,16 +877,18 @@ fn install(opts: &Opts, env: &Env) -> Res<()> {
     // 5. The ledger copy and the approval and major gates
     let (note, post_dir) = run.ledger_gates()?;
     check_signal()?;
-    // bnt's place moved when the old one is still there (anything at that path, even a symlink)
-    let moved = fs::symlink_metadata(&run.p.old).is_ok();
+    // bnt's place moves when the old one still holds something bnt made there (only the user's files left: no move)
+    let old_parts = run.old_parts()?;
+    let moved = fs::symlink_metadata(&run.p.old).is_ok_and(|m| m.is_dir())
+        && holds_made(&run.p.old, Path::new(""), &old_parts);
     // 5'. The plugin
     let plugin_changed = run.place_plugin(&mut guard, moved)?;
     check_signal()?;
     // 6. Switch
     let sync_ng = run.switch()?;
-    // 6'. Take what bnt made out of the old place
-    let left = if moved {
-        run.retire_old_place()?
+    // 6'. Take what bnt made out of the old place, and list what is left there
+    let left = if fs::symlink_metadata(&run.p.old).is_ok() {
+        run.retire_old_place(&old_parts)?
     } else {
         Vec::new()
     };
@@ -1671,33 +1673,32 @@ impl Run<'_> {
         Ok(Some(names::HOOK_SYNC_SETTINGS.to_string()))
     }
 
-    /// Step 6': bnt's place moved from [`names::OLD_PLACE_REL`] to [`names::DOCS_DIR_REL`], and the switch put every
-    /// part in the new place. Removes from the old place only what bnt made there (the binary links, bnt-rollback, the
-    /// guides some version shipped, the plugin, the sdk-host entry, and their leftovers of a stopped install), then the
-    /// folders that became empty. Returns what is left: bnt did not make it, so it is not removed. A symlink or a file
-    /// at the old path is left as it is.
-    fn retire_old_place(&self) -> Res<Vec<PathBuf>> {
-        let old = &self.p.old;
-        if !fs::symlink_metadata(old)?.is_dir() {
-            return Ok(vec![old.clone()]);
-        }
+    /// What bnt made in its place before the move ([`names::OLD_PLACE_REL`]), relative to that place: the binary links,
+    /// bnt-rollback, the plugin's files, the sdk-host entry and the guides some version shipped.
+    fn old_parts(&self) -> Res<OldParts> {
         // the parts, relative to the place (the same names as in the new place)
         let rel = |p: &Path| -> PathBuf {
             p.strip_prefix(self.p.home.join(names::DOCS_DIR_REL))
                 .map(Path::to_path_buf)
                 .unwrap_or_default()
         };
-        let mut made: Vec<PathBuf> = [
+        let mut files: Vec<PathBuf> = [
             &self.p.link,
             &self.p.stats_link,
             &self.p.rollback,
-            &self.p.plugin_dir,
             &self.p.sdk_entry,
         ]
         .iter()
         .map(|p| rel(p))
         .collect();
-        made.push(rel(&self.p.rollback).with_file_name(format!("{BIN}-install")));
+        files.push(rel(&self.p.rollback).with_file_name(format!("{BIN}-install")));
+        // the plugin, file by file (a file the user put in the folder is not bnt's)
+        let plugin = rel(&self.p.plugin_dir);
+        files.extend(
+            self.files
+                .under(bundle::PLUGIN_DIR)
+                .map(|(r, _)| plugin.join(r)),
+        );
         // the guides of this version and those that some version shipped (releases/*/docs/)
         let mut guides: Vec<String> = self
             .files
@@ -1713,28 +1714,29 @@ impl Run<'_> {
                 guides.push(f.file_name().to_string_lossy().into_owned());
             }
         }
-        made.extend(
+        files.extend(
             guides
                 .iter()
                 .filter(|n| n.ends_with(".md"))
                 .map(PathBuf::from),
         );
-        // a part, or what a stopped install left next to it (<part>.tmp.<pid>, <part>.new.<pid>, <part>.old.<pid>)
-        let is_made = |r: &Path| {
-            made.iter().any(|m| {
-                r == m
-                    || (r.parent() == m.parent()
-                        && r.file_name().zip(m.file_name()).is_some_and(|(a, b)| {
-                            let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
-                            [".tmp.", ".new.", ".old."]
-                                .iter()
-                                .any(|s| a.starts_with(&format!("{b}{s}")))
-                        }))
-            })
-        };
+        // what a stopped install leaves next to a part: <file>.tmp.<pid>, <plugin>.new.<pid>, <plugin>.old.<pid>
+        let mut heads = files.clone();
+        heads.push(plugin);
+        Ok(OldParts { files, heads })
+    }
+
+    /// Step 6': Removes from the old place ([`names::OLD_PLACE_REL`]) only what bnt made there (`parts`), then the
+    /// folders that became empty by it. Returns what is left: bnt did not make it, so it is not removed. A symlink or a
+    /// file at the old path is left as it is.
+    fn retire_old_place(&self, parts: &OldParts) -> Res<Vec<PathBuf>> {
+        let old = &self.p.old;
+        if !fs::symlink_metadata(old)?.is_dir() {
+            return Ok(vec![old.clone()]);
+        }
         let mut left = Vec::new();
-        retire_walk(old, Path::new(""), &is_made, &mut left)?;
-        if fs::read_dir(old)?.next().is_none() {
+        if retire_walk(old, Path::new(""), parts, &mut left)? && fs::read_dir(old)?.next().is_none()
+        {
             fs::remove_dir(old)?;
         }
         Ok(left)
@@ -1840,39 +1842,74 @@ impl Run<'_> {
     }
 }
 
-/// Removes the entries of `dir` (at `rel` under the old place) that `is_made`, goes into the other folders, and removes
-/// a folder that became empty. What is kept goes to `left`.
-fn retire_walk(
-    dir: &Path,
-    rel: &Path,
-    is_made: &dyn Fn(&Path) -> bool,
-    left: &mut Vec<PathBuf>,
-) -> Res<()> {
+/// What bnt made in its old place, relative to it ([`Run::old_parts`]).
+struct OldParts {
+    /// The files bnt wrote
+    files: Vec<PathBuf>,
+    /// The parts a stopped install leaves copies next to (`<part>.tmp.<pid>`, `.new.<pid>`, `.old.<pid>`)
+    heads: Vec<PathBuf>,
+}
+
+impl OldParts {
+    fn is_made(&self, r: &Path) -> bool {
+        self.files.iter().any(|m| r == m)
+            || self.heads.iter().any(|m| {
+                r.parent() == m.parent()
+                    && r.file_name().zip(m.file_name()).is_some_and(|(a, b)| {
+                        let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+                        [".tmp.", ".new.", ".old."]
+                            .iter()
+                            .any(|s| a.starts_with(&format!("{b}{s}")))
+                    })
+            })
+    }
+}
+
+/// Whether `dir` (at `rel` under the old place) holds anything bnt made.
+fn holds_made(dir: &Path, rel: &Path, parts: &OldParts) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        let r = rel.join(e.file_name());
+        parts.is_made(&r)
+            || (e.file_type().is_ok_and(|t| t.is_dir()) && holds_made(&e.path(), &r, parts))
+    })
+}
+
+/// Removes the entries of `dir` (at `rel` under the old place) that bnt made, goes into the other folders, and removes
+/// a folder that became empty because something was removed from it (an empty folder of the user stays). What is kept
+/// goes to `left`. Returns whether it removed anything.
+fn retire_walk(dir: &Path, rel: &Path, parts: &OldParts, left: &mut Vec<PathBuf>) -> Res<bool> {
     let mut names: Vec<_> = fs::read_dir(dir)?
         .flatten()
         .map(|e| e.file_name())
         .collect();
     names.sort();
+    let mut removed = false;
     for n in names {
         let p = dir.join(&n);
         let r = rel.join(&n);
         let meta = fs::symlink_metadata(&p)?;
-        if is_made(&r) {
+        if parts.is_made(&r) {
             if meta.is_dir() {
                 fs::remove_dir_all(&p)?;
             } else {
                 fs::remove_file(&p)?;
             }
+            removed = true;
         } else if meta.is_dir() {
-            retire_walk(&p, &r, is_made, left)?;
-            if fs::read_dir(&p)?.next().is_none() {
+            if retire_walk(&p, &r, parts, left)? && fs::read_dir(&p)?.next().is_none() {
                 fs::remove_dir(&p)?;
+                removed = true;
+            } else if fs::read_dir(&p)?.next().is_none() {
+                left.push(p);
             }
         } else {
             left.push(p);
         }
     }
-    Ok(())
+    Ok(removed)
 }
 
 /// Points the symlink `link` at `to` (a new link renamed over the old one).

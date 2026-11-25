@@ -658,6 +658,7 @@ fn move_keeps_what_bnt_did_not_make() {
     let old = sb.home().join(OLD_PLACE_REL);
     fs::write(old.join("notes.md"), "mine\n").unwrap();
     fs::write(old.join("bin/my-tool"), "mine\n").unwrap();
+    fs::write(old.join("plugin/my-notes.txt"), "mine\n").unwrap();
     let o = sb.install(&["--first-install"]);
     assert_eq!(
         o.status.code(),
@@ -666,12 +667,42 @@ fn move_keeps_what_bnt_did_not_make() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert_eq!(sb.current(), git_of_bnt());
-    assert_eq!(Sandbox::tree(&old), ["bin/my-tool", "notes.md"]);
+    assert_eq!(
+        Sandbox::tree(&old),
+        ["bin/my-tool", "notes.md", "plugin/my-notes.txt"]
+    );
     let out = String::from_utf8_lossy(&o.stdout);
+    for f in ["notes.md", "plugin/my-notes.txt"] {
+        assert!(out.contains(&old.join(f).display().to_string()), "{out}");
+    }
+}
+
+/// When only the user's files are left in the old place, the next install moves nothing again: no marketplace
+/// removal, no move in history and no move line; it still lists the files and doctor still reports NG (exit 5)
+#[test]
+fn install_with_only_user_files_left_does_not_move_again() {
+    let sb = Sandbox::new();
+    sb.seed_old_place(OLD);
+    let old = sb.home().join(OLD_PLACE_REL);
+    fs::write(old.join("notes.md"), "mine\n").unwrap();
+    assert_eq!(sb.install(&["--first-install"]).status.code(), Some(5));
+    fs::remove_file(sb.root.join("claude-calls.log")).unwrap();
+    let o = sb.install(&["--first-install", "--force"]);
+    assert_eq!(o.status.code(), Some(5));
+    let calls = sb.claude_calls();
+    assert!(!calls.contains("marketplace remove"), "{calls}");
+    let note = sb.history().pop().unwrap()[6].clone();
+    assert!(!note.contains(OLD_PLACE_REL), "{note}");
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_ne!(
+        out.lines().last(),
+        Some(place_moved_line(AgentKind::Claude))
+    );
     assert!(
         out.contains(&old.join("notes.md").display().to_string()),
         "{out}"
     );
+    assert_eq!(Sandbox::tree(&old), ["notes.md"]);
 }
 
 /// After the move, the next install has nothing to move: it does not take the marketplace out again, makes no old

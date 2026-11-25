@@ -20,12 +20,13 @@ and a rollback to a version from before the move (it looks for its parts there).
   `plugin/`, `sdk-host/bin/bnt-sdk-host` and `releases/`. `names::DOCS_DIR_REL`, `BIN_LINK_REL`, `ROLLBACK_REL`,
   `SDK_HOST_REL`, the plugin root of the Claude adapter, `share/plugin/hooks/hooks.json`, the scripts, the sdk-host
   and the guides name it. `names::OLD_PLACE_REL` (`.claude/banto`) is read only by the move and doctor.
-- `bnt self install` moves it when anything is at `~/.claude/banto`:
+- `bnt self install` moves it when `~/.claude/banto` still holds something `bnt` made there (when only the user's
+  files are left, it moves nothing again: it only lists them, and doctor reports NG):
   - the plugin step runs `bnt hook install-plugin --moved`: Claude Code's `claude plugin marketplace remove banto`
     (which also removes the plugin installed from it), then `marketplace add` from the new root and `plugin install`;
-  - after the switch it removes from the old place only what `bnt` made there (the parts above, the guide names that
-    some version shipped, and the `.tmp.`, `.new.` and `.old.` leftovers of a stopped install), then the folders that
-    became empty. Anything else stays; the install prints the list and a fix line, and `bnt doctor` reports NG while
+  - after the switch it removes from the old place only what `bnt` made there (the parts above, the plugin file by
+    file, the guide names that some version shipped, and the `.tmp.`, `.new.` and `.old.` leftovers of a stopped
+    install), then the folders that became empty by it. Anything else stays; the install prints the list and a fix line, and `bnt doctor` reports NG while
     `~/.claude/banto` is there (so the post-install doctor makes the install exit 5). A symlink or a file at the old
     path is left as it is;
   - the current version for the version checks and history comes from the old link when the new one is missing;

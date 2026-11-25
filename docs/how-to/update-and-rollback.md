@@ -37,9 +37,9 @@ Versions before the move kept `bnt` in `~/.claude/banto/`; now it is in `~/.loca
   root (Claude Code: `claude plugin marketplace remove banto`, then `add`), and removes the `bnt` hooks of either place
   from `~/.claude/settings.json`.
 - It removes from `~/.claude/banto/` only what `bnt` made there (the binary links, `bnt-rollback`, the guides, the
-  plugin, `sdk-host/bin/bnt-sdk-host`), then the folder when it is empty. A file you put there stays: the install
-  lists it with a fix line, and `bnt doctor` reports NG until you move it and remove the folder. No symlink is left
-  at the old place.
+  plugin's files, `sdk-host/bin/bnt-sdk-host`), then the folder when it is empty. A file you put there stays: the
+  install lists it with a fix line, and `bnt doctor` reports NG until you move it and remove the folder (the next
+  install moves nothing again). No symlink is left at the old place.
 - Its last line says to restart the running banto, leads and workers: they still have the guides and hooks of the
   old place, which is gone.
 
