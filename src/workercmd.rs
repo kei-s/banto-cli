@@ -885,7 +885,7 @@ pub fn cmd_verify(rest: &[String], env: &Env) -> Res<()> {
     };
     match verify_in(&mut l, &ctx, env, &v, &usage)? {
         steps::Guarded::Ran(()) => Ok(()),
-        steps::Guarded::Busy | steps::Guarded::Ended(_) => Err(Fail::new(
+        steps::Guarded::Busy | steps::Guarded::Ended => Err(Fail::new(
             Code::Already,
             "someone else is running verify (the same step is running)",
             format!("wait for it to end with {BIN} wait"),
@@ -1032,7 +1032,7 @@ fn verify_in(
         })?;
         match t {
             steps::Take::Busy => return Ok(steps::Guarded::Busy),
-            steps::Take::Ended(st) => return Ok(steps::Guarded::Ended(st)),
+            steps::Take::Ended(_) => return Ok(steps::Guarded::Ended),
             steps::Take::Took => {}
         }
     }

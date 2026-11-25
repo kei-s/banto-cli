@@ -119,7 +119,6 @@ pub enum State {
 /// One entry of the queue (in the order of joining).
 #[derive(Debug, Clone)]
 pub struct View {
-    pub ticket: u64,
     pub key: String,
     pub kind: Kind,
     pub pid: u32,
@@ -320,7 +319,6 @@ pub fn peek(root: &Path) -> Res<Vec<View>> {
             _ => continue,
         };
         v.push(View {
-            ticket: i.ticket,
             key: i.e.key,
             kind: i.e.kind,
             pid: i.e.pid,

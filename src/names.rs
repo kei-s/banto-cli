@@ -155,8 +155,6 @@ pub const LEAD_FINISH_DOC: &str = "lead-finish.md";
 
 /// The brief template (a file under `DOCS_DIR_REL`).
 pub const BRIEF_DOC: &str = "brief.md";
-/// The ask rules: when to ask and when not to.
-pub const ASK_RULES_DOC: &str = "ask-rules.md";
 /// The topic of `bnt help <topic>` that lists the always-ask items.
 pub const HELP_ASK_RULES: &str = "ask-rules";
 
@@ -205,22 +203,6 @@ pub const ROOT: &str = "ROOT";
 
 /// The env suffix of the test doors (`BANTO_DEV=1` turns them on).
 pub const DEV: &str = "DEV";
-
-/// The guides that ship (an install writes them under `DOCS_DIR_REL`).
-pub const DOC_FILES: &[&str] = &[
-    BANTO_DOC,
-    LEAD_DOC,
-    LEAD_START_DOC,
-    LEAD_WORKERS_DOC,
-    LEAD_MERGE_DOC,
-    LEAD_INSTALL_DOC,
-    LEAD_DECISION_DOC,
-    LEAD_FINISH_DOC,
-    WORKER_DOC,
-    REVIEWER_DOC,
-    BRIEF_DOC,
-    ASK_RULES_DOC,
-];
 
 /// The head of every environment variable of `bnt` (`<this>ROLE`, `<this>JOB`, `<this>HC_BIN`, …).
 pub const ENV_PREFIX: &str = "BANTO_";

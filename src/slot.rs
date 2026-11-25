@@ -57,7 +57,6 @@ pub fn slot_path(root: &Path, n: u32) -> PathBuf {
 #[derive(Debug)]
 pub struct Held {
     _f: File,
-    pub n: u32,
 }
 
 /// Takes one slot without waiting; None when none is free.
@@ -69,7 +68,7 @@ pub fn try_take(root: &Path, slots: u32, holder: &str) -> Res<Option<Held>> {
                 // the holder's line (status shows it; the slot is held even when it cannot be written)
                 let _ = f.set_len(0);
                 let _ = f.write_all(format!("{holder}\n").as_bytes());
-                return Ok(Some(Held { _f: f, n }));
+                return Ok(Some(Held { _f: f }));
             }
         }
         if i + 1 < RETRY {

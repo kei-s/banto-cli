@@ -61,8 +61,3 @@ const FILES: &[File] = &[
 pub fn files() -> impl Iterator<Item = &'static File> {
     FILES.iter().chain(crate::agent::plugin_files())
 }
-
-/// The files under `dir` (one of the folder constants above), with the path after `dir`.
-pub fn under(dir: &'static str) -> impl Iterator<Item = (&'static str, &'static File)> {
-    files().filter_map(move |f| f.path.strip_prefix(dir).map(|rest| (rest, f)))
-}

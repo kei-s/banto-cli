@@ -173,7 +173,6 @@ pub fn count_new_root(conn: &Connection, final_live: &HashMap<String, bool>) -> 
 
 #[derive(Debug, Clone)]
 pub struct StartOut {
-    pub name: String,
     pub message: i64,
     pub gate: Gate,
     /// the overlaps of declarations that were told and let through (paths of kind repo with kind repo)
@@ -378,7 +377,6 @@ pub fn start_tx(
     )?;
     crate::context::register_term(conn, &spec.short, name, &Role::Lead, bind)?;
     Ok(StartOut {
-        name: name.into(),
         message: posted.id(),
         gate,
         overlaps,

@@ -293,22 +293,20 @@ pub struct TermRow {
     pub name: String,
     pub job: Option<String>,
     pub role: Role,
-    pub bind: Option<String>,
     pub session_id: Option<String>,
 }
 
 fn term_by_bind(conn: &Connection, bind: &str) -> Res<Option<TermRow>> {
     Ok(conn
         .query_row(
-            "SELECT name, job, role, bind, session_id FROM terms WHERE bind=?1",
+            "SELECT name, job, role, session_id FROM terms WHERE bind=?1",
             params![bind],
             |r| {
                 Ok(TermRow {
                     name: r.get(0)?,
                     job: r.get(1)?,
                     role: r.get(2)?,
-                    bind: r.get(3)?,
-                    session_id: r.get(4)?,
+                    session_id: r.get(3)?,
                 })
             },
         )

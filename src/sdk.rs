@@ -1027,8 +1027,6 @@ pub fn banto_conv_for(
 /// The result of [`mark_lost_hosts_nowait`].
 #[derive(Debug, Default)]
 pub struct LostScan {
-    /// the terminal names written as lost
-    pub terms: Vec<String>,
     /// the session_ids of conversations seen as lost that could not be written because the write lock was held (they read as
     /// lost; the next status writes them)
     pub unwritten: Vec<String>,
@@ -1057,12 +1055,8 @@ pub fn mark_lost_hosts_nowait(l: &mut Ledger, env: &Env) -> Res<LostScan> {
         return Ok(LostScan::default());
     }
     match l.try_write(crate::ledger::TRY_WRITE_WAIT, |tx| write_lost(tx, &gone))? {
-        Some(terms) => Ok(LostScan {
-            terms,
-            unwritten: Vec::new(),
-        }),
+        Some(_) => Ok(LostScan::default()),
         None => Ok(LostScan {
-            terms: Vec::new(),
             unwritten: gone.into_iter().map(|c| c.session_id).collect(),
         }),
     }

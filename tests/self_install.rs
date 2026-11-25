@@ -17,7 +17,7 @@ use banto_cli::agent::claude::{PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON, SETTINGS_JSON_
 use banto_cli::agent::{AgentKind, place_moved_line};
 use banto_cli::bundle;
 use banto_cli::names::{
-    BIN, BIN_LINK_REL, DB_FILE, DOC_FILES, DOCS_DIR_REL, OLD_PLACE_REL, RELEASES_REL, ROLLBACK_REL,
+    BANTO_DOC, BIN, BIN_LINK_REL, DB_FILE, DOCS_DIR_REL, OLD_PLACE_REL, RELEASES_REL, ROLLBACK_REL,
     SDK_HOST_REL, STATE_ROOT_REL, env_var,
 };
 
@@ -172,8 +172,8 @@ impl Sandbox {
                 .map(|p| p.display().to_string().into_bytes())
                 .unwrap_or_default(),
         ];
-        let mut files: Vec<PathBuf> = DOC_FILES
-            .iter()
+        let mut files: Vec<PathBuf> = common::doc_files()
+            .into_iter()
             .map(|f| self.home().join(DOCS_DIR_REL).join(f))
             .collect();
         files.push(self.home().join(PLUGIN_DIR_REL).join(PLUGIN_HOOKS_JSON));
@@ -207,7 +207,7 @@ impl Sandbox {
         common::make_executable(&dir.join(BIN));
         let docs = self.home().join(DOCS_DIR_REL);
         fs::create_dir_all(&docs).unwrap();
-        for f in DOC_FILES {
+        for f in common::doc_files() {
             let t = format!("{name} {f}\n");
             fs::write(dir.join("docs").join(f), &t).unwrap();
             fs::write(docs.join(f), &t).unwrap();
@@ -262,14 +262,14 @@ impl Sandbox {
         std::os::unix::fs::symlink(dir.join(BIN), old.join("bin").join(BIN)).unwrap();
         std::os::unix::fs::symlink(dir.join(BIN), old.join("bin/bnt-stats")).unwrap();
         fs::write(old.join("bin/bnt-rollback"), "#!/bin/sh\nexit 1\n").unwrap();
-        for f in DOC_FILES {
+        for f in common::doc_files() {
             fs::copy(dir.join("docs").join(f), old.join(f)).unwrap();
         }
         fs::create_dir_all(old.join("sdk-host/bin")).unwrap();
         fs::write(old.join("sdk-host/bin/bnt-sdk-host"), "#!/bin/sh\nexit 1\n").unwrap();
         // the version in the new place is not there yet: only the old place has its parts
         let _ = fs::remove_file(self.link());
-        for f in DOC_FILES {
+        for f in common::doc_files() {
             let _ = fs::remove_file(self.home().join(DOCS_DIR_REL).join(f));
         }
         let _ = fs::remove_dir_all(self.home().join(PLUGIN_DIR_REL));
@@ -385,7 +385,7 @@ fn first_install_places_the_release() {
     let out = ok(&sb.install(&["--first-install"]));
     let v = git_of_bnt();
     assert_eq!(sb.current(), v);
-    for f in DOC_FILES {
+    for f in common::doc_files() {
         assert_eq!(
             fs::read(sb.home().join(DOCS_DIR_REL).join(f)).unwrap(),
             fs::read(src_dir().join("share/docs").join(f)).unwrap(),
@@ -648,8 +648,8 @@ fn install_moves_the_old_place() {
     assert_eq!(sb.current(), v);
     assert!(!sb.home().join(OLD_PLACE_REL).exists());
     assert_eq!(
-        fs::read(sb.home().join(DOCS_DIR_REL).join(DOC_FILES[0])).unwrap(),
-        fs::read(src_dir().join("share/docs").join(DOC_FILES[0])).unwrap()
+        fs::read(sb.home().join(DOCS_DIR_REL).join(BANTO_DOC)).unwrap(),
+        fs::read(src_dir().join("share/docs").join(BANTO_DOC)).unwrap()
     );
     // the marketplace was taken out and added again from the new root
     let calls = sb.claude_calls();
@@ -780,8 +780,8 @@ fn rollback_goes_back_to_the_seeded_version() {
     ok(&sb.rollback(&[]));
     assert_eq!(sb.current(), OLD);
     assert_eq!(
-        fs::read_to_string(sb.home().join(DOCS_DIR_REL).join(DOC_FILES[0])).unwrap(),
-        format!("{OLD} {}\n", DOC_FILES[0])
+        fs::read_to_string(sb.home().join(DOCS_DIR_REL).join(BANTO_DOC)).unwrap(),
+        format!("{OLD} {BANTO_DOC}\n")
     );
 }
 

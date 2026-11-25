@@ -32,6 +32,15 @@ pub const BANTO_TERM: &str = "term-banto-1";
 #[allow(dead_code)]
 pub const BANTO_SID: &str = "session-banto-1";
 
+/// The file names of the guides that ship (the built-in files under `bundle::DOCS_DIR`; an install writes them under
+/// `DOCS_DIR_REL`).
+#[allow(dead_code)]
+pub fn doc_files() -> Vec<&'static str> {
+    banto_cli::bundle::files()
+        .filter_map(|f| f.path.strip_prefix(banto_cli::bundle::DOCS_DIR))
+        .collect()
+}
+
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// How long to watch for "does not wake" after the watcher subscribed to hc events. On the first events line the

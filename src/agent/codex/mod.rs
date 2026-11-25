@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::launch::Launch;
-use crate::names::{self, BIN};
+use crate::names;
 
 use super::InputBox;
 
@@ -276,12 +276,4 @@ pub fn launches_child(head: &str, words: &[String]) -> bool {
 /// The input box is not read from the codex screen: delivery sends as for a screen without one (hc waits for idle).
 pub fn input_box(_screen: &str) -> InputBox {
     InputBox::Missing
-}
-
-/// `bnt hook sync-settings` for codex: bnt writes nothing in the Codex settings (its hooks come with the plugin).
-pub fn sync_settings_line() -> String {
-    format!(
-        "{BIN} hook {}: not used for codex (the {BIN} plugin carries the hooks; nothing written)",
-        names::HOOK_SYNC_SETTINGS
-    )
 }

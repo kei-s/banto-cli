@@ -22,9 +22,9 @@ use banto_cli::agent::claude::{
     PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON, SETTINGS_JSON_REL as CLAUDE_SETTINGS_JSON_REL,
 };
 use banto_cli::names::{
-    BIN, BIN_LINK_REL, CONFIG_DIR, CONFIG_FILE, DB_FILE, DOC_FILES, DOCS_DIR_REL,
-    INSTALL_APPROVED_ENV, INSTALL_FIRST_ENV, INSTALL_JOB_ENV, RELEASES_REL, ROLLBACK_REL,
-    STATE_ROOT_REL, STATS_BIN, XDG_CONFIG_DEFAULT_REL, env_var,
+    BIN, BIN_LINK_REL, CONFIG_DIR, CONFIG_FILE, DB_FILE, DOCS_DIR_REL, INSTALL_APPROVED_ENV,
+    INSTALL_FIRST_ENV, INSTALL_JOB_ENV, RELEASES_REL, ROLLBACK_REL, STATE_ROOT_REL, STATS_BIN,
+    XDG_CONFIG_DEFAULT_REL, env_var,
 };
 
 const SQLITE3: &str = "/usr/bin/sqlite3";
@@ -62,8 +62,8 @@ fn plugin_hooks_rel() -> PathBuf {
 
 /// The guides and the plugin hooks.json under HOME `home` (in hooks.json, `abs`, the absolute HOME, goes back to @HOME@)
 fn shipped_in(home: &Path, abs: &str) -> Vec<Vec<u8>> {
-    let mut v: Vec<Vec<u8>> = DOC_FILES
-        .iter()
+    let mut v: Vec<Vec<u8>> = common::doc_files()
+        .into_iter()
         .map(|f| fs::read(home.join(DOCS_DIR_REL).join(f)).unwrap())
         .collect();
     let hooks = fs::read_to_string(home.join(plugin_hooks_rel())).unwrap();
@@ -210,7 +210,7 @@ impl Sandbox {
         )
         .unwrap();
         fs::create_dir_all(sb.repo().join("share/docs")).unwrap();
-        for f in DOC_FILES {
+        for f in common::doc_files() {
             fs::copy(
                 src_dir().join("share/docs").join(f),
                 sb.repo().join("share/docs").join(f),
@@ -541,7 +541,10 @@ impl Sandbox {
                 .map(|p| p.display().to_string().into_bytes())
                 .unwrap_or_default(),
         )];
-        let mut files: Vec<PathBuf> = DOC_FILES.iter().map(|f| self.docs().join(f)).collect();
+        let mut files: Vec<PathBuf> = common::doc_files()
+            .into_iter()
+            .map(|f| self.docs().join(f))
+            .collect();
         files.push(self.home().join(plugin_hooks_rel()));
         files.push(self.home().join(ROLLBACK_REL));
         files.push(self.home().join(retired_install_rel()));
@@ -637,7 +640,7 @@ fn passing_install_appends_one_history_line() {
         "{date}"
     );
     // Each version keeps its bnt, guides and hooks.json
-    for f in DOC_FILES {
+    for f in common::doc_files() {
         assert!(sb.rel().join(&h2).join("docs").join(f).is_file(), "{f}");
     }
     assert!(
@@ -703,7 +706,7 @@ fn smoke_failure_switches_nothing_and_records_ng() {
     sb2.commit();
     assert!(!sb2.install_bin(&bad, &[]).status.success());
     assert!(fs::symlink_metadata(sb2.link()).is_err());
-    for f in DOC_FILES {
+    for f in common::doc_files() {
         assert!(!sb2.docs().join(f).exists(), "{f}");
     }
     assert_eq!(sb2.history().last().unwrap().result, "ng-smoke");
@@ -1705,20 +1708,23 @@ fn install_places_stats_bin_and_rollback_drops_it() {
     assert!(fs::symlink_metadata(&stats_link).is_err());
 }
 
-/// install puts the guides of share/docs in ~/.local/share/banto/; the list in names.rs and share/docs agree
+/// install puts the guides of share/docs in ~/.local/share/banto/; the built-in list and share/docs agree
 #[test]
-fn install_places_docs_listed_in_names_rs() {
+fn install_places_the_built_in_docs() {
     let mut on_disk: Vec<String> = fs::read_dir(src_dir().join("share/docs"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     on_disk.sort();
-    let mut listed: Vec<String> = DOC_FILES.iter().map(|s| s.to_string()).collect();
+    let mut listed: Vec<String> = common::doc_files()
+        .into_iter()
+        .map(|s| s.to_string())
+        .collect();
     listed.sort();
     assert_eq!(on_disk, listed);
     let sb = Sandbox::new();
     sb.ok(sb.install(&[]));
-    for f in DOC_FILES {
+    for f in common::doc_files() {
         assert_eq!(
             fs::read(sb.home().join(DOCS_DIR_REL).join(f)).unwrap(),
             fs::read(src_dir().join("share/docs").join(f)).unwrap(),
@@ -1730,7 +1736,7 @@ fn install_places_docs_listed_in_names_rs() {
 /// The shipped guides have no personal values (this user's home, tools of the earlier setup)
 #[test]
 fn shipped_docs_have_no_personal_values() {
-    for f in DOC_FILES {
+    for f in common::doc_files() {
         let t = fs::read_to_string(src_dir().join("share/docs").join(f)).unwrap();
         for bad in [
             "/Users/",
@@ -1816,7 +1822,7 @@ fn docs_set_follows_version_and_keeps_user_md() {
         !sb.docs().join("extra-test.md").exists(),
         "back at B, the guide of A was left"
     );
-    for f in DOC_FILES {
+    for f in common::doc_files() {
         assert!(sb.docs().join(f).is_file(), "{f}");
     }
     assert_eq!(fs::read_to_string(&mine).unwrap(), "the user put this\n");

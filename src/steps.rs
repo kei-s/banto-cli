@@ -271,8 +271,8 @@ pub enum Guarded<T> {
     Ran(T),
     /// someone else runs it (running)
     Busy,
-    /// already ended (the state)
-    Ended(StepState),
+    /// already ended
+    Ended,
 }
 
 /// Guards step `f` by its key: when taken, writes events op=start, runs it and writes the end (exit 0 or the code of the
@@ -294,7 +294,7 @@ pub fn guarded<T>(
     })?;
     match t {
         Take::Busy => return Ok(Guarded::Busy),
-        Take::Ended(st) => return Ok(Guarded::Ended(st)),
+        Take::Ended(_) => return Ok(Guarded::Ended),
         Take::Took => {}
     }
     match f(l) {
@@ -330,7 +330,7 @@ pub fn cli_guarded<T>(
 ) -> Res<T> {
     match guarded(l, actor, s, true, f)? {
         Guarded::Ran(v) => Ok(v),
-        Guarded::Busy | Guarded::Ended(_) => Err(busy_fail(what, s)),
+        Guarded::Busy | Guarded::Ended => Err(busy_fail(what, s)),
     }
 }
 

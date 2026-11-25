@@ -36,15 +36,12 @@ pub struct Answer {
 #[derive(Debug, Clone)]
 pub struct AskRecord {
     pub seq: i64,
-    pub at: i64,
-    pub tool_use_id: Option<String>,
     pub answers: Vec<Answer>,
 }
 
 #[derive(Debug, Clone)]
 pub struct PromptRecord {
     pub seq: i64,
-    pub at: i64,
     pub prompt: String,
 }
 
@@ -57,7 +54,7 @@ pub struct Records {
 /// The button answers and the user's words of session `sid` after `after_ms` (milliseconds), in seq order.
 pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
     let mut st = conn.prepare(
-        "SELECT seq, at, ev, data FROM events WHERE ev IN (?1, ?2) AND at > ?3
+        "SELECT seq, ev, data FROM events WHERE ev IN (?1, ?2) AND at > ?3
            AND json_valid(data) AND json_extract(data, '$.session') = ?4 ORDER BY seq",
     )?;
     let rows = st
@@ -71,15 +68,14 @@ pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
                 ))
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Records::default();
-    for (seq, at, ev, data) in rows {
+    for (seq, ev, data) in rows {
         let Ok(d) = serde_json::from_str::<Value>(&data) else {
             continue;
         };
@@ -98,15 +94,7 @@ pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
                         .collect()
                 })
                 .unwrap_or_default();
-            out.asks.push(AskRecord {
-                seq,
-                at,
-                tool_use_id: d
-                    .get("tool_use_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                answers,
-            });
+            out.asks.push(AskRecord { seq, answers });
         } else if let Some(p) = d
             .get("prompt")
             .and_then(Value::as_str)
@@ -114,7 +102,6 @@ pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
         {
             out.prompts.push(PromptRecord {
                 seq,
-                at,
                 prompt: p.to_string(),
             });
         }
@@ -132,7 +119,7 @@ pub fn answered_asks(
     after_ms: i64,
 ) -> Res<Vec<AskRecord>> {
     let mut st = conn.prepare(
-        "SELECT e.seq, a.answered_at, a.answers FROM asks a JOIN events e
+        "SELECT e.seq, a.answers FROM asks a JOIN events e
            ON e.ev = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.op') = ?2
               AND json_extract(e.data, '$.ask') = a.id
          WHERE a.state = ?3 AND a.asker = ?4 AND a.answered_by = ?5 AND a.answered_at > ?6
@@ -151,21 +138,13 @@ pub fn answered_asks(
                 job,
                 ref_id
             ],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            },
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
         .into_iter()
-        .map(|(seq, at, ans)| AskRecord {
+        .map(|(seq, ans)| AskRecord {
             seq,
-            at,
-            tool_use_id: None,
             answers: ans
                 .and_then(|a| serde_json::from_str::<Vec<crate::ask::AnswerItem>>(&a).ok())
                 .unwrap_or_default()

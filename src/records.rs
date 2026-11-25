@@ -797,7 +797,7 @@ pub fn declare_widening(old: &Declare, new: &Declare) -> Vec<String> {
 }
 
 /// Adds the given items to the current declaration. paths and shared keep their order, and missing ones go at the end
-/// (no duplicates). Exclusive when either is exclusive. For repo and base the given one wins.
+/// (no duplicates). For repo and base the given one wins.
 pub fn merge_declare(old: &Declare, given: &Declare) -> Declare {
     let union = |a: &[String], b: &[String]| {
         let mut v = a.to_vec();

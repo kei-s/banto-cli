@@ -907,7 +907,7 @@ struct Target {
 pub fn cleanup(l: &mut Ledger, env: &Env, ctx: &Ctx, pick: &Pick) -> Res<Vec<Cleaned>> {
     match cleanup_step(l, env, ctx, pick, true)? {
         steps::Guarded::Ran(v) => Ok(v),
-        steps::Guarded::Busy | steps::Guarded::Ended(_) => Err(Fail::new(
+        steps::Guarded::Busy | steps::Guarded::Ended => Err(Fail::new(
             Code::Already,
             format!(
                 "{BIN} cleanup is already running elsewhere (cleanup of the same task is running)"
@@ -951,9 +951,7 @@ pub fn cleanup_step(
             match st {
                 Some(steps::StepState::Running) => return Ok(Some(steps::Guarded::Busy)),
                 Some(steps::StepState::Todo) | None => {}
-                Some(other) if !retake => {
-                    return Ok(Some(steps::Guarded::Ended(other)));
-                }
+                Some(_) if !retake => return Ok(Some(steps::Guarded::Ended)),
                 Some(_) => {}
             }
         }
