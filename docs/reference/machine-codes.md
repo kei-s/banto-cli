@@ -183,7 +183,7 @@ The same message objects have `declare` and `decided` (bool), next to `wake`:
 
 Message objects in `status --json` (`open_messages[]`), `show <job> --json` (`messages[]`) and `show <message id> --json` (`message`) have `code` (string or `null`): the machine code of a fixed message bnt itself built. The text of these messages is English; a UI shows its own text for the code instead of matching words in the body. `null` means the message is not a fixed message (an agent wrote it). Adding a code does not raise `json`.
 
-Source: `src/message.rs` `code_of`. Today the only source of a code is a routine kind: `mcp-load` (`ev` = `routine-kind`, `names::ROUTINE_KIND_EVENT`; `message::mark_mcp_load`), written in the same transaction as the message. `code_of` also reads events with `ev` = `message-code` (`names::MESSAGE_CODE_EVENT`, data `{"message", "code"}`), but only reads them: bnt no longer writes that event.
+Source: `src/message.rs` `MessageMarks::code`. Today the only source of a code is a routine kind: `mcp-load` (`ev` = `routine-kind`, `names::ROUTINE_KIND_EVENT`; `message::mark_mcp_load`), written in the same transaction as the message. `MessageMarks` also reads events with `ev` = `message-code` (`names::MESSAGE_CODE_EVENT`, data `{"message", "code"}`), but only reads them: bnt no longer writes that event.
 
 | code | kind | to | meaning |
 |---|---|---|---|

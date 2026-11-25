@@ -260,7 +260,7 @@ fn decisions_of(m: &MessageRow) -> Option<Value> {
 /// The shared keys of a message's JSON (the three places print them the same: open_messages[] of `status --json`,
 /// messages[] of `show <job> --json`, message of `show <message ID> --json`). Each place adds its own keys. decisions
 /// comes from [`decisions_of`], `[]` when absent or unreadable (the ui looks at len(decisions)==0).
-fn message_common(conn: &Connection, m: &MessageRow) -> Res<Value> {
+fn message_common(marks: &message::MessageMarks, m: &MessageRow) -> Res<Value> {
     Ok(json!({
         "id": m.id,
         "job": m.job,
@@ -273,10 +273,10 @@ fn message_common(conn: &Connection, m: &MessageRow) -> Res<Value> {
         "done_at": m.done_at,
         "superseded": m.superseded,
         "needs_answer": m.kind.needs_answer(),
-        "wake": message::has_wake_mark(conn, m.id)?,
-        "code": message::code_of(conn, m.id)?,
-        "declare": message::is_declare(conn, m.id, m.kind, &m.body)?,
-        "decided": message::has_decided_mark(conn, m.id, m.kind, &m.body)?,
+        "wake": marks.wake(m.id),
+        "code": marks.code(m.id)?,
+        "declare": marks.declare(m.id, m.kind, &m.body),
+        "decided": marks.decided(m.id, m.kind, &m.body),
         "first_line": records::first_line(&m.body, FIRST_LINE_MAX),
         "decisions": decisions_of(m).unwrap_or_else(|| json!([])),
     }))
@@ -299,11 +299,12 @@ fn open_messages(conn: &Connection, with_body: bool) -> Res<Vec<Value>> {
     let rows = st
         .query_map([], message::message_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let marks = message::MessageMarks::of_jobs(conn, rows.iter().map(|m| m.job.as_str()))?;
     let asks = crate::ask::open_by_ref(conn)?;
     let last_asks = crate::ask::last_by_ref(conn)?;
     rows.iter()
         .map(|m| {
-            let mut v = message_common(conn, m)?;
+            let mut v = message_common(&marks, m)?;
             v["job_state"] = json!(job_states.get(&m.job));
             v["ask"] = json!(asks.get(&m.id));
             let last = last_asks.get(&m.id);
@@ -421,11 +422,13 @@ pub fn show_job(conn: &Connection, root: &Path, name: &str, all_events: bool) ->
         "SELECT {} FROM messages WHERE job=?1 ORDER BY id",
         message::MESSAGE_COLS
     ))?;
-    let messages: Vec<Value> = st
+    let rows = st
         .query_map(params![name], message::message_from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let marks = message::MessageMarks::of_jobs(conn, [name])?;
+    let messages: Vec<Value> = rows
         .iter()
-        .map(|m| message_common(conn, m))
+        .map(|m| message_common(&marks, m))
         .collect::<Res<_>>()?;
     v.insert("messages".into(), json!(messages));
     v.insert(
@@ -484,7 +487,7 @@ pub fn show_message(conn: &Connection, m: &MessageRow) -> Res<Value> {
             .filter(|x| !x.is_empty())
             .collect()
     });
-    let mut mv = message_common(conn, m)?;
+    let mut mv = message_common(&message::MessageMarks::of_jobs(conn, [m.job.as_str()])?, m)?;
     mv["body"] = json!(m.body);
     mv["approve"] = json!(approve);
     mv["wait_ok"] = json!(m.wait_ok);

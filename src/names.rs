@@ -661,7 +661,7 @@ pub const BANTO_TAB_NAME: &str = "banto";
 pub const WAKE_INFO_EVENT: &str = "wake-info";
 
 /// The events `ev` of the machine code of a message (data `{"message", "code"}`). Nothing writes it now;
-/// `message::code_of` still reads it next to the routine kinds. The `code` of the message JSON (Message codes in
+/// `message::MessageMarks` still reads it next to the routine kinds. The `code` of the message JSON (Message codes in
 /// docs/reference/machine-codes.md).
 pub const MESSAGE_CODE_EVENT: &str = "message-code";
 

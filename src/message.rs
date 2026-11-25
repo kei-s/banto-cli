@@ -215,17 +215,115 @@ pub fn mark_wake(conn: &Connection, job: &str, actor: &str, id: i64) -> Res<()> 
     Ok(())
 }
 
-/// The machine code of message `id` (a code mark in events, or the kind of the routine kind code
-/// `names::ROUTINE_KIND_EVENT`; None without one).
-pub fn code_of(conn: &Connection, id: i64) -> Res<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT CASE WHEN ev=?1 THEN json_extract(data, '$.code') ELSE json_extract(data, '$.kind') END
-               FROM events WHERE ev IN (?1, ?2) AND json_extract(data, '$.message')=?3 ORDER BY seq LIMIT 1",
-            params![names::MESSAGE_CODE_EVENT, names::ROUTINE_KIND_EVENT, id],
-            |r| r.get(0),
-        )
-        .optional()?)
+/// The events marks of one message (one entry of [`MessageMarks`]). code is the machine code: the `code` of a
+/// [`names::MESSAGE_CODE_EVENT`] or the `kind` of a [`names::ROUTINE_KIND_EVENT`], from the row with the smallest seq
+/// (its type is checked when it is read).
+#[derive(Default)]
+struct Marks {
+    wake: bool,
+    declare: bool,
+    decided: bool,
+    code: Option<rusqlite::types::Value>,
+}
+
+/// The events marks of the messages of some jobs (wake, declare, decided, code), read with one query per job. Reading
+/// all events once per message with `json_extract(data, '$.message')=?` grows with the number of messages, so this
+/// reads `job=? AND ev IN (…)` (the index events_job_ev) and splits the rows by message id (a mark is written with the
+/// job of its message). The per-message functions stay for the writers.
+#[derive(Default)]
+pub struct MessageMarks(std::collections::HashMap<i64, Marks>);
+
+impl MessageMarks {
+    /// Reads the marks of the messages of the jobs `jobs` (one query per job).
+    pub fn of_jobs<'a>(conn: &Connection, jobs: impl IntoIterator<Item = &'a str>) -> Res<Self> {
+        let mut st = conn.prepare(
+            "SELECT ev, json_extract(data, '$.message'),
+                    CASE WHEN ev=?2 THEN json_extract(data, '$.code')
+                         WHEN ev=?3 THEN json_extract(data, '$.kind') END
+               FROM events WHERE job=?1 AND ev IN (?2, ?3, ?4, ?5, ?6) ORDER BY seq",
+        )?;
+        let mut out = MessageMarks::default();
+        let mut seen = std::collections::HashSet::new();
+        for job in jobs {
+            if !seen.insert(job) {
+                continue;
+            }
+            let rows = st.query_map(
+                params![
+                    job,
+                    names::MESSAGE_CODE_EVENT,
+                    names::ROUTINE_KIND_EVENT,
+                    WAKE_INFO_EVENT,
+                    DECLARE_INFO_EVENT,
+                    DECIDED_INFO_EVENT
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, rusqlite::types::Value>(1)?,
+                        r.get::<_, rusqlite::types::Value>(2)?,
+                    ))
+                },
+            )?;
+            for row in rows {
+                let (ev, message, code) = row?;
+                // as with `json_extract(data, '$.message')=id`, only a number names a message
+                let id = match message {
+                    rusqlite::types::Value::Integer(i) => i,
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "a whole number, checked by fract"
+                    )]
+                    rusqlite::types::Value::Real(f) if f.fract() == 0.0 => f as i64,
+                    _ => continue,
+                };
+                let m = out.0.entry(id).or_default();
+                match ev.as_str() {
+                    WAKE_INFO_EVENT => m.wake = true,
+                    DECLARE_INFO_EVENT => m.declare = true,
+                    DECIDED_INFO_EVENT => m.decided = true,
+                    _ => {
+                        if m.code.is_none() {
+                            m.code = Some(code);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn get(&self, id: i64) -> Option<&Marks> {
+        self.0.get(&id)
+    }
+
+    /// The same as [`has_wake_mark`].
+    pub fn wake(&self, id: i64) -> bool {
+        self.get(id).is_some_and(|m| m.wake)
+    }
+
+    /// The same as [`is_declare`].
+    pub fn declare(&self, id: i64, kind: MessageKind, body: &str) -> bool {
+        kind == MessageKind::Info
+            && (is_declare_info(kind, body) || self.get(id).is_some_and(|m| m.declare))
+    }
+
+    /// The same as [`has_decided_mark`].
+    pub fn decided(&self, id: i64, kind: MessageKind, body: &str) -> bool {
+        kind == MessageKind::Info
+            && (is_decided_info(kind, body) || self.get(id).is_some_and(|m| m.decided))
+    }
+
+    /// The machine code of message `id` (None without one; a value that is not text fails).
+    pub fn code(&self, id: i64) -> Res<Option<String>> {
+        use rusqlite::types::{FromSql as _, ValueRef};
+        match self.get(id).and_then(|m| m.code.as_ref()) {
+            None => Ok(None),
+            Some(v) => Ok(Some(String::column_result(ValueRef::from(v)).map_err(
+                |e| rusqlite::Error::FromSqlConversionFailure(0, v.data_type(), Box::new(e)),
+            )?)),
+        }
+    }
 }
 
 /// Puts the routine kind code on the question of an --mcp job whose MCP tools do not work (the message `bnt mcp check`

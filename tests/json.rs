@@ -680,6 +680,108 @@ fn show_message_json() {
     .fails(2);
 }
 
+/// The marks of a message (code, wake, declare, decided) read for the whole job are the same as read per message: code
+/// is the code of a message-code event or the kind of a routine-kind event, and the one with the smallest seq when a
+/// message has several.
+#[test]
+fn show_job_json_message_marks() {
+    let s = fixture();
+    let db = s.db();
+    let post = |kind: &str| -> i64 {
+        db.execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at) VALUES (?1, ?2, 'lead', 'banto', 'mark', 0)",
+            rusqlite::params![JOB, kind],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let (coded, routine, plain, twice, marked) = (
+        post("question"),
+        post("question"),
+        post("info"),
+        post("question"),
+        post("info"),
+    );
+    for (ev, data) in [
+        (
+            names::MESSAGE_CODE_EVENT,
+            format!(r#"{{"message":{coded},"code":"c1"}}"#),
+        ),
+        (
+            names::ROUTINE_KIND_EVENT,
+            format!(r#"{{"message":{routine},"kind":"k1"}}"#),
+        ),
+        (
+            names::MESSAGE_CODE_EVENT,
+            format!(r#"{{"message":{twice},"code":"first"}}"#),
+        ),
+        (
+            names::ROUTINE_KIND_EVENT,
+            format!(r#"{{"message":{twice},"kind":"second"}}"#),
+        ),
+        (
+            names::MESSAGE_CODE_EVENT,
+            format!(r#"{{"message":{twice},"code":"third"}}"#),
+        ),
+        (names::WAKE_INFO_EVENT, format!(r#"{{"message":{marked}}}"#)),
+        (
+            names::DECLARE_INFO_EVENT,
+            format!(r#"{{"message":{marked}}}"#),
+        ),
+        (
+            names::DECIDED_INFO_EVENT,
+            format!(r#"{{"message":{marked}}}"#),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO events(at, job, actor, ev, data) VALUES (0, ?1, 'lead', ?2, ?3)",
+            rusqlite::params![JOB, ev, data],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let v = read_only(&s, &["show", JOB, "--json"]);
+    let of = |id: i64| {
+        let m = v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("no message {id}"));
+        (
+            m["code"].clone(),
+            m["wake"].clone(),
+            m["declare"].clone(),
+            m["decided"].clone(),
+        )
+    };
+    let no = serde_json::json!(false);
+    let yes = serde_json::json!(true);
+    let null = Value::Null;
+    assert_eq!(
+        of(coded),
+        (serde_json::json!("c1"), no.clone(), no.clone(), no.clone())
+    );
+    assert_eq!(
+        of(routine),
+        (serde_json::json!("k1"), no.clone(), no.clone(), no.clone())
+    );
+    assert_eq!(
+        of(plain),
+        (null.clone(), no.clone(), no.clone(), no.clone())
+    );
+    assert_eq!(
+        of(twice),
+        (
+            serde_json::json!("first"),
+            no.clone(),
+            no.clone(),
+            no.clone()
+        )
+    );
+    assert_eq!(of(marked), (null, yes.clone(), yes.clone(), yes));
+}
+
 /// show --json of a missing message stays exit 2 and prints one failure JSON line on stdout (reason no-message); stderr keeps its two lines
 #[test]
 fn show_missing_message_json_says_no_message() {
