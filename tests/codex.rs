@@ -377,4 +377,12 @@ fn install_plugin_adds_the_codex_plugin_only_when_codex_is_there() {
         !calls.iter().any(|c| c.contains("dangerously")),
         "{calls:?}"
     );
+    // installed already: the add runs again, since codex runs the hooks from its own copy that only the add refreshes
+    fs::remove_file(s.dir.join("codex-calls.log")).unwrap();
+    install(&s).ok();
+    let calls = fs::read_to_string(s.dir.join("codex-calls.log")).unwrap();
+    assert!(
+        calls.lines().any(|l| l == "plugin add banto@banto"),
+        "{calls}"
+    );
 }

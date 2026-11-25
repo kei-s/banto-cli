@@ -15,7 +15,8 @@ use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::names::{self, BIN};
 
-/// How long one `codex` call may take (login status, features list, plugin list read local files).
+/// How long one `codex` call may take (login status, features list, and plugin list of the bnt marketplace read local
+/// files).
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long `codex plugin marketplace add` and `codex plugin add` may take (a local marketplace; no network).
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -60,6 +61,40 @@ fn hooks_on(bin: &Path) -> Res<bool> {
             let w: Vec<&str> = l.split_whitespace().collect();
             w.first() == Some(&super::HOOKS_FEATURE) && w.last() == Some(&"true")
         }))
+}
+
+/// The part of `codex plugin list --json` that bnt reads.
+#[derive(serde::Deserialize)]
+struct PluginList {
+    installed: Vec<Installed>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Installed {
+    plugin_id: String,
+    enabled: bool,
+}
+
+/// Whether the bnt plugin is installed and enabled in codex (`codex plugin list --marketplace banto --json`). Only the
+/// bnt marketplace: the full list fetches the remote catalog first (about a minute when its cache is cold), and its
+/// text also names a plugin that is not installed.
+fn plugin_on(bin: &Path) -> Res<bool> {
+    let c = codex(
+        bin,
+        &[
+            "plugin",
+            "list",
+            "--marketplace",
+            super::PLUGIN_MARKETPLACE,
+            "--json",
+        ],
+        CALL_TIMEOUT,
+    )?;
+    let id = plugin_id();
+    Ok(c.code == Some(0)
+        && serde_json::from_str::<PluginList>(&c.stdout)
+            .is_ok_and(|l| l.installed.iter().any(|p| p.plugin_id == id && p.enabled)))
 }
 
 /// Whether codex has credentials (`codex login status` exits 0; its output is not read or shown).
@@ -169,12 +204,10 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
         }
     };
     println!("codex: {}", bin.display());
-    match codex(&bin, &["plugin", "list"], CALL_TIMEOUT) {
-        Ok(c) if c.code == Some(0) && c.stdout.contains(&plugin_id()) => {
-            println!("{BIN} plugin for codex: {} installed", plugin_id())
-        }
-        Ok(_) => ng.push(format!(
-            "the {BIN} plugin {} is not in codex plugin list (fix: {BIN} install)",
+    match plugin_on(&bin) {
+        Ok(true) => println!("{BIN} plugin for codex: {} installed", plugin_id()),
+        Ok(false) => ng.push(format!(
+            "the {BIN} plugin {} is not installed and enabled in codex plugin list (fix: {BIN} install)",
             plugin_id()
         )),
         Err(f) => ng.push(format!("{} (fix: {})", f.msg, f.fix)),
@@ -193,8 +226,9 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
 }
 
 /// `bnt hook install-plugin` for codex: `codex plugin marketplace add <plugin root>` and `codex plugin add
-/// banto@banto` (a local marketplace), then checks `codex plugin list`. The user's hooks.json is not touched; codex
-/// writes the plugin's own lines in its config.toml.
+/// banto@banto` (a local marketplace), then checks [`plugin_on`]. codex runs the hooks from its own copy of the plugin
+/// (under `$CODEX_HOME/plugins/cache`), which only `plugin add` refreshes, so the add runs on every install. The user's
+/// hooks.json is not touched; codex writes the plugin's own lines in its config.toml.
 pub fn install_plugin(env: &Env, bin: &Path) -> Res<()> {
     let root = env
         .home()?
@@ -210,32 +244,29 @@ pub fn install_plugin(env: &Env, bin: &Path) -> Res<()> {
         ));
     }
     let id = plugin_id();
-    let listed = |bin: &Path| -> Res<bool> {
-        let c = codex(bin, &["plugin", "list"], CALL_TIMEOUT)?;
-        Ok(c.code == Some(0) && c.stdout.contains(&id))
-    };
-    if listed(bin)? {
-        println!("The {BIN} plugin {id} is installed in codex (nothing run)");
-        return Ok(());
-    }
+    let first = !plugin_on(bin)?;
     let r = root.display().to_string();
-    // it fails when the marketplace is there already; the plugin add below tells
+    // exit 0 also when the marketplace is there already; the plugin add below tells
     let _ = codex(bin, &["plugin", "marketplace", "add", &r], INSTALL_TIMEOUT)?;
     let c = codex(bin, &["plugin", "add", &id], INSTALL_TIMEOUT)?;
-    if c.code != Some(0) || !listed(bin)? {
+    if c.code != Some(0) || !plugin_on(bin)? {
         return Err(Fail::new(
             Code::External,
             format!(
-                "the {BIN} plugin {id} is not in codex plugin list after codex plugin add: {}",
+                "the {BIN} plugin {id} is not installed and enabled in codex after codex plugin add: {}",
                 c.stderr.trim()
             ),
             "read codex plugin list, then run it again",
         ));
     }
-    println!(
-        "Installed the {BIN} plugin {id} in codex from {r}. {}",
-        super::RESTART_LINE
-    );
+    if first {
+        println!(
+            "Installed the {BIN} plugin {id} in codex from {r}. {}",
+            super::RESTART_LINE
+        );
+    } else {
+        println!("Refreshed the {BIN} plugin {id} in codex from {r}");
+    }
     Ok(())
 }
 
