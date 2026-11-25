@@ -190,7 +190,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     // a job with --mcp launches nothing until the MCP check (bnt mcp check) has passed
     // what the agent cannot run stops before the MCP check (which cannot pass on an agent whose MCP state bnt cannot read)
     let agent = crate::config::Config::load(env).agent_kind(env)?;
-    let mcp = l.read(|tx| records::mcp_allowed(tx, &r.name))?;
+    let mcp = l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Mcp))?;
     crate::agent::may_run(
         agent,
         crate::agent::JobUse {
@@ -367,8 +367,8 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
             v
         },
         herdr: launch::worker_herdr(&hc_path, &lead_term),
-        mcp: l.read(|tx| records::mcp_allowed(tx, &r.name))?,
-        web: l.read(|tx| records::web_allowed(tx, &r.name))?,
+        mcp: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Mcp))?,
+        web: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Web))?,
         // only the lead gets --artifact (not workers and reviewers)
         artifact: false,
     };
@@ -429,7 +429,7 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     cfg.require_sound("reviewer")?;
     // what the agent cannot run stops before the MCP check (which cannot pass on an agent whose MCP state bnt cannot read)
     let agent = crate::config::Config::load(env).agent_kind(env)?;
-    let mcp = l.read(|tx| records::mcp_allowed(tx, &r.name))?;
+    let mcp = l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Mcp))?;
     crate::agent::may_run(
         agent,
         crate::agent::JobUse {
@@ -503,8 +503,8 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
             home.join(names::DOCS_DIR_REL),
         ],
         herdr: launch::worker_herdr(&hc_path, &lead_term),
-        mcp: l.read(|tx| records::mcp_allowed(tx, &r.name))?,
-        web: l.read(|tx| records::web_allowed(tx, &r.name))?,
+        mcp: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Mcp))?,
+        web: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Web))?,
         // only the lead gets --artifact (not workers and reviewers)
         artifact: false,
     };

@@ -336,13 +336,13 @@ pub fn start_tx(
         records::put_declare(conn, name, d, &actor)?;
     }
     if spec.allow.mcp {
-        records::put_mcp(conn, name, &actor)?;
+        records::put_allowed(conn, name, &actor, records::JobFlag::Mcp)?;
     }
     if spec.allow.web {
-        records::put_web(conn, name, &actor)?;
+        records::put_allowed(conn, name, &actor, records::JobFlag::Web)?;
     }
     if spec.allow.artifact {
-        records::put_artifact(conn, name, &actor)?;
+        records::put_allowed(conn, name, &actor, records::JobFlag::Artifact)?;
     }
     records::put_surface(conn, name, &spec.surface)?;
     if let Some(text) = &spec.rollback {

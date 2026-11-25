@@ -313,14 +313,24 @@ fn term_by_bind(conn: &Connection, bind: &str) -> Res<Option<TermRow>> {
         .optional()?)
 }
 
-pub fn banto_term(conn: &Connection) -> Res<Option<String>> {
+/// The newest terminal (by status_at) of the role address `role` (in job `job`; any job for None): its name and session.
+pub fn latest_term(
+    conn: &Connection,
+    role: &str,
+    job: Option<&str>,
+) -> Res<Option<(String, Option<String>)>> {
     Ok(conn
         .query_row(
-            "SELECT name FROM terms WHERE role='banto' ORDER BY status_at DESC LIMIT 1",
-            [],
-            |r| r.get(0),
+            "SELECT name, session_id FROM terms WHERE role=?1 AND (?2 IS NULL OR job=?2)
+             ORDER BY status_at DESC LIMIT 1",
+            params![role, job],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
+}
+
+pub fn banto_term(conn: &Connection) -> Res<Option<String>> {
+    Ok(latest_term(conn, "banto", None)?.map(|(name, _)| name))
 }
 
 /// When `HC_TERMINAL_ID` is the banto's terminal in the ledger, returns the registered terminal name. It must equal
@@ -762,14 +772,7 @@ pub fn record_boot_pending(
 
 /// The banto's session (`CLAUDE_CODE_SESSION_ID` at `bnt banto register`; the watcher matches with it).
 pub fn banto_session(conn: &Connection) -> Res<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT session_id FROM terms WHERE role='banto' ORDER BY status_at DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten())
+    Ok(latest_term(conn, "banto", None)?.and_then(|(_, sid)| sid))
 }
 
 /// Is this agent the registered banto? The ledger's registration decides (the banto has no role env): its

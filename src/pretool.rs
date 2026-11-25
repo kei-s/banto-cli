@@ -587,7 +587,7 @@ pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
         Some((wt, branch, theme, verify, kind)) => (wt, branch, theme, verify, Some(kind)),
         None => (None, None, String::new(), None, None),
     };
-    let mcp = l.read(|tx| crate::records::mcp_allowed(tx, &job))?;
+    let mcp = l.read(|tx| crate::records::allowed(tx, &job, crate::records::JobFlag::Mcp))?;
     let branch = branch.filter(|s| !s.is_empty()).or_else(|| {
         (!theme.is_empty() && !task.is_empty())
             .then(|| format!("{}{theme}--{task}", names::BRANCH_PREFIX))
@@ -642,10 +642,11 @@ fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
     let Some((mut l, job)) = find_lead(env)? else {
         return Ok(None);
     };
-    if l.read(|tx| crate::records::mcp_allowed(tx, &job))? {
+    if l.read(|tx| crate::records::allowed(tx, &job, crate::records::JobFlag::Mcp))? {
         return Ok(None);
     }
-    let artifact = l.read(|tx| crate::records::artifact_allowed(tx, &job))?;
+    let artifact =
+        l.read(|tx| crate::records::allowed(tx, &job, crate::records::JobFlag::Artifact))?;
     if artifact && crate::agent::artifact_mcp_tool(crate::agent::running(env), tool) {
         return Ok(None);
     }
@@ -855,7 +856,7 @@ fn mcp_cli_mark(env: &Env, cfg: &crate::config::Config, input: &Value) -> Res<()
         Role::Reviewer(_) => "reviewer",
         _ => return Ok(()),
     };
-    if !l.read(|tx| crate::records::mcp_allowed(tx, &job))? {
+    if !l.read(|tx| crate::records::allowed(tx, &job, crate::records::JobFlag::Mcp))? {
         return Ok(());
     }
     let head: String = cmd
@@ -885,11 +886,7 @@ fn mcp_cli_mark(env: &Env, cfg: &crate::config::Config, input: &Value) -> Res<()
         }) else {
             return Ok(());
         };
-        let first: bool = !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2)",
-            params![job, names::MCP_CLI_EVENT],
-            |r| r.get::<_, bool>(0),
-        )?;
+        let first = !crate::events::has(tx, &job, names::MCP_CLI_EVENT)?;
         crate::message::event(
             tx,
             Some(&job),

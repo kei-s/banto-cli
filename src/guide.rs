@@ -1685,15 +1685,7 @@ pub struct Unstarted {
 
 /// Whether the brief was dropped (`bnt task drop`), from [`names::OP_BRIEF_DROP`] in events.
 pub fn brief_dropped(conn: &Connection, job: &str, task: &str) -> Res<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM events WHERE job=?1 AND ev='note'
-               AND json_extract(data, '$.op')=?2 AND json_extract(data, '$.task')=?3 LIMIT 1",
-            params![job, names::OP_BRIEF_DROP, task],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+    crate::events::has_task_note(conn, job, names::OP_BRIEF_DROP, task)
 }
 
 /// The `<task>.md` files of briefs/ (only names in task name form; README and the like do not count) that tasks of the

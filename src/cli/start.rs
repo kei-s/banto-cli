@@ -374,8 +374,8 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     let job_use = l.read(|tx| {
         Ok(crate::agent::JobUse {
             sdk: records::surface_of(tx, &r.name)? == crate::limits::SURFACE_SDK,
-            mcp: records::mcp_allowed(tx, &r.name)?,
-            artifact: records::artifact_allowed(tx, &r.name)?,
+            mcp: records::allowed(tx, &r.name, records::JobFlag::Mcp)?,
+            artifact: records::allowed(tx, &r.name, records::JobFlag::Artifact)?,
         })
     })?;
     crate::agent::may_run(agent, job_use)?;
@@ -393,9 +393,9 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         .unwrap_or_else(|| dir.clone());
     let home = env.home()?;
     let banto = l.read(|tx| context::banto_term(tx))?;
-    let mcp = l.read(|tx| records::mcp_allowed(tx, &out.job.name))?;
-    let web = l.read(|tx| records::web_allowed(tx, &out.job.name))?;
-    let artifact = l.read(|tx| records::artifact_allowed(tx, &out.job.name))?;
+    let mcp = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Mcp))?;
+    let web = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Web))?;
+    let artifact = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Artifact))?;
     let la = Launch {
         agent,
         term: term.clone(),

@@ -128,7 +128,7 @@ pub fn has_wake_mark(conn: &Connection, id: i64) -> Res<bool> {
 }
 
 /// Whether there is an events mark `ev` that points to message `id`.
-fn has_message_event(conn: &Connection, ev: &str, id: i64) -> Res<bool> {
+pub(crate) fn has_message_event(conn: &Connection, ev: &str, id: i64) -> Res<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM events WHERE ev=?1 AND json_extract(data, '$.message')=?2)",
         params![ev, id],
@@ -465,10 +465,9 @@ pub struct JobRow {
     pub note: String,
     pub epoch: i64,
     pub wait_ok: bool,
-    pub created_at: i64,
 }
 
-pub const JOB_COLS: &str = "name, short, kind, state, note, epoch, wait_ok, created_at";
+pub const JOB_COLS: &str = "name, short, kind, state, note, epoch, wait_ok";
 
 pub fn job_from_row(r: &Row) -> rusqlite::Result<JobRow> {
     Ok(JobRow {
@@ -479,7 +478,6 @@ pub fn job_from_row(r: &Row) -> rusqlite::Result<JobRow> {
         note: r.get(4)?,
         epoch: r.get(5)?,
         wait_ok: r.get::<_, i64>(6)? != 0,
-        created_at: r.get(7)?,
     })
 }
 

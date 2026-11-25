@@ -385,15 +385,7 @@ pub fn prepare_integration(
 
 /// Whether SETUP is done (events setup-ok).
 pub fn setup_done(conn: &Connection, job: &str, task: &str) -> Res<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM events WHERE job=?1 AND ev='note' AND json_extract(data, '$.op')='setup-ok'
-               AND json_extract(data, '$.task')=?2 LIMIT 1",
-            params![job, task],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+    crate::events::has_task_note(conn, job, "setup-ok", task)
 }
 
 /// The state of the started terminal (status.state and status.msg; None before the first report).
@@ -1441,14 +1433,7 @@ pub fn superseded_attempt(conn: &Connection, ctx: &Ctx, bind: Option<&str>) -> R
     if known > 0 {
         return Ok(None);
     }
-    let now: Option<String> = conn
-        .query_row(
-            "SELECT name FROM terms WHERE job=?1 AND role=?2 ORDER BY status_at DESC LIMIT 1",
-            params![job, role.addr()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(term) = now else {
+    let Some((term, _)) = crate::context::latest_term(conn, &role.addr(), Some(job))? else {
         return Ok(None);
     };
     let cmd = if matches!(role, Role::Reviewer(_)) {

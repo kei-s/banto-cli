@@ -106,15 +106,10 @@ fn last_check(conn: &Connection, job: &str) -> Res<Option<(i64, Value)>> {
 
 /// The state of the job's gate (reads only).
 pub fn gate(conn: &Connection, job: &str) -> Res<Gate> {
-    if !records::mcp_allowed(conn, job)? {
+    if !records::allowed(conn, job, records::JobFlag::Mcp)? {
         return Ok(Gate::Off);
     }
-    let fallback: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2)",
-        params![job, names::MCP_FALLBACK_EVENT],
-        |r| r.get(0),
-    )?;
-    if fallback {
+    if crate::events::has(conn, job, names::MCP_FALLBACK_EVENT)? {
         return Ok(Gate::Pass);
     }
     let Some((_, d)) = last_check(conn, job)? else {
@@ -364,7 +359,7 @@ fn cmd_check(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let what = format!("{BIN} {} {}", names::MCP_CMD, names::MCP_CHECK_SUB);
     ctx.require_role(&[crate::context::RoleKind::Lead], &what)?;
     let job = ctx.job_name()?.to_string();
-    if !l.read(|tx| records::mcp_allowed(tx, &job))? {
+    if !l.read(|tx| records::allowed(tx, &job, records::JobFlag::Mcp))? {
         println!(
             "This job does not allow MCP (no start --mcp). Nothing to check (nothing written)"
         );

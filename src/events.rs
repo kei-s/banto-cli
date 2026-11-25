@@ -12,6 +12,25 @@ use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::names::BIN;
 
+/// Whether job `job` has a row of events `ev`.
+pub fn has(conn: &Connection, job: &str, ev: &str) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2)",
+        params![job, ev],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether job `job` has a note `op` (events ev=note) for task `task`.
+pub fn has_task_note(conn: &Connection, job: &str, op: &str, task: &str) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev='note'
+           AND json_extract(data, '$.op')=?2 AND json_extract(data, '$.task')=?3)",
+        params![job, op, task],
+        |r| r.get(0),
+    )?)
+}
+
 /// Rows per query (it queries again until all rows are read).
 pub const BATCH: i64 = 500;
 

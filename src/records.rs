@@ -359,13 +359,7 @@ pub fn terms_of(conn: &Connection, job: &str) -> Res<Vec<TermInfo>> {
 
 /// The lead's terminal name (terms; else the lead's name).
 pub fn lead_term(conn: &Connection, job: &str) -> Res<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT name FROM terms WHERE job=?1 AND role='lead' ORDER BY status_at DESC LIMIT 1",
-            params![job],
-            |r| r.get(0),
-        )
-        .optional()?)
+    Ok(crate::context::latest_term(conn, "lead", Some(job))?.map(|(name, _)| name))
 }
 
 // ---------------------------------------------------------------- declares
@@ -395,31 +389,42 @@ impl Allow {
     /// Reads the marks of the job from events.
     pub fn read(conn: &Connection, job: &str) -> Res<Allow> {
         Ok(Allow {
-            mcp: mcp_allowed(conn, job)?,
-            web: web_allowed(conn, job)?,
-            artifact: artifact_allowed(conn, job)?,
+            mcp: allowed(conn, job, JobFlag::Mcp)?,
+            web: allowed(conn, job, JobFlag::Web)?,
+            artifact: allowed(conn, job, JobFlag::Artifact)?,
         })
     }
 }
 
-/// Whether the job may use MCP (`--mcp` of start: a row of events [`names::MCP_EVENT`]).
-pub fn mcp_allowed(conn: &Connection, job: &str) -> Res<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2)",
-        params![job, names::MCP_EVENT],
-        |r| r.get::<_, i64>(0),
-    )? != 0)
+/// One mark of [`Allow`]: a row of events that start writes once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobFlag {
+    /// `--mcp` ([`names::MCP_EVENT`])
+    Mcp,
+    /// `--web` ([`names::WEB_EVENT`])
+    Web,
+    /// `--artifact` ([`names::ARTIFACT_EVENT`])
+    Artifact,
 }
 
-/// Writes the mark that allows MCP (once, inside the start transaction).
-pub fn put_mcp(conn: &Connection, job: &str, actor: &str) -> Res<()> {
-    message::event(
-        conn,
-        Some(job),
-        actor,
-        names::MCP_EVENT,
-        &json!({"allow": true}),
-    )?;
+impl JobFlag {
+    fn ev(self) -> &'static str {
+        match self {
+            JobFlag::Mcp => names::MCP_EVENT,
+            JobFlag::Web => names::WEB_EVENT,
+            JobFlag::Artifact => names::ARTIFACT_EVENT,
+        }
+    }
+}
+
+/// Whether the job has the mark `flag`.
+pub fn allowed(conn: &Connection, job: &str, flag: JobFlag) -> Res<bool> {
+    crate::events::has(conn, job, flag.ev())
+}
+
+/// Writes the mark `flag` (once, inside the start transaction).
+pub fn put_allowed(conn: &Connection, job: &str, actor: &str, flag: JobFlag) -> Res<()> {
+    message::event(conn, Some(job), actor, flag.ev(), &json!({"allow": true}))?;
     Ok(())
 }
 
@@ -459,48 +464,6 @@ pub fn mcp_cli_final(l: &mut crate::ledger::Ledger, job: &str, body: &str) -> Re
             names::BIN
         ),
     ))
-}
-
-/// Whether the job may use the web (`--web` of start: a row of events [`names::WEB_EVENT`]).
-pub fn web_allowed(conn: &Connection, job: &str) -> Res<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2)",
-        params![job, names::WEB_EVENT],
-        |r| r.get::<_, i64>(0),
-    )? != 0)
-}
-
-/// Writes the mark that allows the web (once, inside the start transaction).
-pub fn put_web(conn: &Connection, job: &str, actor: &str) -> Res<()> {
-    message::event(
-        conn,
-        Some(job),
-        actor,
-        names::WEB_EVENT,
-        &json!({"allow": true}),
-    )?;
-    Ok(())
-}
-
-/// Whether the job may make things (`--artifact` of start: a row of events [`names::ARTIFACT_EVENT`]).
-pub fn artifact_allowed(conn: &Connection, job: &str) -> Res<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2)",
-        params![job, names::ARTIFACT_EVENT],
-        |r| r.get::<_, i64>(0),
-    )? != 0)
-}
-
-/// Writes the mark that allows making things (once, inside the start transaction).
-pub fn put_artifact(conn: &Connection, job: &str, actor: &str) -> Res<()> {
-    message::event(
-        conn,
-        Some(job),
-        actor,
-        names::ARTIFACT_EVENT,
-        &json!({"allow": true}),
-    )?;
-    Ok(())
 }
 
 /// The surface of the job's lead (jobs.surface; term for NULL or when there is no job).

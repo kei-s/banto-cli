@@ -1568,12 +1568,11 @@ fn waker_reason(
 ) -> Res<&'static str> {
     Ok(match kind {
         crate::message::MessageKind::Question => {
-            let askdel: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE ev=?1 AND json_extract(data, '$.message')=?2)",
-                params![ASK_DELETE_EVENT, id],
-                |r| r.get(0),
-            )?;
-            if askdel { "ask-delete" } else { "question" }
+            if message::has_message_event(conn, ASK_DELETE_EVENT, id)? {
+                "ask-delete"
+            } else {
+                "question"
+            }
         }
         crate::message::MessageKind::Final => "final",
         crate::message::MessageKind::Info if message::is_declare(conn, id, kind, body)? => {
