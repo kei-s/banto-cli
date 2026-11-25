@@ -13,10 +13,10 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
@@ -24,6 +24,7 @@ use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use crate::ctx::no_args;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
+use crate::ext::proc::{Stop, wait_limited};
 use crate::names::{self, BIN};
 use crate::timefmt;
 
@@ -438,40 +439,19 @@ fn claude_within(claude: &Path, args: &[&str], limit: Duration) -> Res<String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| fail(format!("cannot run {shown}: {e}")))?;
-    // read the output on other threads, so a full pipe does not stop the child
-    let (Some(mut so), Some(mut se)) = (child.stdout.take(), child.stderr.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(fail(format!("{shown} has no stdout or stderr pipe")));
+    let Some(e) = wait_limited(&mut child, limit, Stop::Child, usize::MAX)
+        .map_err(|e| fail(format!("cannot wait for {shown}: {e}")))?
+    else {
+        return Err(fail(format!(
+            "{shown} did not end within {} s",
+            limit.as_secs()
+        )));
     };
-    let ro = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let re = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(fail(format!(
-                    "{shown} did not end within {} s",
-                    limit.as_secs()
-                )));
-            }
-            Err(e) => return Err(fail(format!("cannot wait for {shown}: {e}"))),
-        }
-    };
-    let out = String::from_utf8_lossy(&ro.join().unwrap_or_default()).to_string();
-    let err = String::from_utf8_lossy(&re.join().unwrap_or_default()).to_string();
+    let (status, out, err) = (
+        e.status,
+        String::from_utf8_lossy(&e.stdout).to_string(),
+        String::from_utf8_lossy(&e.stderr).to_string(),
+    );
     if !status.success() {
         let tail = format!("{}\n{}", out.trim(), err.trim());
         return Err(fail(format!(

@@ -6,15 +6,15 @@
 //! and mtime; when they are the same, later calls do not run hc (for the 100 ms of hooks). Delivery (`src/deliver.rs`)
 //! and the watcher (`src/hook.rs`) call hc through [`call`], [`get_peer`] and [`send_if_idle`].
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
+use crate::ext::proc::{Ended, Stop, wait_limited};
 use crate::ledger::Ledger;
 use crate::names::{self, BIN};
 
@@ -147,52 +147,43 @@ fn check_timeout(env: &Env) -> Duration {
 }
 
 fn run(path: &Path, arg: &str, limit: Duration) -> Res<String> {
+    let e = run_hc(path, &[arg], limit, usize::MAX)?;
+    if !e.status.success() {
+        return Err(Fail::new(
+            Code::External,
+            format!("{} {arg} failed ({})", path.display(), e.status),
+            FIX_RUNNING,
+        ));
+    }
+    Ok(String::from_utf8_lossy(&e.stdout).into_owned())
+}
+
+/// Runs hc with `args` up to `limit` (stopped with exit 13 past it); stdout and stderr are cut at `cap` bytes each.
+fn run_hc(path: &Path, args: &[&str], limit: Duration, cap: usize) -> Res<Ended> {
     let mut child = Command::new(path)
-        .arg(arg)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             Fail::new(
                 Code::External,
-                format!("cannot start {} {arg}: {e}", path.display()),
+                format!("cannot start {} {}: {e}", path.display(), args.join(" ")),
                 "check where hc is and that it is executable",
             )
         })?;
-    let mut stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        if let Some(o) = stdout.as_mut() {
-            let _ = o.read_to_end(&mut s);
-        }
-        s
-    });
-    let start = Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Fail::new(
-                Code::External,
-                format!("{} {arg} did not return within {limit:?}", path.display()),
-                FIX_RUNNING,
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    let out = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Err(Fail::new(
+    wait_limited(&mut child, limit, Stop::Child, cap)?.ok_or_else(|| {
+        Fail::new(
             Code::External,
-            format!("{} {arg} failed ({status})", path.display()),
+            format!(
+                "{} {} did not return within {limit:?}",
+                path.display(),
+                args.first().copied().unwrap_or("")
+            ),
             FIX_RUNNING,
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+        )
+    })
 }
 
 /// The names of the methods of the schema (OpenRPC JSON).
@@ -301,25 +292,8 @@ pub struct Called {
     pub stderr: String,
 }
 
-/// The most it reads (the rest is read and dropped; it reads to the end so that the child does not block on its writes).
+/// The most a call reads of stdout and of stderr ([`wait_limited`] reads the rest and drops it).
 const READ_CAP: usize = 64 * 1024;
-
-fn read_capped(r: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut s = Vec::new();
-        if let Some(mut o) = r {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = o.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let room = READ_CAP.saturating_sub(s.len());
-                s.extend_from_slice(&buf[..n.min(room)]);
-            }
-        }
-        s
-    })
-}
 
 fn error_kind_of(text: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
@@ -376,48 +350,11 @@ impl Called {
 
 /// Calls hc with arguments (stopped with exit 13 past the limit). A nonzero exit is still Ok.
 pub fn call(path: &Path, args: &[&str], timeout: Duration) -> Res<Called> {
-    let mut child = Command::new(path)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            Fail::new(
-                Code::External,
-                format!("cannot start {} {}: {e}", path.display(), args.join(" ")),
-                "check where hc is and that it is executable",
-            )
-        })?;
-    let reader = read_capped(child.stdout.take());
-    let err_reader = read_capped(child.stderr.take());
-    let start = Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Fail::new(
-                Code::External,
-                format!(
-                    "{} {} did not return within {:?}",
-                    path.display(),
-                    args.first().copied().unwrap_or(""),
-                    timeout
-                ),
-                FIX_RUNNING,
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    let out = reader.join().unwrap_or_default();
-    let err = err_reader.join().unwrap_or_default();
+    let e = run_hc(path, args, timeout, READ_CAP)?;
     Ok(Called {
-        code: status.code(),
-        stdout: String::from_utf8_lossy(&out).into_owned(),
-        stderr: String::from_utf8_lossy(&err).into_owned(),
+        code: e.status.code(),
+        stdout: String::from_utf8_lossy(&e.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&e.stderr).into_owned(),
     })
 }
 
