@@ -47,6 +47,7 @@ pub enum Tool {
     Hc,
     Gh,
     Claude,
+    Codex,
     HerdrApp,
     SdkHost,
 }
@@ -57,6 +58,7 @@ impl Tool {
             Tool::Hc => names::HC_BIN,
             Tool::Gh => "GH_BIN",
             Tool::Claude => "CLAUDE_BIN",
+            Tool::Codex => "CODEX_BIN",
             Tool::HerdrApp => "HERDR_APP_BIN",
             Tool::SdkHost => "SDK_HOST_BIN",
         })
@@ -244,6 +246,9 @@ impl Sandbox {
         use_tool(&mut c, Tool::HerdrApp, self.dir.join("no-herdr-app"));
         // A claude that knows only the plugin commands, so doctor and sync-settings never run the real `claude plugin`
         use_tool(&mut c, Tool::Claude, self.dir.join(DEFAULT_FAKE_CLAUDE));
+        // A path that does not exist, so no test reaches a real codex on PATH (bnt self install adds the codex plugin when
+        // it finds codex); the tests of codex put the fake there with Sandbox::codex
+        use_tool(&mut c, Tool::Codex, self.dir.join("codex"));
         // The load gate and the lead limit depend on the machine by default; tests of them override these
         c.env(names::env_var(names::LOAD_MAX), "1000000");
         c.env(names::env_var("MAX_LEADS"), "4");
@@ -336,6 +341,11 @@ impl Sandbox {
     }
 }
 
+/// The fake codex (login status, features list, the plugin commands and a session start; fake-codex.sh says what it
+/// answers).
+#[allow(dead_code)]
+pub const FAKE_CODEX: &str = include_str!("fake-codex.sh");
+
 /// The fake herdr-app. `ls` lists the tabs in `<dir>/herdr-tabs` (the fake hc's `run` adds one when it gets both
 /// Herdr app labels); `do …` appends its arguments to `herdr-calls.log`.
 #[allow(dead_code)]
@@ -360,6 +370,14 @@ impl Sandbox {
                 .replace("__HERDR_SPACE__", names::HERDR_SPACE_LABEL),
         )
         .unwrap();
+        make_executable(&path);
+        path
+    }
+
+    /// Puts the fake codex ([`FAKE_CODEX`]) where [`Sandbox::cmd`] points `BANTO_CODEX_BIN`, and returns its path.
+    pub fn codex(&self) -> PathBuf {
+        let path = self.dir.join("codex");
+        std::fs::write(&path, FAKE_CODEX).unwrap();
         make_executable(&path);
         path
     }

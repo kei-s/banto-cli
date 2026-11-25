@@ -426,14 +426,24 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 "check that you are not calling from another job's terminal",
             ));
         }
-        let sid_var = crate::agent::session_id_var(crate::agent::running(env));
-        let binding = match (&t.session_id, env.get(sid_var)) {
+        let kind = crate::agent::running(env);
+        let binding = match (&t.session_id, crate::agent::session_id_var(kind)) {
             (None, _) => Binding::Unbound("not bound by SessionStart".into()),
-            (Some(_), None) => Binding::Unbound(format!("no {sid_var}")),
-            (Some(bound), Some(now)) if bound != now => {
-                Binding::Unbound("called from another session (a child agent)".into())
-            }
-            _ => Binding::Bound,
+            (Some(bound), Some(var)) => match env.get(var) {
+                None => Binding::Unbound(format!("no {var}")),
+                Some(now) if bound != now => {
+                    Binding::Unbound("called from another session (a child agent)".into())
+                }
+                Some(_) => Binding::Bound,
+            },
+            // an agent that puts no session ID in its Bash: the agent pid SessionStart remembered for the terminal
+            (Some(_), None) => match (term_pid(conn, &t.name)?, crate::agent::caller_pid(kind, env)) {
+                (Some(at_start), Some(now)) if at_start == now => Binding::Bound,
+                _ => Binding::Unbound(
+                    "not the agent the terminal started with (its pid differs from the one SessionStart remembered)"
+                        .into(),
+                ),
+            },
         };
         return Ok(Ctx {
             role: Some(role),

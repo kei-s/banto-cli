@@ -1,0 +1,6 @@
+{
+  "name": "banto",
+  "description": "bnt hooks for the lead, worker and reviewer on codex (session-start, pre-tool, user-prompt, stop)",
+  "homepage": "https://github.com/kei-s/banto-cli",
+  "hooks": "./hooks/codex-hooks.json"
+}

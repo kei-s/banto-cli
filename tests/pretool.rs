@@ -289,6 +289,10 @@ fn worker_cannot_open_prs_or_start_agents() {
         "/home/user/.local/bin/claude --resume abc",
         "env -u BANTO_ROLE -u CLAUDE_PID claude -p hi",
         "nohup claude -p hi > /dev/null 2>&1 &",
+        // a child of the other kind is stopped too, whatever agent runs the worker
+        "codex exec hi",
+        "/home/user/.local/bin/codex resume --last",
+        "npx -y @openai/codex exec hi",
         "bash -c 'git push origin main'",
         "hc run --no-parent -- sh",
         "hc send t1 hello",

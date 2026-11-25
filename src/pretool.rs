@@ -142,8 +142,8 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         let _ = mcp_cli_mark(env, &cfg, input);
     }
     // the banto's tools are an allowlist. A listed tool whose target is not checked goes on without opening the ledger
-    if !(crate::agent::banto_tools(crate::agent::running(env)).contains(&tool)
-        && !crate::agent::banto_write_tools(crate::agent::running(env)).contains(&tool))
+    if !(crate::agent::banto_tools(crate::agent::BANTO).contains(&tool)
+        && !crate::agent::banto_write_tools(crate::agent::BANTO).contains(&tool))
         && matches!(find_leader(env)?, Some(Leader::Banto(_)))
         && let Some(reason) = banto_refuse(env, tool, input)
     {
@@ -302,13 +302,13 @@ fn scratch_allowlist(
 /// Why the banto is stopped (None to let it through): a tool not in the list, and Edit or Write outside the roots it may
 /// write.
 fn banto_refuse(env: &Env, tool: &str, input: &Value) -> Option<String> {
-    if !crate::agent::banto_may_use(crate::agent::running(env), tool) {
+    if !crate::agent::banto_may_use(crate::agent::BANTO, tool) {
         return Some(format!(
             "not one of the banto's tools ({tool}). Work that builds, implements or sends outside goes to a lead as a job ({} start)",
             names::BIN
         ));
     }
-    if !crate::agent::banto_write_tools(crate::agent::running(env)).contains(&tool) {
+    if !crate::agent::banto_write_tools(crate::agent::BANTO).contains(&tool) {
         return None;
     }
     let path = input

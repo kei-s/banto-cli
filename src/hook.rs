@@ -656,12 +656,12 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     let Some(bind) = env.banto("BIND") else {
         return Ok(HookOut::silent());
     };
-    let env = match input_str(input, "session_id") {
-        Some(sid) => env.with(
-            crate::agent::session_id_var(crate::agent::running(env)),
-            sid,
-        ),
-        None => env.clone(),
+    let env = match (
+        input_str(input, "session_id"),
+        crate::agent::session_id_var(crate::agent::running(env)),
+    ) {
+        (Some(sid), Some(var)) => env.with(var, sid),
+        _ => env.clone(),
     };
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(HookOut::silent());

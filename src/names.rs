@@ -379,6 +379,10 @@ pub const AGENT_TABLE: &str = "agent";
 pub const AGENT_KEY_KIND: &str = "kind";
 /// The env suffix of `[agent] kind` (`BANTO_AGENT_KIND`).
 pub const AGENT_KIND: &str = "AGENT_KIND";
+/// The config key of the model of the roles that run on codex (under `[agent]`; codex's own default without it).
+pub const AGENT_KEY_CODEX_MODEL: &str = "codex_model";
+/// The env suffix of `[agent] codex_model` (`BANTO_CODEX_MODEL`).
+pub const CODEX_MODEL: &str = "CODEX_MODEL";
 /// The env suffix that bnt sets in every role terminal it starts to the kind of the agent running there
 /// (`BANTO_AGENT=<kind>`). The hooks and the Bash of that agent read it (`agent::running`); it is not `[agent] kind`,
 /// which says what the roles a command starts run on.

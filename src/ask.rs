@@ -1163,7 +1163,7 @@ fn put_do(
     let l = led.insert(l);
     ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
     require_ledger_channel(l, env)?;
-    let session = env.get(crate::agent::session_id_var(crate::agent::running(env)));
+    let session = crate::agent::session_id(crate::agent::running(env), env);
     let (ask, rerun) = l.write(|tx| put(tx, &ctx, session, &spec))?;
     let n = ask.questions.len();
     Ok((ask, rerun, n))

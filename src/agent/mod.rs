@@ -1,12 +1,14 @@
 //! The agent boundary: everything that depends on which coding agent runs the roles goes through here. Each function
 //! takes the [`AgentKind`] and matches on it (no catch-all arm), so adding a kind makes the compiler ask for a decision
-//! at every place that depends on the agent. Only Claude Code is supported ([`claude`]).
+//! at every place that depends on the agent. Claude Code ([`claude`]) and the Codex CLI ([`codex`]) are supported; what
+//! one has and the other has not is [`caps`].
 //!
 //! Two sources of the kind: what `bnt` starts (bin, arguments, environment, plugin and settings) uses the kind of the
 //! config (`[agent] kind`); what reads the agent's own traces (the environment of its hooks and Bash, a hook input) uses
 //! [`running`], from `BANTO_AGENT` that bnt sets in each role terminal; what reads only the banto's uses [`BANTO`].
 
 pub mod claude;
+pub mod codex;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,8 @@ crate::word::word_enum! {
     pub enum AgentKind {
         /// Claude Code (`claude`)
         Claude => "claude",
+        /// the Codex CLI (`codex`)
+        Codex => "codex",
     }
 }
 
@@ -32,9 +36,9 @@ crate::word::word_enum! {
 pub const DEFAULT: AgentKind = AgentKind::Claude;
 
 /// Every kind. The match below has no catch-all arm, so a new kind does not compile until it is listed here too.
-const KINDS: &[AgentKind] = &[AgentKind::Claude];
+const KINDS: &[AgentKind] = &[AgentKind::Claude, AgentKind::Codex];
 const _: () = match DEFAULT {
-    AgentKind::Claude => (),
+    AgentKind::Claude | AgentKind::Codex => (),
 };
 
 /// The words of every kind joined with `sep` (for the messages about a wrong `[agent] kind`).
@@ -58,6 +62,110 @@ pub fn running(env: &Env) -> AgentKind {
 /// The kind of the banto: Claude Code. The user starts the banto, and its asks, approval records and tools are Claude
 /// Code's, so what reads only the banto's traces uses this.
 pub const BANTO: AgentKind = AgentKind::Claude;
+
+/// What a hook that answers `ask` does in the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskAnswer {
+    /// the agent asks the person at the screen
+    Ask,
+    /// the agent does not support it and lets the tool through, so the hook answers deny instead
+    DenyInstead,
+}
+
+/// Where the agent can be started (`[launch] surface`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surfaces {
+    /// an hc terminal and the agent's SDK host
+    TermAndSdk,
+    /// an hc terminal only (`surface = "sdk"` is exit 2; the banto does not run on it)
+    TermOnly,
+}
+
+/// Whether the agent runs the hooks of bnt without the user's review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookTrust {
+    /// they run once the plugin is in
+    Always,
+    /// it skips a hook the user has not trusted (and one whose definition changed since), without a word: bnt checks the
+    /// trust before it starts a role and waits for the SessionStart mark
+    Reviewed,
+}
+
+/// Whether bnt can tell from the agent's records that the MCP servers of a `start --mcp` job work (`bnt mcp check`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpJobs {
+    /// it can: `--mcp` and `--artifact` jobs run on the agent
+    Checked,
+    /// it cannot: such jobs do not start on the agent (exit 13)
+    Refused,
+}
+
+/// What the agent has that bnt depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    pub ask: AskAnswer,
+    pub surfaces: Surfaces,
+    pub trust: HookTrust,
+    pub mcp: McpJobs,
+}
+
+/// The capabilities of a kind.
+pub fn caps(kind: AgentKind) -> Caps {
+    match kind {
+        AgentKind::Claude => Caps {
+            ask: AskAnswer::Ask,
+            surfaces: Surfaces::TermAndSdk,
+            trust: HookTrust::Always,
+            mcp: McpJobs::Checked,
+        },
+        AgentKind::Codex => Caps {
+            ask: AskAnswer::DenyInstead,
+            surfaces: Surfaces::TermOnly,
+            trust: HookTrust::Reviewed,
+            mcp: McpJobs::Refused,
+        },
+    }
+}
+
+/// What a start asks of the agent: the SDK host (an SDK lead or the SDK banto), and the user's MCP servers or the
+/// artifact tools of a `start --mcp` or `--artifact` job.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JobUse {
+    pub sdk: bool,
+    pub mcp: bool,
+    pub artifact: bool,
+}
+
+/// Stops a start the kind cannot run, before anything is written: the SDK host on a kind with only terminals is exit 2
+/// (the same as a wrong surface), an `--mcp` or `--artifact` job on a kind whose MCP state bnt cannot read is exit 13.
+pub fn may_run(kind: AgentKind, u: JobUse) -> Res<()> {
+    let c = caps(kind);
+    if u.sdk && c.surfaces == Surfaces::TermOnly {
+        return Err(Fail::usage(
+            format!("{kind} runs only in an hc terminal, not on the SDK host"),
+            format!(
+                "use --surface term (or [launch] {} = \"term\"), or run it on claude ([{}] {})",
+                names::LAUNCH_KEY_SURFACE,
+                names::AGENT_TABLE,
+                names::AGENT_KEY_KIND
+            ),
+        ));
+    }
+    if (u.mcp || u.artifact) && c.mcp == McpJobs::Refused {
+        return Err(Fail::new(
+            Code::External,
+            format!(
+                "an {} job does not run on {kind} (bnt cannot read its MCP state)",
+                if u.mcp { "--mcp" } else { "--artifact" }
+            ),
+            format!(
+                "start the job without --mcp and --artifact, or run it on claude ({} claude)",
+                names::env_var(names::AGENT_KIND)
+            ),
+        ));
+    }
+    Ok(())
+}
 
 /// What the input box on a role's screen holds ([`input_box`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,13 +257,28 @@ fn walk_caller_pid(env: &Env) -> Option<u32> {
 pub fn bin(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     match kind {
         AgentKind::Claude => claude::bin(env),
+        AgentKind::Codex => codex::bin(env),
     }
+}
+
+/// The absolute path of the agent's executable for the SDK host (a lead on `surface = "sdk"` or the SDK banto): exit 2
+/// for a kind with only terminals ([`may_run`]), exit 13 when there is none.
+pub fn sdk_bin(kind: AgentKind, env: &Env) -> Res<PathBuf> {
+    may_run(
+        kind,
+        JobUse {
+            sdk: true,
+            ..JobUse::default()
+        },
+    )?;
+    bin(kind, env)
 }
 
 /// The env suffix (after `BANTO_`) that names the agent's executable (an absolute path; tests put a fake there).
 pub fn bin_var(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::BIN_VAR,
+        AgentKind::Codex => codex::BIN_VAR,
     }
 }
 
@@ -163,13 +286,15 @@ pub fn bin_var(kind: AgentKind) -> &'static str {
 pub fn config_vars(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::Claude => &[claude::CONFIG_DIR_VAR],
+        AgentKind::Codex => &[codex::HOME_VAR],
     }
 }
 
 /// The root of the plugin that carries the hooks of bnt, relative to `$HOME`.
 pub fn plugin_dir_rel(kind: AgentKind) -> &'static str {
     match kind {
-        AgentKind::Claude => claude::PLUGIN_DIR_REL,
+        // one plugin root carries the files of every kind
+        AgentKind::Claude | AgentKind::Codex => claude::PLUGIN_DIR_REL,
     }
 }
 
@@ -177,6 +302,7 @@ pub fn plugin_dir_rel(kind: AgentKind) -> &'static str {
 pub fn plugin_files() -> impl Iterator<Item = &'static crate::bundle::File> {
     KINDS.iter().flat_map(|k| match k {
         AgentKind::Claude => claude::PLUGIN_FILES,
+        AgentKind::Codex => codex::PLUGIN_FILES,
     })
 }
 
@@ -184,6 +310,7 @@ pub fn plugin_files() -> impl Iterator<Item = &'static crate::bundle::File> {
 pub fn plugin_hooks_json(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::PLUGIN_HOOKS_JSON,
+        AgentKind::Codex => codex::PLUGIN_HOOKS_JSON,
     }
 }
 
@@ -191,13 +318,15 @@ pub fn plugin_hooks_json(kind: AgentKind) -> &'static str {
 pub fn role_env(kind: AgentKind, env: &Env, role: &Role) -> Vec<String> {
     match kind {
         AgentKind::Claude => claude::role_env(env, role),
+        AgentKind::Codex => codex::role_env(env),
     }
 }
 
-/// The `K=V` item the start environment of an SDK host gets.
-pub fn host_env(kind: AgentKind, env: &Env) -> String {
+/// The `K=V` items the start environment of an SDK host gets.
+pub fn host_env(kind: AgentKind, env: &Env) -> Vec<String> {
     match kind {
-        AgentKind::Claude => claude::silent_turn_reminder_env(env),
+        AgentKind::Claude => vec![claude::silent_turn_reminder_env(env)],
+        AgentKind::Codex => codex::role_env(env),
     }
 }
 
@@ -205,6 +334,7 @@ pub fn host_env(kind: AgentKind, env: &Env) -> String {
 pub fn role_args(kind: AgentKind, env: &Env, l: &Launch) -> Res<Vec<String>> {
     match kind {
         AgentKind::Claude => claude::role_args(env, l),
+        AgentKind::Codex => codex::role_args(env, l),
     }
 }
 
@@ -212,6 +342,7 @@ pub fn role_args(kind: AgentKind, env: &Env, l: &Launch) -> Res<Vec<String>> {
 pub fn banto_args(kind: AgentKind, env: &Env) -> Res<Vec<String>> {
     match kind {
         AgentKind::Claude => claude::banto_args(env),
+        AgentKind::Codex => codex::banto_args(),
     }
 }
 
@@ -219,6 +350,7 @@ pub fn banto_args(kind: AgentKind, env: &Env) -> Res<Vec<String>> {
 pub fn auto_mode(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::PERMISSION_MODE_AUTO,
+        AgentKind::Codex => codex::APPROVAL,
     }
 }
 
@@ -227,6 +359,7 @@ pub fn auto_mode(kind: AgentKind) -> &'static str {
 pub fn banto_mode_warning(kind: AgentKind, input: &Value) -> Option<String> {
     match kind {
         AgentKind::Claude => claude::banto_mode_warning(input),
+        AgentKind::Codex => None,
     }
 }
 
@@ -234,6 +367,7 @@ pub fn banto_mode_warning(kind: AgentKind, input: &Value) -> Option<String> {
 pub fn caller_pid(kind: AgentKind, env: &Env) -> Option<u32> {
     match kind {
         AgentKind::Claude => claude::caller_pid(env),
+        AgentKind::Codex => walk_caller_pid(env),
     }
 }
 
@@ -241,25 +375,34 @@ pub fn caller_pid(kind: AgentKind, env: &Env) -> Option<u32> {
 pub fn env_pid(kind: AgentKind, env: &Env) -> Option<u32> {
     match kind {
         AgentKind::Claude => claude::env_pid(env),
+        AgentKind::Codex => codex::env_pid(env),
     }
 }
 
-/// The environment variable that holds the conversation's session ID in the agent's Bash.
-pub fn session_id_var(kind: AgentKind) -> &'static str {
+/// The environment variable that holds the conversation's session ID in the agent's Bash (None when the agent puts none
+/// there: a role command then tells its session by the agent's pid, [`crate::context::resolve`]).
+pub fn session_id_var(kind: AgentKind) -> Option<&'static str> {
     match kind {
-        AgentKind::Claude => claude::SESSION_ID_VAR,
+        AgentKind::Claude => Some(claude::SESSION_ID_VAR),
+        AgentKind::Codex => None,
     }
+}
+
+/// The session ID in the agent's Bash or hook environment (None when the agent puts none there or it is not set).
+pub fn session_id(kind: AgentKind, env: &Env) -> Option<&str> {
+    env.get(session_id_var(kind)?)
 }
 
 /// Whether `k` is the session ID variable of any kind (it is not passed to SETUP and VERIFY).
 pub fn is_session_var(k: &str) -> bool {
-    KINDS.iter().any(|kind| k == session_id_var(*kind))
+    KINDS.iter().any(|kind| session_id_var(*kind) == Some(k))
 }
 
 /// The `app=` value of the status OSC that bnt writes for an agent that does not report itself.
 pub fn osc_app(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::OSC_STATUS_APP,
+        AgentKind::Codex => codex::OSC_STATUS_APP,
     }
 }
 
@@ -267,6 +410,7 @@ pub fn osc_app(kind: AgentKind) -> &'static str {
 pub fn ask_tool(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::ASK_TOOL,
+        AgentKind::Codex => codex::ASK_TOOL,
     }
 }
 
@@ -274,6 +418,7 @@ pub fn ask_tool(kind: AgentKind) -> &'static str {
 pub fn system_notice_tags(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::Claude => claude::SYSTEM_NOTICE_TAGS,
+        AgentKind::Codex => &[],
     }
 }
 
@@ -281,6 +426,7 @@ pub fn system_notice_tags(kind: AgentKind) -> &'static [&'static str] {
 pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
     match kind {
         AgentKind::Claude => claude::input_box_state(screen),
+        AgentKind::Codex => codex::input_box(screen),
     }
 }
 
@@ -288,6 +434,7 @@ pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
 pub fn clear_input_key(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::CLEAR_INPUT_KEY,
+        AgentKind::Codex => codex::CLEAR_INPUT_KEY,
     }
 }
 
@@ -295,6 +442,7 @@ pub fn clear_input_key(kind: AgentKind) -> &'static str {
 pub fn projects_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     match kind {
         AgentKind::Claude => claude::projects_dir(env),
+        AgentKind::Codex => codex::projects_dir(env),
     }
 }
 
@@ -309,6 +457,7 @@ pub fn locate_transcript(
 ) -> Option<PathBuf> {
     match kind {
         AgentKind::Claude => claude::transcript::locate(root, cwd, sid, since),
+        AgentKind::Codex => codex::locate_transcript(root, cwd, sid, since),
     }
 }
 
@@ -321,6 +470,7 @@ pub fn mcp_states(
 ) -> Option<BTreeMap<String, McpState>> {
     match kind {
         AgentKind::Claude => claude::transcript::judge(text, required),
+        AgentKind::Codex => None,
     }
 }
 
@@ -334,6 +484,7 @@ pub fn mcp_log_reason(
 ) -> Option<String> {
     match kind {
         AgentKind::Claude => claude::transcript::log_reason(logs, cwd, server, sid),
+        AgentKind::Codex => None,
     }
 }
 
@@ -341,6 +492,7 @@ pub fn mcp_log_reason(
 pub fn ask_answers_in_transcript(kind: AgentKind, path: &Path, tool_use_id: &str) -> Option<Value> {
     match kind {
         AgentKind::Claude => claude::transcript::ask_answers(path, tool_use_id),
+        AgentKind::Codex => None,
     }
 }
 
@@ -348,6 +500,7 @@ pub fn ask_answers_in_transcript(kind: AgentKind, path: &Path, tool_use_id: &str
 pub fn mcp_log_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     match kind {
         AgentKind::Claude => claude::mcp_log_dir(env),
+        AgentKind::Codex => codex::projects_dir(env),
     }
 }
 
@@ -357,6 +510,7 @@ pub fn scratch_roots() -> Vec<PathBuf> {
         .iter()
         .map(|k| match k {
             AgentKind::Claude => claude::scratch_root(),
+            AgentKind::Codex => codex::scratch_root(),
         })
         .collect()
 }
@@ -365,6 +519,7 @@ pub fn scratch_roots() -> Vec<PathBuf> {
 pub fn memory_root(kind: AgentKind, home: &Path) -> (PathBuf, &'static [&'static str]) {
     match kind {
         AgentKind::Claude => claude::memory_root(home),
+        AgentKind::Codex => codex::memory_root(home),
     }
 }
 
@@ -373,6 +528,7 @@ pub fn memory_root(kind: AgentKind, home: &Path) -> (PathBuf, &'static [&'static
 pub fn child_agent(head: &str, words: &[String]) -> Option<AgentKind> {
     KINDS.iter().copied().find(|k| match k {
         AgentKind::Claude => claude::launches_child(head, words),
+        AgentKind::Codex => codex::launches_child(head, words),
     })
 }
 
@@ -380,6 +536,8 @@ pub fn child_agent(head: &str, words: &[String]) -> Option<AgentKind> {
 pub fn banto_tools(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::Claude => claude::tools::BANTO_TOOLS,
+        // the banto does not run on codex
+        AgentKind::Codex => &[],
     }
 }
 
@@ -387,6 +545,7 @@ pub fn banto_tools(kind: AgentKind) -> &'static [&'static str] {
 pub fn banto_write_tools(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::Claude => claude::tools::BANTO_WRITE_TOOLS,
+        AgentKind::Codex => &[],
     }
 }
 
@@ -394,6 +553,7 @@ pub fn banto_write_tools(kind: AgentKind) -> &'static [&'static str] {
 pub fn banto_may_use(kind: AgentKind, tool: &str) -> bool {
     match kind {
         AgentKind::Claude => claude::tools::banto_may_use(tool),
+        AgentKind::Codex => false,
     }
 }
 
@@ -401,6 +561,8 @@ pub fn banto_may_use(kind: AgentKind, tool: &str) -> bool {
 pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
     match kind {
         AgentKind::Claude => tool.starts_with(claude::tools::DOCS_TOOL_PREFIX),
+        // an --artifact job does not run on codex
+        AgentKind::Codex => false,
     }
 }
 
@@ -408,6 +570,7 @@ pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
 pub fn restart_line(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::RESTART_LINE,
+        AgentKind::Codex => codex::RESTART_LINE,
     }
 }
 
@@ -415,6 +578,7 @@ pub fn restart_line(kind: AgentKind) -> &'static str {
 pub fn place_moved_line(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::PLACE_MOVED_LINE,
+        AgentKind::Codex => codex::PLACE_MOVED_LINE,
     }
 }
 
@@ -422,27 +586,31 @@ pub fn place_moved_line(kind: AgentKind) -> &'static str {
 pub fn run_by_hand_hint(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => claude::RUN_BY_HAND_HINT,
+        AgentKind::Codex => codex::RUN_BY_HAND_HINT,
     }
 }
 
 /// `bnt hook install-plugin`: puts the hooks of bnt where the agent reads them (bnt self install and bnt-rollback call it).
+/// The banto runs on Claude Code whatever the roles run on, so Claude Code's plugin always goes in.
 pub fn install_plugin(kind: AgentKind, rest: &[String], env: &Env) -> Res<()> {
     match kind {
-        AgentKind::Claude => claude::settings::cmd_install_plugin(rest, env),
+        AgentKind::Claude | AgentKind::Codex => claude::settings::cmd_install_plugin(rest, env),
     }
 }
 
-/// `bnt hook sync-settings`: removes the hooks of bnt from the agent's personal settings (bnt self install calls it).
+/// `bnt hook sync-settings`: removes the hooks of bnt from the agent's personal settings (bnt self install calls it). The
+/// banto's Claude Code settings are cleaned whatever the roles run on; bnt writes nothing in the Codex settings.
 pub fn sync_settings(kind: AgentKind, rest: &[String], env: &Env) -> Res<()> {
     match kind {
-        AgentKind::Claude => claude::settings::cmd_sync(rest, env),
+        AgentKind::Claude | AgentKind::Codex => claude::settings::cmd_sync(rest, env),
     }
 }
 
-/// The doctor lines of the hooks: no bnt hooks left in the personal settings, and the hooks of bnt are installed.
+/// The doctor lines of the hooks: no bnt hooks left in the personal settings, and the hooks of bnt are installed (for
+/// the banto's Claude Code whatever the roles run on).
 pub fn doctor(kind: AgentKind, env: &Env, ng: &mut Vec<String>) {
     match kind {
-        AgentKind::Claude => claude::settings::doctor(env, ng),
+        AgentKind::Claude | AgentKind::Codex => claude::settings::doctor(env, ng),
     }
 }
 
@@ -455,6 +623,8 @@ pub fn guard_doctor(
     ng: &mut Vec<String>,
 ) {
     match kind {
-        AgentKind::Claude => claude::settings::guard_doctor(env, rules, dropped, ng),
+        AgentKind::Claude | AgentKind::Codex => {
+            claude::settings::guard_doctor(env, rules, dropped, ng)
+        }
     }
 }

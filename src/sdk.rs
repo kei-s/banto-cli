@@ -605,7 +605,7 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 fn relaunch_host(l: &mut Ledger, env: &Env, c: &Conv) -> Res<()> {
     let hc_path = hc::check(l, env)?.path;
     let agent = crate::config::Config::load(env).agent_kind(env)?;
-    let agent_bin = crate::agent::bin(agent, env)?;
+    let agent_bin = crate::agent::sdk_bin(agent, env)?;
     let host = host_bin(env)?;
     // the tab's place comes from the old terminal's labels (read before stopping it)
     let herdr = launch::banto_herdr(env, &hc_path, Some(&c.term), &c.term);
@@ -1959,7 +1959,7 @@ fn host_run_args(
     ));
     // stop the built-in nudge (the host's buildEnv adds it too, but the start environment also gets it; the same value as
     // for role terminals)
-    a.push(crate::agent::host_env(agent, env));
+    a.extend(crate::agent::host_env(agent, env));
     a.extend([
         host.display().to_string(),
         "--term".into(),
@@ -2009,7 +2009,7 @@ fn lead_host_args(
     epoch: i64,
     resume: bool,
 ) -> Res<Vec<String>> {
-    let agent_bin = crate::agent::bin(la.agent, env)?;
+    let agent_bin = crate::agent::sdk_bin(la.agent, env)?;
     let host = host_bin(env)?;
     let mut a = launch::hc_run_head(env, la);
     let home = env.home()?;
@@ -2048,7 +2048,7 @@ fn lead_host_args(
 /// lead and the job, and puts the start text in meta, to be passed at the idle after the claim ([`pass_first_prompt`]).
 pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::Launch) -> Res<()> {
     // before writing the ledger, check that it can start (the agent and the host exist)
-    crate::agent::bin(la.agent, env)?;
+    crate::agent::sdk_bin(la.agent, env)?;
     host_bin(env)?;
     let sid = new_uuid()?;
     let mut conv = Conv {
@@ -2164,7 +2164,7 @@ pub fn reopen_lead_host(
     let Some(prev) = l.read(|tx| lead_conv(tx, &la.term, &la.job))? else {
         return launch_lead_host(l, env, hc_path, la);
     };
-    crate::agent::bin(la.agent, env)?;
+    crate::agent::sdk_bin(la.agent, env)?;
     host_bin(env)?;
     let epoch = l.read(|tx| next_epoch(tx, &la.term))?;
     let conv = Conv {
@@ -2279,7 +2279,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     }
     let hc_path = hc::check(&mut l, env)?.path;
     let agent = crate::config::Config::load(env).agent_kind(env)?;
-    let agent_bin = crate::agent::bin(agent, env)?;
+    let agent_bin = crate::agent::sdk_bin(agent, env)?;
     let host = host_bin(env)?;
     let cwd = l.read(|tx| banto_cwd(tx, env, &cfg))?;
     if !cwd.is_absolute() || !cwd.is_dir() {

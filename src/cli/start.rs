@@ -222,6 +222,14 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     let probe = lifecycle::probe_leads(l, &hc_path)?;
     let final_live = probe.final_live;
     let agent = crate::config::Config::load(env).agent_kind(env)?;
+    crate::agent::may_run(
+        agent,
+        crate::agent::JobUse {
+            sdk: surface == crate::limits::SURFACE_SDK,
+            mcp: allow.mcp,
+            artifact: allow.artifact,
+        },
+    )?;
     crate::agent::bin(agent, env)?;
     let date: String = timefmt::local_compact(timefmt::now_ms())
         .chars()
@@ -357,6 +365,14 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     let hc_path = hc::check(&mut l, env)?.path;
     let live = hc::is_live(&hc_path, &term);
     let agent = crate::config::Config::load(env).agent_kind(env)?;
+    let job_use = l.read(|tx| {
+        Ok(crate::agent::JobUse {
+            sdk: records::surface_of(tx, &r.name)? == crate::limits::SURFACE_SDK,
+            mcp: records::mcp_allowed(tx, &r.name)?,
+            artifact: records::artifact_allowed(tx, &r.name)?,
+        })
+    })?;
+    crate::agent::may_run(agent, job_use)?;
     crate::agent::bin(agent, env)?;
     let bind = launch::new_bind()?;
     let out =

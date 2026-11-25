@@ -392,7 +392,7 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
             )
         })?;
     check_memo(&text)?;
-    let sid = env.get(crate::agent::session_id_var(crate::agent::running(env)));
+    let sid = crate::agent::session_id(crate::agent::running(env), env);
     let root = env.state_root()?;
     let path = place(&root, &text, sid)?;
     let sdk = env.banto(names::SURFACE) == Some(limits::SURFACE_SDK)

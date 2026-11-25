@@ -234,6 +234,8 @@ pub struct Config {
     lead_model: Option<String>,
     /// `[agent] kind` (the coding agent that runs the roles)
     agent_kind: Option<AgentKind>,
+    /// `[agent] codex_model` (the model of the roles that run on codex)
+    codex_model: Option<String>,
     /// `[launch] surface` (the default place where leads start: `sdk` or `term`)
     launch_surface: Option<String>,
     narration: Option<bool>,
@@ -444,6 +446,7 @@ impl Config {
             reviewer_model: None,
             lead_model: None,
             agent_kind: None,
+            codex_model: None,
             launch_surface: None,
             narration: None,
             user_lang: None,
@@ -691,6 +694,13 @@ impl Config {
                         for (k, v) in t.iter() {
                             match k.get_ref().as_ref() {
                                 names::AGENT_KEY_KIND => c.agent_kind = r.agent_kind(k, v),
+                                names::AGENT_KEY_CODEX_MODEL => {
+                                    // empty: codex's own default (the shipped example writes it so)
+                                    c.codex_model = match v.get_ref() {
+                                        DeValue::String(m) if m.is_empty() => None,
+                                        _ => r.model(k, v),
+                                    }
+                                }
                                 _ => r.unknown_key(names::AGENT_TABLE, k),
                             }
                         }
@@ -909,6 +919,15 @@ impl Config {
             });
         }
         Ok(self.agent_kind.unwrap_or(agent::DEFAULT))
+    }
+
+    /// The model of the roles that run on codex: `BANTO_CODEX_MODEL` → `[agent] codex_model` → none (codex's own
+    /// default; no `--model`). The leads', workers' and reviewers' models of `[models]` are Claude Code's.
+    pub fn codex_model(&self, env: &Env) -> Option<String> {
+        env.banto(names::CODEX_MODEL)
+            .filter(|v| !v.trim().is_empty())
+            .or(self.codex_model.as_deref())
+            .map(str::to_string)
     }
 
     /// The default surface of leads (when `--surface` of `bnt start` is left out): `BANTO_LAUNCH_SURFACE` →
@@ -1598,7 +1617,8 @@ schema = {SCHEMA}
 # {k_channel} = \"{ASK_CHANNEL_DEFAULT}\"      # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with {BIN} ask ({env}{channel_var})
 
 [{t_agent}]
-# {k_kind} = \"{kind_def}\"         # the coding agent that runs the banto, leads, workers and reviewers. Supported: {kinds} (Claude Code) ({env}{kind_var})
+# {k_kind} = \"{kind_def}\"         # the coding agent that runs leads, workers and reviewers. Supported: {kinds} (claude is Claude Code, codex is the Codex CLI: hc terminals only). The banto runs on Claude Code ({env}{kind_var})
+# {k_codex_model} = \"\"       # the model of the roles on codex (passed as --model). Empty: codex's own default ({env}{codex_model_var})
 
 [models]
 # worker = \"{WORKER_MODEL_DEFAULT}\"     # worker ({env}WORKER_MODEL)
@@ -1765,6 +1785,8 @@ schema = {SCHEMA}
         kind_def = agent::DEFAULT,
         kinds = agent::kind_words(", "),
         kind_var = names::AGENT_KIND,
+        k_codex_model = names::AGENT_KEY_CODEX_MODEL,
+        codex_model_var = names::CODEX_MODEL,
         t_launch = names::LAUNCH_TABLE,
         k_surface = names::LAUNCH_KEY_SURFACE,
         surface_var = names::LAUNCH_SURFACE,

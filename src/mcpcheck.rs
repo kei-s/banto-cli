@@ -381,8 +381,7 @@ fn cmd_check(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let src = Source {
         cwd,
         sid: sid_t.or_else(|| {
-            env.get(crate::agent::session_id_var(crate::agent::running(env)))
-                .map(str::to_string)
+            crate::agent::session_id(crate::agent::running(env), env).map(str::to_string)
         }),
         since: Some(since),
         actor: "lead",

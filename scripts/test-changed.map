@@ -31,10 +31,10 @@ src/ledger.rs ledger robust json
 # word.rs: the stored words of ledger rows (job state and kind, message kind, roles)
 src/word.rs ledger json lifecycle message
 src/num.rs ledger json robust stats
-src/config.rs config lifecycle worker hooks
+src/config.rs config lifecycle worker hooks codex
 src/configview.rs config cli lifecycle worker hooks
 src/timefmt.rs robust json message guide stats
-src/launch.rs lifecycle worker sdk
+src/launch.rs lifecycle worker sdk codex
 # the feature table: doctor, the final check and the test marks
 src/reach.rs config cli delegate reach_marks reach_final
 src/reachfinal.rs reach_final
@@ -46,14 +46,14 @@ src/hook.rs hooks config robust sdk
 src/hook/* hooks config robust sdk
 src/sdk.rs sdk json ledger deliver
 src/mcpcheck.rs worker guide message
-src/pretool.rs pretool
+src/pretool.rs pretool codex
 src/roallow.rs pretool
 src/guard.rs pretool
 src/stats.rs stats
 src/bin/* stats
 src/steps.rs worker flow
 src/workers.rs worker guide lifecycle
-src/workercmd.rs worker guide lifecycle
+src/workercmd.rs worker guide lifecycle codex
 src/brief.rs worker guide lifecycle
 src/report.rs worker guide lifecycle
 src/basesha.rs worker guide lifecycle
@@ -82,7 +82,7 @@ src/agent/claude/settings.rs ledger release config
 # the conversation log of Claude Code: bnt mcp check and the button answers of the approval ledger
 src/agent/claude/transcript.rs worker guide message hooks delegate
 # the agent boundary: launch, hooks, the gate, delivery and the config read it
-src/agent/* cli lifecycle hooks worker sdk surface pretool deliver config
+src/agent/* cli lifecycle hooks worker sdk surface pretool deliver config codex
 src/askdel.rs message cli
 src/hint.rs message lifecycle
 src/briefcheck.rs worker guide lifecycle

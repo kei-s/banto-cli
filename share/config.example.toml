@@ -38,7 +38,8 @@ schema = 1
 # lead = "opus"            # lead (default of --model of bnt start. BANTO_LEAD_MODEL)
 
 [agent]
-# kind = "claude"          # the coding agent that runs the banto, leads, workers and reviewers (BANTO_AGENT_KIND). Supported: claude (Claude Code). Default claude
+# kind = "claude"          # the coding agent that runs leads, workers and reviewers (BANTO_AGENT_KIND). Supported: claude (Claude Code) and codex (the Codex CLI: hc terminals only). The banto runs on Claude Code. Default claude
+# codex_model = ""         # the model of the roles on codex, passed as --model (BANTO_CODEX_MODEL). Default none: codex's own default
 
 [launch]
 # surface = "term"         # where the lead is launched. term is the agent in an hc terminal, sdk is the agent's SDK host (Claude Code: the Agent SDK host) (BANTO_LAUNCH_SURFACE). Default term. Workers and reviewers are always in terminals

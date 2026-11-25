@@ -188,6 +188,16 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     let cfg = Config::load(env);
     cfg.require_sound("worker")?;
     // a job with --mcp launches nothing until the MCP check (bnt mcp check) has passed
+    // what the agent cannot run stops before the MCP check (which cannot pass on an agent whose MCP state bnt cannot read)
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
+    let mcp = l.read(|tx| records::mcp_allowed(tx, &r.name))?;
+    crate::agent::may_run(
+        agent,
+        crate::agent::JobUse {
+            mcp,
+            ..crate::agent::JobUse::default()
+        },
+    )?;
     l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} worker {task}")))?;
     let (b, brief_sha) = workers::load_brief(&root, &r.name, task)?;
     // warnings about how the brief is written (one per line on stderr; the exit code and the launch do not change)
@@ -230,7 +240,6 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         });
     }
     let forced = gated?;
-    let agent = crate::config::Config::load(env).agent_kind(env)?;
     crate::agent::bin(agent, env)?;
     if let Some((g, why)) = &forced {
         let mut d = g.forced_event(&gate_cmd, *why);
@@ -415,6 +424,16 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     let t = l.read(|tx| workers::reviewer_task(tx, &r.name, task))?;
     let cfg = Config::load(env);
     cfg.require_sound("reviewer")?;
+    // what the agent cannot run stops before the MCP check (which cannot pass on an agent whose MCP state bnt cannot read)
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
+    let mcp = l.read(|tx| records::mcp_allowed(tx, &r.name))?;
+    crate::agent::may_run(
+        agent,
+        crate::agent::JobUse {
+            mcp,
+            ..crate::agent::JobUse::default()
+        },
+    )?;
     l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} reviewer {task}")))?;
     let model = cfg.reviewer_model(env, None);
     model_ok(
@@ -453,7 +472,6 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
         hc::kill_and_rm(&hc_path, &term)?;
         println!("Stopped and removed: reviewer {term} ({why})");
     }
-    let agent = crate::config::Config::load(env).agent_kind(env)?;
     crate::agent::bin(agent, env)?;
     let root = l.root.clone();
     let bind = launch::new_bind()?;
