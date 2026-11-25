@@ -9,6 +9,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/install.rs"]
+mod install;
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -37,17 +39,18 @@ fn retired_install_rel() -> String {
     format!("{}/{BIN}-install", dir.display())
 }
 
-/// The throwaway root (removed on drop), with home/, repo/ and tmp/ in it
+/// The throwaway root ([`install::InstallRoot`]), with home/ and repo/ in it
 struct Sandbox {
-    root: PathBuf,
+    b: install::InstallRoot,
     /// The install approval (job, message ID). With a ledger, it goes in BANTO_INSTALL_APPROVED and BANTO_INSTALL_JOB
     /// (install.sh cannot pass approval arguments); without one, BANTO_INSTALL_FIRST=1 ([`Sandbox::cmd`])
     approval: RefCell<Option<(String, i64)>>,
 }
 
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+impl std::ops::Deref for Sandbox {
+    type Target = install::InstallRoot;
+    fn deref(&self) -> &install::InstallRoot {
+        &self.b
     }
 }
 
@@ -155,38 +158,10 @@ struct Hist {
 }
 
 impl Sandbox {
-    /// Only the root and tmp/ (no home/ or repo/)
+    /// Only the root, tmp/ and the fakes (no home/ or repo/)
     fn empty() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "bnt-release-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("tmp")).unwrap();
-        // The fake claude (records the plugin commands only; passed in BANTO_CLAUDE_BIN)
-        fs::copy(
-            src_dir().join("tests/common/fake-claude-plugin.sh"),
-            root.join("claude"),
-        )
-        .unwrap();
-        common::make_executable(&root.join("claude"));
-        // node prints the usage of the sdk-host and exits 2, as the real host does with no arguments; npm does
-        // nothing (passed in BANTO_NODE_BIN; no network)
-        let nodes = root.join("nodes");
-        fs::create_dir_all(&nodes).unwrap();
-        fs::write(
-            nodes.join("node"),
-            "#!/bin/sh\necho 'Usage: bnt-sdk-host --term <name>' >&2\nexit 2\n",
-        )
-        .unwrap();
-        fs::write(nodes.join("npm"), "#!/bin/sh\nexit 0\n").unwrap();
-        for f in ["node", "npm"] {
-            common::make_executable(&nodes.join(f));
-        }
         Sandbox {
-            root,
+            b: install::InstallRoot::new("release"),
             approval: RefCell::new(None),
         }
     }
@@ -289,40 +264,17 @@ impl Sandbox {
         (sb, vers)
     }
 
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
     fn repo(&self) -> PathBuf {
         self.root.join("repo")
     }
-    fn rel(&self) -> PathBuf {
-        self.home().join(RELEASES_REL)
-    }
-    fn link(&self) -> PathBuf {
-        self.home().join(BIN_LINK_REL)
-    }
-    fn state(&self) -> PathBuf {
-        self.home().join(STATE_ROOT_REL)
-    }
-    fn docs(&self) -> PathBuf {
-        self.home().join(DOCS_DIR_REL)
-    }
 
     fn cmd(&self, prog: &str) -> Command {
-        let mut c = Command::new(prog);
-        c.env_clear()
-            .env("HOME", self.home())
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("TMPDIR", self.root.join("tmp"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        let mut c = self.cmd_with_path(prog, &std::env::var("PATH").unwrap_or_default());
+        c.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .env(env_var("CLAUDE_BIN"), self.root.join("claude"))
-            // a path that does not exist: the install must not reach a real codex on PATH
-            .env(env_var("CODEX_BIN"), self.root.join("no-codex"))
-            .env(env_var("NODE_BIN"), self.root.join("nodes/node"))
             .current_dir(self.repo());
         // The names come only from the variables above, never guessed (as in the other tests)
         common::no_ident_guess(&mut c);
@@ -353,13 +305,7 @@ impl Sandbox {
             rusqlite::params![self.repo().display().to_string(), job],
         )
         .unwrap();
-        c.execute(
-            "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at)
-             VALUES (?1, 'answer', 'banto', 'lead', 'go ahead', ?2, 0)",
-            rusqlite::params![job, approve],
-        )
-        .unwrap();
-        c.last_insert_rowid()
+        install::add_answer(db, job, approve)
     }
 
     /// Put the install approval (--approve merge,install) of job `job` in ledger `db` and pass it to later installs
@@ -488,35 +434,23 @@ impl Sandbox {
         p
     }
 
-    /// The hash of the version the symlink points to
-    fn current(&self) -> String {
-        let target = fs::read_link(self.link()).unwrap();
-        assert_eq!(target.file_name().unwrap(), BIN, "{target:?}");
-        let dir = target.parent().unwrap();
-        assert_eq!(dir.parent().unwrap(), self.rel(), "{target:?}");
-        dir.file_name().unwrap().to_str().unwrap().to_string()
-    }
-
     fn history(&self) -> Vec<Hist> {
-        fs::read_to_string(self.rel().join("history"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .map(|l| {
-                let f: Vec<&str> = l.split('\t').collect();
+        self.history_rows()
+            .into_iter()
+            .map(|f| {
                 // install lines have 8 columns (lines that tests write have 7); rollback and seed lines have 7
                 assert!(
                     f.len() == 7 || (f.len() == 8 && f[1] == "install"),
-                    "wrong number of columns in history: {l:?}"
+                    "wrong number of columns in history: {f:?}"
                 );
                 Hist {
-                    kind: f[1].into(),
-                    ver: f[2].into(),
-                    prev: f[3].into(),
-                    result: f[4].into(),
-                    sha: f[5].into(),
-                    note: f[6].into(),
-                    job: f.get(7).map(|s| s.to_string()),
+                    kind: f[1].clone(),
+                    ver: f[2].clone(),
+                    prev: f[3].clone(),
+                    result: f[4].clone(),
+                    sha: f[5].clone(),
+                    note: f[6].clone(),
+                    job: f.get(7).cloned(),
                 }
             })
             .collect()
@@ -533,25 +467,9 @@ impl Sandbox {
         v
     }
 
-    /// What a switch can change (the symlink target, guides, hooks.json, the scripts in bin/), as they are now
+    /// What a switch can change, as it is now ([`install::InstallRoot::snapshot_with`], and the retired install script)
     fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
-        let mut v = vec![(
-            "link".to_string(),
-            fs::read_link(self.link())
-                .map(|p| p.display().to_string().into_bytes())
-                .unwrap_or_default(),
-        )];
-        let mut files: Vec<PathBuf> = common::doc_files()
-            .into_iter()
-            .map(|f| self.docs().join(f))
-            .collect();
-        files.push(self.home().join(plugin_hooks_rel()));
-        files.push(self.home().join(ROLLBACK_REL));
-        files.push(self.home().join(retired_install_rel()));
-        for f in files {
-            v.push((f.display().to_string(), fs::read(&f).unwrap_or_default()));
-        }
-        v
+        self.snapshot_with(&[self.home().join(retired_install_rel())])
     }
 
     /// The guides and hooks.json in place now (the HOME in hooks.json goes back to @HOME@; compare with [`template_shipped`])
@@ -1586,11 +1504,7 @@ fn install_places_plugin_hooks_with_absolute_banto_path() {
 
 /// The arguments the fake claude got (one line per call)
 fn claude_calls(sb: &Sandbox) -> Vec<String> {
-    fs::read_to_string(sb.root.join("claude-calls.log"))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect()
+    sb.claude_calls().lines().map(str::to_string).collect()
 }
 
 /// install installs the bnt plugin in the user scope and removes only the bnt hooks from settings.json (git-guard

@@ -6,19 +6,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/install.rs"]
+mod install;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use banto_cli::agent::claude::{PLUGIN_DIR_REL, PLUGIN_HOOKS_JSON, SETTINGS_JSON_REL};
 use banto_cli::agent::{AgentKind, profile};
 use banto_cli::bundle;
 use banto_cli::names::{
-    BANTO_DOC, BIN, BIN_LINK_REL, DB_FILE, DOCS_DIR_REL, OLD_PLACE_REL, RELEASES_REL, ROLLBACK_REL,
-    SDK_HOST_REL, STATE_ROOT_REL, env_var,
+    BANTO_DOC, BIN, DB_FILE, DOCS_DIR_REL, OLD_PLACE_REL, ROLLBACK_REL, SDK_HOST_REL,
+    STATE_ROOT_REL, env_var,
 };
 
 const REAL_BNT: &str = env!("CARGO_BIN_EXE_bnt");
@@ -42,71 +43,31 @@ fn git_of_bnt() -> String {
     v["git"].as_str().unwrap().to_string()
 }
 
-/// The throwaway root (removed on drop): home/, tmp/, the fake claude and a fake node with its npm
+/// The throwaway root ([`install::InstallRoot`]) with home/
 struct Sandbox {
-    root: PathBuf,
+    b: install::InstallRoot,
 }
 
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+impl std::ops::Deref for Sandbox {
+    type Target = install::InstallRoot;
+    fn deref(&self) -> &install::InstallRoot {
+        &self.b
     }
 }
 
 impl Sandbox {
     fn new() -> Sandbox {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "bnt-self-install-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = fs::remove_dir_all(&root);
-        for d in ["home", "tmp", "nodes"] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        fs::copy(
-            src_dir().join("tests/common/fake-claude-plugin.sh"),
-            root.join("claude"),
-        )
-        .unwrap();
-        // node prints the usage of the host and exits 2, as the real host does with no arguments; npm does nothing
-        let nodes = root.join("nodes");
-        fs::write(
-            nodes.join("node"),
-            "#!/bin/sh\necho 'Usage: bnt-sdk-host --term <name>' >&2\nexit 2\n",
-        )
-        .unwrap();
-        fs::write(nodes.join("npm"), "#!/bin/sh\nexit 0\n").unwrap();
-        for p in [root.join("claude"), nodes.join("node"), nodes.join("npm")] {
-            common::make_executable(&p);
-        }
-        Sandbox { root }
+        let b = install::InstallRoot::new("self-install");
+        fs::create_dir_all(b.home()).unwrap();
+        Sandbox { b }
     }
 
-    fn home(&self) -> PathBuf {
-        self.root.join("home")
-    }
-    fn rel(&self) -> PathBuf {
-        self.home().join(RELEASES_REL)
-    }
-    fn link(&self) -> PathBuf {
-        self.home().join(BIN_LINK_REL)
-    }
     fn db(&self) -> PathBuf {
-        self.home().join(STATE_ROOT_REL).join(DB_FILE)
+        self.state().join(DB_FILE)
     }
 
     fn cmd(&self, prog: &str) -> Command {
-        let mut c = Command::new(prog);
-        c.env_clear()
-            .env("HOME", self.home())
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("TMPDIR", self.root.join("tmp"))
-            .env(env_var("CLAUDE_BIN"), self.root.join("claude"))
-            .env(env_var("CODEX_BIN"), self.root.join("no-codex"))
-            .env(env_var("NODE_BIN"), self.root.join("nodes/node"));
-        c
+        self.cmd_with_path(prog, "/usr/bin:/bin:/usr/sbin:/sbin")
     }
 
     /// bnt self install with the arguments
@@ -131,33 +92,9 @@ impl Sandbox {
             .unwrap()
     }
 
-    /// The version the symlink points to
-    fn current(&self) -> String {
-        let t = fs::read_link(self.link()).unwrap();
-        assert_eq!(t.file_name().unwrap(), BIN, "{t:?}");
-        assert_eq!(t.parent().unwrap().parent().unwrap(), self.rel(), "{t:?}");
-        t.parent()
-            .unwrap()
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string()
-    }
-
-    /// The lines of history that are not the header, split at tabs
-    fn history(&self) -> Vec<Vec<String>> {
-        fs::read_to_string(self.rel().join("history"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .map(|l| l.split('\t').map(str::to_string).collect())
-            .collect()
-    }
-
     /// (version, result, job) of the last history line
     fn last(&self) -> (String, String, String) {
-        let l = self.history().pop().unwrap();
+        let l = self.history_rows().pop().unwrap();
         (
             l[2].clone(),
             l[4].clone(),
@@ -165,23 +102,9 @@ impl Sandbox {
         )
     }
 
-    /// What a switch changes: the symlink target, the guides, the plugin hooks.json and bnt-rollback
-    fn snapshot(&self) -> Vec<Vec<u8>> {
-        let mut v = vec![
-            fs::read_link(self.link())
-                .map(|p| p.display().to_string().into_bytes())
-                .unwrap_or_default(),
-        ];
-        let mut files: Vec<PathBuf> = common::doc_files()
-            .into_iter()
-            .map(|f| self.home().join(DOCS_DIR_REL).join(f))
-            .collect();
-        files.push(self.home().join(PLUGIN_DIR_REL).join(PLUGIN_HOOKS_JSON));
-        files.push(self.home().join(ROLLBACK_REL));
-        for f in files {
-            v.push(fs::read(f).unwrap_or_default());
-        }
-        v
+    /// What a switch changes ([`install::InstallRoot::snapshot_with`])
+    fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
+        self.snapshot_with(&[])
     }
 
     /// A refused install did not run the agent (the fake claude logs every call): nothing touched its plugins
@@ -305,11 +228,6 @@ impl Sandbox {
         out
     }
 
-    /// The calls of the fake claude so far
-    fn claude_calls(&self) -> String {
-        fs::read_to_string(self.root.join("claude-calls.log")).unwrap_or_default()
-    }
-
     /// Adds a job with the real bnt in the default root of the throwaway HOME (makes the ledger)
     fn seed_job(&self, name: &str) {
         let o = Command::new(REAL_BNT)
@@ -325,14 +243,7 @@ impl Sandbox {
 
     /// Adds an answer of the banto to job `job` with `approve` and returns its ID
     fn answer(&self, job: &str, approve: Option<&str>) -> i64 {
-        let c = rusqlite::Connection::open(self.db()).unwrap();
-        c.execute(
-            "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at)
-             VALUES (?1, 'answer', 'banto', 'lead', 'go ahead', ?2, 0)",
-            rusqlite::params![job, approve],
-        )
-        .unwrap();
-        c.last_insert_rowid()
+        install::add_answer(&self.db(), job, approve)
     }
 
     fn sql(&self, q: &str) {
@@ -597,12 +508,12 @@ fn older_version_is_refused_unless_forced() {
         ),
     )
     .unwrap();
-    let hist = sb.history();
+    let hist = sb.history_rows();
     let snap = sb.snapshot();
     let (code, err) = code_err(&sb.install(&["--first-install"]));
     assert_eq!(code, Some(3), "{err}");
     assert_eq!(sb.snapshot(), snap);
-    assert_eq!(sb.history(), hist);
+    assert_eq!(sb.history_rows(), hist);
     ok(&sb.install(&["--first-install", "--force"]));
     assert_eq!(sb.current(), git_of_bnt());
 }
@@ -663,7 +574,7 @@ fn install_moves_the_old_place() {
     let after = fs::read_to_string(&settings).unwrap();
     assert!(!after.contains(&old_hook), "{after}");
     assert!(after.contains("my-hook"), "{after}");
-    let last = sb.history().pop().unwrap();
+    let last = sb.history_rows().pop().unwrap();
     assert_eq!((last[2].as_str(), last[3].as_str()), (v.as_str(), OLD));
     assert_eq!(
         out.lines().last(),
@@ -714,7 +625,7 @@ fn install_with_only_user_files_left_does_not_move_again() {
     assert_eq!(o.status.code(), Some(5));
     let calls = sb.claude_calls();
     assert!(!calls.contains("marketplace remove"), "{calls}");
-    let note = sb.history().pop().unwrap()[6].clone();
+    let note = sb.history_rows().pop().unwrap()[6].clone();
     assert!(!note.contains(OLD_PLACE_REL), "{note}");
     let out = String::from_utf8_lossy(&o.stdout);
     assert_ne!(
