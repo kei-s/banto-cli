@@ -306,6 +306,14 @@ fn doctor_reads_the_gate_of_codex() {
     let o = doctor(&s, &[]);
     assert!(!o.stdout.contains("NG: "), "{}", o.stdout);
     assert!(o.stdout.contains("Warning: "), "{}", o.stdout);
+    // the roles' models are codex's own default, not the Claude Code models of [models]
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == "Default models: worker default, reviewer default, lead default"),
+        "{}",
+        o.stdout
+    );
     // the login line's own output (an account) never shows
     let o = doctor(
         &s,

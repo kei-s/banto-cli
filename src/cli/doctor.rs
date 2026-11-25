@@ -273,11 +273,14 @@ fn doctor_config(env: &Env, ng: &mut Vec<String>) {
     };
     println!("Always-ask: {}", ids(cfg.asks()));
     println!("Not asked: {}", ids(cfg.removed()));
+    // the models of the roles on the agent kind (the banto runs on Claude Code whatever the kind)
+    let agent = cfg.agent_kind(env).unwrap_or(crate::agent::DEFAULT);
+    let model = |claude: &dyn Fn() -> String| crate::agent::role_model(agent, env, claude);
     println!(
         "Default models: worker {}, reviewer {}, lead {}",
-        cfg.worker_model(env, None),
-        cfg.reviewer_model(env, None),
-        cfg.lead_model(env)
+        model(&|| cfg.worker_model(env, None)),
+        model(&|| cfg.reviewer_model(env, None)),
+        model(&|| cfg.lead_model(env))
     );
     let lang = cfg.user_lang(env);
     println!("User language: {} ({})", lang.lang, lang.from.word());

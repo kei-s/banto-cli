@@ -1250,13 +1250,16 @@ fn worker_peers(
 pub fn render(n: &Next, ctx: &Ctx, cfg: &Config, env: &Env, full: bool) -> String {
     let mut s = phase_and_lines(n);
     if full {
+        // the models of the roles on the agent kind of the config
+        let kind = cfg.agent_kind(env).unwrap_or(crate::agent::DEFAULT);
+        let model = |claude: &dyn Fn() -> String| crate::agent::role_model(kind, env, claude);
         s.push_str(&format!(
             "Defaults (config {}): parallel in one wave {}, lead limit {}, models worker {}, reviewer {}\n",
             cfg.where_line(),
             cfg.wave_parallel(env),
             cfg.max_leads(env),
-            cfg.worker_model(env, None),
-            cfg.reviewer_model(env, None)
+            model(&|| cfg.worker_model(env, None)),
+            model(&|| cfg.reviewer_model(env, None))
         ));
         let who = ctx.role.as_ref().map_or("", |r| r.kind().as_str());
         s.push_str(&format!(
