@@ -1,7 +1,7 @@
 #!/bin/sh
 # The banned words check. The tracked files (their content and their paths) must not hold the words that must not
 # appear in the repository, in any case. The words are built from parts here, so that this script does not hold them
-# itself.
+# itself (docs/decisions/20261125-banned-words.md).
 # Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
 set -eu
 
