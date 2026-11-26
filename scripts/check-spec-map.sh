@@ -72,11 +72,7 @@ count=$(printf '%s' "${missing}" | wc -l | tr -d ' ')
   echo "${name}: ${count} changed files are mapped to a model that this diff does not change (${map}; compared with ${base_ref} ${base})"
   echo "The files and their models (the first ${show_max}):"
   printf '%s' "${missing}" | head -n "${show_max}" | while read -r f model; do
-    if [ -f "${model}" ]; then
-      echo "  ${f} -> ${model}"
-    else
-      echo "  ${f} -> ${model} (not written yet; ${map} says which stage makes it)"
-    fi
+    echo "  ${f} -> ${model}"
   done
   echo "Fix: change the model with the code (and run mise run spec and mise run spec-verify), or, when the model really does not change, add a line \"${escape} <why>\" to the PR body"
 } >&2
