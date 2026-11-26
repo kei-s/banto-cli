@@ -111,7 +111,8 @@ fn fixture() -> Sandbox {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO messages(job, kind, sender, recipient, body, created_at, superseded) VALUES (?1, 'question', 'lead', 'banto', 'withdrawn', ?2, 1)",
+        // withdrawn as bnt writes it (withdrawal fills read_at and done_at too)
+        "INSERT INTO messages(job, kind, sender, recipient, body, created_at, read_at, done_at, superseded) VALUES (?1, 'question', 'lead', 'banto', 'withdrawn', ?2, ?2, ?2, 1)",
         rusqlite::params![JOB, now + 3],
     )
     .unwrap();

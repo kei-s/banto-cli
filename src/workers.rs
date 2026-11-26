@@ -1531,8 +1531,11 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
     // a rerun (the same body, still unread, within 60 seconds) does not count; check for duplicates before counting
     let dup: Option<i64> = conn
         .query_row(
-            "SELECT id FROM messages WHERE job=?1 AND kind='rework' AND recipient=?2 AND body=?3
-               AND read_at IS NULL AND created_at>=?4 ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT id FROM messages m WHERE job=?1 AND kind='rework' AND recipient=?2 AND body=?3
+               AND {} AND created_at>=?4 ORDER BY id DESC LIMIT 1",
+                message::UNREAD_WHERE
+            ),
             params![
                 job.name,
                 recipient,

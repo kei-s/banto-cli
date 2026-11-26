@@ -88,12 +88,18 @@ pub fn summary_scoped(
     let mut out = Vec::new();
     for r in jobs {
         let (uh, oldest_uh): (i64, Option<i64>) = conn.query_row(
-            "SELECT count(*), min(created_at) FROM messages WHERE job=?1 AND recipient='lead' AND read_at IS NULL",
+            &format!(
+                "SELECT count(*), min(created_at) FROM messages m WHERE job=?1 AND recipient='lead' AND {}",
+                message::UNREAD_WHERE
+            ),
             params![r.name],
             |x| Ok((x.get(0)?, x.get(1)?)),
         )?;
         let uf: i64 = conn.query_row(
-            "SELECT count(*) FROM messages WHERE job=?1 AND recipient='banto' AND read_at IS NULL",
+            &format!(
+                "SELECT count(*) FROM messages m WHERE job=?1 AND recipient='banto' AND {}",
+                message::UNREAD_WHERE
+            ),
             params![r.name],
             |x| x.get(0),
         )?;

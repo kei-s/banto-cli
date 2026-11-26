@@ -44,9 +44,10 @@ pub fn wakes_banto(conn: &Connection, id: i64, kind: MessageKind, body: &str) ->
     has_mark(conn, id, MarkKind::Wake)
 }
 
-/// "Unread for the receiver" as SQL (`m` is the alias of messages): no `read_at` and not withdrawn (superseded). The one
-/// fragment the lead/worker Stop, the SDK idle delivery, the terminal watcher and [`crate::deliver::UNDELIVERED_WHERE`]
-/// share.
+/// "Unread for the receiver" as SQL (`m` is the alias of messages): no `read_at` and not withdrawn (superseded), the
+/// [`MessageState::Unread`] of a row. The one fragment every query of unread messages uses (inbox, wait, the unread
+/// counts, the lead/worker Stop, the SDK idle delivery, the terminal watcher, status, next, the dedup of posts and
+/// [`crate::deliver::UNDELIVERED_WHERE`]).
 macro_rules! unread_sql {
     () => {
         "m.read_at IS NULL AND m.superseded=0"
@@ -685,7 +686,9 @@ pub fn record_delivery(
 /// worker has not read an instruction sent after its report).
 pub fn unread_instructions(conn: &Connection, job: &str, addr: &str) -> Res<i64> {
     Ok(conn.query_row(
-        "SELECT count(*) FROM messages WHERE job=?1 AND recipient=?2 AND read_at IS NULL AND superseded=0",
+        &format!(
+            "SELECT count(*) FROM messages m WHERE m.job=?1 AND m.recipient=?2 AND {UNREAD_WHERE}"
+        ),
         params![job, addr],
         |x| x.get(0),
     )?)
@@ -694,12 +697,12 @@ pub fn unread_instructions(conn: &Connection, job: &str, addr: &str) -> Res<i64>
 pub fn unread_count(conn: &Connection, recipient: &str, job: Option<&str>) -> Res<i64> {
     Ok(match job {
         Some(r) => conn.query_row(
-            "SELECT count(*) FROM messages WHERE recipient=?1 AND job=?2 AND read_at IS NULL",
+            &format!("SELECT count(*) FROM messages m WHERE m.recipient=?1 AND m.job=?2 AND {UNREAD_WHERE}"),
             params![recipient, r],
             |x| x.get(0),
         )?,
         None => conn.query_row(
-            "SELECT count(*) FROM messages WHERE recipient=?1 AND read_at IS NULL",
+            &format!("SELECT count(*) FROM messages m WHERE m.recipient=?1 AND {UNREAD_WHERE}"),
             params![recipient],
             |x| x.get(0),
         )?,
@@ -796,9 +799,11 @@ impl Posted {
 pub fn insert_message(conn: &Connection, m: &NewMessage, now: i64) -> Res<Posted> {
     let dup: Option<i64> = if m.dedup {
         conn.query_row(
-            "SELECT id FROM messages WHERE job=?1 AND kind=?2 AND sender=?3 AND recipient=?4 AND body=?5
+            &format!(
+                "SELECT id FROM messages m WHERE job=?1 AND kind=?2 AND sender=?3 AND recipient=?4 AND body=?5
                AND ref IS ?7 AND decisions IS ?8 AND approve IS ?9 AND wait_ok=?10
-               AND read_at IS NULL AND created_at>=?6 ORDER BY id DESC LIMIT 1",
+               AND {UNREAD_WHERE} AND created_at>=?6 ORDER BY id DESC LIMIT 1"
+            ),
             params![
                 m.job,
                 m.kind,
@@ -1929,8 +1934,8 @@ fn render_for_inbox(m: &MessageRow) -> String {
 
 fn select_unread(conn: &Connection, addr: &str, job: Option<&str>) -> Res<Vec<MessageRow>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLS} FROM messages WHERE recipient=?1 AND read_at IS NULL
-           AND (?2 IS NULL OR job=?2) ORDER BY id"
+        "SELECT {MESSAGE_COLS} FROM messages m WHERE m.recipient=?1 AND {UNREAD_WHERE}
+           AND (?2 IS NULL OR m.job=?2) ORDER BY m.id"
     ))?;
     let rows = stmt
         .query_map(params![addr, job], message_from_row)?
@@ -2231,7 +2236,10 @@ pub fn done(conn: &Connection, ctx: &Ctx, ids: &[i64]) -> Res<Vec<String>> {
 fn mark_read(conn: &Connection, m: &MessageRow, actor: &str, now: i64) -> Res<bool> {
     let done = m.kind.done_on_read();
     let n = conn.execute(
-        "UPDATE messages SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END WHERE id=?3 AND read_at IS NULL",
+        &format!(
+            "UPDATE messages AS m SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END
+             WHERE id=?3 AND {UNREAD_WHERE}"
+        ),
         params![now, done, m.id],
     )?;
     if n == 0 {
@@ -2356,9 +2364,9 @@ fn to_worker(recipient: &str) -> bool {
 #[derive(Debug)]
 pub enum Withdrawn {
     /// withdrawn
-    Done(MessageRow),
+    Done(Box<MessageRow>),
     /// already withdrawn (nothing done)
-    Already(MessageRow),
+    Already,
 }
 
 /// `bnt withdraw <ID> [--reason R]` (lead, banto). A lead withdraws messages it (lead) sent in its own job; the banto
@@ -2406,7 +2414,7 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
         .with_reason(Reason::NotAnswerable));
     }
     if m.state == MessageState::Withdrawn {
-        return Ok(Withdrawn::Already(m));
+        return Ok(Withdrawn::Already);
     }
     if m.state == MessageState::Done {
         return Err(Fail::new(
@@ -2418,7 +2426,7 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
     }
     withdraw_row(conn, &m, &addr, "withdraw", reason)?;
     let m = get_message(conn, id)?.unwrap_or(m);
-    Ok(Withdrawn::Done(m))
+    Ok(Withdrawn::Done(Box::new(m)))
 }
 
 /// Withdraws the unread messages to the workers and reviewers of a cleaned up (removed) task. Returns the withdrawn
@@ -2430,8 +2438,8 @@ pub fn withdraw_for_removed_task(
     actor: &str,
 ) -> Res<Vec<i64>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MESSAGE_COLS} FROM messages WHERE job=?1 AND recipient IN (?2, ?3)
-           AND read_at IS NULL AND superseded=0 ORDER BY id"
+        "SELECT {MESSAGE_COLS} FROM messages m WHERE m.job=?1 AND m.recipient IN (?2, ?3)
+           AND {UNREAD_WHERE} ORDER BY m.id"
     ))?;
     let rows = stmt
         .query_map(

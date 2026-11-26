@@ -315,7 +315,7 @@ pub(super) fn cmd_withdraw(rest: &[String], env: &Env) -> Res<()> {
             "{id}: withdrawn ({} {}→{}, job {})",
             m.kind, m.sender, m.recipient, m.job
         ),
-        message::Withdrawn::Already(_) => println!("{id}: already withdrawn (nothing done)"),
+        message::Withdrawn::Already => println!("{id}: already withdrawn (nothing done)"),
     }
     println!("{}nothing to do", names::NEXT_MARK);
     Ok(())

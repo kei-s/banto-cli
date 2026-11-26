@@ -273,9 +273,10 @@ fn pr_came(
 
 /// Unread messages (recipient, job; with job None, the banto: all of them).
 pub fn unread(conn: &Connection, addr: &str, job: Option<&str>) -> Res<Vec<Unread>> {
-    let mut st = conn.prepare(
-        "SELECT id, kind, sender, body FROM messages WHERE recipient=?1 AND (?2 IS NULL OR job=?2) AND read_at IS NULL ORDER BY id",
-    )?;
+    let mut st = conn.prepare(&format!(
+        "SELECT m.id, m.kind, m.sender, m.body FROM messages m WHERE m.recipient=?1 AND (?2 IS NULL OR m.job=?2) AND {} ORDER BY m.id",
+        crate::message::UNREAD_WHERE
+    ))?;
     let rows = st
         .query_map(params![addr, job], |r| {
             let body: String = r.get(3)?;

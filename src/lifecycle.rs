@@ -509,9 +509,10 @@ pub fn result_label(v: &str) -> &str {
 
 /// The unread messages to the lead (ID and kind).
 pub fn unread_ids(conn: &Connection, job: &str) -> Res<Vec<(i64, message::MessageKind)>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, kind FROM messages WHERE job=?1 AND recipient='lead' AND read_at IS NULL ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, kind FROM messages m WHERE job=?1 AND recipient='lead' AND {} ORDER BY id",
+        message::UNREAD_WHERE
+    ))?;
     let rows = stmt
         .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

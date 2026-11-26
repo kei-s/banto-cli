@@ -2408,10 +2408,11 @@ fn lead_step(
         return Ok(closed_next(&r));
     }
     // unread (job, answer, report, stop)
-    let mut st = conn.prepare(
-        "SELECT id, kind, sender FROM messages WHERE job=?1 AND recipient='lead' AND read_at IS NULL
+    let mut st = conn.prepare(&format!(
+        "SELECT id, kind, sender FROM messages m WHERE job=?1 AND recipient='lead' AND {}
          ORDER BY id LIMIT 6",
-    )?;
+        crate::message::UNREAD_WHERE
+    ))?;
     let unread = st
         .query_map(params![job], |x| {
             Ok((

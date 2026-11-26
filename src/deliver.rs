@@ -729,7 +729,6 @@ pub struct Pending {
     pub id: i64,
     pub kind: crate::message::MessageKind,
     pub job: String,
-    pub sender: String,
     pub recipient: String,
     pub created_at: i64,
     /// the number of attempts (deliveries rows)
@@ -770,7 +769,7 @@ pub fn undelivered(
     job: Option<&str>,
 ) -> Res<Vec<Pending>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT m.id, m.kind, m.job, m.sender, m.recipient, m.created_at,
+        "SELECT m.id, m.kind, m.job, m.recipient, m.created_at,
            (SELECT count(*) FROM deliveries d WHERE d.message=m.id),
            (SELECT max(at) FROM deliveries d WHERE d.message=m.id),
            (SELECT result FROM deliveries d WHERE d.message=m.id ORDER BY at DESC, rowid DESC LIMIT 1)
@@ -784,12 +783,11 @@ pub fn undelivered(
                 id: r.get(0)?,
                 kind: r.get(1)?,
                 job: r.get(2)?,
-                sender: r.get(3)?,
-                recipient: r.get(4)?,
-                created_at: r.get(5)?,
-                attempts: r.get(6)?,
-                last_at: r.get(7)?,
-                last_result: r.get(8)?,
+                recipient: r.get(3)?,
+                created_at: r.get(4)?,
+                attempts: r.get(5)?,
+                last_at: r.get(6)?,
+                last_result: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
