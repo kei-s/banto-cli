@@ -268,6 +268,35 @@ fn hc_get_over_1s_falls_back_to_ledger_status() {
     );
 }
 
+/// When hc get does not answer, the ledger state is used, but the words of an SDK conversation (lost, closed) are not a
+/// state delivery can read: it is deferred (exit 0), not read as down
+#[test]
+fn sdk_words_in_the_ledger_are_no_state_when_hc_does_not_answer() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "hang");
+    for word in ["lost", "closed"] {
+        s.db()
+            .execute(
+                "UPDATE terms SET status=?2 WHERE name=?1",
+                [LEAD_TERM, word],
+            )
+            .unwrap();
+        let o = request(&s, word);
+        o.ok();
+        assert!(
+            o.stdout.contains("Delivery: deferred"),
+            "{word}: {}",
+            o.stdout
+        );
+        assert_eq!(
+            deliveries(&s, o.message_id()),
+            vec![(None, "deferred".into())],
+            "{word}"
+        );
+    }
+}
+
 #[test]
 fn no_hc_is_deferred_and_exit_0() {
     let s = Sandbox::seeded();

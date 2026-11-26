@@ -215,6 +215,146 @@ fn sdk_claim_refuses_other_epoch() {
     );
 }
 
+/// The (op, actor, why) of the conv events, oldest first.
+fn conv_events(s: &Sandbox) -> Vec<(String, String, Option<String>)> {
+    let db = s.db();
+    let mut st = db
+        .prepare(
+            "SELECT json_extract(data, '$.op'), actor, json_extract(data, '$.why') FROM events WHERE ev='conv'
+             ORDER BY seq",
+        )
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// What each host command writes: the claim makes it idle, `sdk state` writes the state and the pending count (another
+/// epoch writes nothing), lost from the host keeps its why, `sdk closed` closes it, and a closed conversation stays
+/// closed. convs.state and terms.status move together.
+#[test]
+fn host_commands_move_the_conversation_and_its_terminal_together() {
+    let s = Sandbox::new();
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work')",
+            [CONV_SID, TERM],
+        )
+        .unwrap();
+    let both = |s: &Sandbox| -> (Option<String>, i64, Option<String>) {
+        s.db()
+            .query_row(
+                "SELECT c.state, c.pending, t.status FROM convs c LEFT JOIN terms t ON t.name=c.term WHERE c.term=?1",
+                [TERM],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    let sdk = |args: &[&str]| run(s.cmd().arg("sdk").args(args), None);
+    sdk(&[
+        "claim",
+        TERM,
+        "--epoch",
+        "1",
+        "--pid",
+        "4242",
+        "--cc-version",
+        "9.9.9",
+    ])
+    .ok();
+    assert_eq!(both(&s), (Some("idle".into()), 0, Some("idle".into())));
+    sdk(&["state", TERM, "blocked", "--pending", "2"]).ok();
+    assert_eq!(
+        both(&s),
+        (Some("blocked".into()), 2, Some("blocked".into()))
+    );
+    let o = sdk(&["state", TERM, "working", "--epoch", "2"]);
+    o.ok();
+    assert!(o.stdout.contains("state not written"), "{}", o.stdout);
+    assert_eq!(
+        both(&s),
+        (Some("blocked".into()), 2, Some("blocked".into()))
+    );
+    sdk(&["state", TERM, "lost", "--why", "agent-exit"]).ok();
+    assert_eq!(both(&s), (Some("lost".into()), 2, Some("lost".into())));
+    sdk(&["closed", TERM]).ok();
+    assert_eq!(both(&s), (Some("closed".into()), 2, Some("closed".into())));
+    let o = sdk(&["state", TERM, "idle"]);
+    o.ok();
+    assert!(o.stdout.contains("state not written"), "{}", o.stdout);
+    assert_eq!(both(&s), (Some("closed".into()), 2, Some("closed".into())));
+    let host = |op: &str, why: Option<&str>| {
+        (
+            op.to_string(),
+            "sdk-host".to_string(),
+            why.map(str::to_string),
+        )
+    };
+    assert_eq!(
+        conv_events(&s),
+        vec![
+            host("claim", None),
+            host("lost", Some("agent-exit")),
+            host("close", None)
+        ]
+    );
+}
+
+/// What bnt itself writes: `bnt sdk close` closes the conversation for the cleanup (why cleanup), and a second banto start
+/// --sdk closes the earlier open banto conversation (why replaced).
+#[test]
+fn bnt_closes_a_cleaned_up_and_a_replaced_conversation_with_its_why() {
+    let started = || {
+        let s = Sandbox::new();
+        run(s.banto().args(["banto", "register"]), None).ok();
+        set_term_pid(&s, BANTO_TERM, dead_pid());
+        run(&mut start_cmd(&s), None).ok();
+        s
+    };
+    let bnt = |op: &str, why: Option<&str>| {
+        (
+            op.to_string(),
+            names::BIN.to_string(),
+            why.map(str::to_string),
+        )
+    };
+    let s = started();
+    let term = banto_conv(&s).1;
+    let mut c = s.cmd();
+    s.with_hc(&mut c);
+    run(c.args(["sdk", "close", &term]), None).ok();
+    assert_eq!(banto_conv(&s).4.as_deref(), Some("closed"));
+    assert_eq!(
+        conv_events(&s),
+        vec![bnt("start", None), bnt("close", Some("cleanup"))]
+    );
+
+    let s = started();
+    run(&mut start_cmd(&s), None).ok();
+    let states: Vec<Option<String>> = {
+        let db = s.db();
+        let mut st = db
+            .prepare("SELECT state FROM convs ORDER BY rowid")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(states, [Some("closed".to_string()), None]);
+    assert_eq!(
+        conv_events(&s),
+        vec![
+            bnt("start", None),
+            bnt("close", Some("replaced")),
+            bnt("start", None)
+        ]
+    );
+}
+
 /// `status --json` has the convs array.
 #[test]
 fn status_json_has_convs() {

@@ -5689,6 +5689,36 @@ fn worker_refuses_high_load_with_exit_12_and_force_records_event() {
     assert_eq!(d["load"], 20.0);
 }
 
+/// A worker step refused by the load gate goes back to todo (no owner, no start time; events op=release with the exit),
+/// and the next bnt worker takes the same row and ends it
+#[test]
+fn worker_step_refused_at_the_gate_goes_back_to_todo_and_runs_next_time() {
+    let s = lab("repo");
+    s.write_brief(T, &brief("true", "none", "no", None));
+    let row = |s: &Sandbox| -> (String, Option<i64>, Option<i64>, String) {
+        s.db()
+            .query_row(
+                "SELECT state, owner_pid, started_at, (SELECT group_concat(op) FROM (SELECT json_extract(data, '$.op')
+                   || coalesce(':' || json_extract(data, '$.exit'), '') AS op FROM events
+                   WHERE ev=?2 AND json_extract(data, '$.key')=steps.key ORDER BY seq)) FROM steps WHERE task=?1",
+                rusqlite::params![T, names::STEP_EVENT],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+    };
+    worker_gated(&s, "20.0", "0", &[]).fails(12);
+    assert_eq!(
+        row(&s),
+        ("todo".into(), None, None, "start,release:12".into())
+    );
+    worker_gated(&s, "0.5", "0", &[]).ok();
+    let (state, _, started, ops) = row(&s);
+    assert_eq!(
+        (state.as_str(), started.is_some(), ops.as_str()),
+        ("done", true, "start,release:12,start,end:0")
+    );
+}
+
 #[test]
 fn worker_low_space_force_passes_and_records_event() {
     let s = lab("repo");
