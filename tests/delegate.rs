@@ -244,7 +244,7 @@ fn doctor_names_bad_delegate_element_and_key() {
 #[test]
 fn core_paths_cover_every_approval_file() {
     const NAMES: &[&str] = &[
-        "latest_approval",
+        "approval::approval",
         "parse_approve",
         "APPROVALS",
         "asks_id",

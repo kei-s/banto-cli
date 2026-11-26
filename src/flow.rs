@@ -245,29 +245,6 @@ fn must_task(conn: &Connection, job: &str, task: &str) -> Res<TaskRow> {
     })
 }
 
-/// The message ID of the job's latest typed approval (`post answer <ID> --approve <kind>`). One answer with several
-/// approvals (the `approve` column is comma-separated, for example `merge,install`) matches each of them. Withdrawn
-/// answers (`superseded=1`: `bnt withdraw`, cleanup, a later message replacing it) do not count as approvals.
-pub fn latest_approval(conn: &Connection, job: &str, kind: &str) -> Res<Option<i64>> {
-    Ok(conn.query_row(
-        "SELECT max(id) FROM messages WHERE job=?1 AND kind='answer' AND superseded=0
-           AND instr(',' || approve || ',', ',' || ?2 || ',') > 0",
-        params![job, kind],
-        |r| r.get(0),
-    )?)
-}
-
-/// automerge enable refused the merge approval `ap` because its head differs from the current head (the automerge
-/// refuse of events). A refused approval does not move to the approved phase (final is asked again).
-pub fn approval_refused(conn: &Connection, job: &str, ap: i64) -> Res<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op')='refuse'
-           AND json_extract(data, '$.why')='head-changed' AND json_extract(data, '$.approve')=?3)",
-        params![job, EV_AUTOMERGE, ap],
-        |r| r.get::<_, i64>(0),
-    )? != 0)
-}
-
 fn approval_fail(kind: &str, ask: &str, what: &str) -> Fail {
     Fail::new(
         Code::Guard,
@@ -2479,23 +2456,6 @@ fn required_checks(
 
 fn is_404(r: &Ran) -> bool {
     r.stderr.contains("HTTP 404") || r.stdout.contains("\"status\":\"404\"")
-}
-
-/// The approved head: the last head pushed by `bnt pr create` up to the time the approval message (the `approve` ID) was
-/// posted.
-pub fn approved_head(conn: &Connection, job: &str, approve: i64) -> Res<Option<String>> {
-    let data: Option<String> = conn
-        .query_row(
-            "SELECT e.data FROM events e, messages m WHERE m.id=?3 AND e.job=?1 AND e.ev=?2 AND e.at<=m.created_at
-             ORDER BY e.seq DESC LIMIT 1",
-            params![job, EV_PR, approve],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(data.and_then(|d| {
-        let v: Value = serde_json::from_str(&d).ok()?;
-        Some(v.get("head")?.as_str()?.to_string())
-    }))
 }
 
 #[derive(Debug, Clone)]

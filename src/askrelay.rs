@@ -45,6 +45,8 @@ pub struct Unrelayed {
     pub job: String,
     /// The ref message's kind (a final needs `<--wait-ok|--no-wait>` in the line)
     pub kind: crate::message::MessageKind,
+    /// When the user answered (`asks.answered_at`; the first rewake counts from it)
+    pub answered_at: Option<i64>,
 }
 
 /// Answered asks of the banto that are not relayed ([`ask::Relayed`]) and whose ref message and its job are in the
@@ -68,6 +70,7 @@ pub fn unrelayed(conn: &Connection) -> Res<Vec<Unrelayed>> {
                 message: m,
                 job,
                 kind,
+                answered_at: a.answered_at,
             });
         }
     }
@@ -95,14 +98,9 @@ fn rewake_mark(conn: &Connection, ask: i64) -> (i64, i64) {
 pub fn rewake_due(conn: &Connection, now: i64) -> Res<Vec<Unrelayed>> {
     let mut out = Vec::new();
     for u in unrelayed(conn)? {
-        let answered: Option<i64> = conn.query_row(
-            "SELECT answered_at FROM asks WHERE id=?1",
-            params![u.ask],
-            |r| r.get(0),
-        )?;
         let (count, last) = rewake_mark(conn, u.ask);
         let due = if count == 0 {
-            answered.is_some_and(|a| now - a >= REWAKE_FIRST_MS)
+            u.answered_at.is_some_and(|a| now - a >= REWAKE_FIRST_MS)
         } else {
             count < REWAKE_MAX && now - last >= REWAKE_EVERY_MS
         };

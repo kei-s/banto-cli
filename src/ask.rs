@@ -104,40 +104,38 @@ pub struct Ask {
     pub job: Option<String>,
     pub ref_: Option<i64>,
     pub asker: String,
-    pub session: Option<String>,
     pub questions: Vec<Question>,
     pub state: AskState,
     pub answers: Option<Vec<AnswerItem>>,
     pub answered_at: Option<i64>,
     pub answered_by: Option<String>,
     pub withdrawn_why: Option<String>,
-    pub woke_at: Option<i64>,
+    /// The conversation last woken for it before it was seen (`woke_session`; [`to_wake`] reads it)
     pub woke_session: Option<String>,
     pub seen_at: Option<i64>,
 }
 
-const COLS: &str = "id, at, job, ref, asker, session, questions, state, answers, answered_at, answered_by, withdrawn_why, woke_at, woke_session, seen_at";
+/// The columns [`row`] reads (`session` and `woke_at` are written for the record but no judgment reads them).
+const COLS: &str = "id, at, job, ref, asker, questions, state, answers, answered_at, answered_by, withdrawn_why, woke_session, seen_at";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Ask> {
-    let qs: String = r.get(6)?;
-    let ans: Option<String> = r.get(8)?;
+    let qs: String = r.get(5)?;
+    let ans: Option<String> = r.get(7)?;
     Ok(Ask {
         id: r.get(0)?,
         at: r.get(1)?,
         job: r.get(2)?,
         ref_: r.get(3)?,
         asker: r.get(4)?,
-        session: r.get(5)?,
         // an unreadable row counts as empty, so that a row broken by hand does not stop the whole list
         questions: serde_json::from_str(&qs).unwrap_or_default(),
-        state: r.get(7)?,
+        state: r.get(6)?,
         answers: ans.and_then(|a| serde_json::from_str(&a).ok()),
-        answered_at: r.get(9)?,
-        answered_by: r.get(10)?,
-        withdrawn_why: r.get(11)?,
-        woke_at: r.get(12)?,
-        woke_session: r.get(13)?,
-        seen_at: r.get(14)?,
+        answered_at: r.get(8)?,
+        answered_by: r.get(9)?,
+        withdrawn_why: r.get(10)?,
+        woke_session: r.get(11)?,
+        seen_at: r.get(12)?,
     })
 }
 
