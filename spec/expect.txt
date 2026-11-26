@@ -45,6 +45,14 @@ Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
 Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate
 Approval ApprovalUiApproves invariant:UiCannotApprove
 
+# Handoff: an SDK banto handing off to a new conversation
+Handoff HandoffBase pass
+Handoff HandoffAll pass
+Handoff HandoffNoCarry invariant:NoInputLostOnRelaunch
+Handoff HandoffNoPromptFirst invariant:PromptBeforeMessages
+Handoff HandoffNoCarryPrompt invariant:NoInputLostOnRelaunch
+Handoff HandoffNoStartText invariant:NewBantoReadsWithinK
+
 # Slots: the VERIFY slots, their queue, the steps, the load gate and pause
 Slots SlotsBase pass
 Slots SlotsVerifySlot pass
