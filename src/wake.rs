@@ -273,7 +273,7 @@ pub enum Redeliver {
     /// Due by time ([`deliver::next_due`]; a hand-off counts as an attempt at its time)
     Now,
     /// Not due by time, but due at once if its recipient's terminal became idle (not handed off, or handed off at
-    /// least a minute ago)
+    /// least a minute ago; not for a message Stop handed back, [`deliver::Pending::at_once`])
     IfIdle,
     /// Handed off less than a minute ago and not due by time
     NotYet,
@@ -292,7 +292,7 @@ pub fn redeliver(p: &Pending, handed: Option<Handed>, now: i64, minute_ms: i64) 
     ) <= now;
     if scheduled {
         Redeliver::Now
-    } else if at.is_none_or(|t| now - t >= minute_ms) {
+    } else if p.at_once(now, minute_ms) && at.is_none_or(|t| now - t >= minute_ms) {
         Redeliver::IfIdle
     } else {
         Redeliver::NotYet

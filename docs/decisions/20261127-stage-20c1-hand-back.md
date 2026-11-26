@@ -23,11 +23,19 @@ ending past the block). The test `stop_passing_unread_in_the_continued_turn_hand
    (`deliver::hand_back`): each gets a deliveries row with the new word `returned` (`Attempt::Returned`).
 2. "Delivered" is a `sent` row with no `returned` row after it (`message::delivered_sql`, by `rowid`). `was_sent`
    and `not_sent_sql` (the undelivered list, the stale notice, the banto's wakers, the wait's record) read only that
-   fragment. A message handed back is undelivered again: the watcher's redelivery (by the usual intervals, or at once
-   when hc says the recipient is idle), the next Stop's redelivery and the stale notice reach it.
-3. The write is best-effort like the Stop mark next to it: Stop must not wait for the ledger. If it fails, the message
+   fragment. A message handed back is undelivered again, and is redelivered by time only: `deliver::Pending::at_once`
+   says that a message whose last attempt is `returned` waits for `next_due` (1, 2, 5, 10, 20 minutes, then every 20,
+   counting its sent and returned attempts) on every path that does not wait for the intervals: the watcher's
+   redelivery on hc's idle event (`wake::redeliver` gives `NotYet` instead of `IfIdle`), the redelivery at the end of
+   a Stop and of every bound `bnt` call, and an SDK host's idle (`sdk::after_idle`). Without this, the idle event that
+   follows the end of the turn sent it at once, and an agent that does not read was woken at the speed of its turns
+   (the second review of stage 20c1). The watcher's timed redelivery sends it when the interval has passed.
+3. The stale notice names such a message once: `mark_stale_woken` keeps the marks of the messages that are still
+   unread (it kept only the undelivered ones, so a message that was delivered when another notice was written lost
+   its mark and was named again after the hand back).
+4. The write is best-effort like the Stop mark next to it: Stop must not wait for the ledger. If it fails, the message
    stays as before the fix.
-4. The Quint model has the continued turn (`AgentStopAgain`, counted with the turns of `MISS`) in the fixed form; the
+5. The Quint model has the continued turn (`AgentStopAgain`, counted with the turns of `MISS`) in the fixed form; the
    variant `NO_HAND_BACK` (the form before the fix) breaks `SentMeansSomeoneWillRead` (`MailNoHandBack` in
    spec/expect.txt). `DeliveredOnce` is now "at most once, and once more after each hand back".
 
@@ -43,7 +51,7 @@ Why nothing is delivered twice and nothing is lost:
 - Messages to the banto are not handed back: the banto's Stop is another path (`banto_stop`), and its wake marks are
   the `sent` rows the watcher and the SDK host write.
 
-Wait times (`scripts/latency`, debug build, 20 runs each, one after another on one machine):
+Wait times of the first form (`scripts/latency`, debug build, 20 runs each, one after another on one machine):
 
 | | before | after | before, again |
 |---|---|---|---|
@@ -55,12 +63,26 @@ Wait times (`scripts/latency`, debug build, 20 runs each, one after another on o
 The medians after are within 1% of both runs before. The change adds no step to the paths L1, L2 and L4 measure; it
 only adds a way back for a message that waited for nobody.
 
+Wait times of the timed form (the same way; before is the first form):
+
+| | before | after | before, again |
+|---|---|---|---|
+| L1 median / 90th percentile | 691 / 718 ms | 703 / 723 ms | 692 / 716 ms |
+| L2 median / 90th percentile | 688 / 720 ms | 687 / 716 ms | 691 / 719 ms |
+| L4 median / 90th percentile | 2685 / 2716 ms | 2711 / 2720 ms | 2708 / 2722 ms |
+| load average (1 min, start -> end) | 4.0 -> 1.7 | 1.7 -> 1.7 | 1.7 -> 1.8 |
+
+L1 after is 2% above both runs before and L4 within them (the guide is 10% for the median); these paths read no
+handed back message, so the only new work on them is reading the minute of the watcher in Stop.
+
 ## Options not chosen
 
 - Block again in the continued turn: Claude Code would keep the agent in a loop of blocks while it does not read.
 - Delete the `sent` row: the ledger would lose that the message was delivered once.
-- Spawn a redelivery from the Stop at once: an agent that does not read would get a new wake every few seconds; the
-  watcher's intervals (1, 2, 5, 10, 20 minutes, or the idle event) and the stale notice after 30 minutes bound it.
+- Spawn a redelivery from the Stop at once, or let the idle event send it at once (the first form of this fix): an
+  agent that does not read would get a new wake at the speed of its turns. The intervals bound it instead.
+- At most one hand back per message, then only the stale notice: a message would stay unread after a second ignored
+  wake until the banto acts; the intervals keep trying, more and more rarely.
 - Change the Stop's mark (`last`) instead: it would block once more, which is the loop above.
 
 ## Unverified

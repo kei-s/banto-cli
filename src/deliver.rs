@@ -726,8 +726,8 @@ pub fn was_sent(conn: &Connection, id: i64) -> Res<bool> {
 }
 
 /// The recipient ended its continued turn past the Stop block with `ids` still unread: the wake it got did not make it
-/// read them, so each delivered one gets a `returned` row and is undelivered again (the watcher's redelivery, the next
-/// Stop and the stale notice pick it up). Only the Stop hook of a lead, worker or reviewer calls it.
+/// read them, so each delivered one gets a `returned` row and is undelivered again. It is redelivered only by time
+/// ([`Pending::at_once`]), and the stale notice names it once. Only the Stop hook of a lead, worker or reviewer calls it.
 pub fn hand_back(conn: &Connection, ids: &[i64]) -> Res<()> {
     for id in ids {
         if was_sent(conn, *id)? {
@@ -757,6 +757,14 @@ impl Pending {
     /// At the last attempt the recipient's terminal had ended or was missing (`gone`).
     pub fn recipient_gone(&self) -> bool {
         self.last_result == Some(Attempt::Gone)
+    }
+
+    /// Whether a path that does not wait for the intervals may deliver it now (an idle event, the end of a Stop or of a
+    /// bnt call, an SDK host's idle): any undelivered message but one that Stop handed back ([`hand_back`]: its last
+    /// attempt is `returned`) before [`next_due`]. An agent that ends its turns without reading is then woken at the
+    /// intervals (1, 2, 5, 10, 20 minutes, counting the sent and returned attempts), not at the speed of its turns.
+    pub fn at_once(&self, now: i64, minute_ms: i64) -> bool {
+        self.last_result != Some(Attempt::Returned) || next_due(self, minute_ms) <= now
     }
 }
 
@@ -895,13 +903,17 @@ pub fn stale_wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<Sta
     }))
 }
 
-/// Remember that the stale notice woke the banto for `ids` (marks of message no longer undelivered are dropped)
+/// Remember that the stale notice woke the banto for `ids` (marks of message no longer unread are dropped; a message
+/// that is delivered and then handed back keeps its mark, so it is named once)
 pub fn mark_stale_woken(conn: &Connection, ids: &[i64]) -> Res<()> {
     let mut woken = stale_woken(conn)?;
-    let live: std::collections::HashSet<i64> = undelivered(conn, None, None)?
-        .iter()
-        .map(|p| p.id)
-        .collect();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT m.id FROM messages m WHERE {}",
+        message::UNREAD_WHERE
+    ))?;
+    let live: std::collections::HashSet<i64> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     woken.retain(|id| live.contains(id));
     woken.extend(ids.iter().copied());
     let mut list: Vec<i64> = woken.into_iter().collect();
@@ -926,10 +938,11 @@ pub fn spawn_own_pending(l: &mut Ledger, env: &Env, gap_ms: i64) -> Res<Vec<i64>
         _ => Some(ctx.job_name()?.to_string()),
     };
     let now = timefmt::now_ms();
+    let minute = minute_ms(env);
     let ids: Vec<i64> = l
         .read(|tx| undelivered(tx, Some(&role.addr()), job.as_deref()))?
         .into_iter()
-        .filter(|p| p.last_at.is_none_or(|t| now - t >= gap_ms))
+        .filter(|p| p.last_at.is_none_or(|t| now - t >= gap_ms) && p.at_once(now, minute))
         .map(|p| p.id)
         .collect();
     spawn_redeliver(env, &ids, 0)?;

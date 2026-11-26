@@ -699,8 +699,11 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
             job,
         )?;
         // The same "undelivered" as the watcher and `bnt status` (`deliver::UNDELIVERED_WHERE`)
+        let now = timefmt::now_ms();
+        let minute = deliver::minute_ms(&env);
         let pending: Vec<i64> = deliver::undelivered(tx, Some(&addr), Some(job))?
             .into_iter()
+            .filter(|p| p.at_once(now, minute))
             .map(|p| p.id)
             .collect();
         let last: i64 = ledger::meta_get(tx, &stop_key(bind))
@@ -738,7 +741,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     let max = unread.last().map(|(i, _)| *i).unwrap_or(0);
     // in a continuation turn (stop_hook_active), only for unread messages newer than those given in the earlier block.
     // The turn ends with them unread: the delivered ones go back to the undelivered ones (`deliver::hand_back`), so that
-    // a redelivery or the stale notice reaches them again (best-effort, like the mark below: Stop must not wait)
+    // a redelivery by time or the stale notice reaches them again (best-effort, like the mark below: Stop must not wait)
     if active && max <= last {
         let ids: Vec<i64> = unread.iter().map(|(i, _)| *i).collect();
         let _ = l.write_quiet(|tx| deliver::hand_back(tx, &ids));

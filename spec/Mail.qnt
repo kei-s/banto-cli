@@ -37,6 +37,9 @@
 // - A wait in the background is not killed while its agent is idle (BG_WAIT_DIES drops this assumption).
 // - An agent that ends its turn past a Stop block without reading is AgentStopAgain, a step of the environment counted
 //   with the turns of MISS; an agent may do it every time the bound allows.
+// - When a handed back message is delivered again is time (the intervals of deliver::next_due, never at once on an idle
+//   event: deliver::Pending::at_once): the model has no clock of minutes, so Redeliver may run at any step; the code
+//   and tests/robust.rs keep the timing.
 // - Read and Done are one state, "read": mark_read of a kind that is done on read, mark_done (bnt done) and
 //   mark_answered (bnt post answer) move a message that is no longer unread, and nothing here reads them apart.
 // - The clock of UnreadReadWithinK follows message 1 only. The messages are alike until they are posted (their

@@ -447,7 +447,8 @@ pub fn after_idle(l: &mut Ledger, env: &Env, term: &str) -> Res<()> {
     if pass_first_prompt(l, env, term)? {
         return Ok(());
     }
-    let ids = l.read(|tx| idle_message(tx, term))?;
+    let minute = deliver::minute_ms(env);
+    let ids = l.read(|tx| idle_message(tx, term, timefmt::now_ms(), minute))?;
     let mut posted = false;
     if !ids.is_empty() {
         for d in deliver::redeliver(l, env, &ids)? {
@@ -507,8 +508,9 @@ pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
     Ok(Some(d))
 }
 
-/// The message IDs that [`after_idle`] delivers.
-fn idle_message(conn: &Connection, term: &str) -> Res<Vec<i64>> {
+/// The message IDs that [`after_idle`] delivers (a message Stop handed back only once its interval has passed,
+/// `deliver::Pending::at_once`).
+fn idle_message(conn: &Connection, term: &str, now: i64, minute_ms: i64) -> Res<Vec<i64>> {
     let Some(c) = sdk_conv(conn, term)? else {
         return Ok(Vec::new());
     };
@@ -528,7 +530,7 @@ fn idle_message(conn: &Connection, term: &str) -> Res<Vec<i64>> {
     };
     Ok(deliver::undelivered(conn, None, Some(&job))?
         .into_iter()
-        .filter(|p| p.recipient == role)
+        .filter(|p| p.recipient == role && p.at_once(now, minute_ms))
         .map(|p| p.id)
         .collect())
 }

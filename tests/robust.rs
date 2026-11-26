@@ -778,6 +778,93 @@ fn watch_redelivers_at_once_when_hc_events_says_idle() {
     );
 }
 
+/// The tries of `id`: rows with these results, each at `at` (the order is the rowid order)
+fn add_tries(s: &Sandbox, id: i64, at: i64, results: &[&str]) {
+    let db = s.db();
+    for r in results {
+        db.execute(
+            "INSERT INTO deliveries(message, at, peer_status, result) VALUES (?1, ?2, NULL, ?3)",
+            rusqlite::params![id, at, r],
+        )
+        .unwrap();
+    }
+}
+
+/// A message that Stop handed back (its last try is `returned`) is not sent at once when hc says its recipient is idle,
+/// so an agent that does not read is not woken at the speed of its turns; it is sent once its interval has passed
+#[test]
+fn watch_redelivers_a_handed_back_message_only_after_its_interval() {
+    const UNIT: i64 = 60_000;
+    let s = with_worker();
+    s.set_status(WORKER_TERM, "idle");
+    let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    add_tries(&s, id, timefmt::now_ms(), &["sent", "returned"]);
+    // never tried: the idle event sends it at once (the sign that the watcher handled the event)
+    let other = s.insert_message("rework", "lead", "worker:t1", "and this");
+    std::fs::write(
+        s.dir.join("hc-events.jsonl"),
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status",
+                "data":{"name": WORKER_TERM, "state":"live","status":{"state":"idle"}}}})
+        ),
+    )
+    .unwrap();
+    let _w = watch_with_minute(&s, UNIT as u64);
+    assert!(
+        s.wait_until(Duration::from_secs(5), || s
+            .delivery_count(other, Some("sent"))
+            == 1),
+        "the message never tried is sent as soon as it is idle"
+    );
+    s.wait_redelivers_done();
+    assert_eq!(
+        s.delivery_count(id, Some("sent")),
+        1,
+        "the handed back message is not sent on the idle event: {:?}",
+        s.delivery_rows(id)
+    );
+    // after its two tries the gap is 2 minutes
+    s.db()
+        .execute(
+            "UPDATE deliveries SET at=at-?2 WHERE message=?1",
+            rusqlite::params![id, 2 * UNIT],
+        )
+        .unwrap();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(id, Some("sent"))
+            == 2),
+        "sent once its interval has passed: {:?}",
+        s.delivery_rows(id)
+    );
+}
+
+/// The stale notice names a message once, also when the message goes back and forth between delivered and handed back
+#[test]
+fn watch_wakes_once_for_a_stale_message_that_was_handed_back() {
+    const UNIT: i64 = 60_000;
+    let s = with_worker();
+    s.set_status(WORKER_TERM, "working");
+    let old = timefmt::now_ms() - 31 * UNIT;
+    let a = s.insert_message_at("rework", "lead", "worker:t1", "fix it", old);
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    let o = w.wait_for(Duration::from_secs(20)).expect("wakes for a");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&format!("{a} rework")), "{}", o.stderr);
+    // a is delivered, then another message is stale (its notice is written while a is delivered)
+    add_tries(&s, a, timefmt::now_ms(), &["sent"]);
+    let b = s.insert_message_at("rework", "lead", "worker:t1", "and this", old);
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    let o = w.wait_for(Duration::from_secs(20)).expect("wakes for b");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&format!("{b} rework")), "{}", o.stderr);
+    // a is handed back: undelivered again, and already named
+    add_tries(&s, a, timefmt::now_ms(), &["returned"]);
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    s.assert_watch_stays_quiet(&mut w, "a handed back message is named once");
+}
+
 /// hc that holds `send` until `send-go` is next to it (the Sandbox is found from its own path; it stops waiting when
 /// the Sandbox is gone)
 const HC_SEND_GATE: &str = r#"#!/bin/sh
