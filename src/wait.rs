@@ -481,6 +481,31 @@ fn gate_opened(l: &mut Ledger, g: &GateWatch, job: &str) -> Res<Option<loadgate:
     Ok(Some(me))
 }
 
+/// The unread messages to `addr`, with the delivery recorded as sent by this wait (a redelivery after the lock is free
+/// does not hc send the same message). None when there are none.
+fn take_unread(l: &mut Ledger, addr: &str, job: Option<&str>) -> Res<Option<Vec<Unread>>> {
+    let u = l.read(|tx| unread(tx, addr, job))?;
+    if u.is_empty() {
+        return Ok(None);
+    }
+    if job.is_some() {
+        l.write_quiet(|tx| {
+            for (id, ..) in &u {
+                if !deliver::was_sent(tx, *id)? {
+                    crate::message::record_delivery(
+                        tx,
+                        *id,
+                        Some(WAIT_PEER),
+                        deliver::Attempt::Sent,
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Some(u))
+}
+
 /// Waits. None when nothing came (up to the limit).
 #[allow(clippy::too_many_arguments)]
 pub fn wait(
@@ -492,12 +517,13 @@ pub fn wait(
     timeout: Duration,
     poll: Duration,
     ready: Option<&Path>,
+    timeout_hold: Option<&Path>,
     idle: Duration,
 ) -> Res<Option<Came>> {
     let start = Instant::now();
     let watch_message = want.message || want.any;
     // hold the lock while waiting for messages (delivery does not hc send; held until return)
-    let _lock = match job {
+    let lock = match job {
         Some(r) if watch_message => try_wait_lock(&l.root, r, addr)?,
         _ => None,
     };
@@ -559,27 +585,8 @@ pub fn wait(
         let _ = fs::write(p, std::process::id().to_string());
     }
     loop {
-        if watch_message {
-            let u = l.read(|tx| unread(tx, addr, job))?;
-            if !u.is_empty() {
-                // record the delivery while holding the lock (a redelivery after the lock is free does not hc send the same message)
-                if job.is_some() {
-                    l.write_quiet(|tx| {
-                        for (id, ..) in &u {
-                            if !deliver::was_sent(tx, *id)? {
-                                crate::message::record_delivery(
-                                    tx,
-                                    *id,
-                                    Some(WAIT_PEER),
-                                    deliver::Attempt::Sent,
-                                )?;
-                            }
-                        }
-                        Ok(())
-                    })?;
-                }
-                return Ok(Some(Came::Message(u)));
-            }
+        if watch_message && let Some(u) = take_unread(l, addr, job)? {
+            return Ok(Some(Came::Message(u)));
         }
         if let Some(r) = job {
             if scan {
@@ -689,6 +696,16 @@ pub fn wait(
             }
         }
         if start.elapsed() >= timeout {
+            // the test door between the last read and the return (`BANTO_DEV_WAIT_TIMEOUT_HOLD`)
+            if let Some(h) = timeout_hold {
+                crate::sys::dev_hold(h);
+            }
+            // A delivery that saw the lock held did not send and left the message to this wait. Let the lock go, then read
+            // once more: a message posted before that delivery looked at the lock is seen here
+            drop(lock);
+            if watch_message && let Some(u) = take_unread(l, addr, job)? {
+                return Ok(Some(Came::Message(u)));
+            }
             return Ok(None);
         }
         let left = timeout.saturating_sub(start.elapsed());

@@ -4075,6 +4075,37 @@ fn report_to_lead_waiting_in_background_is_not_sent_by_hc() {
     assert_eq!(undelivered, 0);
 }
 
+/// A message posted while the lead's wait is at its limit, after the wait's last read and before it lets the lock go: the
+/// delivery sees the lock and does not send, so the wait returns it instead of "nothing came" (else no one passes it
+/// until a later redelivery).
+#[test]
+fn lead_wait_at_its_limit_returns_a_message_that_came_meanwhile() {
+    let s = lab("scratch");
+    let hold = s.dir.join("wait-hold");
+    fs::write(&hold, "").unwrap();
+    let mut c = herd(&s);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_WAIT_TIMEOUT_HOLD), &hold)
+        .env(names::env_var("WAIT_POLL_MS"), "100")
+        .args(["wait", "--timeout", "1"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the wait reached its limit"
+    );
+    let mut b = s.banto();
+    s.wire(&mut b);
+    let o = run(b.args(["post", "request", JOB]), Some("at the limit"));
+    o.ok();
+    assert!(o.stdout.contains("is waiting in"), "{}", o.stdout);
+    fs::remove_file(&hold).unwrap();
+    let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Got: 1 unread (request"), "{}", o.stdout);
+    assert!(!s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
+}
+
 #[test]
 fn report_to_idle_lead_without_wait_is_sent_by_hc() {
     let s = lab("scratch");

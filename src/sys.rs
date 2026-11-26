@@ -36,6 +36,19 @@ pub fn group_alive(pgid: u32) -> bool {
     }
 }
 
+/// A door for tests (only reached with `BANTO_DEV=1`): while the file `hold` exists, writes `<hold>.ready` and waits
+/// until the file is removed (up to 10 seconds). Nothing when the file does not exist.
+pub fn dev_hold(hold: &Path) {
+    if !hold.exists() {
+        return;
+    }
+    let _ = fs::write(hold.with_extension("ready"), "");
+    let end = Instant::now() + Duration::from_secs(10);
+    while hold.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A file's modification time (epoch ms). None when it is missing or unreadable
 pub fn mtime_ms(p: &Path) -> Option<i64> {
     let t = fs::metadata(p).ok()?.modified().ok()?;
