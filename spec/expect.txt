@@ -57,8 +57,11 @@ Handoff HandoffNoStartText invariant:NewBantoReadsWithinK
 Slots SlotsBase pass
 Slots SlotsVerifySlot pass
 Slots SlotsVerifyWorker pass
+Slots SlotsTwoBase pass
+Slots SlotsTwo pass
 Slots SlotsNoFlock invariant:AtMostNSlots
 Slots SlotsNoQueueCheck invariant:QueueOrder
+Slots SlotsTwoNoQueueCheck invariant:QueueOrder
 Slots SlotsNoExpiry invariant:NoStuckStep
 Slots SlotsDeadStep invariant:NoStuckStep
 Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart

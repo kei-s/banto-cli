@@ -32,13 +32,14 @@
 //   opens, and its 90 seconds pass the turn on; here every refused worker may start once the load falls.
 // - The verify run itself (verify-start, verify-done, the reuse of a pass): the slot and the step are what other
 //   parties wait on.
-// - One slot (verify_slots = 1): with more, advance hands the first free entries their slots at once in the same order,
-//   and QueueOrder is stated for one slot. The numbers of the queue files are kept as their order (ahead).
+// - The numbers of the queue files are kept as their order (ahead): only their order is read.
 module Slots {
   // the parties: a lead's verify ("verify"), a bnt slot ("slot"), a worker step ("worker"); the kind of each is chosen
   // at init from KINDS
   const P: Set[int]
   const KINDS: Set[str]
+  // the slots (verify_slots; 0, no limit, uses no slot and no queue)
+  const N: int
   // deaths, the agent's own choices (WaitLimit, Abandon, a reservation left unused), load and pause changes, starts
   const DEATHS: int
   const MISS: int
@@ -73,7 +74,7 @@ module Slots {
   var q: int -> str
   var alive: int -> bool
   var keep: int -> bool
-  var ahead: int -> Set[int]
+  var aheadOf: int -> Set[int]
   // it holds a slot
   var slot: int -> bool
   // its step row: "none", "todo", "running", "done", "failed", "lost"; the owner pid of a running row is alive
@@ -95,36 +96,45 @@ module Slots {
   // steps the party has wanted to run its command without running it
   var age: int -> int
 
-  // the slot in use, a reservation in the queue
-  def anyBusy: bool = P.exists(x => slot.get(x))
-  def anyRes: bool = P.exists(x => q.get(x) == "res")
+  // S has fewer than k parties (written without the size of a set, which the symbolic check handles slowly; k is
+  // at most 3 here: N is 1 or 2)
+  pure def fewer(S: Set[int], k: int): bool =
+    if (k <= 0) false
+    else if (k == 1) S == Set()
+    else if (k == 2) S.forall(a => S.forall(b => a == b))
+    else if (k == 3) S.forall(a => S.forall(b => S.forall(c => a == b or b == c or a == c)))
+    else S.size() < k
   // an entry that advance keeps: reserved, or a live waiter, or a kept seat
   def kept(x: int): bool = q.get(x) == "res" or (q.get(x) == "wait" and (alive.get(x) or keep.get(x)))
   def unres(x: int): bool = q.get(x) == "wait" and (alive.get(x) or keep.get(x))
-  // slotq::advance: the slot is free when it is not in use (the flock peek, slot::busy) and not reserved
-  def slotFree: bool = (NO_FLOCK or not(anyBusy)) and not(anyRes)
-  // it hands the free slot to the first unreserved entry
-  def handed(x: int): bool = unres(x) and slotFree and ahead.get(x).forall(y => not(unres(y)))
-  // a live bnt slot waiter gets the slot set aside; any other entry handed it gets a reservation
+  // the slots in use (the flock peek, slot::busy; a holder has left the queue) and the reservations in the queue:
+  // slotq::advance's free slots are N less these
+  def taken: Set[int] = P.filter(x => (slot.get(x) and not(NO_FLOCK)) or q.get(x) == "res")
+  // it hands the free slots to the first unreserved entries, one each, in the order of the queue: x gets one when the
+  // unreserved entries ahead of it and the taken slots are fewer than N
+  def handed(x: int): bool = unres(x) and fewer(taken.union(aheadOf.get(x).filter(y => unres(y))), N)
+  // a live bnt slot waiter gets its slot set aside; any other entry handed one gets a reservation
   def earmarked(x: int): bool = handed(x) and kind.get(x) == "slot" and alive.get(x)
-  // the slot is left after everyone in the queue got one (free_left)
-  def leftOver: bool = slotFree and not(P.exists(y => handed(y)))
+  // a slot is left after everyone in the queue got one (free_left > 0: each of the first entries gets one, so the
+  // unreserved entries and the taken slots are fewer than N)
+  def slotLeft: bool = fewer(taken.union(P.filter(y => unres(y))), N)
   // the queue after advance
   def qAdv(x: int): str =
     if (not(kept(x))) "none"
     else if (handed(x) and not(earmarked(x))) "res"
     else q.get(x)
   // slotq::admits after advance
-  def admits(x: int): bool = qAdv(x) == "res" or earmarked(x) or (qAdv(x) == "none" and leftOver)
+  def admits(x: int): bool = qAdv(x) == "res" or earmarked(x) or (qAdv(x) == "none" and slotLeft)
 
-  // what the property reads (written apart from admits, for one slot): the taker has a reservation, or no other
-  // entry is reserved and none ahead of it (any, when it is not in the queue) waits or is kept
-  def inOrder(x: int): bool = qAdv(x) == "res" or P.forall(y => y == x or (qAdv(y) != "res"
-    and not(unres(y) and (qAdv(x) == "none" or ahead.get(x).contains(y)))))
+  // what the property reads (written apart from admits): the taker has a reservation, or the slots in use, the other
+  // reservations and the unreserved entries ahead of it (all of them, when it is not in the queue) are fewer than N
+  def inOrder(x: int): bool = qAdv(x) == "res" or
+    fewer(P.filter(y => y != x and (slot.get(y) or q.get(y) == "res"
+      or (unres(y) and (not(kept(x)) or aheadOf.get(x).contains(y))))), N)
 
-  // the queue admits x and the slot is free (slot::try_take on the flock)
+  // the queue admits x and a slot is free (slot::try_take on the flocks)
   def canTake(x: int): bool = ((proc.get(x) == "queue" and kind.get(x) == "slot") or proc.get(x) == "child")
-    and (admits(x) or (NO_QUEUE_CHECK and proc.get(x) == "child")) and (not(anyBusy) or NO_FLOCK)
+    and (admits(x) or (NO_QUEUE_CHECK and proc.get(x) == "child")) and (fewer(P.filter(y => slot.get(y)), N) or NO_FLOCK)
 
   // the queue files after advance, with the file of x set apart (the caller writes it; a file x makes now, fresh, goes
   // to the end)
@@ -133,13 +143,13 @@ module Slots {
     q' = P.mapBy(y => if (y == x) qx else qAdv(y)),
     alive' = P.mapBy(y => if (y == x) ax else alive.get(y)),
     keep' = P.mapBy(y => if (y == x) kx else if (qAdv(y) == "res") false else keep.get(y) and kept(y)),
-    ahead' = P.mapBy(y =>
+    aheadOf' = P.mapBy(y =>
       if (not(staysAfter(x, qx, y))) Set()
       else if (y == x and fresh) P.filter(z => z != x and staysAfter(x, qx, z))
-      else ahead.get(y).filter(z => staysAfter(x, qx, z) and not(z == x and fresh))),
+      else aheadOf.get(y).filter(z => staysAfter(x, qx, z) and not(z == x and fresh))),
   }
 
-  action keepQueue = all { q' = q, alive' = alive, keep' = keep, ahead' = ahead }
+  action keepQueue = all { q' = q, alive' = alive, keep' = keep, aheadOf' = aheadOf }
   action keepEnv = all { load' = load, paused' = paused, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart }
   action keepCounts = all { deaths' = deaths, misses' = misses }
 
@@ -196,8 +206,8 @@ module Slots {
     misses' = misses + 1,
     proc' = proc.set(x, "idle"),
     // Drop: a seat that is not reserved is kept
-    if (q.get(x) == "wait") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, true), ahead' = ahead }
-    else all { q' = q, alive' = alive.set(x, false), keep' = keep, ahead' = ahead },
+    if (q.get(x) == "wait") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, true), aheadOf' = aheadOf }
+    else all { q' = q, alive' = alive.set(x, false), keep' = keep, aheadOf' = aheadOf },
     want' = want, kind' = kind, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
     deaths' = deaths, badOrder' = badOrder, keepEnv,
   }
@@ -272,7 +282,7 @@ module Slots {
     slot' = slot.set(x, false),
     // a running step keeps its dead owner; a waiter keeps no seat
     owner' = owner.set(x, false),
-    if (proc.get(x) == "queue") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, false), ahead' = ahead }
+    if (proc.get(x) == "queue") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, false), aheadOf' = aheadOf }
     else keepQueue,
     want' = want, kind' = kind, row' = row, tried' = tried, gated' = gated,
     misses' = misses, badOrder' = badOrder, keepEnv,
@@ -284,9 +294,9 @@ module Slots {
     (q.get(x) == "res" and proc.get(x) != "queue" and not(NO_EXPIRY) and (not(want.get(x)) or misses < MISS))
       or (keep.get(x) and q.get(x) == "wait"),
     if (q.get(x) == "res") all {
-      q' = q.set(x, "none"), ahead' = P.mapBy(y => if (y == x) Set() else ahead.get(y).exclude(Set(x))), keep' = keep, alive' = alive,
+      q' = q.set(x, "none"), aheadOf' = P.mapBy(y => if (y == x) Set() else aheadOf.get(y).exclude(Set(x))), keep' = keep, alive' = alive,
       misses' = if (want.get(x)) misses + 1 else misses,
-    } else all { keep' = keep.set(x, false), q' = q, ahead' = ahead, alive' = alive, misses' = misses },
+    } else all { keep' = keep.set(x, false), q' = q, aheadOf' = aheadOf, alive' = alive, misses' = misses },
     want' = want, kind' = kind, proc' = proc, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
     badOrder' = badOrder, deaths' = deaths, keepEnv,
   }
@@ -368,7 +378,7 @@ module Slots {
     q' = P.mapBy(x => "none"),
     alive' = P.mapBy(x => false),
     keep' = P.mapBy(x => false),
-    ahead' = P.mapBy(x => Set()),
+    aheadOf' = P.mapBy(x => Set()),
     slot' = P.mapBy(x => false),
     row' = P.mapBy(x => "none"),
     owner' = P.mapBy(x => false),
@@ -421,9 +431,9 @@ module Slots {
   }
 
   // ---- properties (stage 20a, 5.2: 22 to 25) ----
-  // 22. at most one party holds the slot (N = 1)
-  val AtMostNSlots = P.forall(x => P.forall(y => (slot.get(x) and slot.get(y)) implies x == y))
-  // 23. a slot is taken in the queue's order: by a reservation, or with nobody ahead waiting or kept (one slot)
+  // 22. at most N slots are in use
+  val AtMostNSlots = fewer(P.filter(x => slot.get(x)), N + 1)
+  // 23. a slot is taken in the queue's order: by a reservation, or with fewer unreserved entries ahead than free slots
   val QueueOrder = not(badOrder)
   // 24. a party that wants to run its command runs it within K_STEP of its steps (a step whose owner died is taken
   // again, a reservation not used runs out), and the run does not stop before
@@ -442,7 +452,7 @@ module Slots {
     q.in(setOfMaps(P, Set("none", "wait", "res"))),
     alive.in(setOfMaps(P, Set(false, true))),
     keep.in(setOfMaps(P, Set(false, true))),
-    ahead.in(setOfMaps(P, powerset(P))),
+    aheadOf.in(setOfMaps(P, powerset(P))),
     slot.in(setOfMaps(P, Set(false, true))),
     row.in(setOfMaps(P, Set("none", "todo", "running", "done", "failed", "lost"))),
     owner.in(setOfMaps(P, Set(false, true))),
@@ -469,11 +479,11 @@ module Slots {
     P.forall(x => (proc.get(x) == "queue" and q.get(x) == "wait") implies alive.get(x)),
     P.forall(x => keep.get(x) implies (q.get(x) == "wait" and not(alive.get(x)))),
     // the order of the files is a strict total order of the files
-    P.forall(x => ahead.get(x).forall(y => y != x and q.get(y) != "none")),
-    P.forall(x => q.get(x) == "none" implies ahead.get(x) == Set()),
+    P.forall(x => aheadOf.get(x).forall(y => y != x and q.get(y) != "none")),
+    P.forall(x => q.get(x) == "none" implies aheadOf.get(x) == Set()),
     P.forall(x => P.forall(y => (x != y and q.get(x) != "none" and q.get(y) != "none")
-      implies (ahead.get(x).contains(y) != ahead.get(y).contains(x)))),
-    P.forall(x => ahead.get(x).forall(y => ahead.get(y).forall(z => ahead.get(x).contains(z)))),
+      implies (aheadOf.get(x).contains(y) != aheadOf.get(y).contains(x)))),
+    P.forall(x => aheadOf.get(x).forall(y => aheadOf.get(y).forall(z => aheadOf.get(x).contains(z)))),
     // only a bnt slot waits in the queue loop to take a slot itself; only a verify has a child
     P.forall(x => proc.get(x) == "queue" implies kind.get(x) != "worker"),
     P.forall(x => proc.get(x) == "child" implies kind.get(x) == "verify"),
@@ -494,7 +504,7 @@ module Slots {
 
 // the safety properties (the inductive invariant Ind)
 module SlotsBase {
-  import Slots(P = 1.to(3), KINDS = Set("verify", "slot", "worker"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(3), KINDS = Set("verify", "slot", "worker"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
@@ -521,16 +531,32 @@ module SlotsBase {
       .expect(row.get(1) == "running" and owner.get(1) and proc.get(1) == "child" and Safety)
 }
 
+// two slots: the safety properties with three parties (the inductive invariant Ind), and every reachable state with
+// three parties (a bnt slot, two verifies or a worker)
+module SlotsTwoBase {
+  import Slots(P = 1.to(3), KINDS = Set("verify", "slot"), N = 2, DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsTwo {
+  import Slots(P = 1.to(3), KINDS = Set("verify", "slot"), N = 2, DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
 // every reachable state with two parties: a verify and a bnt slot, a verify and a worker
 module SlotsVerifySlot {
-  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
 }
 
 module SlotsVerifyWorker {
-  import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
@@ -538,42 +564,50 @@ module SlotsVerifyWorker {
 
 // broken variants: each must break its property
 module SlotsNoFlock {
-  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = true, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
 }
 
 module SlotsNoQueueCheck {
-  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = true, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+// the same with two slots and three parties
+module SlotsTwoNoQueueCheck {
+  import Slots(P = 1.to(3), KINDS = Set("verify", "slot"), N = 2, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = true, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
 }
 
 module SlotsNoExpiry {
-  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = true, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
 }
 
 module SlotsDeadStep {
-  import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), DEATHS = 1, MISS = 1,
+  import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = true, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = false).*
 }
 
 module SlotsPauseIgnored {
-  import Slots(P = Set(1), KINDS = Set("worker"), DEATHS = 0, MISS = 0,
+  import Slots(P = Set(1), KINDS = Set("worker"), N = 1, DEATHS = 0, MISS = 0,
     LOADS = 0, PAUSES = 1, STARTS = 1, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = true,
     PAUSE_BLOCKS_WORKER = false).*
 }
 
 module SlotsPauseBlocksWorker {
-  import Slots(P = Set(1), KINDS = Set("worker"), DEATHS = 0, MISS = 0,
+  import Slots(P = Set(1), KINDS = Set("worker"), N = 1, DEATHS = 0, MISS = 0,
     LOADS = 0, PAUSES = 1, STARTS = 1, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
     PAUSE_BLOCKS_WORKER = true).*
