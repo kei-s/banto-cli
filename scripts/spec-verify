@@ -20,6 +20,11 @@
 set -eu
 
 top=$(cd "$(dirname "$0")/.." && pwd)
+# run outside mise (the script itself, not mise run spec-verify): the tools of mise.toml by their paths, because the
+# checks run in a directory of their own, where the shims of mise find no version (QUINT_HOME comes from mise.toml)
+if [ -z "${QUINT_HOME:-}" ] && command -v mise >/dev/null 2>&1; then
+  exec mise -C "${top}" exec -- sh "$0" "$@"
+fi
 expect="${top}/spec/expect.txt"
 JVM_ARGS="${JVM_ARGS:--Xmx2g}"
 export JVM_ARGS
