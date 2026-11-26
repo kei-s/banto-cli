@@ -283,7 +283,7 @@ fn message_common(marks: &message::MessageMarks, m: &MessageRow) -> Res<Value> {
         "created_at": m.created_at,
         "read_at": m.read_at,
         "done_at": m.done_at,
-        "superseded": m.superseded,
+        "superseded": m.state == message::MessageState::Withdrawn,
         "needs_answer": m.kind.needs_answer(),
         "wake": marks.wake(m.id),
         "code": marks.code(m.id)?,

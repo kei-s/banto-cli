@@ -492,7 +492,8 @@ fn deliver_inner(
     let messages: Vec<(i64, MessageKind)> = l.read(|tx| {
         let mut keep = Vec::new();
         for (id, kind) in messages {
-            let unread = message::get_message(tx, *id)?.is_some_and(|m| m.read_at.is_none());
+            let unread = message::get_message(tx, *id)?
+                .is_some_and(|m| m.state == message::MessageState::Unread);
             if unread && !was_sent(tx, *id)? {
                 keep.push((*id, *kind));
             }
@@ -925,8 +926,7 @@ pub fn redeliver(l: &mut Ledger, env: &Env, ids: &[i64]) -> Res<Vec<Delivery>> {
     let mut rows: Vec<MessageRow> = Vec::new();
     for id in ids {
         if let Some(m) = l.read(|tx| message::get_message(tx, *id))?
-            && m.read_at.is_none()
-            && !m.superseded
+            && m.state == message::MessageState::Unread
             && !l.read(|tx| was_sent(tx, *id))?
         {
             rows.push(m);

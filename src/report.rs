@@ -349,10 +349,10 @@ fn job_messages(conn: &Connection, name: &str) -> Res<Vec<message::MessageRow>> 
 /// One line per message (head, unread/read/done, the first line of the body).
 fn push_message_lines(out: &mut String, messages: &[message::MessageRow]) {
     for m in messages {
-        let st = match (m.read_at, m.done_at) {
-            (None, _) => "unread",
-            (Some(_), None) => "read",
-            (Some(_), Some(_)) => "done",
+        let st = match m.state {
+            message::MessageState::Unread => "unread",
+            message::MessageState::Read => "read",
+            message::MessageState::Done | message::MessageState::Withdrawn => "done",
         };
         let first = m.body.lines().next().unwrap_or("");
         let first = message::cut_at(first, 120);
@@ -373,7 +373,7 @@ pub fn render_job_summary(conn: &Connection, name: &str) -> Res<String> {
     let mut out = job_head(conn, r, s.generated_at)?;
     let open: Vec<_> = job_messages(conn, name)?
         .into_iter()
-        .filter(|m| m.done_at.is_none())
+        .filter(|m| !m.state.closed())
         .collect();
     out.push_str("\nMessage (not done):\n");
     push_message_lines(&mut out, &open);

@@ -407,6 +407,46 @@ impl MessageKind {
     }
 }
 
+/// The state of a message, read once from the columns `read_at`, `done_at` and `superseded` ([`message_from_row`]).
+/// Only the transition functions write those columns: [`mark_read`], [`mark_answered`], [`mark_done`],
+/// [`withdraw_row`] and [`supersede_final`] (and [`insert_message`], which makes an unread row).
+///
+/// | state | read_at | done_at | superseded |
+/// |---|---|---|---|
+/// | Unread | NULL | NULL | 0 |
+/// | Read (question, info and final only; other kinds become done when read) | set | NULL | 0 |
+/// | Done | set | set | 0 |
+/// | Withdrawn (`bnt withdraw`, cleanup, a final replaced by a request) | set | set | 1 |
+///
+/// No writer makes the other combinations. A row with one of them (written by hand) reads the way the SQL fragment
+/// [`UNREAD_WHERE`] reads it: superseded=1 is Withdrawn, then no read_at is Unread, then no done_at is Read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageState {
+    Unread,
+    Read,
+    Done,
+    Withdrawn,
+}
+
+impl MessageState {
+    fn of_columns(read_at: Option<i64>, done_at: Option<i64>, superseded: bool) -> Self {
+        match (superseded, read_at, done_at) {
+            (true, _, _) => MessageState::Withdrawn,
+            (false, None, _) => MessageState::Unread,
+            (false, Some(_), None) => MessageState::Read,
+            (false, Some(_), Some(_)) => MessageState::Done,
+        }
+    }
+
+    /// Done or withdrawn: nothing is left to do with it (no answer, no done).
+    pub fn closed(self) -> bool {
+        match self {
+            MessageState::Done | MessageState::Withdrawn => true,
+            MessageState::Unread | MessageState::Read => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct MessageRow {
     pub id: i64,
@@ -420,14 +460,18 @@ pub struct MessageRow {
     pub approve: Option<String>,
     pub wait_ok: bool,
     pub created_at: i64,
+    /// The stored time it was read, for display (`--json`); decide with [`MessageRow::state`]
     pub read_at: Option<i64>,
+    /// The stored time it was done, for display (`--json`); decide with [`MessageRow::state`]
     pub done_at: Option<i64>,
-    pub superseded: bool,
+    pub state: MessageState,
 }
 
 pub const MESSAGE_COLS: &str = "id, job, kind, sender, recipient, ref, body, decisions, approve, wait_ok, created_at, read_at, done_at, superseded";
 
 pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
+    let read_at = r.get(11)?;
+    let done_at = r.get(12)?;
     Ok(MessageRow {
         id: r.get(0)?,
         job: r.get(1)?,
@@ -440,9 +484,9 @@ pub fn message_from_row(r: &Row) -> rusqlite::Result<MessageRow> {
         approve: r.get(8)?,
         wait_ok: r.get::<_, i64>(9)? != 0,
         created_at: r.get(10)?,
-        read_at: r.get(11)?,
-        done_at: r.get(12)?,
-        superseded: r.get::<_, i64>(13)? != 0,
+        read_at,
+        done_at,
+        state: MessageState::of_columns(read_at, done_at, r.get::<_, i64>(13)? != 0),
     })
 }
 
@@ -1402,7 +1446,7 @@ pub fn post_answer(
     }
     let approve_s = approve.map(str::to_string);
     let choice_json = choice.map(|c| json!({ "choice": c }).to_string());
-    if orig.superseded {
+    if orig.state == MessageState::Withdrawn {
         return Err(Fail::new(
             Code::Already,
             format!(
@@ -1456,7 +1500,7 @@ pub fn post_answer(
         )
         .with_reason(Reason::Answered));
     }
-    if orig.done_at.is_some() {
+    if orig.state == MessageState::Done {
         return Err(Fail::new(
             Code::Already,
             format!("message {orig_id} is already done (no answer)"),
@@ -1551,17 +1595,7 @@ pub fn post_answer(
         },
         now,
     )?;
-    conn.execute(
-        "UPDATE messages SET read_at=coalesce(read_at, ?1), done_at=?1 WHERE id=?2",
-        params![now, orig_id],
-    )?;
-    event(
-        conn,
-        Some(&job.name),
-        &actor,
-        "done",
-        &json!({"message": orig_id, "by": "answer"}),
-    )?;
+    mark_answered(conn, &job.name, &actor, orig_id, now)?;
     // for an answer "falling back to the CLI is fine" to the fixed question about MCP not working, keep the mark
     crate::mcpcheck::note_answer(conn, &job.name, &actor, orig_id, posted.id(), choice, body)?;
     if let (Some(g), Some((via, evidence))) = (grant, decided) {
@@ -1835,7 +1869,7 @@ pub fn render_header(m: &MessageRow) -> String {
     if m.wait_ok {
         h.push_str(" wait-ok");
     }
-    if m.superseded {
+    if m.state == MessageState::Withdrawn {
         h.push_str(" (withdrawn)");
     }
     h
@@ -1954,17 +1988,7 @@ pub fn done_bundled(conn: &Connection, ctx: &Ctx) -> Res<Vec<i64>> {
     let now = timefmt::now_ms();
     let mut out = Vec::new();
     for m in bundled_open(conn)? {
-        conn.execute(
-            "UPDATE messages SET done_at=?1 WHERE id=?2",
-            params![now, m.id],
-        )?;
-        event(
-            conn,
-            Some(&m.job),
-            &addr,
-            "done",
-            &json!({"message": m.id, "by": "info"}),
-        )?;
+        mark_done(conn, &m, &addr, DoneBy::Digest, now)?;
         out.push(m.id);
     }
     Ok(out)
@@ -2024,21 +2048,9 @@ pub fn inbox_mark(conn: &Connection, ctx: &Ctx, shown: &[Shown]) -> Res<Vec<Stri
     let mut transitions = Vec::new();
     for s in shown {
         let m = &s.message;
-        let done = m.kind.done_on_read();
-        let n = conn.execute(
-            "UPDATE messages SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END WHERE id=?3 AND read_at IS NULL",
-            params![now, done, m.id],
-        )?;
-        if n == 0 {
+        if !mark_read(conn, m, &addr, now)? {
             continue;
         }
-        event(
-            conn,
-            Some(&m.job),
-            &addr,
-            "read",
-            &json!({"message": m.id, "done": done}),
-        )?;
         if role == Role::Lead {
             transitions.extend(lead_read_effects(conn, m, &addr)?);
         }
@@ -2081,18 +2093,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                 .collect::<rusqlite::Result<_>>()?;
             let now = timefmt::now_ms();
             for f in &finals {
-                // Read too, like `withdraw` (a withdrawn final left unread would still wake the banto)
-                conn.execute(
-                    "UPDATE messages SET superseded=1, read_at=coalesce(read_at, ?1), done_at=?1 WHERE id=?2",
-                    params![now, f],
-                )?;
-                event(
-                    conn,
-                    Some(&job.name),
-                    actor,
-                    "done",
-                    &json!({"message": f, "by": "superseded", "request": m.id}),
-                )?;
+                supersede_final(conn, &job.name, actor, *f, m.id, now)?;
             }
             transition_note(conn, &job.name, JobState::Active, actor, "T4'", note)?;
             out.push(format!(
@@ -2152,14 +2153,14 @@ pub fn done(conn: &Connection, ctx: &Ctx, ids: &[i64]) -> Res<Vec<String>> {
                 format!("pass only ids of messages to you (the left of {BIN} inbox)"),
             ));
         }
-        if m.read_at.is_none() {
+        if m.state == MessageState::Unread {
             return Err(Fail::new(
                 Code::Guard,
                 format!("message {id} is not read yet (nothing done)"),
                 format!("read it with {BIN} inbox first"),
             ));
         }
-        if m.done_at.is_none() && is_declare(conn, m.id, m.kind, &m.body)? {
+        if m.state == MessageState::Read && is_declare(conn, m.id, m.kind, &m.body)? {
             // an answer cannot be sent to a held job (require_open refuses it: no lead reads it), so it may be closed without an
             // answer
             let answered: bool = conn.query_row(
@@ -2183,27 +2184,117 @@ pub fn done(conn: &Connection, ctx: &Ctx, ids: &[i64]) -> Res<Vec<String>> {
     let now = timefmt::now_ms();
     let mut out = Vec::new();
     for m in rows {
-        if m.done_at.is_some() {
+        if m.state != MessageState::Read {
             out.push(format!("{}: already done", m.id));
             continue;
         }
-        conn.execute(
-            "UPDATE messages SET done_at=?1 WHERE id=?2",
-            params![now, m.id],
-        )?;
-        event(conn, Some(&m.job), &addr, "done", &json!({"message": m.id}))?;
+        mark_done(conn, &m, &addr, DoneBy::Receiver, now)?;
         out.push(format!("{}: done ({})", m.id, m.kind));
     }
     Ok(out)
 }
 
+// ---------------------------------------------------------------- transitions of MessageState
+// Each function is one transition of the state of a message and the only place that writes it, with its events row.
+
+/// Unread -> read, and done too for the kinds that are done when read ([`MessageKind::done_on_read`]): what inbox and a
+/// lead's wait do to the messages they showed. False (nothing written) when the message is no longer unread (another
+/// inbox took it, or it was withdrawn).
+fn mark_read(conn: &Connection, m: &MessageRow, actor: &str, now: i64) -> Res<bool> {
+    let done = m.kind.done_on_read();
+    let n = conn.execute(
+        "UPDATE messages SET read_at=?1, done_at=CASE WHEN ?2 THEN coalesce(done_at, ?1) ELSE done_at END WHERE id=?3 AND read_at IS NULL",
+        params![now, done, m.id],
+    )?;
+    if n == 0 {
+        return Ok(false);
+    }
+    event(
+        conn,
+        Some(&m.job),
+        actor,
+        "read",
+        &json!({"message": m.id, "done": done}),
+    )?;
+    Ok(true)
+}
+
+/// Unread or read -> done, by an answer to it (`bnt post answer`; read too when it was unread).
+fn mark_answered(conn: &Connection, job: &str, actor: &str, id: i64, now: i64) -> Res<()> {
+    conn.execute(
+        "UPDATE messages SET read_at=coalesce(read_at, ?1), done_at=?1 WHERE id=?2",
+        params![now, id],
+    )?;
+    event(
+        conn,
+        Some(job),
+        actor,
+        "done",
+        &json!({"message": id, "by": "answer"}),
+    )?;
+    Ok(())
+}
+
+/// Who marked a read message done ([`mark_done`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DoneBy {
+    /// the receiver with `bnt done <ID>`
+    Receiver,
+    /// the banto with `bnt done --digest` (a bundled info)
+    Digest,
+}
+
+/// Read -> done (`bnt done <ID>`, `bnt done --digest`).
+fn mark_done(conn: &Connection, m: &MessageRow, actor: &str, by: DoneBy, now: i64) -> Res<()> {
+    conn.execute(
+        "UPDATE messages SET done_at=?1 WHERE id=?2",
+        params![now, m.id],
+    )?;
+    let data = match by {
+        DoneBy::Receiver => json!({"message": m.id}),
+        DoneBy::Digest => json!({"message": m.id, "by": "info"}),
+    };
+    event(conn, Some(&m.job), actor, "done", &data)?;
+    Ok(())
+}
+
+/// Sets the withdrawn columns: superseded=1, and read_at and done_at become now when missing. read_at is filled too, so
+/// that a query that looks only at read_at leaves it out of the unread ones (superseded and the events say it was
+/// withdrawn, not read).
+fn set_withdrawn(conn: &Connection, id: i64, now: i64) -> Res<()> {
+    conn.execute(
+        "UPDATE messages SET superseded=1, read_at=coalesce(read_at, ?1), done_at=coalesce(done_at, ?1) WHERE id=?2",
+        params![now, id],
+    )?;
+    Ok(())
+}
+
+/// A final that is not done -> withdrawn, because the lead read a request while awaiting the final (T4'). The events row
+/// is `done` by `superseded` with the request.
+fn supersede_final(
+    conn: &Connection,
+    job: &str,
+    actor: &str,
+    id: i64,
+    request: i64,
+    now: i64,
+) -> Res<()> {
+    set_withdrawn(conn, id, now)?;
+    event(
+        conn,
+        Some(job),
+        actor,
+        "done",
+        &json!({"message": id, "by": "superseded", "request": request}),
+    )?;
+    Ok(())
+}
+
 /// The events ev of withdrawing a message (`bnt withdraw` and the automatic withdrawal of cleanup).
 pub const EV_WITHDRAW: &str = "withdraw";
 
-/// Withdraws a message (superseded=1; read_at and done_at become now when missing). Events keep the op, the message, the
-/// reason and the role that ran it. read_at is filled too, so that every query that looks at unread messages (inbox,
-/// wait, hook, redelivery, the notice of undelivered messages, status) leaves it out the same way (superseded and the
-/// events say it was withdrawn, not read).
+/// Unread or read -> withdrawn ([`set_withdrawn`]): `bnt withdraw` and the cleanup of a task. Events keep the op, the
+/// message, the reason and the role that ran it.
 fn withdraw_row(
     conn: &Connection,
     m: &MessageRow,
@@ -2211,11 +2302,7 @@ fn withdraw_row(
     op: &str,
     reason: Option<&str>,
 ) -> Res<()> {
-    let now = timefmt::now_ms();
-    conn.execute(
-        "UPDATE messages SET superseded=1, read_at=coalesce(read_at, ?1), done_at=coalesce(done_at, ?1) WHERE id=?2",
-        params![now, m.id],
-    )?;
+    set_withdrawn(conn, m.id, timefmt::now_ms())?;
     event(
         conn,
         Some(&m.job),
@@ -2269,7 +2356,9 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
         .with_reason(Reason::NoMessage)
     })?;
     let allowed = match role {
-        Role::Banto => m.sender == addr || (to_worker(&m.recipient) && m.read_at.is_none()),
+        Role::Banto => {
+            m.sender == addr || (to_worker(&m.recipient) && m.state == MessageState::Unread)
+        }
         _ => m.sender == addr && ctx.job.as_deref() == Some(m.job.as_str()),
     };
     if !allowed {
@@ -2288,10 +2377,10 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
         )
         .with_reason(Reason::NotAnswerable));
     }
-    if m.superseded {
+    if m.state == MessageState::Withdrawn {
         return Ok(Withdrawn::Already(m));
     }
-    if m.done_at.is_some() {
+    if m.state == MessageState::Done {
         return Err(Fail::new(
             Code::Already,
             format!("message {id} is already closed ({}. Nothing done)", m.kind),

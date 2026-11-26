@@ -379,7 +379,7 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
                 )
                 .with_reason(Reason::NotAnswerable));
             }
-            if m.superseded {
+            if m.state == message::MessageState::Withdrawn {
                 return Err(Fail::new(
                     Code::Already,
                     format!("message {id} is withdrawn"),
@@ -402,7 +402,7 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
                 )
                 .with_reason(Reason::Answered));
             }
-            if m.done_at.is_some() {
+            if m.state == message::MessageState::Done {
                 return Err(Fail::new(
                     Code::Already,
                     format!("message {id} is already done (no answer)"),
