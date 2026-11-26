@@ -254,9 +254,12 @@ fn put_state(conn: &Connection, c: &Conv, state: ConvState, pending: Option<i64>
         "UPDATE convs SET state=?2, state_at=?3, pending=coalesce(?4, pending) WHERE session_id=?1",
         params![c.session_id, state, now, pending],
     )?;
-    conn.execute(
-        "UPDATE terms SET status=?2, status_at=?3 WHERE name=?1",
-        params![c.term, state, now],
+    context::set_status(
+        conn,
+        &c.term,
+        state.into(),
+        now,
+        context::StatusWrite::Always,
     )?;
     Ok(())
 }

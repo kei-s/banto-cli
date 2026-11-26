@@ -31,6 +31,134 @@ crate::word::word_enum! {
     }
 }
 
+crate::word::word_enum! {
+    /// `terms.status`: the state of a terminal and its agent, one set of words for both surfaces. A terminal gets hc's
+    /// states ([`crate::hc::Peer`], copied by the watcher, a delivery and a wait); an Agent SDK conversation writes its own
+    /// state ([`crate::sdk::ConvState`]: the host's claim and `sdk state`, bnt's lost and close). NULL is a terminal
+    /// registered with no state yet. Every write goes through [`set_status`].
+    pub enum TermStatus {
+        Idle => "idle",
+        Working => "working",
+        Blocked => "blocked",
+        /// hc: the terminal ended or is not there
+        Gone => "gone",
+        /// hc: the agent ended its turn (`done` or `error`)
+        Done => "done",
+        /// hc: no status (the terminal does not report it)
+        Other => "other",
+        /// SDK: the host went down or could not start
+        Lost => "lost",
+        /// SDK: the conversation was closed
+        Closed => "closed",
+    }
+}
+
+impl TermStatus {
+    /// The state of a stored word. hc's older words `finished` and `error` read as gone and done (bnt writes neither
+    /// now). None for any other word.
+    pub fn read(word: &str) -> Option<TermStatus> {
+        match word {
+            "finished" => Some(TermStatus::Gone),
+            "error" => Some(TermStatus::Done),
+            w => TermStatus::parse(w),
+        }
+    }
+
+    /// The hc state that delivery and a wait fall back to when hc does not answer. None for the words of an SDK
+    /// conversation: its state is read from convs ([`crate::sdk::conv_peer`]), and a lost or closed terminal row
+    /// tells nothing hc can be asked about (delivery defers; a wait reads it as unknown).
+    pub fn peer(self) -> Option<crate::hc::Peer> {
+        use crate::hc::Peer;
+        match self {
+            TermStatus::Idle => Some(Peer::Idle),
+            TermStatus::Working => Some(Peer::Working),
+            TermStatus::Blocked => Some(Peer::Blocked),
+            TermStatus::Gone => Some(Peer::Gone),
+            TermStatus::Done => Some(Peer::Done),
+            TermStatus::Other => Some(Peer::Other),
+            TermStatus::Lost | TermStatus::Closed => None,
+        }
+    }
+}
+
+impl From<crate::hc::Peer> for TermStatus {
+    fn from(p: crate::hc::Peer) -> TermStatus {
+        use crate::hc::Peer;
+        match p {
+            Peer::Idle => TermStatus::Idle,
+            Peer::Working => TermStatus::Working,
+            Peer::Blocked => TermStatus::Blocked,
+            Peer::Gone => TermStatus::Gone,
+            Peer::Done => TermStatus::Done,
+            Peer::Other => TermStatus::Other,
+        }
+    }
+}
+
+impl From<crate::sdk::ConvState> for TermStatus {
+    fn from(c: crate::sdk::ConvState) -> TermStatus {
+        use crate::sdk::ConvState;
+        match c {
+            ConvState::Idle => TermStatus::Idle,
+            ConvState::Working => TermStatus::Working,
+            ConvState::Blocked => TermStatus::Blocked,
+            ConvState::Lost => TermStatus::Lost,
+            ConvState::Closed => TermStatus::Closed,
+        }
+    }
+}
+
+/// Which terms rows [`set_status`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusWrite<'a> {
+    /// only when the word changes, so status_at keeps when the state last changed (a copy of hc's state: the watcher, a
+    /// delivery, a wait, next)
+    Changed,
+    /// always, with status_at the time of the write (an SDK conversation's state, written with the same time as
+    /// convs.state_at)
+    Always,
+    /// only while the row is still that job's (a stopped stray terminal)
+    OfJob(&'a str),
+}
+
+/// x -> `status` in terms.status (transitions 57, 58 and 59 of stage 20a), with status_at `now`. True when a row was
+/// written.
+pub fn set_status(
+    conn: &Connection,
+    name: &str,
+    status: TermStatus,
+    now: i64,
+    w: StatusWrite,
+) -> Res<bool> {
+    let n = match w {
+        StatusWrite::Changed => conn.execute(
+            "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND status IS NOT ?1",
+            params![status, now, name],
+        )?,
+        StatusWrite::Always => conn.execute(
+            "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3",
+            params![status, now, name],
+        )?,
+        StatusWrite::OfJob(job) => conn.execute(
+            "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND job=?4",
+            params![status, now, name, job],
+        )?,
+    };
+    Ok(n > 0)
+}
+
+/// The state of terminal `name` in the ledger (None: no row, no state yet, or a word that is not a state).
+pub fn stored_status(conn: &Connection, name: &str) -> Res<Option<TermStatus>> {
+    let w: Option<Option<String>> = conn
+        .query_row(
+            "SELECT status FROM terms WHERE name=?1",
+            params![name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(w.flatten().as_deref().and_then(TermStatus::read))
+}
+
 /// The name of the ui role (the value of `BANTO_ROLE`, the sender of messages, the actor of events).
 pub const UI: &str = RoleKind::Ui.as_str();
 

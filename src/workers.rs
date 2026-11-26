@@ -1659,7 +1659,7 @@ pub fn stray_candidates_in(conn: &Connection, scope: Scope) -> Res<Vec<Stray>> {
     };
     let mut stmt = conn.prepare(&format!(
         "SELECT t.name, t.job, r.state, t.role FROM terms t JOIN jobs r ON r.name=t.job
-          WHERE (t.role LIKE 'worker:%' OR t.role LIKE 'reviewer:%') AND t.status IS NOT 'gone'
+          WHERE (t.role LIKE 'worker:%' OR t.role LIKE 'reviewer:%') AND t.status IS NOT '{gone}'
             AND (CASE WHEN ?1 IS NULL THEN r.state IN ({states}) ELSE t.job=?1 END)
             AND (?2 IS NULL OR substr(t.role, instr(t.role, ':') + 1) IN (SELECT value FROM json_each(?2)))
          UNION
@@ -1667,8 +1667,9 @@ pub fn stray_candidates_in(conn: &Connection, scope: Scope) -> Res<Vec<Stray>> {
           WHERE k.worker IS NOT NULL AND k.removed_at IS NULL
             AND (CASE WHEN ?1 IS NULL THEN r.state IN ({states}) ELSE k.job=?1 END)
             AND (?2 IS NULL OR k.task IN (SELECT value FROM json_each(?2)))
-            AND NOT EXISTS(SELECT 1 FROM terms o WHERE o.name=k.worker AND (o.job IS NOT k.job OR o.status IS 'gone'))
-         ORDER BY 1, 2"
+            AND NOT EXISTS(SELECT 1 FROM terms o WHERE o.name=k.worker AND (o.job IS NOT k.job OR o.status IS '{gone}'))
+         ORDER BY 1, 2",
+        gone = crate::context::TermStatus::Gone
     ))?;
     let rows = stmt
         .query_map(params![job, tasks], |r| {
@@ -1799,12 +1800,15 @@ fn stop_term(
 ) -> Res<()> {
     hc::kill_and_rm(hc_path, &s.term)?;
     l.write(|tx| {
-        let n = tx.execute(
-            "UPDATE terms SET status='gone', status_at=?2 WHERE name=?1 AND job=?3",
-            params![s.term, timefmt::now_ms(), s.job],
+        let wrote = crate::context::set_status(
+            tx,
+            &s.term,
+            crate::context::TermStatus::Gone,
+            timefmt::now_ms(),
+            crate::context::StatusWrite::OfJob(&s.job),
         )?;
         // The terminal is gone: its per-terminal meta is not read again (only when the row is still this job's)
-        if n > 0 {
+        if wrote {
             crate::context::forget_term_meta(tx, &s.term)?;
         }
         message::event(tx, Some(&s.job), actor, ev, data)?;

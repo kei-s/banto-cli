@@ -368,15 +368,10 @@ pub fn waiting_for_message(root: &Path, job: &str, addr: &str) -> bool {
 }
 
 fn stored_peer(conn: &Connection, term: &str) -> Option<Peer> {
-    let s: Option<String> = conn
-        .query_row(
-            "SELECT status FROM terms WHERE name=?1",
-            params![term],
-            |r| r.get(0),
-        )
+    crate::context::stored_status(conn, term)
         .ok()
-        .flatten();
-    s.as_deref().and_then(Peer::from_word)
+        .flatten()
+        .and_then(crate::context::TermStatus::peer)
 }
 
 fn peer_now(l: &mut Ledger, hc_path: Option<&Path>, term: &str) -> Res<Option<Peer>> {

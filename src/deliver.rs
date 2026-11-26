@@ -339,23 +339,26 @@ pub fn target_term(
     conn: &Connection,
     job: &str,
     recipient: &str,
-) -> Res<Option<(String, Option<String>)>> {
+) -> Res<Option<(String, Option<context::TermStatus>)>> {
     Ok(conn
         .query_row(
             "SELECT name, status FROM terms WHERE role=?1 AND job=?2 ORDER BY rowid DESC LIMIT 1",
             params![recipient, job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)),
         )
-        .optional()?)
+        .optional()?
+        .map(|(n, w)| (n, w.as_deref().and_then(context::TermStatus::read))))
 }
 
-/// Copies the state into terms.status (only when it changed).
+/// Copies hc's state into terms.status (only when it changed).
 pub fn store_status(conn: &Connection, term: &str, peer: Peer) -> Res<bool> {
-    let n = conn.execute(
-        "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND status IS NOT ?1",
-        params![peer.word(), timefmt::now_ms(), term],
-    )?;
-    Ok(n > 0)
+    context::set_status(
+        conn,
+        term,
+        peer.into(),
+        timefmt::now_ms(),
+        context::StatusWrite::Changed,
+    )
 }
 
 /// The terminals that show and status print whose ledger state (terms.status) has not ended but which hc says ended or
@@ -371,12 +374,13 @@ pub fn gone_terms(
 ) -> std::collections::HashSet<String> {
     let names: Vec<String> = l
         .read(|tx| {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare(&format!(
                 "SELECT t.name FROM terms t JOIN jobs r ON r.name=t.job
-                  WHERE t.status IS NOT 'gone'
+                  WHERE t.status IS NOT '{gone}'
                     AND CASE WHEN ?1 IS NOT NULL THEN t.job=?1 ELSE r.state<>'done' AND (?2 IS NULL OR t.job=?2) END
                   ORDER BY t.name",
-            )?;
+                gone = context::TermStatus::Gone
+            ))?;
             let v = stmt
                 .query_map(params![job, only], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -551,7 +555,7 @@ fn deliver_inner(
     if let Some(p) = live {
         l.write_quiet(|tx| store_status(tx, &term, p))?;
     }
-    let peer = live.or_else(|| stored.as_deref().and_then(Peer::from_word));
+    let peer = live.or_else(|| stored.and_then(context::TermStatus::peer));
     let d = match peer {
         None => Delivery::Deferred("hc get did not answer and the ledger has no state".into()),
         Some(Peer::Working) => Delivery::Working { term: term.clone() },
