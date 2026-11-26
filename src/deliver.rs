@@ -865,8 +865,9 @@ pub struct StaleWake {
     pub lines: Vec<String>,
 }
 
-/// The stale notice due at `now` ([`stale_due`] and its text, `hook::stale_reason`), or None. The terminal watcher and
-/// `bnt sdk tick` both call this and mark with [`mark_stale_woken`] only after the wake was given (exit 2, Posted).
+/// The stale notice due at `now` ([`stale_due`] and its text, `hook::stale_reason`), or None. The judgment of the
+/// terminal watcher and `bnt sdk tick` (`wake::due`); both mark with [`mark_stale_woken`] (`wake::mark`) only after the
+/// wake was given (exit 2, Posted).
 /// The mark is one meta row, so a change of the banto's kind does not notify again.
 pub fn stale_wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<StaleWake>> {
     let due = stale_due(conn, now, minute_ms)?;

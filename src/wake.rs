@@ -85,31 +85,25 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
     match surface {
         Surface::Terminal { session, timed } => {
             let unread = l.read(|tx| unread(tx))?;
-            let stale = l.read(|tx| {
-                if crate::ask::banto_is_sdk(tx)? {
-                    return Ok(None);
-                }
-                deliver::stale_wake(tx, now, minute)
-            })?;
+            let sdk = l.read(|tx| crate::ask::banto_is_sdk(tx))?;
+            let stale = if sdk {
+                None
+            } else {
+                l.read(|tx| deliver::stale_wake(tx, now, minute))?
+            };
             queue::note_released(l);
             let free = queue(l, env);
-            let rewake = if timed {
-                l.read(|tx| {
-                    if crate::ask::banto_is_sdk(tx)? {
-                        return Ok(None);
-                    }
-                    askrelay::rewake(tx, now)
-                })?
+            let rewake = if timed && !sdk {
+                l.read(|tx| askrelay::rewake(tx, now))?
             } else {
                 None
             };
             let kick = l.read(|tx| kick(tx, session))?;
-            let held = l.read(|tx| {
-                if crate::ask::banto_is_sdk(tx)? {
-                    return Ok(None);
-                }
-                heldpr::wake(tx, now, minute)
-            })?;
+            let held = if sdk {
+                None
+            } else {
+                l.read(|tx| heldpr::wake(tx, now, minute))?
+            };
             Ok([
                 unread.map(WakeReason::Unread),
                 stale.map(WakeReason::Stale),

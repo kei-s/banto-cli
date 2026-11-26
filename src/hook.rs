@@ -915,8 +915,8 @@ fn env_ms(env: &Env, suffix: &str, default: u64) -> u64 {
 /// The watcher (banto only; registered as async and asyncRewake on Stop and SessionStart).
 ///
 /// - It runs only when the banto's terminal in the ledger equals HC_TERMINAL_ID (exit 0 without a register)
-/// - When there are unread messages to the banto, it wakes it with exit 2 (once per message; `message::banto_wakers`,
-///   `message::mark_banto_woken`)
+/// - When a reason is due (`wake::due`: unread messages to the banto, the stale notice, the rewake, the free slot, a
+///   held job's PR, the kick), it wakes it with exit 2, once per reason (`wake::mark`)
 /// - The lock `locks/watch` (its first line is only the pid). An old watcher is stopped with SIGTERM and the lock taken
 ///   again
 /// - hc events only trigger it. It reads the ledger again at start, on reconnect (missed too), when the heartbeat stops,

@@ -75,6 +75,17 @@ fn rewake_key(ask: i64) -> String {
     format!("{}{ask}", names::ASK_REWAKE_META)
 }
 
+/// The rewakes of `ask` so far and the time of the last one (meta `<count>:<ms>`; (0, 0) when none or unreadable)
+fn rewake_mark(conn: &Connection, ask: i64) -> (i64, i64) {
+    ledger::meta_get(conn, &rewake_key(ask))
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(|v| v.split_once(':'))
+        .and_then(|(c, t)| Some((c.parse::<i64>().ok()?, t.parse::<i64>().ok()?)))
+        .unwrap_or((0, 0))
+}
+
 /// The unrelayed asks that are due for a rewake at `now` (ms): never rewoken and answered at least
 /// [`REWAKE_FIRST_MS`] ago, or rewoken fewer than [`REWAKE_MAX`] times and the last one at least
 /// [`REWAKE_EVERY_MS`] ago
@@ -86,12 +97,7 @@ pub fn rewake_due(conn: &Connection, now: i64) -> Res<Vec<Unrelayed>> {
             params![u.ask],
             |r| r.get(0),
         )?;
-        let mark: Option<String> = ledger::meta_get(conn, &rewake_key(u.ask)).ok().flatten();
-        let (count, last) = mark
-            .as_deref()
-            .and_then(|v| v.split_once(':'))
-            .and_then(|(c, t)| Some((c.parse::<i64>().ok()?, t.parse::<i64>().ok()?)))
-            .unwrap_or((0, 0));
+        let (count, last) = rewake_mark(conn, u.ask);
         let due = if count == 0 {
             answered.is_some_and(|a| now - a >= REWAKE_FIRST_MS)
         } else {
@@ -111,8 +117,8 @@ pub struct Rewake {
     pub text: String,
 }
 
-/// The rewake due at `now` ([`rewake_due`] and its [`reason`]), or None. The SDK tick and the terminal watcher
-/// both call this, and both count with [`mark_rewoken`] only after the wake was given. The meta is per ask,
+/// The rewake due at `now` ([`rewake_due`] and its [`reason`]), or None. The judgment of both paths
+/// (`wake::due`); both count with [`mark_rewoken`] (`wake::mark`) only after the wake was given. The meta is per ask,
 /// so the count and the interval hold across a change of the banto's kind
 pub fn rewake(conn: &Connection, now: i64) -> Res<Option<Rewake>> {
     let due = rewake_due(conn, now)?;
@@ -128,13 +134,8 @@ pub fn rewake(conn: &Connection, now: i64) -> Res<Option<Rewake>> {
 /// Count one rewake of each ask at `now` (only after the text was passed)
 pub fn mark_rewoken(conn: &Connection, asks: &[i64], now: i64) -> Res<()> {
     for &a in asks {
-        let key = rewake_key(a);
-        let count: i64 = ledger::meta_get(conn, &key)
-            .ok()
-            .flatten()
-            .and_then(|v| v.split_once(':').and_then(|(c, _)| c.parse().ok()))
-            .unwrap_or(0);
-        ledger::meta_put(conn, &key, &format!("{}:{now}", count + 1))?;
+        let (count, _) = rewake_mark(conn, a);
+        ledger::meta_put(conn, &rewake_key(a), &format!("{}:{now}", count + 1))?;
     }
     Ok(())
 }

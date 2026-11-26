@@ -1,7 +1,7 @@
 //! The PRs of held jobs waiting on auto-merge (state held with a pr_head and a pr_url): bnt reads them with gh
 //! ([`refresh`]), judges the change ([`judge`]) and wakes the banto once per reason ([`wake`], [`mark_woken`]) so the
 //! banto runs `bnt reopen <job>` and the lead takes it on from `bnt next`. The terminal watcher and `bnt sdk tick` both
-//! call these; both read in a child, `bnt hook held-pr` ([`spawn_read`]), so gh never holds them. What was read and what
+//! call these through `wake` (`wake::due`, `wake::mark`); both read in a child, `bnt hook held-pr` ([`spawn_read`]), so gh never holds them. What was read and what
 //! was woken for sits in one meta row ([`names::HELD_PR_META`]); the ledger's schema does not change. The marks of the
 //! wakes belong to one hold ([`hold_round`]): held again after a reopen, the job wakes again for the same reason, and
 //! one hold wakes at most [`HELD_PR_WAKES_MAX`] times.
