@@ -275,13 +275,18 @@ fn reenable(
     let needs = Config::load(env).asks_id(flow::ASK_MERGE);
     let merge = l.read(|tx| crate::approval::approval(tx, job, "merge"))?;
     // the head the approval is bound to (for a delegated approval, the head kept in the approval's events; the same
-    // carry as for buttons). Only read when the config needs the approval
+    // carry as for buttons). Read as bound only when the config needs the approval; otherwise the pushed head, which
+    // the carry events keep as `from`
     let bound = match &merge {
         Some(a) if needs => Some(l.read(|tx| a.head(tx, job))?),
         _ => None,
     };
+    let approved = match (&merge, &bound) {
+        (_, Some(b)) => b.sha().map(str::to_string),
+        (Some(a), None) => l.read(|tx| a.pushed(tx, job))?,
+        (None, None) => None,
+    };
     let approval = merge.map(|a| a.id);
-    let approved = bound.as_ref().and_then(|b| b.sha().map(str::to_string));
     let delegated = bound.as_ref().is_some_and(crate::approval::Head::delegated);
     let carried: std::result::Result<Option<Carry>, String> = if !needs {
         Ok(None)

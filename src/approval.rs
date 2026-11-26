@@ -83,7 +83,23 @@ impl Approval {
         if let Some(d) = crate::delegate::delegated_head(conn, job, self.id)? {
             return Ok(Head::Delegated(d.head().map(str::to_string)));
         }
-        Ok(Head::Pushed(pushed_head(conn, job, self.id)?))
+        Ok(Head::Pushed(self.pushed(conn, job)?))
+    }
+
+    /// The last head pushed by `bnt pr create` up to the time of this approval, whether or not it was delegated.
+    pub fn pushed(&self, conn: &Connection, job: &str) -> Res<Option<String>> {
+        let data: Option<String> = conn
+            .query_row(
+                "SELECT e.data FROM events e, messages m WHERE m.id=?3 AND e.job=?1 AND e.ev=?2 AND e.at<=m.created_at
+                 ORDER BY e.seq DESC LIMIT 1",
+                params![job, EV_PR, self.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(data.and_then(|d| {
+            let v: Value = serde_json::from_str(&d).ok()?;
+            Some(v.get("head")?.as_str()?.to_string())
+        }))
     }
 
     /// Whether `automerge enable` refused this approval because the head had changed (events `automerge` op=refuse
@@ -96,22 +112,6 @@ impl Approval {
             |r| r.get::<_, i64>(0),
         )? != 0)
     }
-}
-
-/// The last head pushed by `bnt pr create` up to the time the approval message `approve` was posted.
-fn pushed_head(conn: &Connection, job: &str, approve: i64) -> Res<Option<String>> {
-    let data: Option<String> = conn
-        .query_row(
-            "SELECT e.data FROM events e, messages m WHERE m.id=?3 AND e.job=?1 AND e.ev=?2 AND e.at<=m.created_at
-             ORDER BY e.seq DESC LIMIT 1",
-            params![job, EV_PR, approve],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(data.and_then(|d| {
-        let v: Value = serde_json::from_str(&d).ok()?;
-        Some(v.get("head")?.as_str()?.to_string())
-    }))
 }
 
 /// The newer merge approval of the job when there is one: an install approval (message `install`) counts only when no

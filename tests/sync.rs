@@ -396,6 +396,22 @@ fn sync_under_automerge_merges_disables_pushes_and_reenables() {
     assert!(!next.contains("automerge enable"), "{}", o.stdout);
 }
 
+/// When merging is not on the always-ask list, a sync under auto-merge still writes the head of the merge approval
+/// (the head pushed before it) as `from` of its carry events, also on the second sync, when the PR head has moved on
+#[test]
+fn sync_without_merge_ask_writes_the_approved_head_as_from() {
+    let r = Repo::new();
+    let approved = r.automerge_on();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    for (n, file) in [(1, "b.txt"), (2, "c.txt")] {
+        r.advance_base(file, "base\n");
+        r.bnt(&["sync"]).ok();
+        let ev = r.last_automerge();
+        assert_eq!(ev["op"], "carry", "sync {n}: {ev}");
+        assert_eq!(ev["from"], approved.as_str(), "sync {n}: {ev}");
+    }
+}
+
 /// A conflict is exit 13 with no disable and no push (pr_head and auto-merge stay). A head the worker resolved cannot be
 /// carried over, so after disable → push it does not enable, clears pr_head and asks final again
 #[test]
