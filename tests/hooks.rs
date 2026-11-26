@@ -2467,3 +2467,136 @@ fn watch_wakes_for_a_held_job_once_its_pr_is_merged() {
     assert_eq!(o.code, 2, "{}", o.stderr);
     assert!(o.stderr.contains(&format!("reopen {JOB}")), "{}", o.stderr);
 }
+
+// ---- the terminal watcher and the SDK tick wake for the same reasons -----------------------------------------
+
+const SDK_TERM: &str = "term-sdk-1";
+const SDK_SID: &str = "session-sdk-1";
+const HELD_JOB: &str = "20261116-held-x";
+
+/// Puts a ledger where every time-based wake is due at once: the rewake (a read question whose ask the user answered
+/// long ago and nobody relayed), the stale notice (a request to a worker undelivered for 31 minutes, tried once), a
+/// held job whose PR gh already read as merged, and a queue item that can start
+fn every_time_based_wake_due(s: &Sandbox, gh: &std::path::Path) {
+    s.hc();
+    let qid = question_with_ask(s, "answered");
+    s.db()
+        .execute("UPDATE messages SET read_at=1 WHERE id=?1", [qid])
+        .unwrap();
+    let now = banto_cli::timefmt::now_ms();
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    run(
+        s.with_hc(s.cmd().args(["hook", "redeliver", &id.to_string()])),
+        None,
+    )
+    .ok();
+    s.seed_job(HELD_JOB, "active");
+    s.hold_with_pr(HELD_JOB, 7, HELD_HEAD);
+    std::fs::write(
+        s.dir.join("gh/pr-7.json"),
+        json!({"state": "MERGED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
+               "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+               "headRefOid": HELD_HEAD, "statusCheckRollup": []})
+        .to_string(),
+    )
+    .unwrap();
+    run(
+        s.cmd()
+            .env(names::env_var("GH_BIN"), gh)
+            .args(["hook", names::HOOK_HELD_PR]),
+        None,
+    )
+    .ok();
+    queue_add(s, "qa");
+}
+
+/// The environment both paths share: the fake gh, the slot limit and the load gate's test switches
+fn wake_env<'a>(
+    c: &'a mut std::process::Command,
+    gh: &std::path::Path,
+) -> &'a mut std::process::Command {
+    c.env(names::env_var("GH_BIN"), gh)
+        .env(names::env_var("MAX_LEADS"), "4");
+    gate_env(c, "0.5", "0")
+}
+
+/// The lines of a wake text, as a set
+fn lines_of(text: &str, into: &mut std::collections::BTreeSet<String>) {
+    into.extend(text.lines().filter(|l| !l.is_empty()).map(str::to_string));
+}
+
+/// On the same ledger, the terminal watcher's exit 2 texts and the texts that `bnt sdk tick` passes to the host, tick
+/// after tick until it has nothing more, hold the same lines: both paths wake for the same time-based reasons
+/// (stale, rewake, held PR, free slot). Unread messages and the kick are not here: the SDK banto gets those from its
+/// idle and never from the tick
+#[test]
+fn watch_and_tick_wake_for_the_same_reasons() {
+    let t = Sandbox::seeded();
+    let gh = t.fake_gh();
+    every_time_based_wake_due(&t, &gh);
+    let mut watched = std::collections::BTreeSet::new();
+    let watcher = |t: &Sandbox| {
+        let mut c = watch_cmd(t, BANTO_TERM);
+        wake_env(&mut c, &gh).env(names::env_var("WATCH_TICK_MS"), "100");
+        Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None))
+    };
+    // the first read gives what is due now; the rewake comes on the timed re-read of the next watcher
+    for why in ["the first read", "the timed re-read"] {
+        let o = watcher(&t)
+            .wait_for(Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("{why} wakes"));
+        assert_eq!(o.code, 2, "{why}: {}", o.stderr);
+        lines_of(&o.stderr, &mut watched);
+    }
+    let mut w = watcher(&t);
+    assert_watch_stays_quiet(&t, &mut w, "after every reason was woken for");
+    drop(w);
+
+    // the SDK banto takes over the registration after the ledger is put (queue add is a banto command)
+    let s = Sandbox::seeded();
+    let gh = s.fake_gh();
+    every_time_based_wake_due(&s, &gh);
+    let h = common::fakehost::FakeHost::start(true);
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', ?3)",
+            rusqlite::params![SDK_SID, SDK_TERM, h.path.to_string_lossy()],
+        )
+        .unwrap();
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            SDK_TERM,
+            "--epoch",
+            "1",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    let before = h.inputs().len();
+    let mut ticked = std::collections::BTreeSet::new();
+    let mut quiet = false;
+    for _ in 0..8 {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        wake_env(&mut c, &gh).args(["sdk", "tick", SDK_TERM, "--epoch", "1"]);
+        let o = run(&mut c, None);
+        o.ok();
+        if o.stdout.contains("No wake") {
+            quiet = true;
+            break;
+        }
+    }
+    assert!(quiet, "the tick runs out of wakes");
+    for i in &h.inputs()[before..] {
+        lines_of(i["text"].as_str().unwrap(), &mut ticked);
+    }
+    assert!(!watched.is_empty());
+    assert_eq!(watched, ticked);
+}
