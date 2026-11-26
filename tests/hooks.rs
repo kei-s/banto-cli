@@ -2644,3 +2644,129 @@ fn watch_gives_the_rewake_before_the_free_slot() {
     assert_eq!(o.code, 2, "{}", o.stderr);
     assert!(o.stderr.contains(&wake_line(1, 4, 1, "qa")), "{}", o.stderr);
 }
+
+/// While the registered banto is an SDK conversation, a terminal watcher that is already running gives none of the
+/// time-based wakes that `bnt sdk tick` gives (the stale notice, the rewake, the held PR), so the two paths never both
+/// act for one ledger. Once the conversation is gone, the same watcher gives them
+#[test]
+fn watch_leaves_the_tick_wakes_to_an_sdk_banto() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    wake_env(&mut c, &gh).env(names::env_var("WATCH_TICK_MS"), "100");
+    let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
+    assert_watch_stays_quiet(&s, &mut w, "nothing is due");
+    // an SDK conversation of the banto on the watcher's terminal (the watcher checks the surface only at its start)
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', '/no/such.sock')",
+            rusqlite::params![SDK_SID, BANTO_TERM],
+        )
+        .unwrap();
+    // the rewake: a question the banto read, whose ask the user answered long ago and nobody relayed
+    let now = banto_cli::timefmt::now_ms();
+    let db = s.db();
+    db.execute(
+        "INSERT INTO messages(job, kind, sender, recipient, body, created_at, read_at)
+         VALUES (?1, 'question', 'lead', 'banto', 'which?', ?2, ?2)",
+        rusqlite::params![JOB, now - 10 * 60_000],
+    )
+    .unwrap();
+    let qid = db.last_insert_rowid();
+    db.execute(
+        r#"INSERT INTO asks(at, job, ref, asker, questions, state, answers, answered_at, answered_by)
+           VALUES (1, ?1, ?2, 'banto',
+           '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+           'answered', '[{"question":"q1","answer":"A"}]', 2, 'ui')"#,
+        rusqlite::params![JOB, qid],
+    )
+    .unwrap();
+    // the stale notice: a request to a worker undelivered for 31 minutes, tried once
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    run(
+        s.with_hc(s.cmd().args(["hook", "redeliver", &id.to_string()])),
+        None,
+    )
+    .ok();
+    // the held PR: a held job whose PR gh read as merged
+    s.seed_job(HELD_JOB, "active");
+    s.hold_with_pr(HELD_JOB, 7, HELD_HEAD);
+    std::fs::write(
+        s.dir.join("gh/pr-7.json"),
+        json!({"state": "MERGED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
+               "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+               "headRefOid": HELD_HEAD, "statusCheckRollup": []})
+        .to_string(),
+    )
+    .unwrap();
+    run(
+        s.cmd()
+            .env(names::env_var("GH_BIN"), &gh)
+            .args(["hook", names::HOOK_HELD_PR]),
+        None,
+    )
+    .ok();
+    assert_watch_stays_quiet(&s, &mut w, "the tick gives these to an SDK banto");
+    db.execute(
+        "UPDATE convs SET state='lost' WHERE session_id=?1",
+        [SDK_SID],
+    )
+    .unwrap();
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .expect("the watcher wakes once the banto is not SDK");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    for want in [
+        format!("{} post answer {qid}", names::BIN),
+        format!("{id} request → worker:a"),
+        format!("reopen {HELD_JOB}"),
+    ] {
+        assert!(o.stderr.contains(&want), "{want}: {}", o.stderr);
+    }
+}
+
+/// The watcher waits for the settle time after it first sees a reason and reads again, so a message that comes during
+/// the settle rides in the same wake. The ready mark that the watcher is in its settle: it hands an undelivered
+/// message to the redelivery child just before its first read, and the child records its attempt
+#[test]
+fn watch_gathers_a_message_that_comes_during_the_settle_into_the_same_wake() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let now = banto_cli::timefmt::now_ms();
+    // one transaction, so that the watcher's first read sees both: an answer to the lead due for redelivery, and a
+    // question to the banto
+    s.db()
+        .execute_batch(&format!(
+            "BEGIN;
+             INSERT INTO messages(job, kind, sender, recipient, body, created_at)
+               VALUES ('{JOB}', 'answer', 'banto', 'lead', 'go with A', {due});
+             INSERT INTO messages(job, kind, sender, recipient, body, created_at)
+               VALUES ('{JOB}', 'question', 'lead', 'banto', 'first?', {now});
+             COMMIT;",
+            due = now - banto_cli::deliver::MINUTE_MS - 1000
+        ))
+        .unwrap();
+    let answer: i64 = s
+        .db()
+        .query_row("SELECT id FROM messages WHERE kind='answer'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.env(names::env_var("WATCH_SETTLE_MS"), "5000");
+    let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s.delivery_count(answer, None)
+            > 0),
+        "the redelivery child records its attempt: {:?}",
+        s.hc_calls()
+    );
+    s.insert_message_at("question", "lead", "banto", "second?", now);
+    let o = w
+        .wait_for(Duration::from_secs(15))
+        .expect("the watcher wakes after the settle");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("2 unread"), "{}", o.stderr);
+}

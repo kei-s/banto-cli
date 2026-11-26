@@ -511,6 +511,11 @@ pub const INSTALL_FIRST_ENV: &str = "INSTALL_FIRST";
 /// the task lock and tries again (test only; only with `BANTO_DEV=1`).
 pub const DEV_VERIFY_LOCK_LOG: &str = "DEV_VERIFY_LOCK_LOG";
 
+/// The env suffix of a hold file for `bnt sdk tick` (test only; only with `BANTO_DEV=1`): while the file exists, the
+/// tick stops after its judgment outside the banto's delivery lock, writes `<file>.ready` and waits until the test
+/// removes the file, so a test can change the ledger between the judgment and the lock.
+pub const DEV_TICK_HOLD: &str = "DEV_TICK_HOLD";
+
 /// The base the VERIFY command compares with (`BANTO_VERIFY_BASE`: the integration branch for a task,
 /// `origin/<base>` for the integration). A project's "tests for the change" entry point reads it with
 /// `git diff <base>...HEAD`.

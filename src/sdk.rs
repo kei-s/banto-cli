@@ -1376,6 +1376,7 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
         .next() else {
             return Ok(None);
         };
+        dev_hold(env);
         let Some(lock) = deliver::try_deliver_lock(&l.root, term)? else {
             return Ok(Some(Delivery::Busy { term: c.term }));
         };
@@ -1410,6 +1411,26 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
         l.write_quiet(|tx| wake::mark(tx, &r, now, ACTOR_HOST))?;
     }
     Ok(Some(d))
+}
+
+/// The test door between the tick's judgment and its lock ([`names::DEV_TICK_HOLD`]; only with `BANTO_DEV=1`). Waits
+/// at most 10 s.
+fn dev_hold(env: &Env) {
+    let Some(hold) = env
+        .banto(names::DEV_TICK_HOLD)
+        .filter(|_| env.dev_enabled())
+        .map(PathBuf::from)
+    else {
+        return;
+    };
+    if !hold.exists() {
+        return;
+    }
+    let _ = std::fs::write(hold.with_extension("ready"), "");
+    let end = Instant::now() + Duration::from_secs(10);
+    while hold.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The IDs joined by `-` (for an input_id).

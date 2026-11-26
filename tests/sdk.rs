@@ -1590,6 +1590,68 @@ fn sdk_tick_gives_stale_notice_once() {
     assert_eq!(h.inputs().len(), before + 1, "{:?}", h.inputs());
 }
 
+/// The tick marks a wake only after the host took it: while the host is working the stale notice is not passed and
+/// not marked, so the tick after the host is idle again gives it
+#[test]
+fn sdk_tick_gives_the_stale_notice_after_the_host_was_working() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let now = banto_cli::timefmt::now_ms();
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    let before = h.inputs().len();
+    h.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+    tick(&s);
+    assert_eq!(h.inputs().len(), before, "{:?}", h.inputs());
+    h.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+    tick(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), before + 1, "{inputs:?}");
+    let text = inputs[before]["text"].as_str().unwrap();
+    assert!(text.contains(&format!("{id} request → worker:a")), "{text}");
+}
+
+/// When the reason the tick judged outside the banto's delivery lock is no longer due inside it, the next reason
+/// gets its turn in the same tick: the rewake is judged first, the answer is relayed before the tick takes the lock,
+/// and the tick gives the stale notice instead
+#[test]
+fn sdk_tick_gives_the_next_reason_when_the_first_is_gone_inside_the_lock() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let qid = answered_ask(&s, 4 * 60_000);
+    let now = banto_cli::timefmt::now_ms();
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    let before = h.inputs().len();
+    let hold = s.dir.join("tick-hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = s.dev();
+    c.env(names::env_var(names::DEV_TICK_HOLD), &hold)
+        .args(["sdk", "tick", TERM, "--epoch", "1"]);
+    let mut t = Bg::spawn(&mut c, "");
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(10), || ready.exists()),
+        "the tick judged outside the lock"
+    );
+    // the banto relays the answer: the ref message is done, so the rewake is no longer due
+    s.db()
+        .execute(
+            "UPDATE messages SET read_at=1, done_at=1 WHERE id=?1",
+            [qid],
+        )
+        .unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    let o = t
+        .wait_for(std::time::Duration::from_secs(20))
+        .expect("the tick ends");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), before + 1, "{inputs:?}");
+    let text = inputs[before]["text"].as_str().unwrap();
+    assert!(text.contains(&format!("{id} request → worker:a")), "{text}");
+}
+
 // ---- Relayed asks are not shown again ----------------------------------------
 
 /// Three asks on three lead questions are answered on the UI one after another: a1 wakes the banto and the banto
