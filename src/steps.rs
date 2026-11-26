@@ -23,7 +23,7 @@ crate::word::word_enum! {
         Done => "done",
         /// failed (a nonzero exit)
         Failed => "failed",
-        /// the owner died while running ([`recover`]; a retake runs it again)
+        /// the owner died while running ([`recover`]; a retake runs it again). Each state moves only by a [`Move`]
         Lost => "lost",
     }
 }
@@ -97,39 +97,73 @@ pub fn insert_todo(
     Ok(n > 0)
 }
 
-/// Takes a todo row. True when taken (no changed row: someone else has it, or it has ended).
-pub fn claim(conn: &Connection, key: &str, owner_pid: u32) -> Res<bool> {
-    let n = conn.execute(
-        "UPDATE steps SET state=?1, owner_pid=?2, started_at=?3 WHERE key=?4 AND state=?5",
-        params![
-            StepState::Running,
-            owner_pid,
-            timefmt::now_ms(),
-            key,
-            StepState::Todo
-        ],
-    )?;
-    Ok(n > 0)
+/// A move of a step row (transitions 108 to 112 of stage 20a; 107, none -> todo, is [`insert_todo`]). [`Move::from`] is
+/// the guard and [`Move::to`] the state after it; [`apply`] is the one write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move<'a> {
+    /// todo -> running, owned by `pid` (taken)
+    Claim { pid: u32 },
+    /// running -> done for exit 0, else failed
+    End { exit: i64, out: Option<&'a str> },
+    /// running -> todo, with no owner: refused to run later (a busy slot, the load gate, free space)
+    Release,
+    /// done, failed or lost -> running, owned by `pid` (run again from the command line; still one row per key)
+    Retake { pid: u32 },
+    /// running -> lost: the owner process is gone ([`recover`])
+    Lose,
 }
 
-/// Ends a running row (done for exit 0, else failed). True when ended (nothing when it is not running).
-pub fn finish(conn: &Connection, key: &str, exit: i64, out_path: Option<&str>) -> Res<bool> {
-    let st = if exit == 0 {
-        StepState::Done
-    } else {
-        StepState::Failed
+impl Move<'_> {
+    /// The states the move starts from.
+    pub fn from(self) -> &'static [StepState] {
+        match self {
+            Move::Claim { .. } => &[StepState::Todo],
+            Move::End { .. } | Move::Release | Move::Lose => &[StepState::Running],
+            Move::Retake { .. } => &[StepState::Done, StepState::Failed, StepState::Lost],
+        }
+    }
+
+    /// The state after the move.
+    pub fn to(self) -> StepState {
+        match self {
+            Move::Claim { .. } | Move::Retake { .. } => StepState::Running,
+            Move::End { exit: 0, .. } => StepState::Done,
+            Move::End { .. } => StepState::Failed,
+            Move::Release => StepState::Todo,
+            Move::Lose => StepState::Lost,
+        }
+    }
+}
+
+/// Moves the row of `key` when its state is one of [`Move::from`]. True when moved (no changed row: another process
+/// moved it first, or it is in another state).
+pub fn apply(conn: &Connection, key: &str, m: Move) -> Res<bool> {
+    let from = m
+        .from()
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql =
+        |set: &str| format!("UPDATE steps SET state=?1, {set} WHERE key=?2 AND state IN ({from})");
+    let to = m.to();
+    let now = timefmt::now_ms();
+    let n = match m {
+        Move::Claim { pid } => conn.execute(
+            &sql("owner_pid=?3, started_at=?4"),
+            params![to, key, pid, now],
+        )?,
+        Move::End { exit, out } => conn.execute(
+            &sql("exit=?3, out_path=?4, ended_at=?5"),
+            params![to, key, exit, out, now],
+        )?,
+        Move::Release => conn.execute(&sql("owner_pid=NULL, started_at=NULL"), params![to, key])?,
+        Move::Retake { pid } => conn.execute(
+            &sql("owner_pid=?3, started_at=?4, ended_at=NULL, exit=NULL"),
+            params![to, key, pid, now],
+        )?,
+        Move::Lose => conn.execute(&sql("ended_at=?3"), params![to, key, now])?,
     };
-    let n = conn.execute(
-        "UPDATE steps SET state=?1, exit=?2, out_path=?3, ended_at=?4 WHERE key=?5 AND state=?6",
-        params![
-            st,
-            exit,
-            out_path,
-            timefmt::now_ms(),
-            key,
-            StepState::Running
-        ],
-    )?;
     Ok(n > 0)
 }
 
@@ -192,30 +226,15 @@ pub fn take(conn: &Connection, s: &Spec, actor: &str, owner_pid: u32, retake: bo
     insert_todo(conn, &s.job, &s.task, s.kind, s.attempt, s.head.as_deref())?;
     recover(conn, s, actor)?;
     let k = s.key();
-    if claim(conn, &k, owner_pid)? {
+    if apply(conn, &k, Move::Claim { pid: owner_pid })? {
         return Ok(Take::Took);
     }
     let st = get(conn, &k)?.map(|r| r.state).unwrap_or(StepState::Todo);
     if st == StepState::Running {
         return Ok(Take::Busy);
     }
-    if retake {
-        let n = conn.execute(
-            "UPDATE steps SET state=?1, owner_pid=?2, started_at=?3, ended_at=NULL, exit=NULL
-             WHERE key=?4 AND state IN (?5, ?6, ?7)",
-            params![
-                StepState::Running,
-                owner_pid,
-                timefmt::now_ms(),
-                k,
-                StepState::Done,
-                StepState::Failed,
-                StepState::Lost
-            ],
-        )?;
-        if n > 0 {
-            return Ok(Take::Took);
-        }
+    if retake && apply(conn, &k, Move::Retake { pid: owner_pid })? {
+        return Ok(Take::Took);
     }
     Ok(Take::Ended(st))
 }
@@ -230,23 +249,11 @@ pub fn recover(conn: &Connection, s: &Spec, actor: &str) -> Res<bool> {
     if r.state != StepState::Running || r.owner_pid.is_some_and(crate::sys::pid_alive) {
         return Ok(false);
     }
-    let n = conn.execute(
-        "UPDATE steps SET state=?1, ended_at=?2 WHERE key=?3 AND state=?4",
-        params![StepState::Lost, timefmt::now_ms(), k, StepState::Running],
-    )?;
-    if n > 0 {
+    let lost = apply(conn, &k, Move::Lose)?;
+    if lost {
         event(conn, s, actor, "recover", json!({"pid": r.owner_pid}))?;
     }
-    Ok(n > 0)
-}
-
-/// Puts a running row back to todo, to run later (refused by a busy slot or the load gate). True when put back.
-pub fn release(conn: &Connection, key: &str) -> Res<bool> {
-    let n = conn.execute(
-        "UPDATE steps SET state=?1, owner_pid=NULL, started_at=NULL WHERE key=?2 AND state=?3",
-        params![StepState::Todo, key, StepState::Running],
-    )?;
-    Ok(n > 0)
+    Ok(lost)
 }
 
 /// Changes the owner of a running row (a verify runs in a child, which ends it).
@@ -276,7 +283,7 @@ pub fn event(
 
 /// Ends a taken step (done for exit 0, else failed) and writes events op=end.
 pub fn end(conn: &Connection, s: &Spec, actor: &str, exit: i64, out: Option<&str>) -> Res<()> {
-    if finish(conn, &s.key(), exit, out)? {
+    if apply(conn, &s.key(), Move::End { exit, out })? {
         event(conn, s, actor, "end", json!({"exit": exit}))?;
     }
     Ok(())
@@ -323,7 +330,7 @@ pub fn guarded<T>(
     let wrote = l.write_quiet(|tx| match &out {
         Ok(_) => end(tx, s, actor, 0, None),
         Err(e) if is_later(e) => {
-            if release(tx, &k)? {
+            if apply(tx, &k, Move::Release)? {
                 event(tx, s, actor, "release", json!({"exit": e.code.exit()}))?;
             }
             Ok(())

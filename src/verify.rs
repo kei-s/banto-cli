@@ -309,10 +309,17 @@ fn step_done(conn: &Connection, step: Option<&str>, rc: Option<i64>, later: bool
         .map(|_| ())
     };
     if later {
-        if crate::steps::release(conn, k)? {
+        if crate::steps::apply(conn, k, crate::steps::Move::Release)? {
             ev("release", None)?;
         }
-    } else if crate::steps::finish(conn, k, rc.unwrap_or(-1), None)? {
+    } else if crate::steps::apply(
+        conn,
+        k,
+        crate::steps::Move::End {
+            exit: rc.unwrap_or(-1),
+            out: None,
+        },
+    )? {
         ev("end", Some(rc.unwrap_or(-1)))?;
     }
     Ok(())

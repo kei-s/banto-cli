@@ -1061,7 +1061,7 @@ fn verify_in(
         let wrote = l.write_quiet(|tx| match &out {
             Ok(()) => steps::end(tx, s, &actor, 0, None),
             Err(f) if steps::is_later(f) => {
-                if steps::release(tx, &k)? {
+                if steps::apply(tx, &k, steps::Move::Release)? {
                     steps::event(tx, s, &actor, "release", json!({"exit": f.code.exit()}))?;
                 }
                 Ok(())
