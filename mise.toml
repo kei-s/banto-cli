@@ -102,6 +102,10 @@ run = "sh scripts/sdk-deps && cd sdk-host && node --test --test-timeout=10000 &&
 description = "The Quint models in spec/, each file: quint typecheck, quint test of the runs in its *Base module, and quint run (random runs that check the inductive invariant Ind). Needs no Java"
 run = '''for f in spec/*.qnt; do m=$(basename "$f" .qnt); quint typecheck "$f" && quint test --main="${m}Base" "$f" && quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "$f" || exit 1; done'''
 
+[tasks.spec-verify]
+description = "quint verify of every instance of the models in spec/, compared with spec/expect.txt (scripts/spec-verify): the inductive invariant of the safety properties, every reachable state with the bounded properties, and each broken variant breaking its property. Uses Java; quint downloads Apalache into QUINT_HOME once (needs the network)"
+run = "sh scripts/spec-verify"
+
 [tasks.ci]
 description = "The checks to pass before every commit: lint, test, sdk-test, spec, scan and deny, then test-e2e"
 depends = ["lint", "test", "sdk-test", "spec", "scan", "deny"]

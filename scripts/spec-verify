@@ -1,0 +1,96 @@
+#!/bin/sh
+# Checks every instance of the Quint models in spec/ with quint verify and compares the results with spec/expect.txt.
+#
+#   scripts/spec-verify [<module>...]   (a module is a file stem of spec/, such as Mail; default: all of expect.txt)
+#
+# Each line of spec/expect.txt is "<module> <instance> <result>", <result> pass or invariant:<name>. How a line is
+# checked follows from its instance name and its result (docs/decisions/20261126-quint-spec.md):
+# - an instance named *Base: the safety properties with the inductive invariant Ind (Apalache: Ind holds at init, and
+#   one step from any state in Ind stays in Ind), so they hold in every reachable state, with no bound on the steps
+# - any other instance: every reachable state, explored by the explicit search of quint verify --backend tlc. With
+#   pass, the bounded properties (Bounded; the safety properties are the inductive check's); with invariant:<name>,
+#   only <name> (a broken variant that must break it)
+# A line prints as "<module> <instance> <result> <seconds>s (<what was checked>)": the checks of the inductive invariant
+# that ran (3: the initial states, one step, the properties), or the states and the depth (the diameter) the search
+# reached. Any result that differs from spec/expect.txt fails.
+#
+# quint and Java come from mise.toml; quint keeps Apalache under QUINT_HOME (mise.toml [env]). The JVM heap is
+# JVM_ARGS (default -Xmx2g; Apalache reads it, and the explicit search gets the same -Xmx). One check runs at a time.
+# Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd)
+expect="${top}/spec/expect.txt"
+JVM_ARGS="${JVM_ARGS:--Xmx2g}"
+export JVM_ARGS
+heap=$(printf '%s\n' "${JVM_ARGS}" | tr ' ' '\n' | grep '^-Xmx' | tail -n 1)
+heap="${heap:--Xmx2g}"
+
+# Apalache and the explicit search write their files into the working directory and the temporary directory: both
+# go to a directory of this run
+work=$(mktemp -d "${TMPDIR:-/tmp}/spec-verify.XXXXXX")
+trap 'rm -rf "${work}"' EXIT INT TERM
+printf '{"maxHeap": "%s", "workers": "4"}\n' "${heap}" >"${work}/tlc.json"
+# a port of this run for the Apalache server that quint starts (a server another run started is not shared)
+port=$((20000 + $$ % 20000))
+
+want=" $* "
+every=$(($# == 0))
+fails=0
+ran=0
+out="${work}/out"
+while read -r module instance result; do
+  case "${module}" in '' | '#'*) continue ;; esac
+  if [ "${every}" -eq 0 ]; then
+    case "${want}" in *" ${module} "*) ;; *) continue ;; esac
+  fi
+  file="${top}/spec/${module}.qnt"
+  case "${instance}" in
+    *Base) set -- --main="${instance}" --inductive-invariant=Ind --invariant=Safety \
+      --server-endpoint="localhost:${port}" --verbosity=3 ;;
+    *) case "${result}" in
+      invariant:*) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" --verbosity=3 \
+        --invariant="${result#invariant:}" ;;
+      *) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" --verbosity=3 \
+        --invariant=Bounded ;;
+    esac ;;
+  esac
+  start=$(date +%s)
+  if (cd "${work}" && TMPDIR="${work}" quint verify "$@" "${file}") </dev/null >"${out}" 2>&1; then
+    res=pass
+  elif grep -q -e 'found a counterexample' -e '\[violation\]' "${out}"; then
+    case "${result}" in
+      invariant:*) res="${result}" ;;
+      *) res="invariant:Safety-or-Bounded" ;;
+    esac
+  else
+    res=error
+  fi
+  secs=$(($(date +%s) - start))
+  ran=$((ran + 1))
+  # what was checked: the phases of the inductive check that ran, or the states and the depth the search reached
+  phases=$(grep -c -e 'Checking whether' "${out}" || :)
+  states=$(sed -n 's/.* \([0-9,]*\) distinct states found.*/\1/p' "${out}" | tail -n 1)
+  depth=$(sed -n 's/^The depth of the complete state graph search is \([0-9]*\)\..*/\1/p' "${out}" | tail -n 1)
+  case "${instance}" in
+    *Base) what="Ind: ${phases} checks" ;;
+    *) what="${states:-?} states${depth:+, depth ${depth}}" ;;
+  esac
+  echo "${module} ${instance} ${res} ${secs}s (${what})"
+  if [ "${res}" != "${result}" ]; then
+    fails=$((fails + 1))
+    echo "spec-verify: ${module} ${instance}: expected ${result}, got ${res}; the end of the output:" >&2
+    tail -n 30 "${out}" >&2
+  fi
+done <"${expect}"
+
+if [ "${ran}" -eq 0 ]; then
+  echo "spec-verify: no line of ${expect} matched: ${want}" >&2
+  exit 1
+fi
+if [ "${fails}" -gt 0 ]; then
+  echo "spec-verify: ${fails} of ${ran} results differ from spec/expect.txt" >&2
+  echo "Fix: a broken variant that passes lost its property's teeth; a pass that breaks is a fault in the model or in the code it follows" >&2
+  exit 1
+fi
+echo "spec-verify: ${ran} results match spec/expect.txt"

@@ -18,6 +18,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
 | `mise run test-e2e` | `cargo nextest run --features e2e --test e2e`: the scenario tests in `tests/e2e/` |
 | `mise run spec` | the Quint models in `spec/`: `quint typecheck`, `quint test` and a short `quint run` of each (no Java) |
+| `mise run spec-verify` | `scripts/spec-verify`: `quint verify` of every instance in `spec/expect.txt` (the inductive invariants, every reachable state, the broken variants); uses Java and downloads Apalache once |
 | `mise run sdk-test` | `scripts/sdk-deps` (node_modules), `node --test` and `tsc --noEmit` in `sdk-host/` (the TypeScript Agent SDK host) |
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) |

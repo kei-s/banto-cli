@@ -1,0 +1,33 @@
+# What scripts/spec-verify must get from each instance of the models: "<module> <instance> pass|invariant:<name>".
+# An instance named *Base: the safety properties with the inductive invariant Ind. Any other: every reachable state;
+# with pass, all its invariants hold; with invariant:<name>, it is a broken variant and <name> must break.
+
+# Mail: messages, delivery and the waits for them
+Mail MailBase pass
+Mail MailLeadRead pass
+Mail MailLeadWait pass
+Mail MailWorkerRead pass
+Mail MailWorkerWait pass
+Mail MailReadBeforePrint invariant:ReadIsDelivered
+Mail MailUnlockBeforeReread invariant:NoSendWhileWaiting
+Mail MailBgWaitDies invariant:SentMeansSomeoneWillRead
+Mail MailDeliverNoReread invariant:WithdrawnIsInert
+Mail MailKeptDeferred invariant:DeliveredOnce
+Mail MailLateSend invariant:UnreadReadWithinK
+Mail MailSlowWait invariant:WaitReturnsOnMail
+
+# Wake: the banto's wakes on its two paths
+Wake WakeBase pass
+Wake WakeAll pass
+Wake WakeNoUnreadMark invariant:OneWakePerMessage
+Wake WakeMarkBeforePost invariant:WokenIsReceived
+Wake WakeSdkSkipsHeld invariant:BothSurfacesAgree
+Wake WakeNoRewake invariant:AnsweredAskRelayedWithinK
+
+# JobLife: the state of a job
+JobLife JobLifeBase pass
+JobLife JobLifeOne pass
+JobLife JobLifeReopenDone invariant:TransitionsAreTheTable
+JobLife JobLifeCloseNoRecount invariant:NoCloseWithUnread
+JobLife JobLifeKeepWaitOk invariant:WaitNeedsPermission
+JobLife JobLifeSlowClose invariant:ClosingLeaves
