@@ -21,6 +21,7 @@ use serde_json::json;
 
 use crate::context::{Ctx, Role};
 use crate::error::{Code, Fail, Res};
+use crate::jobstate::{self, Columns, End, JobEvent, Refusal, Rule, Transition};
 use crate::message::{self, NewMessage, Posted};
 use crate::names::{self, BIN};
 use crate::records::{self, Declare, JobFull, JobKind, JobState};
@@ -308,9 +309,10 @@ pub fn start_tx(
         }
         JobKind::Scratch | JobKind::External => None,
     };
+    let t1 = jobstate::next(None, JobEvent::Start).map_err(Refusal::bug)?;
     conn.execute(
         "INSERT INTO jobs(name, short, theme, project, kind, repo, branch, base, model, state, note, wait_ok, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'starting', '', ?10, ?11)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?12, '', ?10, ?11)",
         params![
             name,
             spec.short,
@@ -322,16 +324,13 @@ pub fn start_tx(
             base,
             spec.model,
             spec.wait_ok as i64,
-            now
+            now,
+            t1.to
         ],
     )?;
-    message::event(
-        conn,
-        Some(name),
-        &actor,
-        "transition",
-        &json!({"from": null, "to": JobState::Starting, "rule": "T1", "gate": gate.line()}),
-    )?;
+    let mut gate_line = serde_json::Map::new();
+    gate_line.insert("gate".into(), json!(gate.line()));
+    message::transition_with(conn, name, &actor, &t1, None, gate_line)?;
     if let Some(d) = &probe {
         records::put_declare(conn, name, d, &actor)?;
     }
@@ -397,9 +396,19 @@ pub fn touch_t2(conn: &Connection, ctx: &Ctx) -> Res<bool> {
 /// Writes the move to active (only while starting; true when it moved): the lead's first call.
 pub fn t2(conn: &Connection, job: &str, actor: &str) -> Res<bool> {
     let r = records::must_job_full(conn, job)?;
-    if r.state != JobState::Starting {
-        return Ok(false);
-    }
+    let t = match jobstate::next(Some(r.state), JobEvent::FirstCall) {
+        Ok(t) => t,
+        Err(Refusal::NoRule(_)) => return Ok(false),
+        Err(
+            r @ (Refusal::Already(_)
+            | Refusal::Closed
+            | Refusal::Unread
+            | Refusal::NoWaitOk
+            | Refusal::Live
+            | Refusal::LiveUnknown
+            | Refusal::NoJob),
+        ) => return Err(r.bug()),
+    };
     let first: Option<String> = conn
         .query_row(
             "SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id LIMIT 1",
@@ -410,45 +419,27 @@ pub fn t2(conn: &Connection, job: &str, actor: &str) -> Res<bool> {
     let note = first
         .map(|b| records::first_line(&b, message::NOTE_CHARS))
         .unwrap_or_default();
-    message::transition_note(conn, job, JobState::Active, actor, "T2", Some(&note))?;
+    message::transition_note(conn, job, actor, &t, Some(&note))?;
     Ok(true)
 }
 
 // ---------------------------------------------------------------- finish
 
-/// The route of finish.
+/// The route of finish: wait (T5), or an end that passes through closing (T7, T8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
-    Done,
-    Hold,
     Wait,
+    End(End),
 }
 
 impl Route {
     pub fn parse(s: &str) -> Option<Route> {
         Some(match s {
-            "終了" | "done" => Route::Done,
-            "保留" | "hold" => Route::Hold,
+            "終了" | "done" => Route::End(End::Done),
+            "保留" | "hold" => Route::End(End::Hold),
             "待機" | "wait" => Route::Wait,
             _ => return None,
         })
-    }
-
-    /// The state after closing.
-    pub fn closed_state(self) -> JobState {
-        match self {
-            Route::Done => JobState::Done,
-            Route::Hold => JobState::Held,
-            Route::Wait => JobState::Waiting,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Route::Done => "done",
-            Route::Hold => "hold",
-            Route::Wait => "wait",
-        }
     }
 }
 
@@ -559,54 +550,53 @@ fn lead_job<'a>(ctx: &'a Ctx, what: &str) -> Res<&'a str> {
 pub fn finish_wait(conn: &Connection, ctx: &Ctx, body: &str) -> Res<Posted> {
     let job = lead_job(ctx, &format!("{BIN} finish wait"))?;
     let r = records::must_job_full(conn, job)?;
-    match r.state {
-        JobState::Active => {}
-        JobState::Waiting => {
+    let ids = unread_ids(conn, job)?;
+    let ev = JobEvent::FinishWait {
+        wait_ok: r.wait_ok,
+        unread: !ids.is_empty(),
+    };
+    let t = match jobstate::next(Some(r.state), ev) {
+        Ok(t) => t,
+        Err(Refusal::Already(_)) => {
             return Err(Fail::new(
                 Code::Already,
                 "already waiting",
                 "nothing to do (wait for a request from the banto)",
             ));
         }
-        s @ (JobState::Starting
-        | JobState::AwaitingFinal
-        | JobState::Closing
-        | JobState::Held
-        | JobState::Done) => {
+        Err(Refusal::NoRule(s)) => {
             return Err(Fail::new(
                 Code::Transition,
                 format!("the job is {}", s.label()),
                 "only an active job can wait. In this state: bnt inbox, bnt post question",
             ));
         }
-    }
-    if !r.wait_ok {
-        return Err(Fail::new(
-            Code::Guard,
-            "no wait instruction (no start, request or answer with --wait-ok since the last wait)",
-            "no wait instruction. Ask the banto with a question before closing",
-        ));
-    }
-    let ids = unread_ids(conn, job)?;
-    if !ids.is_empty() {
-        return Err(unread_fail(&ids, false));
-    }
+        Err(Refusal::NoWaitOk) => {
+            return Err(Fail::new(
+                Code::Guard,
+                "no wait instruction (no start, request or answer with --wait-ok since the last wait)",
+                "no wait instruction. Ask the banto with a question before closing",
+            ));
+        }
+        Err(Refusal::Unread) => return Err(unread_fail(&ids, false)),
+        Err(r @ (Refusal::Closed | Refusal::Live | Refusal::LiveUnknown | Refusal::NoJob)) => {
+            return Err(r.bug());
+        }
+    };
     let body = if body.trim().is_empty() {
         "(no body)"
     } else {
         body
     };
     let posted = post_info(conn, job, body)?;
+    // T5 also uses up the permission (the next wait needs a new --wait-ok)
     message::transition_note(
         conn,
         job,
-        JobState::Waiting,
         "lead",
-        "T5",
+        &t,
         Some(&records::first_line(body, message::NOTE_CHARS)),
     )?;
-    // the permission is used up by this one wait (the next wait needs a new --wait-ok)
-    conn.execute("UPDATE jobs SET wait_ok=0 WHERE name=?1", params![job])?;
     Ok(posted)
 }
 
@@ -649,12 +639,18 @@ pub enum Begin {
 }
 
 /// Step (1): active | awaiting_final | waiting → closing, with nothing unread (reports too). When closing, a rerun.
-pub fn finish_begin(conn: &Connection, ctx: &Ctx, route: Route, result: &str) -> Res<Begin> {
+pub fn finish_begin(conn: &Connection, ctx: &Ctx, end: End, result: Outcome) -> Res<Begin> {
     let job = lead_job(ctx, &format!("{BIN} finish"))?;
     let r = records::must_job_full(conn, job)?;
-    match r.state {
-        JobState::Active | JobState::AwaitingFinal | JobState::Waiting => {}
-        JobState::Closing => {
+    let ids = unread_ids(conn, job)?;
+    let t = match jobstate::next(
+        Some(r.state),
+        JobEvent::FinishBegin {
+            unread: !ids.is_empty(),
+        },
+    ) {
+        Ok(t) => t,
+        Err(Refusal::Already(JobState::Closing)) => {
             // even when the route or the result differs from last time, go on from the ops (the exception to "other arguments
             // are exit 4" of the transition key)
             message::event(
@@ -662,32 +658,34 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, route: Route, result: &str) ->
                 Some(job),
                 "lead",
                 "note",
-                &json!({"op": "finish-again", "route": route.label(), "result": result}),
+                &json!({"op": "finish-again", "route": end.label(), "result": result.label()}),
             )?;
             return Ok(Begin::Closing { again: true });
         }
-        JobState::Held | JobState::Done => {
-            return Ok(Begin::Closed { state: r.state });
-        }
-        JobState::Starting => {
+        Err(Refusal::Already(state)) => return Ok(Begin::Closed { state }),
+        Err(Refusal::NoRule(s)) => {
             return Err(Fail::new(
                 Code::Transition,
-                format!("the job is {}", r.state.label()),
+                format!("the job is {}", s.label()),
                 format!("in this state: {BIN} inbox (read the first request)"),
             ));
         }
-    }
-    let ids = unread_ids(conn, job)?;
-    if !ids.is_empty() {
-        return Err(unread_fail(&ids, false));
-    }
-    message::transition_note(conn, job, JobState::Closing, "lead", "T7", Some("closing"))?;
+        Err(Refusal::Unread) => return Err(unread_fail(&ids, false)),
+        Err(
+            r @ (Refusal::Closed
+            | Refusal::NoWaitOk
+            | Refusal::Live
+            | Refusal::LiveUnknown
+            | Refusal::NoJob),
+        ) => return Err(r.bug()),
+    };
+    message::transition_note(conn, job, "lead", &t, Some("closing"))?;
     message::event(
         conn,
         Some(job),
         "lead",
         "note",
-        &json!({"op": "finish", "route": route.label(), "result": result}),
+        &json!({"op": "finish", "route": end.label(), "result": result.label()}),
     )?;
     Ok(Begin::Closing { again: false })
 }
@@ -698,58 +696,61 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, route: Route, result: &str) ->
 pub fn finish_close(
     conn: &Connection,
     ctx: &Ctx,
-    route: Route,
-    result: &str,
+    end: End,
+    result: Outcome,
     body: &str,
 ) -> Res<(i64, Vec<i64>)> {
     let job = lead_job(ctx, &format!("{BIN} finish"))?;
     let r = records::must_job_full(conn, job)?;
-    if r.state != JobState::Closing {
-        return Err(Fail::new(
-            Code::Transition,
-            format!("the job is {} (not closing)", r.state.label()),
-            format!("run {BIN} finish again"),
-        ));
-    }
     let ids = unread_ids(conn, job)?;
-    if !ids.is_empty() {
-        return Err(unread_fail(&ids, true));
-    }
+    let ev = JobEvent::FinishClose {
+        end,
+        result,
+        unread: !ids.is_empty(),
+    };
+    let t = match jobstate::next(Some(r.state), ev) {
+        Ok(t) => t,
+        Err(Refusal::NoRule(s)) => {
+            return Err(Fail::new(
+                Code::Transition,
+                format!("the job is {} (not closing)", s.label()),
+                format!("run {BIN} finish again"),
+            ));
+        }
+        Err(Refusal::Unread) => return Err(unread_fail(&ids, true)),
+        Err(
+            r @ (Refusal::Already(_)
+            | Refusal::Closed
+            | Refusal::NoWaitOk
+            | Refusal::Live
+            | Refusal::LiveUnknown
+            | Refusal::NoJob),
+        ) => return Err(r.bug()),
+    };
     let body = if body.trim().is_empty() {
         "(no body)"
     } else {
         body
     };
-    let info = format!("{} ({result})\n\n{body}", route.label());
+    let info = format!("{} ({})\n\n{body}", end.label(), result.label());
     let posted = post_info(conn, job, &info)?;
     let line = records::first_line(body, message::NOTE_CHARS);
-    let outcome = Outcome::parse(result).ok_or_else(|| {
-        Fail::usage(
-            format!("--result {result} is not allowed"),
-            format!("{BIN} help finish"),
-        )
-    })?;
-    let closed = close_state(conn, job, route, outcome, "lead", "T8", &line)?;
+    let closed = close_state(conn, job, "lead", &t, &line)?;
     Ok((posted.id(), closed))
 }
 
-/// Moves to the closed state (done | held) and writes the result and the closing time. For done with success, closes the
-/// tied open backlog items. Shared by finish and the close of a held job, so that their end states cannot differ.
+/// Writes a closing transition (T8, T13: done | held with the result and the closing time). For done with success,
+/// closes the tied open backlog items. Shared by finish and the close of a held job, so that their end states cannot
+/// differ.
 fn close_state(
     conn: &Connection,
     job: &str,
-    route: Route,
-    result: Outcome,
     actor: &str,
-    rule: &str,
+    t: &Transition,
     line: &str,
 ) -> Res<Vec<i64>> {
-    message::transition_note(conn, job, route.closed_state(), actor, rule, Some(line))?;
-    conn.execute(
-        "UPDATE jobs SET result=?1, closed_at=?2 WHERE name=?3",
-        params![result.word(), timefmt::now_ms(), job],
-    )?;
-    if route == Route::Done && result == Outcome::Success {
+    message::transition_note(conn, job, actor, t, Some(line))?;
+    if t.to == JobState::Done && t.columns == Columns::Close(Outcome::Success) {
         crate::backlog::close_for_finished(conn, job)
     } else {
         Ok(Vec::new())
@@ -767,67 +768,56 @@ pub fn close_held_tx(conn: &Connection, ctx: &Ctx, target: &str, reason: &str) -
     let actor = role.addr();
     let r = message::resolve_job(conn, target)?;
     let job = records::must_job_full(conn, &r.name)?;
-    match job.state {
-        JobState::Held => {}
-        JobState::Done => {
+    let t = match jobstate::next(Some(job.state), JobEvent::Close) {
+        Ok(t) => t,
+        Err(Refusal::Already(_)) => {
             return Err(Fail::new(
                 Code::Already,
                 format!("job {} is already done", job.name),
                 "nothing to do",
             ));
         }
-        JobState::Starting | JobState::Active | JobState::AwaitingFinal | JobState::Waiting => {
-            return Err(Fail::new(
-                Code::Transition,
-                format!("job {} is {} (not held)", job.name, job.state.label()),
+        Err(Refusal::NoRule(s)) => {
+            let fix = if s == JobState::Closing {
+                format!("close is for held jobs only. Check with {BIN} status")
+            } else {
                 format!(
                     "close is for held jobs only. To stop a running job, have the lead stop it with {BIN} post stop {}",
                     job.name
-                ),
-            ));
-        }
-        JobState::Closing => {
+                )
+            };
             return Err(Fail::new(
                 Code::Transition,
-                format!("job {} is {} (not held)", job.name, job.state.label()),
-                format!("close is for held jobs only. Check with {BIN} status"),
+                format!("job {} is {} (not held)", job.name, s.label()),
+                fix,
             ));
         }
-    }
+        Err(
+            r @ (Refusal::Closed
+            | Refusal::Unread
+            | Refusal::NoWaitOk
+            | Refusal::Live
+            | Refusal::LiveUnknown
+            | Refusal::NoJob),
+        ) => return Err(r.bug()),
+    };
     message::event(
         conn,
         Some(&job.name),
         &actor,
         "note",
-        &json!({"op": "close", "route": Route::Done.label(), "result": CLOSE_RESULT.label(), "reason": reason}),
+        &json!({"op": "close", "route": End::Done.label(), "result": CLOSE_RESULT.label(), "reason": reason}),
     )?;
     let line = records::first_line(reason, message::NOTE_CHARS);
-    close_state(
-        conn,
-        &job.name,
-        Route::Done,
-        CLOSE_RESULT,
-        &actor,
-        "T13",
-        &line,
-    )?;
+    close_state(conn, &job.name, &actor, &t, &line)?;
     Ok(job.name)
-}
-
-/// The transition that reopen made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reopened {
-    /// held → active
-    T9,
-    /// down (starting | active | awaiting_final | waiting) → active
-    T10,
-    /// down while closing → closing (the rest of finish is passed as a job)
-    T11,
 }
 
 #[derive(Debug, Clone)]
 pub struct ReopenOut {
-    pub rule: Reopened,
+    /// the transition that reopen made: T9 (held → active), T10 (down → active) or T11 (down while closing → closing;
+    /// the rest of finish is passed as a job)
+    pub rule: Rule,
     pub job: JobFull,
     /// the unread messages passed at start (with the posted message)
     pub unread: Vec<(i64, message::MessageKind)>,
@@ -849,74 +839,50 @@ pub fn reopen_tx(
     let actor = role.addr();
     let r = message::resolve_job(conn, target)?;
     let job = records::must_job_full(conn, &r.name)?;
-    if job.state == JobState::Done {
-        return Err(Fail::new(
-            Code::Closed,
-            format!("job {} is done", job.name),
-            format!("start a new lead ({BIN} start)"),
-        ));
-    }
-    let term = records::lead_term(conn, &job.name)?.unwrap_or_else(|| job.short.clone());
-    match live {
-        Some(true) => {
+    let term =
+        || records::lead_term(conn, &job.name).map(|t| t.unwrap_or_else(|| job.short.clone()));
+    let t = match jobstate::next(Some(job.state), JobEvent::Reopen { live }) {
+        Ok(t) => t,
+        Err(Refusal::Closed) => {
+            return Err(Fail::new(
+                Code::Closed,
+                format!("job {} is done", job.name),
+                format!("start a new lead ({BIN} start)"),
+            ));
+        }
+        Err(Refusal::Live) => {
             return Err(Fail::new(
                 Code::Transition,
-                format!("lead terminal {term} is live ({})", job.state.label()),
+                format!("lead terminal {} is live ({})", term()?, job.state.label()),
                 format!(
                     "no need to reopen. If it is waiting or awaiting final, send with {BIN} post request {}",
                     job.name
                 ),
             ));
         }
-        None => {
+        Err(Refusal::LiveUnknown) => {
             return Err(Fail::new(
                 Code::External,
-                format!("cannot tell whether lead terminal {term} is live (hc does not answer)"),
+                format!(
+                    "cannot tell whether lead terminal {} is live (hc does not answer)",
+                    term()?
+                ),
                 format!("{}, then run {BIN} reopen again", crate::hc::FIX_RUNNING),
             ));
         }
-        Some(false) => {}
-    }
-    let rule = match job.state {
-        JobState::Held => Reopened::T9,
-        JobState::Starting | JobState::Active | JobState::AwaitingFinal | JobState::Waiting => {
-            Reopened::T10
-        }
-        JobState::Closing => Reopened::T11,
-        JobState::Done => {
-            return Err(Fail::new(
-                Code::Transition,
-                format!("the job is {}", job.state.label()),
-                format!("check with {BIN} status"),
-            ));
-        }
+        Err(
+            r @ (Refusal::NoRule(_)
+            | Refusal::Already(_)
+            | Refusal::Unread
+            | Refusal::NoWaitOk
+            | Refusal::NoJob),
+        ) => return Err(r.bug()),
     };
-    match rule {
-        Reopened::T9 | Reopened::T10 => {
-            let name = if rule == Reopened::T9 { "T9" } else { "T10" };
-            message::transition_note(
-                conn,
-                &job.name,
-                JobState::Active,
-                &actor,
-                name,
-                Some("reopened"),
-            )?;
-            conn.execute(
-                "UPDATE jobs SET closed_at=NULL WHERE name=?1",
-                params![job.name],
-            )?;
-        }
-        Reopened::T11 => {
-            message::event(
-                conn,
-                Some(&job.name),
-                &actor,
-                "transition",
-                &json!({"from": JobState::Closing, "to": JobState::Closing, "rule": "T11"}),
-            )?;
-        }
-    }
+    let term = term()?;
+    // T11 stays closing and keeps its note
+    let note = (t.rule != Rule::T11).then_some("reopened");
+    message::transition_note(conn, &job.name, &actor, &t, note)?;
+    let rule = t.rule;
     let posted = match body.filter(|b| !b.trim().is_empty()) {
         Some(b) => Some(
             message::insert_message(
@@ -943,7 +909,7 @@ pub fn reopen_tx(
     let unread = unread_ids(conn, &job.name)?;
     // while held, its declaration did not count; tell about the jobs that started meanwhile with an overlapping
     // declaration (do not stop)
-    let overlaps = if rule == Reopened::T9 {
+    let overlaps = if rule == Rule::T9 {
         let d = records::get_declare(conn, &job.name)?.unwrap_or_else(|| records::Declare {
             repo: job.repo.clone(),
             ..Default::default()
@@ -985,7 +951,7 @@ pub fn reopen_overlap_notice(o: &[records::Overlap]) -> Vec<String> {
 /// What is added to the start text of a reopen (the unread messages are passed).
 pub fn reopen_extra(o: &ReopenOut) -> String {
     let mut s = String::from("Reopened.");
-    if o.rule == Reopened::T11 {
+    if o.rule == Rule::T11 {
         s.push_str(&format!(
             " The terminal went down while closing. Read the unread messages, then run {BIN} finish again."
         ));
@@ -1007,8 +973,8 @@ mod tests {
 
     #[test]
     fn route_words() {
-        assert_eq!(Route::parse("終了"), Some(Route::Done));
-        assert_eq!(Route::parse("hold"), Some(Route::Hold));
+        assert_eq!(Route::parse("終了"), Some(Route::End(End::Done)));
+        assert_eq!(Route::parse("hold"), Some(Route::End(End::Hold)));
         assert_eq!(Route::parse("待機"), Some(Route::Wait));
         assert_eq!(Route::parse("x"), None);
         assert_eq!(Outcome::parse("success"), Some(Outcome::Success));

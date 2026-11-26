@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::context::{self, Ctx, Role};
 use crate::decisions;
 use crate::error::{Code, Fail, Reason, Res};
+use crate::jobstate::{self, Columns, JobEvent, Read, Refusal, Rule, Transition};
 use crate::names::{
     self, BIN, DECIDED_INFO_EVENT, DECLARE_INFO_EVENT, DECLARE_INFO_MARK, WAKE_INFO_EVENT,
 };
@@ -636,26 +637,60 @@ pub fn event(
 /// The length of a note in characters (cut at 30).
 pub const NOTE_CHARS: usize = 30;
 
-/// Changes the state and writes the note too (None leaves the note as it is).
+/// Writes a transition that [`jobstate::next`] allowed, with the note (None leaves the note as it is). The only writer
+/// of `jobs.state`, `epoch`, `result` and `closed_at`, and of `wait_ok=0`.
 pub fn transition_note(
     conn: &Connection,
     job: &str,
-    to: JobState,
     actor: &str,
-    rule: &str,
+    t: &Transition,
     note: Option<&str>,
 ) -> Res<()> {
-    let r = must_job(conn, job)?;
-    conn.execute(
-        "UPDATE jobs SET state=?1, epoch=epoch+1, note=coalesce(?3, note) WHERE name=?2",
-        params![to, job, note],
-    )?;
+    transition_with(conn, job, actor, t, note, serde_json::Map::new())
+}
+
+/// [`transition_note`] with more fields in the transition event (T1 adds the `gate` line). A transition without `from`
+/// (T1) writes only the event: `bnt start` inserted the row in that state.
+pub fn transition_with(
+    conn: &Connection,
+    job: &str,
+    actor: &str,
+    t: &Transition,
+    note: Option<&str>,
+    extra: serde_json::Map<String, serde_json::Value>,
+) -> Res<()> {
+    if t.from.is_some() {
+        conn.execute(
+            "UPDATE jobs SET state=?1, epoch=epoch+?2, note=coalesce(?3, note) WHERE name=?4",
+            params![t.to, i64::from(t.rule.moves_epoch()), note, job],
+        )?;
+    }
+    match t.columns {
+        Columns::Keep => {}
+        Columns::UseUpWaitOk => {
+            conn.execute("UPDATE jobs SET wait_ok=0 WHERE name=?1", params![job])?;
+        }
+        Columns::Close(result) => {
+            conn.execute(
+                "UPDATE jobs SET result=?1, closed_at=?2 WHERE name=?3",
+                params![result.word(), timefmt::now_ms(), job],
+            )?;
+        }
+        Columns::Reopen => {
+            conn.execute("UPDATE jobs SET closed_at=NULL WHERE name=?1", params![job])?;
+        }
+    }
+    let mut data = serde_json::Map::new();
+    data.insert("from".into(), json!(t.from));
+    data.insert("to".into(), json!(t.to));
+    data.insert("rule".into(), json!(t.rule));
+    data.extend(extra);
     event(
         conn,
         Some(job),
         actor,
         names::EV_TRANSITION,
-        &json!({"from": r.state, "to": to, "rule": rule}),
+        &serde_json::Value::Object(data),
     )?;
     Ok(())
 }
@@ -923,46 +958,58 @@ pub fn post_as_lead(
     let job = must_job(conn, job_name)?;
     let now = timefmt::now_ms();
     let actor = Role::Lead.addr();
+    // the transition of a final (T3), written when the post is new
+    let mut t3 = None;
     match kind {
         crate::message::MessageKind::Final => {
-            if job.state == JobState::AwaitingFinal {
-                let same: Option<i64> = conn
-                    .query_row(
-                        "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL
-                           AND body=?2 ORDER BY id DESC LIMIT 1",
-                        params![job.name, body],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(id) = same {
-                    return Ok(PostResult {
-                        posted: Posted::Rerun(id),
-                        kind,
-                        job: job.name,
-                        recipient: "banto".into(),
-                        state: JobState::AwaitingFinal,
-                        notes: vec![],
-                        next: "end the turn (wait for an answer or request from the banto)".into(),
-                    });
-                }
-                return Err(transition_fail(
-                    job.state,
-                    "wait for an answer or request from the banto (a final cannot be posted again)",
-                ));
-            }
-            if job.state != JobState::Active {
-                return Err(transition_fail(
-                    job.state,
-                    &format!("{BIN} post question or info"),
-                ));
-            }
             let unread = unread_count(conn, &actor, Some(&job.name))?;
-            if unread > 0 {
-                return Err(Fail::new(
-                    Code::Guard,
-                    format!("the lead has {unread} unread"),
-                    format!("Unread: {unread}. Read them with {BIN} inbox, then post the final"),
-                ));
+            match jobstate::next(Some(job.state), JobEvent::PostFinal { unread: unread > 0 }) {
+                Ok(t) => t3 = Some(t),
+                Err(Refusal::Already(_)) => {
+                    let same: Option<i64> = conn
+                        .query_row(
+                            "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL
+                           AND body=?2 ORDER BY id DESC LIMIT 1",
+                            params![job.name, body],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(id) = same {
+                        return Ok(PostResult {
+                            posted: Posted::Rerun(id),
+                            kind,
+                            job: job.name,
+                            recipient: "banto".into(),
+                            state: JobState::AwaitingFinal,
+                            notes: vec![],
+                            next: "end the turn (wait for an answer or request from the banto)"
+                                .into(),
+                        });
+                    }
+                    return Err(transition_fail(
+                        job.state,
+                        "wait for an answer or request from the banto (a final cannot be posted again)",
+                    ));
+                }
+                Err(Refusal::NoRule(s)) => {
+                    return Err(transition_fail(s, &format!("{BIN} post question or info")));
+                }
+                Err(Refusal::Unread) => {
+                    return Err(Fail::new(
+                        Code::Guard,
+                        format!("the lead has {unread} unread"),
+                        format!(
+                            "Unread: {unread}. Read them with {BIN} inbox, then post the final"
+                        ),
+                    ));
+                }
+                Err(
+                    r @ (Refusal::Closed
+                    | Refusal::NoWaitOk
+                    | Refusal::Live
+                    | Refusal::LiveUnknown
+                    | Refusal::NoJob),
+                ) => return Err(r.bug()),
             }
         }
         _ => {
@@ -988,20 +1035,15 @@ pub fn post_as_lead(
         now,
     )?;
     let mut state = job.state;
-    if kind == crate::message::MessageKind::Final && matches!(posted, Posted::New(_)) {
+    if let Some(t) = t3
+        && matches!(posted, Posted::New(_))
+    {
         let title = pts
             .as_deref()
             .and_then(|p| serde_json::from_str::<Vec<decisions::Decision>>(p).ok())
             .and_then(|v| v.first().map(|p| p.title.clone()));
-        transition_note(
-            conn,
-            &job.name,
-            JobState::AwaitingFinal,
-            &actor,
-            "T3",
-            title.as_deref(),
-        )?;
-        state = JobState::AwaitingFinal;
+        transition_note(conn, &job.name, &actor, &t, title.as_deref())?;
+        state = t.to;
     }
     Ok(PostResult {
         posted,
@@ -2105,51 +2147,86 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
         .take(NOTE_CHARS)
         .collect();
     let note = Some(note.as_str());
-    match (m.kind, job.state) {
-        (MessageKind::Answer, JobState::AwaitingFinal) => {
+    let read = match m.kind {
+        MessageKind::Request => Read::Request,
+        MessageKind::Answer => {
             let to_final = match m.ref_ {
                 Some(r) => get_message(conn, r)?
                     .is_some_and(|o| o.kind == crate::message::MessageKind::Final),
                 None => false,
             };
             if to_final {
-                transition_note(conn, &job.name, JobState::Active, actor, "T4", note)?;
-                out.push("Read the answer to the final: awaiting final → active".into());
+                Read::AnswerToFinal
+            } else {
+                Read::Answer
             }
         }
-        (MessageKind::Request, JobState::AwaitingFinal) => {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL",
-            )?;
-            let finals: Vec<i64> = stmt
-                .query_map(params![job.name], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let now = timefmt::now_ms();
-            for f in &finals {
-                supersede_final(conn, &job.name, actor, *f, m.id, now)?;
-            }
-            transition_note(conn, &job.name, JobState::Active, actor, "T4'", note)?;
-            out.push(format!(
-                "Read a request: awaiting final → active (final {} withdrawn)",
+        MessageKind::Question
+        | MessageKind::Info
+        | MessageKind::Final
+        | MessageKind::Stop
+        | MessageKind::Report
+        | MessageKind::Rework => Read::Other,
+    };
+    match jobstate::next(Some(job.state), JobEvent::Read(read)) {
+        Ok(t) => {
+            // T4': the final the request answers is withdrawn first
+            let finals = if t.rule == Rule::T4Prime {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL",
+                )?;
+                let finals: Vec<i64> = stmt
+                    .query_map(params![job.name], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let now = timefmt::now_ms();
+                for f in &finals {
+                    supersede_final(conn, &job.name, actor, *f, m.id, now)?;
+                }
                 finals
-                    .iter()
-                    .map(i64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+            } else {
+                Vec::new()
+            };
+            transition_note(conn, &job.name, actor, &t, note)?;
+            out.push(match t.rule {
+                Rule::T4 => "Read the answer to the final: awaiting final → active".into(),
+                Rule::T4Prime => format!(
+                    "Read a request: awaiting final → active (final {} withdrawn)",
+                    finals
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Rule::T6 => format!("Read a {}: waiting → active", m.kind),
+                // the banto's extra request is taken (the epoch moves on). The workers were stopped during finish, so new
+                // ones start
+                Rule::T12 => format!(
+                    "Read a request: closing → active (start extra work with a new {BIN} worker. When done, run {BIN} finish again)"
+                ),
+                Rule::T1
+                | Rule::T2
+                | Rule::T3
+                | Rule::T5
+                | Rule::T7
+                | Rule::T8
+                | Rule::T9
+                | Rule::T10
+                | Rule::T11
+                | Rule::T13 => {
+                    return Err(Fail::internal(format!("reading a message made {}", t.rule)));
+                }
+            });
         }
-        (MessageKind::Request | MessageKind::Answer, JobState::Waiting) => {
-            transition_note(conn, &job.name, JobState::Active, actor, "T6", note)?;
-            out.push(format!("Read a {}: waiting → active", m.kind));
-        }
-        (MessageKind::Request, JobState::Closing) => {
-            // the banto's extra request is taken (the epoch moves on). The workers were stopped during finish, so new ones start
-            transition_note(conn, &job.name, JobState::Active, actor, "T12", note)?;
-            out.push(format!(
-                "Read a request: closing → active (start extra work with a new {BIN} worker. When done, run {BIN} finish again)"
-            ));
-        }
-        _ => {}
+        Err(Refusal::NoRule(_)) => {}
+        Err(
+            r @ (Refusal::Already(_)
+            | Refusal::Closed
+            | Refusal::Unread
+            | Refusal::NoWaitOk
+            | Refusal::Live
+            | Refusal::LiveUnknown
+            | Refusal::NoJob),
+        ) => return Err(r.bug()),
     }
     // the wait permission is taken only from the typed column (--wait-ok of job and answer; "you may wait" in text is not a
     // permission). It is used up by the next move to waiting (lifecycle::finish_wait)

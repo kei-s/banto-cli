@@ -10,6 +10,7 @@ use crate::error::{Code, Fail, Res};
 use crate::external::{append_external, load_external_file, split_external_file};
 use crate::flowcmd;
 use crate::hc;
+use crate::jobstate::{End, Rule};
 use crate::launch::{self, Launch};
 use crate::ledger::Ledger;
 use crate::lifecycle::{self, Outcome, Route};
@@ -430,9 +431,21 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         )?
     };
     let rule = match out.rule {
-        lifecycle::Reopened::T9 => "held → active",
-        lifecycle::Reopened::T10 => "down → active",
-        lifecycle::Reopened::T11 => "still closing (handed over the rest of finish)",
+        Rule::T9 => "held → active",
+        Rule::T10 => "down → active",
+        Rule::T11 => "still closing (handed over the rest of finish)",
+        // jobstate::next gives reopen only T9, T10 and T11
+        r @ (Rule::T1
+        | Rule::T2
+        | Rule::T3
+        | Rule::T4
+        | Rule::T4Prime
+        | Rule::T5
+        | Rule::T6
+        | Rule::T7
+        | Rule::T8
+        | Rule::T12
+        | Rule::T13) => unreachable!("reopen made {r}"),
     };
     println!("Restarted: {} (lead {term}. {rule})", out.job.name);
     for x in lifecycle::reopen_overlap_notice(&out.overlaps) {
@@ -488,7 +501,7 @@ pub(super) fn cmd_close(rest: &[String], env: &Env) -> Res<()> {
     let job = l.write(|tx| lifecycle::close_held_tx(tx, &ctx, target, reason))?;
     println!(
         "Closed: {job} ({}, {}). The lead was not started",
-        route_word(Route::Done),
+        route_word(Route::End(End::Done)),
         lifecycle::CLOSE_RESULT.word()
     );
     // the same cleanup as finish done: the worktrees and targets of finished tasks (a failure does not stop)

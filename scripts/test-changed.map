@@ -68,6 +68,7 @@ src/flow.rs flow worker sync
 src/flowcmd.rs flow worker sync
 src/sync.rs sync
 src/lifecycle.rs lifecycle guide cli
+src/jobstate.rs lifecycle message
 src/records.rs lifecycle guide cli message
 src/queue.rs lifecycle cli guide hooks sdk
 src/pause.rs lifecycle cli guide hooks

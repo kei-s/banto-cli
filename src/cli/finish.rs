@@ -5,6 +5,7 @@ use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::flowcmd;
 use crate::hc;
+use crate::jobstate::End;
 use crate::lifecycle::{self, Begin, Outcome, Route};
 use crate::names::{self, BIN};
 use crate::records;
@@ -12,8 +13,8 @@ use crate::records;
 /// The English word of a finish route (the input word that `Route::parse` reads).
 pub(super) fn route_word(r: Route) -> &'static str {
     match r {
-        Route::Done => "done",
-        Route::Hold => "hold",
+        Route::End(End::Done) => "done",
+        Route::End(End::Hold) => "hold",
         Route::Wait => "wait",
     }
 }
@@ -28,27 +29,30 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     };
     let route = Route::parse(route)
         .ok_or_else(|| Fail::usage(format!("bad route: {route}"), usage.clone()))?;
-    let result =
-        match (route, a.val("result")) {
-            (Route::Wait, Some(_)) => {
-                return Err(Fail::usage("wait does not take --result", usage));
-            }
-            (Route::Wait, None) => None,
-            (_, None) => {
-                return Err(Fail::usage(
-                    format!("{} needs --result success|failure|abort", route_word(route)),
-                    usage,
-                ));
-            }
-            (_, Some(r)) => Some(Outcome::parse(r).ok_or_else(|| {
+    // None: wait. Every other route ends through closing and needs --result
+    let close = match (route, a.val("result")) {
+        (Route::Wait, Some(_)) => {
+            return Err(Fail::usage("wait does not take --result", usage));
+        }
+        (Route::Wait, None) => None,
+        (Route::End(_), None) => {
+            return Err(Fail::usage(
+                format!("{} needs --result success|failure|abort", route_word(route)),
+                usage,
+            ));
+        }
+        (Route::End(end), Some(r)) => Some((
+            end,
+            Outcome::parse(r).ok_or_else(|| {
                 Fail::usage(format!("--result {r} is not allowed"), usage.clone())
-            })?),
-        };
+            })?,
+        )),
+    };
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} finish"))?;
     let body = read_body_opt()?.unwrap_or_default();
     let job = ctx.job_name()?.to_string();
-    if route == Route::Wait {
+    let Some((end, result)) = close else {
         let p = l.write(|tx| lifecycle::finish_wait(tx, &ctx, &body))?;
         println!("Waiting: {job}. Info {} to the banto", p.id());
         println!(
@@ -56,13 +60,9 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
             names::NEXT_MARK
         );
         return Ok(());
-    }
-    // every route but wait needs --result (the match above returns a usage error without it)
-    let Some(result) = result else {
-        return Err(Fail::usage("--result is required", usage));
     };
     // (1)
-    let begin = l.write(|tx| lifecycle::finish_begin(tx, &ctx, route, result.label()))?;
+    let begin = l.write(|tx| lifecycle::finish_begin(tx, &ctx, end, result))?;
     let hc_path = hc::check(&mut l, env).ok().map(|i| i.path);
     match &begin {
         Begin::Closed { state } => {
@@ -88,7 +88,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
             }
             // (3)
             let (info, closed) =
-                l.write(|tx| lifecycle::finish_close(tx, &ctx, route, result.label(), &body))?;
+                l.write(|tx| lifecycle::finish_close(tx, &ctx, end, result, &body))?;
             println!(
                 "Closed: {job} ({}, {}). Info {info} to the banto",
                 route_word(route),

@@ -32,6 +32,7 @@ pub mod hc;
 pub mod heldpr;
 pub mod hint;
 pub mod hook;
+pub mod jobstate;
 pub mod jsonout;
 pub mod langcheck;
 pub mod launch;
