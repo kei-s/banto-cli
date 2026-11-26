@@ -2600,3 +2600,47 @@ fn watch_and_tick_wake_for_the_same_reasons() {
     assert!(!watched.is_empty());
     assert_eq!(watched, ticked);
 }
+
+/// When the rewake and the free slot are due at the same timed re-read, the watcher gives the rewake and leaves the
+/// free slot for its next read (one time-based wake at a time, the same order as `bnt sdk tick`). The load falls
+/// after the watcher's first reads, so only the timed re-read sees both
+#[test]
+fn watch_gives_the_rewake_before_the_free_slot() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let qid = question_with_ask(&s, "answered");
+    s.db()
+        .execute("UPDATE messages SET read_at=1 WHERE id=?1", [qid])
+        .unwrap();
+    queue_add(&s, "qa");
+    let load = s.dir.join("loadavg");
+    std::fs::write(&load, "25").unwrap();
+    let load_s = load.display().to_string();
+    let extra = [
+        (names::DEV_LOADAVG_FILE, load_s.as_str()),
+        ("WATCH_TICK_MS", "3000"),
+    ];
+    let mut w = queue_watch(&s, "4", &extra);
+    assert_watch_stays_quiet(&s, &mut w, "load 25 and no timed re-read yet");
+    std::fs::write(&load, "10").unwrap();
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .expect("the timed re-read wakes");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains(&format!("{} post answer {qid}", names::BIN)),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        !o.stderr.contains(&wake_line(1, 4, 1, "qa")),
+        "{}",
+        o.stderr
+    );
+    let o = queue_watch(&s, "4", &extra)
+        .wait_for(Duration::from_secs(10))
+        .expect("the next watcher gives the free slot");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(&wake_line(1, 4, 1, "qa")), "{}", o.stderr);
+}
