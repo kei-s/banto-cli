@@ -23,6 +23,7 @@
 // | Inbox(r) | bnt inbox: messageview::worker_inbox -> message::inbox_claim -> inbox_mark -> mark_read |
 // | Withdraw(m) | message::withdraw -> withdraw_row -> set_withdrawn |
 // | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock, else the turn ends |
+// | AgentStopAgain(r) | hook::stop in the turn after a block (stop_hook_active) with no newer unread: the turn ends with the messages unread, and deliver::hand_back makes the delivered ones undelivered again |
 // | AgentTurn(r) | a turn the recipient starts by itself (a person types, a background task ends) |
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
 // | AgentDie(r) | the recipient's terminal or host ends |
@@ -34,6 +35,8 @@
 // - One terminal per role and job (context::latest_term); two rows of one role come only from bnt dev bind.
 // - bnt inbox prints what it marked in the same process run by the agent; its output reaching the agent is assumed.
 // - A wait in the background is not killed while its agent is idle (BG_WAIT_DIES drops this assumption).
+// - An agent that ends its turn past a Stop block without reading is AgentStopAgain, a step of the environment counted
+//   with the turns of MISS; an agent may do it every time the bound allows.
 // - Read and Done are one state, "read": mark_read of a kind that is done on read, mark_done (bnt done) and
 //   mark_answered (bnt post answer) move a message that is no longer unread, and nothing here reads them apart.
 // - The clock of UnreadReadWithinK follows message 1 only. The messages are alike until they are posted (their
@@ -64,6 +67,8 @@ module Mail {
   const DELIVER_NO_REREAD: bool
   // an SDK input the host kept past the limit is deferred, not recorded as sent (the fault stage 20b5 fixed)
   const KEPT_DEFERRED: bool
+  // Stop lets a continued turn end with sent messages unread and leaves them delivered (the fault this stage fixed)
+  const NO_HAND_BACK: bool
   // a wait needs one more step (WaitSee) before it returns once a message is unread
   const SLOW_WAIT: bool
   // delivery to an idle terminal does not send (the recipient reads only in a turn it starts by itself)
@@ -79,6 +84,8 @@ module Mail {
   var pend: int -> bool
   // how many times delivery pushed the message to the recipient (an hc send or an SDK input)
   var pushes: int -> int
+  // how many times a delivered message was handed back (deliver::hand_back: a returned row after its sent one)
+  var backs: int -> int
   // the body reached the recipient's agent (bnt inbox or a lead's wait printed it)
   var inCtx: int -> bool
   // the recipient's agent: "idle", "working" or "gone"; its surface "term" or "sdk" (chosen at init)
@@ -127,6 +134,7 @@ module Mail {
     all {
       sent' = M.mapBy(m => sent.get(m) or (push and s.contains(m) and not(keptNow and KEPT_DEFERRED))),
       pushes' = M.mapBy(m => if (push and s.contains(m)) pushes.get(m) + 1 else pushes.get(m)),
+      backs' = backs,
       agent' = if (push and not(keptNow)) agent.set(r, "working") else agent,
       hostq' = if (keptNow) hostq.set(r, true) else hostq,
       sendInWait' = (sendInWait or (push and surf.get(r) == "term" and Set("loop", "seen", "reread").contains(wph.get(r)))),
@@ -136,7 +144,7 @@ module Mail {
 
   action keepMsgs = all { st' = st, inCtx' = inCtx }
   action keepWait = all { wph' = wph, wset' = wset, wlock' = wlock, waits' = waits }
-  action keepPush = all { sent' = sent, pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn }
+  action keepPush = all { sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn }
   action keepCounts = all { deaths' = deaths, turns' = turns }
 
   // ---- actions ----
@@ -193,7 +201,7 @@ module Mail {
     // a wait that returns with nothing: its Bash call ends, so a background wait's agent gets a turn too
     agent' = if (agent.get(r) == "idle") agent.set(r, "working") else agent,
     inCtx' = inCtx,
-    pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     waits' = waits, pend' = pend, keepCounts,
   }
 
@@ -284,12 +292,31 @@ module Mail {
     inCtx' = inCtx, agent' = agent, keepWait, keepPush, keepCounts, pend' = pend,
   }
 
-  // the Stop hook: a turn ends only with no unread message, or while a wait holds the lock (the agent follows a block)
+  // the Stop hook: it blocks while a message is unread and no wait holds the lock; else the turn ends
   action AgentStop(r: str): bool = all {
     agent.get(r) == "working",
     unreadTo(r) == Set() or wlock.get(r),
     agent' = agent.set(r, "idle"),
     keepMsgs, keepWait, keepPush, keepCounts, pend' = pend,
+  }
+
+  // the turn after a block ends without reading (stop_hook_active, nothing newer than the block): Stop lets it end, and
+  // the unread messages that were delivered are handed back (sent no longer holds; a redelivery reaches them again)
+  action AgentStopAgain(r: str): bool = {
+    val back = unreadTo(r).filter(m => sent.get(m) and not(NO_HAND_BACK))
+    all {
+      agent.get(r) == "working",
+      unreadTo(r) != Set(),
+      not(wlock.get(r)),
+      turns < MISS,
+      turns' = turns + 1,
+      deaths' = deaths,
+      agent' = agent.set(r, "idle"),
+      sent' = M.mapBy(m => sent.get(m) and not(back.contains(m))),
+      backs' = M.mapBy(m => if (back.contains(m)) backs.get(m) + 1 else backs.get(m)),
+      pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+      keepMsgs, keepWait, pend' = pend,
+    }
   }
 
   action AgentTurn(r: str): bool = all {
@@ -306,7 +333,7 @@ module Mail {
     agent.get(r) == "idle",
     hostq' = hostq.set(r, false),
     agent' = agent.set(r, "working"),
-    sent' = sent, pushes' = pushes, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     keepMsgs, keepWait, keepCounts, pend' = pend,
   }
 
@@ -321,7 +348,7 @@ module Mail {
     wset' = wset.set(r, Set()),
     wlock' = wlock.set(r, false),
     waits' = waits, turns' = turns,
-    sent' = sent, pushes' = pushes, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     keepMsgs, pend' = pend,
   }
 
@@ -357,6 +384,7 @@ module Mail {
     sent' = M.mapBy(m => false),
     pend' = M.mapBy(m => false),
     pushes' = M.mapBy(m => 0),
+    backs' = M.mapBy(m => 0),
     inCtx' = M.mapBy(m => false),
     agent' = R.mapBy(r => "idle"),
     surf' = s,
@@ -400,7 +428,7 @@ module Mail {
   action system(r: str): bool = any {
     msgSteps(r), Redeliver(r),
     WaitStart(r), WaitTake(r), WaitSee(r), WaitTimeout(r), WaitReread(r), WaitPrint(r), WaitMark(r), WaitDie(r),
-    Inbox(r), AgentStop(r), AgentTurn(r), HostPass(r), AgentDie(r),
+    Inbox(r), AgentStop(r), AgentStopAgain(r), AgentTurn(r), HostPass(r), AgentDie(r),
     Quiet,
   }
 
@@ -429,8 +457,8 @@ module Mail {
   // 6. a waiting wait returns within K_WAIT steps once a message is unread (and the run does not stop before)
   val WaitReturnsOnMail = K_WAIT < 0 or (R.forall(r => wage.get(r) <= K_WAIT
     and not(Set("loop", "seen").contains(wph.get(r)) and unreadTo(r) != Set() and Stuck)))
-  // 6a. delivery pushes a message to its recipient at most once
-  val DeliveredOnce = M.forall(m => pushes.get(m) <= 1)
+  // 6a. delivery pushes a message to its recipient at most once, and once more after each hand back
+  val DeliveredOnce = M.forall(m => pushes.get(m) <= 1 + backs.get(m))
 
   val Safety = ReadIsDelivered and NoSendWhileWaiting and SentMeansSomeoneWillRead and WithdrawnIsInert and DeliveredOnce
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail
@@ -441,7 +469,8 @@ module Mail {
     rcpt.in(setOfMaps(M, R)),
     sent.in(setOfMaps(M, Set(false, true))),
     pend.in(setOfMaps(M, Set(false, true))),
-    pushes.in(setOfMaps(M, 0.to(2))),
+    pushes.in(setOfMaps(M, 0.to(MISS + 2))),
+    backs.in(setOfMaps(M, 0.to(MISS))),
     inCtx.in(setOfMaps(M, Set(false, true))),
     agent.in(setOfMaps(R, Agents)),
     surf.in(setOfMaps(R, Set("term", "sdk"))),
@@ -466,23 +495,23 @@ module Mail {
     not(SLOW_WAIT) implies R.forall(r => wph.get(r) != "seen"),
     // a gone recipient has no wait and no host queue
     R.forall(r => not(alive(r)) implies (wph.get(r) == "none" and not(hostq.get(r)))),
-    // what a wait holds is its recipient's, and was recorded as sent when it was taken
+    // what a wait holds is its recipient's and was posted (it was recorded as sent when taken, but a Stop that lets the
+    // turn end may hand it back before the wait prints it)
     R.forall(r => wset.get(r).forall(m => rcpt.get(m) == r)),
-    R.forall(r => wph.get(r) == "got" implies wset.get(r).forall(m => sent.get(m) and st.get(m) != "none")),
+    R.forall(r => wph.get(r) == "got" implies wset.get(r).forall(m => st.get(m) != "none")),
     R.forall(r => Set("none", "loop", "seen").contains(wph.get(r)) implies wset.get(r) == Set()),
     // only a lead's wait prints bodies
     R.forall(r => wph.get(r) == "shown" implies r == "lead"),
     // what a lead's wait printed is in the context
     R.forall(r => wph.get(r) == "shown" implies wset.get(r).forall(m => inCtx.get(m))),
     // a pushed message was recorded as sent
-    M.forall(m => pushes.get(m) >= 1 implies sent.get(m)),
+    M.forall(m => pushes.get(m) > backs.get(m) implies sent.get(m)),
+    M.forall(m => backs.get(m) <= turns),
     // a message not posted yet is untouched
-    M.forall(m => st.get(m) == "none" implies (not(sent.get(m)) and pushes.get(m) == 0 and not(inCtx.get(m)) and not(pend.get(m)))),
+    M.forall(m => st.get(m) == "none" implies (not(sent.get(m)) and pushes.get(m) == 0 and backs.get(m) == 0 and not(inCtx.get(m)) and not(pend.get(m)))),
     // an idle agent with an unread message that was sent has its host's queue or a wait that has it
     M.forall(m => (st.get(m) == "unread" and sent.get(m) and agent.get(rcpt.get(m)) == "idle") implies
       (hostq.get(rcpt.get(m)) or Set("loop", "seen", "got").contains(wph.get(rcpt.get(m))))),
-    // a lead's wait between print and mark: its agent works while a shown message is unread
-    R.forall(r => (wph.get(r) == "shown" and wset.get(r).exists(m => st.get(m) == "unread")) implies agent.get(r) == "working"),
   }
 
   val Ind = TypeOK and Lemmas and Safety
@@ -502,6 +531,7 @@ module MailBase {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 
@@ -543,16 +573,27 @@ module MailBase {
       .then(by("worker", Inbox("worker")))
       .then(by("worker", AgentStop("worker")))
       .expect(st.get(3) == "read" and inCtx.get(3) and agent.get("worker") == "idle")
+
+  // a turn that ends past the Stop block without reading hands the message back, and the next redelivery sends it again
+  run handBackAfterUnreadTurnTest =
+    initWith(toLead, terms)
+      .then(by("worker", Post(3)))
+      .then(by("worker", DeliverPost(3)))
+      .then(by("worker", AgentStopAgain("worker")))
+      .expect(not(sent.get(3)) and backs.get(3) == 1 and agent.get("worker") == "idle" and Safety)
+      .then(by("worker", Redeliver("worker")))
+      .expect(sent.get(3) and pushes.get(3) == 2 and agent.get("worker") == "working" and Safety)
 }
 
 // every state with one recipient and one clock: the bounded properties
 module MailLeadRead {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 23, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
@@ -564,28 +605,31 @@ module MailLeadWait {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
 
 module MailWorkerRead {
-  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 39, K_WAIT = -1,
+  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
 
 module MailWorkerWait {
-  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 24,
+  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 14,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
@@ -598,6 +642,7 @@ module MailReadBeforePrint {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
@@ -609,6 +654,7 @@ module MailUnlockBeforeReread {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
@@ -620,6 +666,7 @@ module MailBgWaitDies {
     BG_WAIT_DIES = true,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
@@ -631,6 +678,7 @@ module MailDeliverNoReread {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = true,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
@@ -642,17 +690,31 @@ module MailKeptDeferred {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = true,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = false).*
 }
 
-module MailLateSend {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 23, K_WAIT = -1,
+module MailNoHandBack {
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = true,
+    SLOW_WAIT = false,
+    LATE_SEND = false).*
+}
+
+module MailLateSend {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = false,
     LATE_SEND = true).*
 }
@@ -664,6 +726,7 @@ module MailSlowWait {
     BG_WAIT_DIES = false,
     DELIVER_NO_REREAD = false,
     KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
     SLOW_WAIT = true,
     LATE_SEND = false).*
 }

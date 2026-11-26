@@ -925,6 +925,31 @@ fn stop_blocks_within_100ms_even_when_ledger_write_lock_is_held() {
     );
 }
 
+/// A message sent to an idle recipient that ends its continued turn past the Stop block with the message still unread
+/// goes back to the undelivered ones: a redelivery sends it again (it is no longer counted as delivered)
+#[test]
+fn stop_passing_unread_in_the_continued_turn_hands_it_back_to_redelivery() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    let id = run(
+        s.with_hc(s.banto().args(["post", "request", JOB])),
+        Some("one more thing"),
+    )
+    .message_id();
+    assert_eq!(s.sent().len(), 1, "{:?}", s.sent());
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+    // the continued turn ends without bnt inbox: Stop lets it end
+    assert_eq!(block_reason(&lead_stop(&s, true)), None);
+    s.wait_redelivers_done();
+    run(
+        s.trace_redeliver(s.with_hc(s.cmd().args(["hook", "redeliver", &id.to_string()]))),
+        None,
+    )
+    .ok();
+    assert_eq!(s.sent().len(), 2, "{:?}", s.sent());
+}
+
 /// A delivered (sent) message is not sent again at each Stop of the sender
 #[test]
 fn stop_does_not_resend_already_delivered_message() {

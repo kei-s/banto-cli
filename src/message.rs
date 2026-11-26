@@ -56,13 +56,24 @@ macro_rules! unread_sql {
 }
 pub(crate) use unread_sql;
 
-/// "Not delivered yet" as SQL (`m` is the alias of messages): no `sent` attempt in deliveries. For messages to the banto
-/// this is also the wake dedupe: a Posted SDK input and the terminal watcher's exit 2 both write a `sent` row
-/// ([`mark_banto_woken`]), so one message wakes the banto once, whatever its kind.
+/// "Delivered" as SQL (`m` is the alias of messages): a `sent` attempt in deliveries with no `returned` row after it (the
+/// recipient ended its turn past the Stop block with the message unread, [`crate::deliver::hand_back`]). For messages
+/// to the banto this is also the wake dedupe: a Posted SDK input and the terminal watcher's exit 2 both write a `sent`
+/// row ([`mark_banto_woken`]), so one message wakes the banto once, whatever its kind (nothing writes `returned` for
+/// the banto).
+macro_rules! delivered_sql {
+    () => {
+        // 'sent' and 'returned' are `deliver::Attempt::Sent` and `Attempt::Returned`
+        "EXISTS (SELECT 1 FROM deliveries d WHERE d.message=m.id AND d.result='sent'
+           AND NOT EXISTS (SELECT 1 FROM deliveries b WHERE b.message=m.id AND b.result='returned' AND b.rowid > d.rowid))"
+    };
+}
+pub(crate) use delivered_sql;
+
+/// "Not delivered yet" as SQL: not [`delivered_sql`].
 macro_rules! not_sent_sql {
     () => {
-        // 'sent' is `deliver::Attempt::Sent`
-        "NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message=m.id AND d.result='sent')"
+        concat!("NOT ", crate::message::delivered_sql!())
     };
 }
 pub(crate) use not_sent_sql;

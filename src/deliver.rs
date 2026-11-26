@@ -36,7 +36,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::context::{self, Binding, Role};
 use crate::env::Env;
@@ -104,8 +104,8 @@ pub enum Delivery {
 
 crate::word::word_enum! {
     /// The word of one delivery attempt in deliveries.result: every writer passes one ([`message::record_delivery`]) and
-    /// the readers parse it here. "Delivered" is a row with [`Attempt::Sent`] (the SQL fragment `not_sent_sql` of
-    /// message writes the same word).
+    /// the readers parse it here. "Delivered" is a row with [`Attempt::Sent`] and no [`Attempt::Returned`] after it (the
+    /// SQL fragment `delivered_sql` of message writes the same words).
     pub enum Attempt {
         /// hc send accepted it, an SDK host passed it, the terminal watcher woke the banto for it, or the receiver's wait
         /// saw it
@@ -121,6 +121,9 @@ crate::word::word_enum! {
         Done => "done",
         Draft => "draft",
         Waiting => "waiting",
+        /// the recipient ended its continued turn past the Stop block with the message still unread ([`hand_back`]):
+        /// the `sent` before it no longer counts, so the message is undelivered again
+        Returned => "returned",
     }
 }
 
@@ -705,13 +708,33 @@ pub fn deliver_posted(l: &mut Ledger, env: &Env, id: i64) -> Res<Delivery> {
     Ok(d)
 }
 
-/// Whether it was delivered (a deliveries row with result='sent'). Delivered messages are not delivered again.
+/// Whether it was delivered (`message::delivered_sql`: a `sent` row and no `returned` row after it). Delivered messages
+/// are not delivered again.
 pub fn was_sent(conn: &Connection, id: i64) -> Res<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE message=?1 AND result=?2)",
-        params![id, Attempt::Sent],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .query_row(
+            concat!(
+                "SELECT ",
+                message::delivered_sql!(),
+                " FROM messages m WHERE m.id=?1"
+            ),
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// The recipient ended its continued turn past the Stop block with `ids` still unread: the wake it got did not make it
+/// read them, so each delivered one gets a `returned` row and is undelivered again (the watcher's redelivery, the next
+/// Stop and the stale notice pick it up). Only the Stop hook of a lead, worker or reviewer calls it.
+pub fn hand_back(conn: &Connection, ids: &[i64]) -> Res<()> {
+    for id in ids {
+        if was_sent(conn, *id)? {
+            message::record_delivery(conn, *id, None, Attempt::Returned)?;
+        }
+    }
+    Ok(())
 }
 
 /// An undelivered message ([`undelivered`]).

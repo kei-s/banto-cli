@@ -736,8 +736,12 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
         return Ok(HookOut::silent());
     }
     let max = unread.last().map(|(i, _)| *i).unwrap_or(0);
-    // in a continuation turn (stop_hook_active), only for unread messages newer than those given in the earlier block
+    // in a continuation turn (stop_hook_active), only for unread messages newer than those given in the earlier block.
+    // The turn ends with them unread: the delivered ones go back to the undelivered ones (`deliver::hand_back`), so that
+    // a redelivery or the stale notice reaches them again (best-effort, like the mark below: Stop must not wait)
     if active && max <= last {
+        let ids: Vec<i64> = unread.iter().map(|(i, _)| *i).collect();
+        let _ = l.write_quiet(|tx| deliver::hand_back(tx, &ids));
         turn_ended(&env, &mut l, role, bind);
         return Ok(HookOut::silent());
     }

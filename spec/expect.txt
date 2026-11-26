@@ -13,6 +13,7 @@ Mail MailUnlockBeforeReread invariant:NoSendWhileWaiting
 Mail MailBgWaitDies invariant:SentMeansSomeoneWillRead
 Mail MailDeliverNoReread invariant:WithdrawnIsInert
 Mail MailKeptDeferred invariant:DeliveredOnce
+Mail MailNoHandBack invariant:SentMeansSomeoneWillRead
 Mail MailLateSend invariant:UnreadReadWithinK
 Mail MailSlowWait invariant:WaitReturnsOnMail
 
