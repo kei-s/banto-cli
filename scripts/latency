@@ -1,0 +1,160 @@
+#!/bin/sh
+# Time how long a message takes to reach a lead that waits for it in `bnt wait`, and print the median and the 90th
+# percentile. Not run in CI (times depend on the machine); run it before and after a change with the same build kind.
+# Usage: scripts/latency <bnt binary> [runs (default 20)]
+#   L1: the banto's `bnt post request` -> the lead's `bnt wait` returns
+#   L2: a bound worker's `bnt report` -> the lead's `bnt wait` returns
+# Prints one line per run (the post or report itself, and post to return, in ms), then for L1 and L2 the median and the
+# 90th percentile of "post to return". Exit 0, or 2 on a usage error or when bnt fails.
+# - Each run uses a throwaway HOME and BANTO_ROOT (removed at the end). No terminal host: the delivery sees the wait
+#   lock and leaves the message to the wait (deliveries result `waiting`), so no real terminal or service is touched
+# - The wait starts first; the post goes 0.3 s after the wait's ready mark (BANTO_DEV_WAIT_READY), so that the wait is in
+#   its reread loop. A time is the wall clock measured with perl's Time::HiRes
+set -eu
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "Usage: scripts/latency <bnt binary> [runs]" >&2
+  exit 2
+fi
+bnt="$1"
+runs="${2:-20}"
+case "${runs}" in
+'' | *[!0-9]* | 0)
+  echo "runs must be a positive integer: ${runs}" >&2
+  exit 2
+  ;;
+esac
+if [ ! -x "${bnt}" ]; then
+  echo "no bnt binary: ${bnt}" >&2
+  exit 2
+fi
+bnt="$(cd "$(dirname "${bnt}")" && pwd)/$(basename "${bnt}")"
+base="$(cd "${TMPDIR:-/tmp}" && pwd)"
+tmp="$(mktemp -d "${base}/bnt-latency.XXXXXX")"
+wpid=""
+# shellcheck disable=SC2329 # called from the trap
+cleanup() {
+  if [ -n "${wpid}" ]; then
+    kill "${wpid}" 2>/dev/null || true
+    wait "${wpid}" 2>/dev/null || true
+  fi
+  case "${tmp:?}" in
+  "${base:?}"/bnt-latency.*) rm -rf "${tmp:?}" ;;
+  *) echo "the throwaway root is not where it should be, so it is kept: ${tmp}" >&2 ;;
+  esac
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+job="20261116-demo-x"
+ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+nap() { perl -e 'select(undef, undef, undef, $ARGV[0])' "$1"; }
+
+# Runs bnt in the sandbox ${dir} with only the given variables
+sb() {
+  env -i HOME="${dir}/home" TZ=Asia/Tokyo PATH=/usr/bin:/bin BANTO_ROOT="${dir}/root" \
+    BANTO_HC_BIN="${dir}/no-hc" BANTO_GH_BIN="${dir}/no-gh" "$@"
+}
+
+# Fails with the output of a bnt step that did not end with exit 0
+must() {
+  what="$1"
+  shift
+  if ! "$@" >"${dir}/step.out" 2>&1; then
+    echo "${what} failed:" >&2
+    cat "${dir}/step.out" >&2
+    exit 2
+  fi
+}
+
+# A new sandbox: a job, a bound lead, a registered banto and (for L2) a bound worker of task t1
+setup() {
+  dir="${tmp}/run"
+  rm -rf "${dir}"
+  mkdir -p "${dir}/home"
+  must "dev seed-job" sb BANTO_DEV=1 "${bnt}" dev seed-job "${job}" --state active
+  must "dev bind lead" sb BANTO_DEV=1 "${bnt}" dev bind --job "${job}" --role lead --bind bind-lead-0001 \
+    --session session-lead-1
+  must "banto register" sb HC_TERMINAL_ID=term-banto-1 CLAUDE_CODE_SESSION_ID=session-banto-1 "${bnt}" banto register
+  must "dev bind worker" sb BANTO_DEV=1 "${bnt}" dev bind --job "${job}" --role worker --task t1 \
+    --bind bind-worker-0001 --session session-worker-1
+}
+
+# Starts the lead's wait in the background and returns after its ready mark and 0.3 s
+start_wait() {
+  ready="${dir}/ready"
+  (
+    sb BANTO_DEV=1 BANTO_DEV_WAIT_READY="${ready}" BANTO_ROLE=lead BANTO_JOB="${job}" BANTO_BIND=bind-lead-0001 \
+      CLAUDE_CODE_SESSION_ID=session-lead-1 "${bnt}" wait --message --timeout 30 >"${dir}/wait.out" 2>&1 || true
+    ms >"${dir}/end"
+  ) &
+  wpid=$!
+  n=0
+  while [ ! -s "${ready}" ]; do
+    n=$((n + 1))
+    if [ "${n}" -gt 1500 ]; then
+      echo "the wait did not get ready:" >&2
+      cat "${dir}/wait.out" >&2
+      exit 2
+    fi
+    nap 0.02
+  done
+  nap 0.3
+}
+
+# Waits for the background wait and checks that it returned on the message
+end_wait() {
+  wait "${wpid}" || true
+  wpid=""
+  if ! grep -q '^Got: 1 unread' "${dir}/wait.out"; then
+    echo "the wait did not return on the message:" >&2
+    cat "${dir}/wait.out" >&2
+    exit 2
+  fi
+}
+
+# One L1 run: prints "post_ms total_ms"
+l1() {
+  setup
+  start_wait
+  t0=$(ms)
+  echo "please do x" | sb HC_TERMINAL_ID=term-banto-1 CLAUDE_CODE_SESSION_ID=session-banto-1 \
+    "${bnt}" post request "${job}" >"${dir}/post.out" 2>&1 || true
+  t1=$(ms)
+  end_wait
+  echo "$((t1 - t0)) $(($(cat "${dir}/end") - t0))"
+}
+
+# One L2 run: prints "report_ms total_ms"
+l2() {
+  setup
+  printf 'STATUS: DONE\n' >"${dir}/report.md"
+  start_wait
+  t0=$(ms)
+  sb BANTO_ROLE=worker BANTO_JOB="${job}" BANTO_TASK=t1 BANTO_BIND=bind-worker-0001 \
+    CLAUDE_CODE_SESSION_ID=session-worker-1 "${bnt}" report --file "${dir}/report.md" >"${dir}/post.out" 2>&1 || true
+  t1=$(ms)
+  end_wait
+  echo "$((t1 - t0)) $(($(cat "${dir}/end") - t0))"
+}
+
+# The median and the 90th percentile (nearest rank) of the numbers in file $1
+stats() {
+  sort -n "$1" | awk '{ v[NR] = $1 } END {
+    m = (NR % 2) ? v[(NR + 1) / 2] : int((v[NR / 2] + v[NR / 2 + 1]) / 2)
+    r = int((NR * 9 + 9) / 10)
+    printf "median_ms %d p90_ms %d (n=%d)\n", m, v[r], NR
+  }'
+}
+
+for name in l1 l2; do
+  : >"${tmp}/${name}"
+  i=1
+  while [ "${i}" -le "${runs}" ]; do
+    line=$("${name}")
+    echo "${name} run ${i}: post_ms ${line% *} post_to_return_ms ${line#* }"
+    echo "${line#* }" >>"${tmp}/${name}"
+    i=$((i + 1))
+  done
+done
+echo "L1 (post request -> lead wait returns): $(stats "${tmp}/l1")"
+echo "L2 (worker report -> lead wait returns): $(stats "${tmp}/l2")"
