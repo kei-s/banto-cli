@@ -1101,6 +1101,93 @@ fn sdk_banto_handoff_holds_until_first_prompt_and_carries_unprocessed() {
     assert_eq!(conv_hold(&s, CONV_SID), Value::Null);
 }
 
+/// Puts a handoff memo as the SDK banto of conversation `sid`.
+fn sdk_handoff_as(s: &Sandbox, sid: &str) {
+    let p = s.dir.join("memo.md");
+    std::fs::write(
+        &p,
+        "## Where we left off\nB\n\n## On hold\nnone\n\n## User preferences\nshort\n",
+    )
+    .unwrap();
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", sid)
+            .env(names::env_var("SURFACE"), "sdk")
+            .args(["banto", "handoff", "--file"])
+            .arg(&p),
+        None,
+    )
+    .ok();
+}
+
+/// After a handoff: waits for the `n`-th start of the host (hc run), then puts a fake host in place of `old` on the new
+/// conversation's socket and claims epoch `epoch` with it. Returns the host and the new conversation.
+fn relaunched(s: &Sandbox, old: FakeHost, n: usize, epoch: i64) -> (FakeHost, String) {
+    let args = s.dir.join(format!("hc-run.{n}.args"));
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(30), || args.exists()
+            && arg_after(&s.hc_run_args(n), "--epoch").is_some()),
+        "the host starts again"
+    );
+    let sid = arg_after(&s.hc_run_args(n), "--session-id").unwrap();
+    let sock: String = s
+        .db()
+        .query_row("SELECT sock FROM convs WHERE session_id=?1", [&sid], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    drop(old);
+    let h = FakeHost::start_at(&std::path::PathBuf::from(sock));
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            TERM,
+            "--epoch",
+            &epoch.to_string(),
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    (h, sid)
+}
+
+/// A conversation replaced before it got its start text passes that text on to the next conversation.
+#[test]
+fn sdk_banto_handoff_before_the_start_text_passes_it_on() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    *h.close_reply.lock().unwrap() = serde_json::json!({"ok": true,
+        "unprocessed": [{"input_id": "in-1", "text": "the words before the first handoff"}]})
+    .to_string();
+    claimed_banto(&s, &h.path);
+    sdk_handoff(&s);
+    host_state(&s, "idle", 1);
+    let (h2, sid2) = relaunched(&s, h, 0, 2);
+    // the user's words keep the new conversation working, so its start text waits for its idle, and it hands off again
+    host_state(&s, "working", 2);
+    sdk_handoff_as(&s, &sid2);
+    host_state(&s, "idle", 2);
+    assert!(h2.inputs().is_empty(), "{:?}", h2.inputs());
+    let (h3, _) = relaunched(&s, h2, 1, 3);
+    host_state(&s, "idle", 3);
+    let inputs = h3.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("the words before the first handoff"),
+        "{inputs:?}"
+    );
+}
+
 /// A terminal banto is not restarted after handoff --file (it only suggests /clear).
 #[test]
 fn terminal_banto_handoff_does_not_relaunch() {

@@ -729,10 +729,19 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     }
     // the words the earlier conversation did not process become the start text of the new conversation (through the
     // hold). When the reply cannot be read, record that some may have been dropped and pass a notice to the new
-    // conversation (placed before the start; pass_first_prompt passes it at the idle after the claim)
+    // conversation (placed before the start; pass_first_prompt passes it at the idle after the claim). A start text the
+    // earlier conversation never got (it was replaced before its idle) comes first
     l.write(|tx| {
-        let (text, op, data) = match &closed {
-            Ok(u) if u.is_empty() => return Ok(()),
+        let left = take_left_prompt(tx, &c)?;
+        let (text, op, mut data) = match &closed {
+            Ok(u) if u.is_empty() => match &left {
+                Some(_) => (
+                    String::new(),
+                    names::OP_HANDOFF_CARRY,
+                    json!({"term": term, "to": c.session_id, "count": 0, "input_ids": []}),
+                ),
+                None => return Ok(()),
+            },
             Ok(u) => (
                 u.iter()
                     .map(|(_, t)| t.as_str())
@@ -748,6 +757,12 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                 json!({"term": term, "to": c.session_id, "why": why}),
             ),
         };
+        data["left"] = json!(left.is_some());
+        let text = [left.unwrap_or_default(), text]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
         ledger::meta_put(tx, &prompt_key(&c.session_id), &text)?;
         hold_event(tx, op, data)
     })?;
@@ -763,6 +778,30 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         c.session_id
     );
     Ok(())
+}
+
+/// The start text of the conversation that `c` replaces, when that one was replaced before its idle passed it. Taken:
+/// the meta goes, so the text passes once, to `c`.
+fn take_left_prompt(conn: &Connection, c: &Conv) -> Res<Option<String>> {
+    let prev: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT session_id FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}' AND epoch=?2
+                 ORDER BY rowid DESC LIMIT 1"
+            ),
+            params![c.term, c.epoch - 1],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(prev) = prev else {
+        return Ok(None);
+    };
+    let key = prompt_key(&prev);
+    let text = ledger::meta_get(conn, &key)?;
+    if text.is_some() {
+        ledger::meta_del(conn, &key)?;
+    }
+    Ok(text)
 }
 
 /// The cwd it starts in is not the old row's cwd but [`banto_cwd`] (the banto home is written again first), and the new
