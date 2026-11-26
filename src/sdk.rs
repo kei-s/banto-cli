@@ -57,14 +57,6 @@ crate::word::word_enum! {
     }
 }
 
-/// The words a host may write with `sdk state`.
-pub const STATES: &[ConvState] = &[
-    ConvState::Idle,
-    ConvState::Working,
-    ConvState::Blocked,
-    ConvState::Lost,
-];
-
 /// The why bnt writes when it finds a lost host.
 pub const WHY_HOST_GONE: &str = "host-gone";
 
@@ -247,21 +239,180 @@ fn must_sdk_conv(conn: &Connection, term: &str) -> Res<Conv> {
     })
 }
 
-/// Writes the state (state, state_at and pending of convs, and terms.status of the same name).
-fn put_state(conn: &Connection, c: &Conv, state: ConvState, pending: Option<i64>) -> Res<()> {
-    let now = timefmt::now_ms();
-    conn.execute(
-        "UPDATE convs SET state=?2, state_at=?3, pending=coalesce(?4, pending) WHERE session_id=?1",
-        params![c.session_id, state, now, pending],
-    )?;
-    context::set_status(
-        conn,
-        &c.term,
-        state.into(),
-        now,
-        context::StatusWrite::Always,
-    )?;
-    Ok(())
+/// The states of an open conversation that a host writes with `sdk state` (lost goes to [`transition::lose`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    Idle,
+    Working,
+    Blocked,
+}
+
+impl From<Open> for ConvState {
+    fn from(o: Open) -> ConvState {
+        match o {
+            Open::Idle => ConvState::Idle,
+            Open::Working => ConvState::Working,
+            Open::Blocked => ConvState::Blocked,
+        }
+    }
+}
+
+/// What a host writes with `sdk state <word>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostState {
+    Open(Open),
+    Lost,
+}
+
+impl HostState {
+    /// The words a host may write, in the order of the usage text.
+    const ALL: [HostState; 4] = [
+        HostState::Open(Open::Idle),
+        HostState::Open(Open::Working),
+        HostState::Open(Open::Blocked),
+        HostState::Lost,
+    ];
+
+    fn conv(self) -> ConvState {
+        match self {
+            HostState::Open(o) => o.into(),
+            HostState::Lost => ConvState::Lost,
+        }
+    }
+
+    fn parse(word: &str) -> Option<HostState> {
+        HostState::ALL
+            .into_iter()
+            .find(|h| h.conv().as_str() == word)
+    }
+}
+
+/// Why a conversation became lost (the actor and the why of events op=lost).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lost<'a> {
+    /// bnt: no answer on the socket and a dead owner pid
+    HostGone,
+    /// bnt: a row made before its claim that was not claimed within the claim grace
+    NeverClaimed,
+    /// bnt: the host could not be started or restarted
+    LaunchFailed,
+    /// the host itself (`sdk state lost`), with its why and pending count
+    Host {
+        why: Option<&'a str>,
+        pending: Option<i64>,
+    },
+}
+
+/// Who closed a conversation and why (the actor and the why of events op=close), and whether terms.status becomes
+/// closed too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Close {
+    /// the host (`sdk closed`)
+    Host,
+    /// bnt's cleanup (`bnt sdk close`, which finish hands off)
+    Cleanup,
+    /// the banto handoff closes the old conversation; a new row of the same terminal name takes over
+    Handoff,
+    /// banto start --sdk or a lead host's launch closes the earlier open conversations of the role or the terminal name
+    Replaced,
+    /// a reopen closes the earlier conversations of the lead's terminal name
+    Reopen,
+}
+
+impl Close {
+    fn actor(self) -> &'static str {
+        match self {
+            Close::Host => ACTOR_HOST,
+            Close::Cleanup | Close::Handoff | Close::Replaced | Close::Reopen => ACTOR_BANTO,
+        }
+    }
+
+    fn why(self) -> Option<&'static str> {
+        match self {
+            Close::Host => None,
+            Close::Cleanup => Some(WHY_CLEANUP),
+            Close::Handoff => Some(WHY_HANDOFF),
+            Close::Replaced => Some(WHY_REPLACED),
+            Close::Reopen => Some(WHY_REOPEN),
+        }
+    }
+
+    /// Whether terms.status becomes closed too. Not when the terminal name's state belongs to a newer conversation
+    /// (the one that replaces it; its claim makes the terminal idle).
+    fn closes_term(self) -> bool {
+        match self {
+            Close::Host | Close::Cleanup => true,
+            Close::Handoff | Close::Replaced | Close::Reopen => false,
+        }
+    }
+}
+
+/// The transitions of a conversation (transitions 73 to 80 of stage 20a). Each one writes convs and, where the terminal
+/// is the conversation's, terms.status with the same time, and its events op=conv line. The guards (the epoch, a
+/// closed conversation staying closed, the row not changed meanwhile) are in the callers, which read the row first.
+pub(crate) mod transition {
+    use rusqlite::{Connection, params};
+
+    use super::{ACTOR_BANTO, ACTOR_HOST, Close, Conv, ConvState, Lost, Open};
+    use super::{WHY_HOST_GONE, WHY_LAUNCH_FAILED, WHY_NEVER_CLAIMED, event};
+    use crate::context;
+    use crate::error::Res;
+    use crate::timefmt;
+
+    /// Writes the state: convs.state, state_at and pending (kept when None), and terms.status of the same name when
+    /// `term` (one time for both).
+    fn write(
+        conn: &Connection,
+        c: &Conv,
+        state: ConvState,
+        pending: Option<i64>,
+        term: bool,
+    ) -> Res<()> {
+        let now = timefmt::now_ms();
+        conn.execute(
+            "UPDATE convs SET state=?2, state_at=?3, pending=coalesce(?4, pending) WHERE session_id=?1",
+            params![c.session_id, state, now, pending],
+        )?;
+        if term {
+            context::set_status(
+                conn,
+                &c.term,
+                state.into(),
+                now,
+                context::StatusWrite::Always,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// before claim -> idle (`sdk claim`; the caller wrote the owner pid and, for the banto, its terminal row).
+    pub fn claim(conn: &Connection, c: &Conv) -> Res<()> {
+        write(conn, c, ConvState::Idle, None, true)?;
+        event(conn, c, ACTOR_HOST, "claim", None)
+    }
+
+    /// open -> idle, working or blocked (`sdk state`). No event.
+    pub fn set(conn: &Connection, c: &Conv, state: Open, pending: Option<i64>) -> Res<()> {
+        write(conn, c, state.into(), pending, true)
+    }
+
+    /// -> lost.
+    pub fn lose(conn: &Connection, c: &Conv, why: Lost) -> Res<()> {
+        let (actor, why, pending) = match why {
+            Lost::HostGone => (ACTOR_BANTO, Some(WHY_HOST_GONE), None),
+            Lost::NeverClaimed => (ACTOR_BANTO, Some(WHY_NEVER_CLAIMED), None),
+            Lost::LaunchFailed => (ACTOR_BANTO, Some(WHY_LAUNCH_FAILED), None),
+            Lost::Host { why, pending } => (ACTOR_HOST, why, pending),
+        };
+        write(conn, c, ConvState::Lost, pending, true)?;
+        event(conn, c, actor, "lost", why)
+    }
+
+    /// -> closed.
+    pub fn close(conn: &Connection, c: &Conv, by: Close) -> Res<()> {
+        write(conn, c, ConvState::Closed, None, by.closes_term())?;
+        event(conn, c, by.actor(), "close", by.why())
+    }
 }
 
 /// Called after idle was written (after the commit): delivers the undelivered messages to that terminal to the host
@@ -459,11 +610,7 @@ fn relaunch_if_requested(l: &mut Ledger, env: &Env, term: &str) -> Res<bool> {
         let Some(old) = relaunch_due(tx, term)? else {
             return Ok(None);
         };
-        tx.execute(
-            "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
-            params![old.session_id, ConvState::Closed, timefmt::now_ms()],
-        )?;
-        event(tx, &old, ACTOR_BANTO, "close", Some(WHY_HANDOFF))?;
+        transition::close(tx, &old, Close::Handoff)?;
         ledger::meta_del(tx, RELAUNCH_META)?;
         let new = Conv {
             session_id: new_uuid()?,
@@ -490,8 +637,7 @@ fn relaunch_if_requested(l: &mut Ledger, env: &Env, term: &str) -> Res<bool> {
     };
     if let Err(e) = spawn_relaunch(env, term, new.epoch) {
         let _ = l.write(|tx| {
-            put_state(tx, &new, ConvState::Lost, None)?;
-            event(tx, &new, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))?;
+            transition::lose(tx, &new, Lost::LaunchFailed)?;
             clear_hold(tx, term, WHY_LAUNCH_FAILED)
         });
         // the old host is still open; do not leave it held
@@ -587,8 +733,7 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     })?;
     if let Err(f) = relaunch_host(&mut l, env, &c) {
         let _ = l.write(|tx| {
-            put_state(tx, &c, ConvState::Lost, None)?;
-            event(tx, &c, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))?;
+            transition::lose(tx, &c, Lost::LaunchFailed)?;
             clear_hold(tx, term, WHY_LAUNCH_FAILED)
         });
         return Err(f);
@@ -921,8 +1066,7 @@ pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<
             return Ok(());
         };
         if now.state != Some(ConvState::Closed) {
-            put_state(tx, &now, ConvState::Closed, None)?;
-            event(tx, &now, ACTOR_BANTO, "close", Some(WHY_CLEANUP))?;
+            transition::close(tx, &now, Close::Cleanup)?;
         }
         Ok(())
     })?;
@@ -1116,13 +1260,12 @@ fn write_lost(tx: &Connection, gone: &[Conv]) -> Res<Vec<String>> {
         if now != Some((c.epoch, c.state)) {
             continue;
         }
-        put_state(tx, c, ConvState::Lost, None)?;
         let why = if c.state.is_none() {
-            WHY_NEVER_CLAIMED
+            Lost::NeverClaimed
         } else {
-            WHY_HOST_GONE
+            Lost::HostGone
         };
-        event(tx, c, ACTOR_BANTO, "lost", Some(why))?;
+        transition::lose(tx, c, why)?;
         out.push(c.term.clone());
     }
     Ok(out)
@@ -1168,9 +1311,9 @@ pub fn convs_json(conn: &Connection, only: Option<&str>, lost: &[String]) -> Res
 fn usage() -> String {
     format!(
         "{BIN} {cmd} claim <terminal> --epoch N --pid <pid> --cc-version <version> | {BIN} {cmd} state <terminal> {} [--pending n] [--why <word>] [--epoch N] | {BIN} {cmd} closed <terminal> | {BIN} {cmd} relaunch <terminal> --epoch N | {BIN} {cmd} tick <terminal> --epoch N | {BIN} {cmd} close <terminal>",
-        STATES
+        HostState::ALL
             .iter()
-            .map(|s| s.as_str())
+            .map(|s| s.conv().as_str())
             .collect::<Vec<_>>()
             .join("|"),
         cmd = names::SDK_CMD
@@ -1247,15 +1390,14 @@ fn cmd_claim(rest: &[String], env: &Env, usage: &str) -> Res<()> {
             "UPDATE convs SET owner_pid=?2, cc_version=?3 WHERE session_id=?1",
             params![c.session_id, pid, ver],
         )?;
-        // make the terminal row first (so that put_state can write the same word into terms.status)
+        // make the terminal row first (so that the claim can write the same word into terms.status)
         if c.role == context::Role::Banto.kind() {
             context::register_banto(tx, term, Some(&c.session_id), Some(pid), false)?;
             // HC_TERMINAL_ID in the host's env is the hc address (the agent inherits the same value). Remember it, so that the role
             // check knows the banto by the address too
             context::set_term_addr(tx, term, env.get(crate::env::HC_TERMINAL_VAR))?;
         }
-        put_state(tx, &c, ConvState::Idle, None)?;
-        event(tx, &c, ACTOR_HOST, "claim", None)?;
+        transition::claim(tx, &c)?;
         Ok(c)
     })?;
     // no delivery inside the claim (the host passes no words until the claim returns, so waiting for input_passed would
@@ -1278,7 +1420,7 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
             ));
         }
     };
-    let Some(state) = ConvState::parse(word).filter(|s| STATES.contains(s)) else {
+    let Some(state) = HostState::parse(word) else {
         return Err(Fail::usage(
             format!("unknown state: {word}"),
             usage.to_string(),
@@ -1306,9 +1448,9 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         if epoch.is_some_and(|e| e != c.epoch) {
             return Ok(false);
         }
-        put_state(tx, &c, state, pending)?;
-        if state == ConvState::Lost {
-            event(tx, &c, ACTOR_HOST, "lost", why)?;
+        match state {
+            HostState::Open(o) => transition::set(tx, &c, o, pending)?,
+            HostState::Lost => transition::lose(tx, &c, Lost::Host { why, pending })?,
         }
         Ok(true)
     })?;
@@ -1318,10 +1460,10 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         );
         return Ok(());
     }
-    if state == ConvState::Idle {
+    if state == HostState::Open(Open::Idle) {
         after_idle(&mut l, env, term)?;
     }
-    println!("State of terminal {term}: {state}");
+    println!("State of terminal {term}: {}", state.conv());
     Ok(())
 }
 
@@ -1442,8 +1584,7 @@ fn cmd_closed(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     l.space_guard = false;
     l.write(|tx| {
         let c = must_sdk_conv(tx, term)?;
-        put_state(tx, &c, ConvState::Closed, None)?;
-        event(tx, &c, ACTOR_HOST, "close", None)
+        transition::close(tx, &c, Close::Host)
     })?;
     println!("Closed the conversation of terminal {term}");
     Ok(())
@@ -2122,11 +2263,7 @@ pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::
             .query_map(params![conv.term], conv_of)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for c in &old {
-            tx.execute(
-                "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
-                params![c.session_id, ConvState::Closed, timefmt::now_ms()],
-            )?;
-            event(tx, c, ACTOR_BANTO, "close", Some(WHY_REPLACED))?;
+            transition::close(tx, c, Close::Replaced)?;
         }
         // the generation is the next after the largest of the terminal name's rows (even with a closed row whose generation an
         // earlier job's reopen raised, the claim picks this row)
@@ -2141,10 +2278,7 @@ pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::
     .map(|e| conv.epoch = e)?;
     let a = lead_host_args(env, &l.root, la, &sid, conv.epoch, false)?;
     if let Err(f) = hc::run_bg(hc_path, &a) {
-        let _ = l.write(|tx| {
-            put_state(tx, &conv, ConvState::Lost, None)?;
-            event(tx, &conv, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))
-        });
+        let _ = l.write(|tx| transition::lose(tx, &conv, Lost::LaunchFailed));
         return Err(Fail::new(
             f.code,
             format!(
@@ -2236,11 +2370,7 @@ pub fn reopen_lead_host(
         // terms.status is not written (it is the state of the new conversation with the same terminal name; the claim makes it
         // idle)
         for c in &old {
-            tx.execute(
-                "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
-                params![c.session_id, ConvState::Closed, timefmt::now_ms()],
-            )?;
-            event(tx, c, ACTOR_BANTO, "close", Some(WHY_REOPEN))?;
+            transition::close(tx, c, Close::Reopen)?;
         }
         start(tx, &conv)?;
         let key = prompt_key(&conv.session_id);
@@ -2254,10 +2384,7 @@ pub fn reopen_lead_host(
     })?;
     let args = lead_host_args(env, &l.root, la, &conv.session_id, conv.epoch, true)?;
     if let Err(f) = restart_host(hc_path, &la.term, &args) {
-        let _ = l.write(|tx| {
-            put_state(tx, &conv, ConvState::Lost, None)?;
-            event(tx, &conv, ACTOR_BANTO, "lost", Some(WHY_LAUNCH_FAILED))
-        });
+        let _ = l.write(|tx| transition::lose(tx, &conv, Lost::LaunchFailed));
         return Err(Fail::new(
             f.code,
             format!(
@@ -2368,11 +2495,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
             .query_map(params![conv.role, conv.session_id], conv_of)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for c in &old {
-            tx.execute(
-                "UPDATE convs SET state=?2, state_at=?3 WHERE session_id=?1",
-                params![c.session_id, ConvState::Closed, timefmt::now_ms()],
-            )?;
-            event(tx, c, ACTOR_BANTO, "close", Some(WHY_REPLACED))?;
+            transition::close(tx, c, Close::Replaced)?;
         }
         Ok(())
     };
@@ -2404,8 +2527,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     if let Err(f) = hc::run_bg(&hc_path, &args) {
         // a conversation that never started is made lost (no wait for the claim)
         let _ = l.write(|tx| {
-            put_state(tx, &conv, ConvState::Lost, None)?;
-            event(tx, &conv, ACTOR_BANTO, "lost", Some("launch-failed"))?;
+            transition::lose(tx, &conv, Lost::LaunchFailed)?;
             // put the take-over registration back to the old banto (the notice mark goes too)
             if take_live && let (Some(pt), ps, pp) = &prev_reg {
                 context::register_banto(tx, pt, ps.as_deref(), *pp, false)?;
