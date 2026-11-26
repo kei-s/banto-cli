@@ -235,7 +235,7 @@ pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
         auto_off(l, &job, flow::pr_number_of(&r)?, "serial-sync")?;
     }
     out.approved = l
-        .read(|tx| flow::latest_approval(tx, &job, "merge"))?
+        .read(|tx| crate::approval::approval(tx, &job, "merge"))?
         .is_some();
     if let Some((gh, n)) = &auto {
         out.automerge = Some(reenable(l, env, &r, &iwt, gh, *n, &base, &head)?);
@@ -273,23 +273,22 @@ fn reenable(
     let job = r.name.as_str();
     let was = l.read(|tx| flow::pr_head(tx, job))?;
     let needs = Config::load(env).asks_id(flow::ASK_MERGE);
-    let approval = l.read(|tx| flow::latest_approval(tx, job, "merge"))?;
-    // for a delegated approval, the head kept in the approval's events is the approved head, the same carry as for buttons
-    let delegated = match approval {
-        Some(ap) if needs => l.read(|tx| crate::delegate::delegated_head(tx, job, ap))?,
+    let merge = l.read(|tx| crate::approval::approval(tx, job, "merge"))?;
+    // the head the approval is bound to (for a delegated approval, the head kept in the approval's events; the same
+    // carry as for buttons). Only read when the config needs the approval
+    let bound = match &merge {
+        Some(a) if needs => Some(l.read(|tx| a.head(tx, job))?),
         _ => None,
     };
-    let approved = match (approval, &delegated) {
-        (_, Some(d)) => d.head().map(str::to_string),
-        (Some(ap), None) => l.read(|tx| flow::approved_head(tx, job, ap))?,
-        (None, None) => None,
-    };
+    let approval = merge.map(|a| a.id);
+    let approved = bound.as_ref().and_then(|b| b.sha().map(str::to_string));
+    let delegated = bound.as_ref().is_some_and(crate::approval::Head::delegated);
     let carried: std::result::Result<Option<Carry>, String> = if !needs {
         Ok(None)
     } else {
         match (approval, approved.as_deref()) {
             (None, _) => Err("no merge approval (--approve merge answer) in the ledger".into()),
-            (Some(ap), None) if delegated.is_some() => {
+            (Some(ap), None) if delegated => {
                 Err(format!("the delegated approval (message {ap}) has no head"))
             }
             (Some(ap), None) => Err(format!(
@@ -297,7 +296,7 @@ fn reenable(
             )),
             (Some(_), Some(a)) if same_sha(a, head) => Ok(None),
             (Some(_), Some(a)) => {
-                carry_approval(l, env, r, iwt, base, a, head, delegated.is_some()).map(Some)
+                carry_approval(l, env, r, iwt, base, a, head, delegated).map(Some)
             }
         }
     };

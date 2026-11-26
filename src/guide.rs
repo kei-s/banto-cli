@@ -13,6 +13,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::approval;
 use crate::config::Config;
 use crate::context::{self, Ctx, Role};
 use crate::ctx::{full_only, open_ctx};
@@ -1134,10 +1135,12 @@ fn install_next(
         return Ok(n);
     }
     let repo = r.repo.as_deref().unwrap_or("<repo>");
-    let merge_ok = flow::latest_approval(conn, &r.name, "merge")?.unwrap_or(0);
-    // the same answer (--approve merge,install) has the same ID. An install approval from before the merge approval is not
-    // used (bnt self install checks the same on its copy of the ledger)
-    let approved = flow::latest_approval(conn, &r.name, "install")?.filter(|id| *id >= merge_ok);
+    // an install approval from before the merge approval is not used (bnt self install checks the same on its copy of
+    // the ledger)
+    let approved = match approval::approval(conn, &r.name, "install")? {
+        Some(a) if approval::merge_after(conn, &r.name, a.id)?.is_none() => Some(a.id),
+        Some(_) | None => None,
+    };
     let why = format!("PR #{} is merged ({})", m.number, flow::short(&m.sha));
     let ask_text = format!(
         "ask for the install approval (--approve install) with cat question.md | {BIN} post question (the banto asks the user with a button and, when it is pressed, answers with {BIN} post answer <ID> --approve install. Put the job name or #PR in the question. A text answer is not an approval)"
@@ -2272,7 +2275,10 @@ fn to_base_next(
     let line = format!(
         "No remote: no PR, sync or automerge. After the merge approval, {BIN} merge --to-base puts the integration branch {int} into {base} with --no-ff ({BIN} help merge, step 7)"
     );
-    let mut n = match (merged, flow::latest_approval(conn, &r.name, "merge")?) {
+    let mut n = match (
+        merged,
+        approval::approval(conn, &r.name, "merge")?.map(|a| a.id),
+    ) {
         (Some((m, _)), _) => Next::new(
             "base-merged",
             format!(
@@ -2657,9 +2663,10 @@ fn lead_step(
         }
         // there is a PR before auto-merge and a merge approval (--approve merge): automerge enable is next
         if let (Some(url), None) = (&r.pr_url, crate::flow::pr_head(conn, job)?)
-            && let Some(id) = flow::latest_approval(conn, job, "merge")?
-            && !flow::approval_refused(conn, job, id)?
+            && let Some(ap) = approval::approval(conn, job, "merge")?
+            && !ap.refused(conn, job)?
         {
+            let id = ap.id;
             let mut n = Next::new(
                 "approved",
                 format!("{why}. Merge approval: {id}"),

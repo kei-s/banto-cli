@@ -36,7 +36,7 @@ pub const ASK_DISCARD: &str = "data-delete";
 
 const EV_MERGE: &str = "merge";
 pub const EV_CLEANUP: &str = "cleanup";
-const EV_PR: &str = "pr";
+pub(crate) const EV_PR: &str = "pr";
 pub const EV_AUTOMERGE: &str = "automerge";
 
 /// The head of the job's integration branch (None without an integration branch, a git repository or the branch).
@@ -757,7 +757,9 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
         ));
     };
     let needs = Config::load(env).asks_id(ASK_MERGE);
-    let approval = l.read(|tx| latest_approval(tx, &job, "merge"))?;
+    let approval = l
+        .read(|tx| crate::approval::approval(tx, &job, "merge"))?
+        .map(|a| a.id);
     if needs {
         let Some(ap) = approval else {
             return Err(approval_fail("merge", ASK_MERGE, "merging into base"));
@@ -1159,7 +1161,8 @@ fn cleanup_rows(
         if !unmerged.is_empty() {
             let cfg = Config::load(env);
             if cfg.asks_id(ASK_DISCARD)
-                && l.read(|tx| latest_approval(tx, &job, "discard"))?.is_none()
+                && l.read(|tx| crate::approval::approval(tx, &job, "discard"))?
+                    .is_none()
             {
                 return Err(approval_fail(
                     "discard",
@@ -1948,7 +1951,9 @@ pub fn pr_create(l: &mut Ledger, env: &Env, ctx: &Ctx, title: &str, file: &Path)
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, int) = git_target(&r)?;
-    if Config::load(env).asks_id(ASK_PR) && l.read(|tx| latest_approval(tx, &job, "pr"))?.is_none()
+    if Config::load(env).asks_id(ASK_PR)
+        && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
+            .is_none()
     {
         return Err(approval_fail("pr", ASK_PR, "creating a PR"));
     }
@@ -2907,7 +2912,8 @@ pub fn automerge_enable(
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
     let needs = Config::load(env).asks_id(ASK_MERGE);
-    let approval = l.read(|tx| latest_approval(tx, &job, "merge"))?;
+    let merge = l.read(|tx| crate::approval::approval(tx, &job, "merge"))?;
+    let approval = merge.as_ref().map(|a| a.id);
     if needs && approval.is_none() {
         return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
     }
@@ -2926,22 +2932,18 @@ pub fn automerge_enable(
     // on at the current head
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let mut carried: Option<crate::sync::Carry> = None;
-    if needs {
-        let ap = approval.unwrap_or_default();
+    if let Some(a) = merge.as_ref().filter(|_| needs) {
+        let ap = a.id;
         // for a delegated approval the head kept in the approval's events is the approved head, with the same carry as for
         // buttons (chain, diff). After a carry, the range, the expiry and the approval core of the delegation are checked again
-        let delegated = l.read(|tx| crate::delegate::delegated_head(tx, &job, ap))?;
-        let approved = match &delegated {
-            Some(d) => d.head().map(str::to_string),
-            None => l.read(|tx| approved_head(tx, &job, ap))?,
-        };
+        let bound = l.read(|tx| a.head(tx, &job))?;
+        let approved = bound.sha().map(str::to_string);
         let mut ok = approved.as_deref().is_some_and(|h| same_sha(h, &head));
         // a head changed only by sync's take-ins, or one whose PR changed lines equal those at approval, carries the earlier
         // approval (checked with git)
         let mut why_not: Option<String> = None;
         if !ok && let Some(a) = approved.as_deref() {
-            match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, delegated.is_some())
-            {
+            match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, bound.delegated()) {
                 Ok(c) => {
                     carried = Some(c);
                     ok = true;
@@ -2974,7 +2976,7 @@ pub fn automerge_enable(
                     short(h),
                     why_not.as_deref().unwrap_or("?")
                 ),
-                None if delegated.is_some() => {
+                None if bound.delegated() => {
                     format!("the delegated approval (message {ap}) has no head")
                 }
                 None => format!(

@@ -2,6 +2,7 @@ pub mod agent;
 pub mod alarm;
 pub mod apprledger;
 pub mod apprnotice;
+pub mod approval;
 pub mod ask;
 pub mod askdel;
 pub mod askrelay;

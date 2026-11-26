@@ -994,8 +994,8 @@ fn approved(env: &Env, job: &str, kind: &str) -> Res<bool> {
         return Ok(false);
     };
     l.conn.busy_timeout(Duration::from_millis(BUSY_MS))?;
-    let id = l.read(|tx| crate::flow::latest_approval(tx, job, kind))?;
-    Ok(id.is_some())
+    Ok(l.read(|tx| crate::approval::approval(tx, job, kind))?
+        .is_some())
 }
 
 /// Why the lead and the banto are stopped (also the text of the banto's ask).

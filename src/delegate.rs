@@ -79,6 +79,8 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/startargs/**",
         "src/configview.rs",
         "src/configview/**",
+        "src/approval.rs",
+        "src/approval/**",
         "src/apprnotice.rs",
         "src/apprnotice/**",
         "src/apprledger.rs",
