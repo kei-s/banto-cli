@@ -373,7 +373,8 @@ pub enum Peer {
 }
 
 impl Peer {
-    /// The word written in terms.status and deliveries.peer_status.
+    /// The word written in deliveries.peer_status (terms.status gets the same word through
+    /// [`crate::context::TermStatus`]).
     pub fn word(self) -> &'static str {
         match self {
             Peer::Idle => "idle",
@@ -395,19 +396,6 @@ impl Peer {
     /// Delivery may send to it (idle, the turn ended, or no status; hc refuses a blocked one itself)
     pub fn takes_send(self) -> bool {
         matches!(self, Peer::Idle | Peer::Done | Peer::Other)
-    }
-
-    pub fn from_word(w: &str) -> Option<Peer> {
-        Some(match w {
-            "idle" => Peer::Idle,
-            "working" => Peer::Working,
-            "blocked" => Peer::Blocked,
-            "gone" | "finished" => Peer::Gone,
-            "done" | "error" => Peer::Done,
-            // an older "other" also meant done and error; read it as no status
-            "other" => Peer::Other,
-            _ => return None,
-        })
     }
 }
 

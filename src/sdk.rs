@@ -57,6 +57,26 @@ crate::word::word_enum! {
     }
 }
 
+impl ConvState {
+    /// Lost or closed: the conversation has ended (nothing is passed to it, and only a new row takes the terminal name
+    /// again).
+    pub fn ended(self) -> bool {
+        match self {
+            ConvState::Lost | ConvState::Closed => true,
+            ConvState::Idle | ConvState::Working | ConvState::Blocked => false,
+        }
+    }
+}
+
+/// The SQL condition of a convs row that has not ended (a row before its claim too): [`ConvState::ended`] in SQL.
+pub fn not_ended_sql() -> String {
+    format!(
+        "(state IS NULL OR state NOT IN ('{}','{}'))",
+        ConvState::Lost,
+        ConvState::Closed
+    )
+}
+
 /// The why bnt writes when it finds a lost host.
 pub const WHY_HOST_GONE: &str = "host-gone";
 
@@ -535,7 +555,7 @@ fn pass_first_prompt(l: &mut Ledger, env: &Env, term: &str) -> Res<bool> {
     let Some(text) = text else {
         // a conversation without start text (a new banto after a replacement with nothing carried over): release the hold at
         // the idle after the claim
-        if matches!(c.state, Some(s) if s != ConvState::Lost && s != ConvState::Closed) {
+        if c.state.is_some_and(|s| !s.ended()) {
             release_hold(l, &c)?;
         }
         return Ok(false);
@@ -562,11 +582,9 @@ pub fn request_relaunch(conn: &Connection, sid: Option<&str>) -> Res<Option<Stri
             .query_row(
                 &format!(
                     "SELECT session_id FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}'
-                       AND (state IS NULL OR state NOT IN ('{lost}','{closed}'))
-                       AND (?2 IS NULL OR session_id=?2)
+                       AND {open} AND (?2 IS NULL OR session_id=?2)
                      ORDER BY epoch DESC, coalesce(state_at, 0) DESC LIMIT 1",
-                    closed = ConvState::Closed,
-                    lost = ConvState::Lost
+                    open = not_ended_sql()
                 ),
                 params![context::Role::Banto.kind(), sid],
                 |r| r.get(0),
@@ -593,7 +611,7 @@ fn relaunch_due(conn: &Connection, term: &str) -> Res<Option<Conv>> {
     Ok(sdk_conv(conn, term)?.filter(|c| {
         c.session_id == want
             && c.role == context::Role::Banto.kind()
-            && matches!(c.state, Some(s) if s != ConvState::Lost && s != ConvState::Closed)
+            && c.state.is_some_and(|s| !s.ended())
     }))
 }
 
@@ -1033,7 +1051,7 @@ pub fn is_sdk_term(conn: &Connection, term: &str, job: &str) -> Res<bool> {
 /// terminal is not removed). Once gone, the row is closed and the terminal is killed and removed.
 pub fn close_host(l: &mut Ledger, env: &Env, hc_path: &Path, term: &str) -> Res<()> {
     let c = l.read(|tx| must_sdk_conv(tx, term))?;
-    let open = !matches!(c.state, Some(ConvState::Lost | ConvState::Closed));
+    let open = !c.state.is_some_and(ConvState::ended);
     if open {
         let sock = c
             .sock
@@ -1140,11 +1158,9 @@ pub fn banto_conv_for(
     sdk_surface: bool,
 ) -> Res<Option<Conv>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {CONV_COLS} FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}'
-           AND (state IS NULL OR state NOT IN ('{lost}','{closed}'))
+        "SELECT {CONV_COLS} FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}' AND {open}
          ORDER BY epoch DESC, state_at DESC",
-        closed = ConvState::Closed,
-        lost = ConvState::Lost
+        open = not_ended_sql()
     ))?;
     let open: Vec<Conv> = st
         .query_map(params![context::Role::Banto.kind()], conv_of)?
@@ -1477,7 +1493,7 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let mut l = open(env)?;
     l.space_guard = false;
     let c = l.read(|tx| must_sdk_conv(tx, term))?;
-    if matches!(c.state, Some(ConvState::Closed | ConvState::Lost)) || c.epoch != epoch {
+    if c.state.is_some_and(ConvState::ended) || c.epoch != epoch {
         println!(
             "The conversation of terminal {term} is closed, lost or at another epoch; no tick"
         );
@@ -2254,10 +2270,8 @@ pub fn launch_lead_host(l: &mut Ledger, env: &Env, hc_path: &Path, la: &launch::
         // close the earlier conversation with the same terminal name (the lead of an old job that was not closed), as banto
         // start --sdk does
         let mut st = tx.prepare(&format!(
-            "SELECT {CONV_COLS} FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}'
-               AND (state IS NULL OR state NOT IN ('{lost}','{closed}'))",
-            closed = ConvState::Closed,
-            lost = ConvState::Lost
+            "SELECT {CONV_COLS} FROM convs WHERE term=?1 AND surface='{SURFACE_SDK}' AND {open}",
+            open = not_ended_sql()
         ))?;
         let old = st
             .query_map(params![conv.term], conv_of)?
@@ -2489,8 +2503,9 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     let take_live = take_over && live.is_some();
     let close_old = |tx: &Connection| -> Res<()> {
         let mut st = tx.prepare(&format!(
-            "SELECT {CONV_COLS} FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}' AND session_id<>?2
-               AND (state IS NULL OR state NOT IN ('{lost}','{closed}'))", closed = ConvState::Closed, lost = ConvState::Lost))?;
+            "SELECT {CONV_COLS} FROM convs WHERE role=?1 AND surface='{SURFACE_SDK}' AND session_id<>?2 AND {open}",
+            open = not_ended_sql()
+        ))?;
         let old = st
             .query_map(params![conv.role, conv.session_id], conv_of)?
             .collect::<rusqlite::Result<Vec<_>>>()?;

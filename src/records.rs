@@ -359,7 +359,7 @@ pub fn terms_of(conn: &Connection, job: &str) -> Res<Vec<TermInfo>> {
 
 /// The lead's terminal name (terms; else the lead's name).
 pub fn lead_term(conn: &Connection, job: &str) -> Res<Option<String>> {
-    Ok(crate::context::latest_term(conn, "lead", Some(job))?.map(|(name, _)| name))
+    Ok(crate::context::latest_term(conn, "lead", Some(job))?.map(|t| t.name))
 }
 
 // ---------------------------------------------------------------- declares

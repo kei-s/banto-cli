@@ -1429,7 +1429,9 @@ pub fn superseded_attempt(conn: &Connection, ctx: &Ctx, bind: Option<&str>) -> R
     if known > 0 {
         return Ok(None);
     }
-    let Some((term, _)) = crate::context::latest_term(conn, &role.addr(), Some(job))? else {
+    let Some(crate::context::LatestTerm { name: term, .. }) =
+        crate::context::latest_term(conn, &role.addr(), Some(job))?
+    else {
         return Ok(None);
     };
     let cmd = if matches!(role, Role::Reviewer(_)) {

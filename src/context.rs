@@ -441,27 +441,40 @@ fn term_by_bind(conn: &Connection, bind: &str) -> Res<Option<TermRow>> {
         .optional()?)
 }
 
-/// The newest terminal of the role address `role` (in job `job`; any job for None): its name and session. Newest is the
-/// row registered last (terms `rowid`: the order rows were first written; [`register_term`] keeps it when it registers
-/// the same name again, and names are fixed per role and job), not the row whose state changed last (status_at changes
-/// with every state the watcher or a delivery copies).
-pub fn latest_term(
-    conn: &Connection,
-    role: &str,
-    job: Option<&str>,
-) -> Res<Option<(String, Option<String>)>> {
+/// The newest terminal row of a role ([`latest_term`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestTerm {
+    pub name: String,
+    pub session_id: Option<String>,
+    pub status: Option<TermStatus>,
+}
+
+/// The newest terminal of the role address `role` (in job `job`; any job for None): the one read of the recipient's,
+/// the banto's and the lead's terminal. Newest is the row registered last (terms `rowid`: the order rows were first
+/// written; [`register_term`] keeps it when it registers the same name again, and names are fixed per role and job),
+/// not the row whose state changed last (status_at changes with every state the watcher or a delivery copies).
+pub fn latest_term(conn: &Connection, role: &str, job: Option<&str>) -> Res<Option<LatestTerm>> {
     Ok(conn
         .query_row(
-            "SELECT name, session_id FROM terms WHERE role=?1 AND (?2 IS NULL OR job=?2)
+            "SELECT name, session_id, status FROM terms WHERE role=?1 AND (?2 IS NULL OR job=?2)
              ORDER BY rowid DESC LIMIT 1",
             params![role, job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok(LatestTerm {
+                    name: r.get(0)?,
+                    session_id: r.get(1)?,
+                    status: r
+                        .get::<_, Option<String>>(2)?
+                        .as_deref()
+                        .and_then(TermStatus::read),
+                })
+            },
         )
         .optional()?)
 }
 
 pub fn banto_term(conn: &Connection) -> Res<Option<String>> {
-    Ok(latest_term(conn, "banto", None)?.map(|(name, _)| name))
+    Ok(latest_term(conn, "banto", None)?.map(|t| t.name))
 }
 
 /// When `HC_TERMINAL_ID` is the banto's terminal in the ledger, returns the registered terminal name. It must equal
@@ -903,7 +916,7 @@ pub fn record_boot_pending(
 
 /// The banto's session (`CLAUDE_CODE_SESSION_ID` at `bnt banto register`; the watcher matches with it).
 pub fn banto_session(conn: &Connection) -> Res<Option<String>> {
-    Ok(latest_term(conn, "banto", None)?.and_then(|(_, sid)| sid))
+    Ok(latest_term(conn, "banto", None)?.and_then(|t| t.session_id))
 }
 
 /// Is this agent the registered banto? The ledger's registration decides (the banto has no role env): its

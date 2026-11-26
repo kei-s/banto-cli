@@ -36,7 +36,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::context::{self, Binding, Role};
 use crate::env::Env;
@@ -332,24 +332,6 @@ pub fn is_own_wake(input: &str) -> bool {
     true
 }
 
-/// The recipient's terminal (a terms row): (name, status in the ledger). With more than one row of the role in the job,
-/// the one registered last (the order of terms rows, `rowid`, as [`context::latest_term`]), not the one whose state
-/// changed last.
-pub fn target_term(
-    conn: &Connection,
-    job: &str,
-    recipient: &str,
-) -> Res<Option<(String, Option<context::TermStatus>)>> {
-    Ok(conn
-        .query_row(
-            "SELECT name, status FROM terms WHERE role=?1 AND job=?2 ORDER BY rowid DESC LIMIT 1",
-            params![recipient, job],
-            |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)),
-        )
-        .optional()?
-        .map(|(n, w)| (n, w.as_deref().and_then(context::TermStatus::read))))
-}
-
 /// Copies hc's state into terms.status (only when it changed).
 pub fn store_status(conn: &Connection, term: &str, peer: Peer) -> Res<bool> {
     context::set_status(
@@ -488,7 +470,8 @@ fn deliver_inner(
     let target = if banto {
         l.read(|tx| context::banto_term(tx))?.map(|t| (t, None))
     } else {
-        l.read(|tx| target_term(tx, job, recipient))?
+        l.read(|tx| context::latest_term(tx, recipient, Some(job)))?
+            .map(|t| (t.name, t.status))
     };
     // a lead row only when the job matches (even when an sdk job used the same terminal name before, the terminal's job is
     // delivered through hc)

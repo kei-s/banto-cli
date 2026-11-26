@@ -39,6 +39,11 @@ pub fn schema_version() -> String {
     format!("{SCHEMA_MAJOR}.{SCHEMA_MINOR}")
 }
 
+/// The form of a new ledger. Three parts of it are neither written nor read by bnt now: the table ops (the steps of an
+/// earlier finish), the table judges (the judges of the retired autopilot) and the column terms.resident. They stay,
+/// because dropping a table or a column changes the form of every ledger (a migration with a backup), and the JSON of
+/// show and status keeps the keys that came from them with fixed values (`ops: []`, `ops_pending: 0`,
+/// `resident: false`) until its next version bump. New code does not write or read them.
 const SCHEMA: &str = r#"
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE jobs(

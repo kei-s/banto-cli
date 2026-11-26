@@ -1181,8 +1181,8 @@ impl Watch {
                     !idle.is_empty()
                         && self
                             .l
-                            .read(|tx| deliver::target_term(tx, &p.job, &p.recipient))?
-                            .is_some_and(|(t, _)| idle.contains(&t))
+                            .read(|tx| crate::context::latest_term(tx, &p.recipient, Some(&p.job)))?
+                            .is_some_and(|t| idle.contains(&t.name))
                 }
                 wake::Redeliver::NotYet => false,
             };

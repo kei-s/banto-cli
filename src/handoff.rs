@@ -110,11 +110,9 @@ pub fn is_banto_session(conn: &Connection, sid: &str) -> Res<bool> {
 fn is_sdk(conn: &Connection, sid: &str) -> Res<bool> {
     let n: i64 = conn.query_row(
         &format!(
-            "SELECT count(*) FROM convs WHERE session_id=?1 AND role=?2 AND surface='{}'
-               AND (state IS NULL OR state NOT IN ('{}','{}'))",
+            "SELECT count(*) FROM convs WHERE session_id=?1 AND role=?2 AND surface='{}' AND {}",
             limits::SURFACE_SDK,
-            sdk::ConvState::Lost,
-            sdk::ConvState::Closed
+            sdk::not_ended_sql()
         ),
         params![sid, context::Role::Banto.kind()],
         |r| r.get(0),
@@ -546,11 +544,9 @@ fn banto_term_for(
         return Ok(conn
             .query_row(
                 &format!(
-                    "SELECT term FROM convs WHERE session_id=?1 AND role=?2 AND surface='{}'
-                       AND (state IS NULL OR state NOT IN ('{}','{}'))",
+                    "SELECT term FROM convs WHERE session_id=?1 AND role=?2 AND surface='{}' AND {}",
                     limits::SURFACE_SDK,
-                    sdk::ConvState::Lost,
-                    sdk::ConvState::Closed
+                    sdk::not_ended_sql()
                 ),
                 params![sid, context::Role::Banto.kind()],
                 |r| r.get(0),
