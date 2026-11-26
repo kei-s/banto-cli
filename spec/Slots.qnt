@@ -1,0 +1,580 @@
+// -*- mode: Bluespec; -*-
+// Slots: the VERIFY slots, their queue, the steps, the load gate and pause.
+//
+// A slot is the flock of locks/verify-slot-<n>; every taker goes through slotq::take, which holds the queue lock,
+// moves the queue on (slotq::advance: dead waiters and expired seats go, the free slots are handed to the head) and
+// takes a slot only when the queue admits the name (slotq::admits: a reservation, a slot set aside for a live bnt slot
+// waiter, or a slot left after everyone in the queue got one). A step (steps.state) is taken by steps::take, which
+// first marks a running row whose owner died as lost (steps::recover). Pause refuses only bnt start. This module is
+// the code after stage 20c1 (501b1f1).
+//
+// Actions and the Rust functions they stand for (docs/decisions/20261127-stage-20c2-quint.md):
+//
+// | action | Rust |
+// |---|---|
+// | Join(x) | slotq::Seat::join (bnt slot -> slot::wait_turn; bnt wait --verify -> wait.rs): advance, then a kept seat is reused, a reservation looked at, or a new number taken |
+// | Take(x) | slotq::take (Seat::take in the loop of bnt slot; the verify child, verify.rs): advance, admits, slot::try_take, the queue file removed |
+// | Reserved(x) | slotq::Seat::reserved in bnt wait --verify: advance; with a reservation the wait returns (the seat stays reserved) |
+// | WaitLimit(x) | the wait of bnt slot or wait --verify at its limit: Seat's Drop keeps the seat (keep_until) unless it is reserved |
+// | VerifyStart(x) | workercmd.rs cmd_verify: steps::take (recover, Claim or Retake), verify::refuse_if_busy (slotq::may_take; refused: Move::Release), spawn and steps::set_owner of the child |
+// | ChildBusy(x) | verify.rs the child: slotq::take gave none, step_done with later (Move::Release) |
+// | WorkerStart(x) | workercmd.rs, bnt worker in steps::guarded: steps::take, the load gate (loadgate::judge; refused: Move::Release) |
+// | Finish(x) | the command ends: the slot's flock goes (Held dropped), step_done or steps::end (Move::End) |
+// | Die(x) | the process ends: a waiter's flock goes (no seat kept), a slot's flock goes, a running step keeps its dead owner |
+// | Expire(x) | time: a reservation (RESERVE_MS) or a kept seat (KEEP_MS) runs out (advance removes it) |
+// | Abandon(x) | the agent does not run its command again (the lead ignores the wait's return, a worker gives up) |
+// | LoadUp, LoadDown | the load average crosses the threshold of loadgate::load_max |
+// | Pause, Resume | pause::cmd_pause, cmd_resume |
+// | Start | cli/start.rs: pause::refuse_start |
+//
+// What the model leaves out (also in the decision record):
+// - The turn token of the load gate (loadgate::take_turn): it orders the retries of refused workers after the gate
+//   opens, and its 90 seconds pass the turn on; here every refused worker may start once the load falls.
+// - The verify run itself (verify-start, verify-done, the reuse of a pass): the slot and the step are what other
+//   parties wait on.
+// - One slot (verify_slots = 1): with more, advance hands the first free entries their slots at once in the same order,
+//   and QueueOrder is stated for one slot. The numbers of the queue files are kept as their order (ahead).
+module Slots {
+  // the parties: a lead's verify ("verify"), a bnt slot ("slot"), a worker step ("worker"); the kind of each is chosen
+  // at init from KINDS
+  const P: Set[int]
+  const KINDS: Set[str]
+  // deaths, the agent's own choices (WaitLimit, Abandon, a reservation left unused), load and pause changes, starts
+  const DEATHS: int
+  const MISS: int
+  const LOADS: int
+  const PAUSES: int
+  const STARTS: int
+  // the bound of NoStuckStep (steps of the party); -1 turns the clock off
+  const K_STEP: int
+
+  // Broken variants
+  // the slots in use are not counted: the queue hands a slot that is held, and the taker does not check its flock
+  const NO_FLOCK: bool
+  // the verify child takes a free slot without asking the queue
+  const NO_QUEUE_CHECK: bool
+  // a reservation does not run out
+  const NO_EXPIRY: bool
+  // steps::take does not recover a running row whose owner died (the fault stage 20b0 fixed)
+  const DEAD_STEP: bool
+  // bnt start does not look at pause
+  const PAUSE_IGNORED: bool
+  // pause refuses a worker step too
+  const PAUSE_BLOCKS_WORKER: bool
+
+  var kind: int -> str
+  // the party has its command to run
+  var want: int -> bool
+  // its process: "idle", "queue" (in the loop of bnt slot or wait --verify), "child" (the verify child, before it
+  // takes a slot), "run" (running its command), "done"
+  var proc: int -> str
+  // its queue file: "none", "wait" (not reserved), "res" (reserved); the waiter holds its flock; a kept seat; the files
+  // ahead of it (the order of their numbers, slotq's next_ticket)
+  var q: int -> str
+  var alive: int -> bool
+  var keep: int -> bool
+  var ahead: int -> Set[int]
+  // it holds a slot
+  var slot: int -> bool
+  // its step row: "none", "todo", "running", "done", "failed", "lost"; the owner pid of a running row is alive
+  var row: int -> str
+  var owner: int -> bool
+  // a verify tried once without the queue; a worker refused by the load gate
+  var tried: int -> bool
+  var gated: int -> bool
+  var load: bool
+  var paused: bool
+  var deaths: int
+  var misses: int
+  var loads: int
+  var pauses: int
+  var starts: int
+  // history: a slot taken out of the queue's order; a start while paused
+  var badOrder: bool
+  var badStart: bool
+  // steps the party has wanted to run its command without running it
+  var age: int -> int
+
+  // the slot in use, a reservation in the queue
+  def anyBusy: bool = P.exists(x => slot.get(x))
+  def anyRes: bool = P.exists(x => q.get(x) == "res")
+  // an entry that advance keeps: reserved, or a live waiter, or a kept seat
+  def kept(x: int): bool = q.get(x) == "res" or (q.get(x) == "wait" and (alive.get(x) or keep.get(x)))
+  def unres(x: int): bool = q.get(x) == "wait" and (alive.get(x) or keep.get(x))
+  // slotq::advance: the slot is free when it is not in use (the flock peek, slot::busy) and not reserved
+  def slotFree: bool = (NO_FLOCK or not(anyBusy)) and not(anyRes)
+  // it hands the free slot to the first unreserved entry
+  def handed(x: int): bool = unres(x) and slotFree and ahead.get(x).forall(y => not(unres(y)))
+  // a live bnt slot waiter gets the slot set aside; any other entry handed it gets a reservation
+  def earmarked(x: int): bool = handed(x) and kind.get(x) == "slot" and alive.get(x)
+  // the slot is left after everyone in the queue got one (free_left)
+  def leftOver: bool = slotFree and not(P.exists(y => handed(y)))
+  // the queue after advance
+  def qAdv(x: int): str =
+    if (not(kept(x))) "none"
+    else if (handed(x) and not(earmarked(x))) "res"
+    else q.get(x)
+  // slotq::admits after advance
+  def admits(x: int): bool = qAdv(x) == "res" or earmarked(x) or (qAdv(x) == "none" and leftOver)
+
+  // what the property reads (written apart from admits, for one slot): the taker has a reservation, or no other
+  // entry is reserved and none ahead of it (any, when it is not in the queue) waits or is kept
+  def inOrder(x: int): bool = qAdv(x) == "res" or P.forall(y => y == x or (qAdv(y) != "res"
+    and not(unres(y) and (qAdv(x) == "none" or ahead.get(x).contains(y)))))
+
+  // the queue admits x and the slot is free (slot::try_take on the flock)
+  def canTake(x: int): bool = ((proc.get(x) == "queue" and kind.get(x) == "slot") or proc.get(x) == "child")
+    and (admits(x) or (NO_QUEUE_CHECK and proc.get(x) == "child")) and (not(anyBusy) or NO_FLOCK)
+
+  // the queue files after advance, with the file of x set apart (the caller writes it; a file x makes now, fresh, goes
+  // to the end)
+  def staysAfter(x: int, qx: str, y: int): bool = if (y == x) qx != "none" else qAdv(y) != "none"
+  action advance(x: int, qx: str, ax: bool, kx: bool, fresh: bool): bool = all {
+    q' = P.mapBy(y => if (y == x) qx else qAdv(y)),
+    alive' = P.mapBy(y => if (y == x) ax else alive.get(y)),
+    keep' = P.mapBy(y => if (y == x) kx else if (qAdv(y) == "res") false else keep.get(y) and kept(y)),
+    ahead' = P.mapBy(y =>
+      if (not(staysAfter(x, qx, y))) Set()
+      else if (y == x and fresh) P.filter(z => z != x and staysAfter(x, qx, z))
+      else ahead.get(y).filter(z => staysAfter(x, qx, z) and not(z == x and fresh))),
+  }
+
+  action keepQueue = all { q' = q, alive' = alive, keep' = keep, ahead' = ahead }
+  action keepEnv = all { load' = load, paused' = paused, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart }
+  action keepCounts = all { deaths' = deaths, misses' = misses }
+
+  // steps::take: a running row with a dead owner is lost first (recover), then Claim or Retake makes it running with
+  // this owner; a running row with a live owner is Busy (None)
+  def takeStep(s: str, o: bool): str =
+    if (s == "running" and (o or DEAD_STEP)) "busy"
+    else "running"
+
+  action Join(x: int): bool = all {
+    want.get(x),
+    proc.get(x) == "idle",
+    kind.get(x) == "slot" or kind.get(x) == "verify",
+    not(slot.get(x)),
+    // a verify tries without the queue first (VerifyStart), then joins as the refusal says; with a reservation its
+    // wait returns at once, so it runs verify instead (VerifyStart)
+    kind.get(x) == "slot" or (tried.get(x) and qAdv(x) != "res"),
+    val qa = qAdv(x)
+    // reserved: look at the reservation without a lock; kept: reuse the seat; else a new file at the end
+    if (qa == "res") advance(x, "res", false, false, false)
+    else if (qa == "wait") advance(x, "wait", true, false, false)
+    else advance(x, "wait", true, false, true),
+    proc' = proc.set(x, "queue"),
+    want' = want, kind' = kind, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    deaths' = deaths, misses' = misses, badOrder' = badOrder, keepEnv,
+  }
+
+  // take a slot (bnt slot's loop, or the verify child)
+  action Take(x: int): bool = all {
+    canTake(x),
+    badOrder' = (badOrder or not(inOrder(x))),
+    slot' = slot.set(x, true),
+    proc' = proc.set(x, "run"),
+    // taken through a reservation or a set-aside slot, it leaves the queue
+    advance(x, "none", false, false, false),
+    want' = want, kind' = kind, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    keepCounts, keepEnv,
+  }
+
+  // bnt wait --verify: with a reservation it returns (the seat stays reserved)
+  action Reserved(x: int): bool = all {
+    proc.get(x) == "queue",
+    kind.get(x) == "verify",
+    qAdv(x) == "res",
+    advance(x, "res", false, false, false),
+    proc' = proc.set(x, "idle"),
+    want' = want, kind' = kind, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    badOrder' = badOrder, keepCounts, keepEnv,
+  }
+
+  action WaitLimit(x: int): bool = all {
+    proc.get(x) == "queue",
+    misses < MISS,
+    misses' = misses + 1,
+    proc' = proc.set(x, "idle"),
+    // Drop: a seat that is not reserved is kept
+    if (q.get(x) == "wait") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, true), ahead' = ahead }
+    else all { q' = q, alive' = alive.set(x, false), keep' = keep, ahead' = ahead },
+    want' = want, kind' = kind, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    deaths' = deaths, badOrder' = badOrder, keepEnv,
+  }
+
+  // bnt verify: the step, then the queue's answer (may_take); without a slot the step goes back to todo
+  action VerifyStart(x: int): bool = all {
+    want.get(x),
+    proc.get(x) == "idle",
+    kind.get(x) == "verify",
+    // the first try, or with a reservation (after the wait returned)
+    not(tried.get(x)) or qAdv(x) == "res",
+    takeStep(row.get(x), owner.get(x)) == "running",
+    if (admits(x)) all {
+      row' = row.set(x, "running"), owner' = owner.set(x, true), proc' = proc.set(x, "child"),
+    } else all {
+      row' = row.set(x, "todo"), owner' = owner.set(x, false), proc' = proc,
+    },
+    tried' = tried.set(x, true),
+    advance(x, qAdv(x), alive.get(x), keep.get(x) and qAdv(x) != "res", false),
+    want' = want, kind' = kind, slot' = slot, gated' = gated,
+    badOrder' = badOrder, keepCounts, keepEnv,
+  }
+
+  // the verify child found no slot: the step goes back to todo, and the lead waits in the queue again
+  action ChildBusy(x: int): bool = all {
+    proc.get(x) == "child",
+    not(canTake(x)),
+    row' = row.set(x, "todo"),
+    owner' = owner.set(x, false),
+    proc' = proc.set(x, "idle"),
+    advance(x, qAdv(x), alive.get(x), keep.get(x) and qAdv(x) != "res", false),
+    want' = want, kind' = kind, slot' = slot, tried' = tried, gated' = gated,
+    badOrder' = badOrder, keepCounts, keepEnv,
+  }
+
+  // bnt worker: the step, then the load gate (refused: the step goes back to todo until the load falls)
+  action WorkerStart(x: int): bool = all {
+    want.get(x),
+    proc.get(x) == "idle",
+    kind.get(x) == "worker",
+    not(gated.get(x) and load),
+    not(PAUSE_BLOCKS_WORKER and paused),
+    takeStep(row.get(x), owner.get(x)) == "running",
+    if (load) all {
+      row' = row.set(x, "todo"), owner' = owner.set(x, false), proc' = proc, gated' = gated.set(x, true),
+    } else all {
+      row' = row.set(x, "running"), owner' = owner.set(x, true), proc' = proc.set(x, "run"), gated' = gated.set(x, false),
+    },
+    want' = want, kind' = kind, slot' = slot, tried' = tried,
+    badOrder' = badOrder, keepQueue, keepCounts, keepEnv,
+  }
+
+  action Finish(x: int): bool = {
+    nondet ok = Set(false, true).oneOf()
+    all {
+      proc.get(x) == "run",
+      slot' = slot.set(x, false),
+      proc' = proc.set(x, "done"),
+      want' = want.set(x, false),
+      row' = if (row.get(x) == "running") row.set(x, if (ok) "done" else "failed") else row,
+      owner' = owner.set(x, false),
+      kind' = kind, tried' = tried, gated' = gated,
+      badOrder' = badOrder, keepQueue, keepCounts, keepEnv,
+    }
+  }
+
+  action Die(x: int): bool = all {
+    deaths < DEATHS,
+    Set("queue", "child", "run").contains(proc.get(x)),
+    deaths' = deaths + 1,
+    proc' = proc.set(x, "idle"),
+    slot' = slot.set(x, false),
+    // a running step keeps its dead owner; a waiter keeps no seat
+    owner' = owner.set(x, false),
+    if (proc.get(x) == "queue") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, false), ahead' = ahead }
+    else keepQueue,
+    want' = want, kind' = kind, row' = row, tried' = tried, gated' = gated,
+    misses' = misses, badOrder' = badOrder, keepEnv,
+  }
+
+  action Expire(x: int): bool = all {
+    // a reservation runs out after its waiter returned (the wait looks every second, RESERVE_MS is 120 s)
+    // (unused by a party that still wants it: the agent was slower than RESERVE_MS, one of its misses)
+    (q.get(x) == "res" and proc.get(x) != "queue" and not(NO_EXPIRY) and (not(want.get(x)) or misses < MISS))
+      or (keep.get(x) and q.get(x) == "wait"),
+    if (q.get(x) == "res") all {
+      q' = q.set(x, "none"), ahead' = P.mapBy(y => if (y == x) Set() else ahead.get(y).exclude(Set(x))), keep' = keep, alive' = alive,
+      misses' = if (want.get(x)) misses + 1 else misses,
+    } else all { keep' = keep.set(x, false), q' = q, ahead' = ahead, alive' = alive, misses' = misses },
+    want' = want, kind' = kind, proc' = proc, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    badOrder' = badOrder, deaths' = deaths, keepEnv,
+  }
+
+  action Abandon(x: int): bool = all {
+    want.get(x),
+    proc.get(x) == "idle",
+    misses < MISS,
+    misses' = misses + 1,
+    want' = want.set(x, false),
+    kind' = kind, proc' = proc, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    deaths' = deaths, badOrder' = badOrder, keepQueue, keepEnv,
+  }
+
+  action keepParties = all {
+    kind' = kind, want' = want, proc' = proc, slot' = slot, row' = row, owner' = owner, tried' = tried,
+    gated' = gated, badOrder' = badOrder, keepQueue, keepCounts,
+  }
+
+  action LoadUp = all {
+    not(load), loads < LOADS,
+    load' = true, loads' = loads + 1,
+    paused' = paused, pauses' = pauses, starts' = starts, badStart' = badStart, keepParties,
+  }
+
+  action LoadDown = all {
+    load,
+    load' = false,
+    loads' = loads, paused' = paused, pauses' = pauses, starts' = starts, badStart' = badStart, keepParties,
+  }
+
+  action Pause = all {
+    not(paused), pauses < PAUSES,
+    paused' = true, pauses' = pauses + 1,
+    load' = load, loads' = loads, starts' = starts, badStart' = badStart, keepParties,
+  }
+
+  action Resume = all {
+    paused,
+    paused' = false,
+    load' = load, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart, keepParties,
+  }
+
+  action Start = all {
+    starts < STARTS,
+    not(paused) or PAUSE_IGNORED,
+    starts' = starts + 1,
+    badStart' = (badStart or paused),
+    load' = load, loads' = loads, paused' = paused, pauses' = pauses, keepParties,
+  }
+
+  // every party ran its command or gave it up
+  val Finished = P.forall(x => not(want.get(x)))
+  action Quiet: bool = all { Finished, keepParties, keepEnv }
+
+  // The steps the system owes, in one predicate: the steps of a party that wants to run (the agent runs its command
+  // again as the output says; a waiter's loop; the verify child; the command's end), and time (a reservation or a
+  // kept seat runs out, the load falls). The steps of the environment (a death, a wait at its limit, a party giving
+  // up, the load rising, pause and resume, a start) may happen but are not owed. Stuck: none of them can happen, and
+  // the run is not finished (the explicit search runs with deadlock checking off, so the bounded property names it)
+  def canJoin(x: int): bool = want.get(x) and proc.get(x) == "idle" and not(slot.get(x))
+    and (kind.get(x) == "slot" or (kind.get(x) == "verify" and tried.get(x) and qAdv(x) != "res"))
+  def canVerify(x: int): bool = want.get(x) and proc.get(x) == "idle" and kind.get(x) == "verify"
+    and (not(tried.get(x)) or qAdv(x) == "res") and takeStep(row.get(x), owner.get(x)) == "running"
+  def canWork(x: int): bool = want.get(x) and proc.get(x) == "idle" and kind.get(x) == "worker"
+    and not(gated.get(x) and load) and not(PAUSE_BLOCKS_WORKER and paused) and takeStep(row.get(x), owner.get(x)) == "running"
+  val CanStep = Finished or load or P.exists(x =>
+    canJoin(x) or canVerify(x) or canWork(x) or canTake(x)
+    or (proc.get(x) == "queue" and kind.get(x) == "verify" and qAdv(x) == "res")
+    or (proc.get(x) == "child" and not(canTake(x)))
+    or proc.get(x) == "run"
+    or (q.get(x) == "res" and proc.get(x) != "queue" and not(NO_EXPIRY) and not(want.get(x))) or (keep.get(x) and q.get(x) == "wait"))
+  val Stuck = not(CanStep)
+
+  action initWith(k: int -> str): bool = all {
+    kind' = k,
+    want' = P.mapBy(x => true),
+    proc' = P.mapBy(x => "idle"),
+    q' = P.mapBy(x => "none"),
+    alive' = P.mapBy(x => false),
+    keep' = P.mapBy(x => false),
+    ahead' = P.mapBy(x => Set()),
+    slot' = P.mapBy(x => false),
+    row' = P.mapBy(x => "none"),
+    owner' = P.mapBy(x => false),
+    tried' = P.mapBy(x => false),
+    gated' = P.mapBy(x => false),
+    load' = false,
+    paused' = false,
+    deaths' = 0,
+    misses' = 0,
+    loads' = 0,
+    pauses' = 0,
+    starts' = 0,
+    badOrder' = false,
+    badStart' = false,
+    age' = P.mapBy(x => 0),
+  }
+
+  action init = {
+    nondet k = setOfMaps(P, KINDS).oneOf()
+    initWith(k)
+  }
+
+  pure def min(a: int, b: int): int = if (a < b) a else b
+
+  // the clock of party x, counted in its own steps: it ages while x wants to run and does not run yet
+  def waiting(y: int): bool = want.get(y) and not(Set("run", "done").contains(proc.get(y)))
+  action tick(x: int): bool = all {
+    age' = P.mapBy(y =>
+      if (not(waiting(y))) 0
+      else if (y == x and K_STEP >= 0) min(age.get(y) + 1, K_STEP + 1)
+      else age.get(y)),
+  }
+
+  action system(x: int): bool = any {
+    Join(x), Take(x), Reserved(x), WaitLimit(x), VerifyStart(x), ChildBusy(x), WorkerStart(x), Finish(x), Die(x),
+    Expire(x), Abandon(x),
+  }
+
+  action envStep: bool = all {
+    any { LoadUp, LoadDown, Pause, Resume, Start, Quiet },
+    age' = P.mapBy(y => if (waiting(y)) age.get(y) else 0),
+  }
+
+  // one step of party x that takes action a (the tests use it to pick the action)
+  action by(x: int, a: bool): bool = all { a, tick(x) }
+
+  action step = {
+    nondet x = P.oneOf()
+    any { all { system(x), tick(x) }, envStep }
+  }
+
+  // ---- properties (stage 20a, 5.2: 22 to 25) ----
+  // 22. at most one party holds the slot (N = 1)
+  val AtMostNSlots = P.forall(x => P.forall(y => (slot.get(x) and slot.get(y)) implies x == y))
+  // 23. a slot is taken in the queue's order: by a reservation, or with nobody ahead waiting or kept (one slot)
+  val QueueOrder = not(badOrder)
+  // 24. a party that wants to run its command runs it within K_STEP of its steps (a step whose owner died is taken
+  // again, a reservation not used runs out), and the run does not stop before
+  val NoStuckStep = K_STEP < 0 or P.forall(x => age.get(x) <= K_STEP
+    and not(want.get(x) and not(Set("run", "done").contains(proc.get(x))) and Stuck))
+  // 25. pause stops bnt start only (the steps of workers and verifies go on: NoStuckStep with PAUSE_BLOCKS_WORKER)
+  val PauseBlocksOnlyStart = not(badStart)
+
+  val Safety = AtMostNSlots and QueueOrder and PauseBlocksOnlyStart
+  val Bounded = NoStuckStep
+
+  val TypeOK = all {
+    kind.in(setOfMaps(P, KINDS)),
+    want.in(setOfMaps(P, Set(false, true))),
+    proc.in(setOfMaps(P, Set("idle", "queue", "child", "run", "done"))),
+    q.in(setOfMaps(P, Set("none", "wait", "res"))),
+    alive.in(setOfMaps(P, Set(false, true))),
+    keep.in(setOfMaps(P, Set(false, true))),
+    ahead.in(setOfMaps(P, powerset(P))),
+    slot.in(setOfMaps(P, Set(false, true))),
+    row.in(setOfMaps(P, Set("none", "todo", "running", "done", "failed", "lost"))),
+    owner.in(setOfMaps(P, Set(false, true))),
+    tried.in(setOfMaps(P, Set(false, true))),
+    gated.in(setOfMaps(P, Set(false, true))),
+    load.in(Set(false, true)),
+    paused.in(Set(false, true)),
+    deaths.in(0.to(DEATHS)),
+    misses.in(0.to(MISS)),
+    loads.in(0.to(LOADS)),
+    pauses.in(0.to(PAUSES)),
+    starts.in(0.to(STARTS)),
+    badOrder.in(Set(false, true)),
+    badStart.in(Set(false, true)),
+    age.in(setOfMaps(P, 0.to(if (K_STEP < 0) 0 else K_STEP + 1))),
+  }
+
+  val Lemmas = all {
+    // a slot is held only while the command runs
+    P.forall(x => slot.get(x) implies proc.get(x) == "run"),
+    // a party in the queue loop has its file, and only a live waiter's file has its flock
+    P.forall(x => proc.get(x) == "queue" implies q.get(x) != "none"),
+    P.forall(x => alive.get(x) implies (proc.get(x) == "queue" and q.get(x) != "none")),
+    P.forall(x => (proc.get(x) == "queue" and q.get(x) == "wait") implies alive.get(x)),
+    P.forall(x => keep.get(x) implies (q.get(x) == "wait" and not(alive.get(x)))),
+    // the order of the files is a strict total order of the files
+    P.forall(x => ahead.get(x).forall(y => y != x and q.get(y) != "none")),
+    P.forall(x => q.get(x) == "none" implies ahead.get(x) == Set()),
+    P.forall(x => P.forall(y => (x != y and q.get(x) != "none" and q.get(y) != "none")
+      implies (ahead.get(x).contains(y) != ahead.get(y).contains(x)))),
+    P.forall(x => ahead.get(x).forall(y => ahead.get(y).forall(z => ahead.get(x).contains(z)))),
+    // only a bnt slot waits in the queue loop to take a slot itself; only a verify has a child
+    P.forall(x => proc.get(x) == "queue" implies kind.get(x) != "worker"),
+    P.forall(x => proc.get(x) == "child" implies kind.get(x) == "verify"),
+    // the step: running with a live owner only while its command or child runs; a bnt slot has no step
+    P.forall(x => (row.get(x) == "running" and owner.get(x)) iff (Set("child", "run").contains(proc.get(x)) and kind.get(x) != "slot")),
+    P.forall(x => owner.get(x) implies row.get(x) == "running"),
+    P.forall(x => kind.get(x) == "slot" implies row.get(x) == "none"),
+    // done means ended and not wanted
+    P.forall(x => proc.get(x) == "done" implies not(want.get(x))),
+  }
+
+  val Ind = TypeOK and Lemmas and Safety
+}
+
+// ---- the instances (spec/expect.txt lists what each gives) ----
+// One slot (N = 1). The safety properties with three parties of any kinds; the bounded property with two parties,
+// one clock each
+
+// the safety properties (the inductive invariant Ind)
+module SlotsBase {
+  import Slots(P = 1.to(3), KINDS = Set("verify", "slot", "worker"), DEATHS = 1, MISS = 1,
+    LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+
+  // a bnt slot waits in the queue; a verify without the queue is refused while it waits, and its step goes back
+  run verifyWaitsBehindTheQueueTest =
+    initWith(Map(1 -> "slot", 2 -> "verify", 3 -> "worker"))
+      .then(by(1, Join(1)))
+      .then(by(2, VerifyStart(2)))
+      .expect(row.get(2) == "todo" and proc.get(2) == "idle" and Safety)
+      .then(by(1, Take(1)))
+      .expect(slot.get(1) and Safety)
+
+  // a verify step whose owner died is taken again: recover marks it lost, retake runs it
+  run deadOwnerIsRecoveredTest =
+    initWith(Map(1 -> "verify", 2 -> "slot", 3 -> "worker"))
+      .then(by(1, VerifyStart(1)))
+      .then(by(1, Take(1)))
+      .then(by(1, Die(1)))
+      .expect(row.get(1) == "running" and not(owner.get(1)))
+      .then(by(1, Join(1)))
+      .then(by(1, Reserved(1)))
+      .then(by(1, VerifyStart(1)))
+      .expect(row.get(1) == "running" and owner.get(1) and proc.get(1) == "child" and Safety)
+}
+
+// every reachable state with two parties: a verify and a bnt slot, a verify and a worker
+module SlotsVerifySlot {
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+    LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsVerifyWorker {
+  import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), DEATHS = 1, MISS = 1,
+    LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+// broken variants: each must break its property
+module SlotsNoFlock {
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = true, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsNoQueueCheck {
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = true, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsNoExpiry {
+  import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = true, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsDeadStep {
+  import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), DEATHS = 1, MISS = 1,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = true, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsPauseIgnored {
+  import Slots(P = Set(1), KINDS = Set("worker"), DEATHS = 0, MISS = 0,
+    LOADS = 0, PAUSES = 1, STARTS = 1, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = true,
+    PAUSE_BLOCKS_WORKER = false).*
+}
+
+module SlotsPauseBlocksWorker {
+  import Slots(P = Set(1), KINDS = Set("worker"), DEATHS = 0, MISS = 0,
+    LOADS = 0, PAUSES = 1, STARTS = 1, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = true).*
+}

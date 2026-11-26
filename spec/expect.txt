@@ -44,3 +44,14 @@ Approval ApprovalGhIgnoresHead invariant:MergeBoundToHead
 Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
 Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate
 Approval ApprovalUiApproves invariant:UiCannotApprove
+
+# Slots: the VERIFY slots, their queue, the steps, the load gate and pause
+Slots SlotsBase pass
+Slots SlotsVerifySlot pass
+Slots SlotsVerifyWorker pass
+Slots SlotsNoFlock invariant:AtMostNSlots
+Slots SlotsNoQueueCheck invariant:QueueOrder
+Slots SlotsNoExpiry invariant:NoStuckStep
+Slots SlotsDeadStep invariant:NoStuckStep
+Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart
+Slots SlotsPauseBlocksWorker invariant:NoStuckStep
