@@ -146,6 +146,32 @@ fn dedup_same_body_unread_within_60s() {
     assert_ne!(d.message_id(), c.message_id());
 }
 
+/// While awaiting final, reading the answer to a question (not to the final) moves nothing: the job stays awaiting final
+/// and no transition is written.
+#[test]
+fn answer_to_question_while_awaiting_final_keeps_it_awaiting() {
+    let s = Sandbox::seeded();
+    let q = post_lead(&s, "question", &decisions_body(1, false)).message_id();
+    post_lead(&s, "final", &decisions_body(1, true)).ok();
+    assert_eq!(s.state(JOB), "awaiting_final");
+    run(
+        s.banto().args(["post", "answer", &q.to_string()]),
+        Some("A"),
+    )
+    .ok();
+    lead_inbox(&s);
+    assert_eq!(s.state(JOB), "awaiting_final");
+    let rule: String = s
+        .db()
+        .query_row(
+            "SELECT json_extract(data,'$.rule') FROM events WHERE job=?1 AND ev='transition' ORDER BY seq DESC LIMIT 1",
+            [JOB],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rule, "T3");
+}
+
 #[test]
 fn final_then_answer_returns_to_active_t3_t4() {
     let s = Sandbox::seeded();

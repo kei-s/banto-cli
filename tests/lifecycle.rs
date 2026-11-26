@@ -126,6 +126,20 @@ fn start_launches_lead_with_env_settings_and_labels() {
         o.stdout
     );
     assert_eq!(s.state(&name), "starting");
+    // T1: one transition event from nothing, with the gate line; the epoch stays 0
+    let (from, to, rule, gate): (Option<String>, String, String, String) = s
+        .db()
+        .query_row(
+            "SELECT json_extract(data,'$.from'), json_extract(data,'$.to'), json_extract(data,'$.rule'),
+                    json_extract(data,'$.gate')
+               FROM events WHERE job=?1 AND ev='transition'",
+            [&name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!((from, to.as_str(), rule.as_str()), (None, "starting", "T1"));
+    assert!(gate.starts_with("Running: 0/"), "{gate}");
+    assert_eq!(s.job_col::<i64>(&name, "epoch"), 0);
     // scratch writes no repo or branch
     assert_eq!(s.job_col::<Option<String>>(&name, "repo"), None);
     assert_eq!(s.job_col::<Option<String>>(&name, "branch"), None);
@@ -1307,11 +1321,16 @@ fn reopen_needs_terminal_not_live_t9_t10() {
 fn reopen_closing_t11_stays_closing_and_done_is_exit_6() {
     let s = seeded_lc("none");
     s.db()
-        .execute("UPDATE jobs SET state='closing' WHERE name=?1", [JOB])
+        .execute(
+            "UPDATE jobs SET state='closing', note='closing' WHERE name=?1",
+            [JOB],
+        )
         .unwrap();
     s.set_status(SHORT, "finished");
     run(fore(&s).args(["reopen", JOB]), None).ok();
     assert_eq!(s.state(JOB), "closing");
+    // T11 keeps the note (T9 and T10 write "reopened")
+    assert_eq!(s.job_col::<String>(JOB, "note"), "closing");
     let a = s.hc_run_args(0);
     assert!(a.iter().any(|x| x.contains("finish again")), "{a:?}");
     s.db()
@@ -3846,4 +3865,175 @@ fn close_refuses_active_job() {
     )
     .fails(4);
     assert_eq!(s.state(JOB), "active");
+}
+
+// ---------------------------------------------------------------- every state × every command
+
+/// The commands of the state table: what the lead or the banto runs against [`JOB`].
+#[derive(Debug, Clone, Copy)]
+enum Cmd {
+    PostFinal,
+    FinishWait,
+    Finish,
+    Reopen,
+    Close,
+}
+
+/// One cell of the table: the exit, and what the ledger holds after it as one line: the state, the rules of the
+/// transition events the command wrote (in order), how much the epoch moved, wait_ok, the result and whether closed_at
+/// is set.
+type Cell = (i32, String);
+
+/// Runs `cmd` on a job seeded in `state` (wait_ok=1, nothing unread; a held or done job has result abort and a closing
+/// time; the lead's terminal is down for reopen) and reads back the exit and the ledger.
+fn run_cell(state: &str, cmd: Cmd) -> Cell {
+    let s = lc();
+    s.seed_job(JOB, state);
+    s.bind(JOB, "lead", None, BIND, Some(SID));
+    s.db()
+        .execute("UPDATE jobs SET wait_ok=1 WHERE name=?1", [JOB])
+        .unwrap();
+    if matches!(state, "held" | "done") {
+        s.db()
+            .execute(
+                "UPDATE jobs SET result='abort', closed_at=1 WHERE name=?1",
+                [JOB],
+            )
+            .unwrap();
+    }
+    s.set_status(SHORT, "idle");
+    let seen: i64 = s
+        .db()
+        .query_row("SELECT max(seq) FROM events", [], |r| r.get(0))
+        .unwrap();
+    let epoch: i64 = s.job_col(JOB, "epoch");
+    let o = match cmd {
+        Cmd::PostFinal => run(
+            herd(&s).args(["post", "final"]),
+            Some(&decisions_body(1, true)),
+        ),
+        Cmd::FinishWait => run(herd(&s).args(["finish", "wait"]), Some("waiting")),
+        Cmd::Finish => run(
+            herd(&s).args(["finish", "done", "--result", "success"]),
+            Some("done"),
+        ),
+        Cmd::Reopen => {
+            s.set_status(SHORT, "finished");
+            run(fore(&s).args(["reopen", JOB]), None)
+        }
+        Cmd::Close => run(
+            fore(&s).args([names::CLOSE_CMD, JOB, "--result", "abort", "--reason", "x"]),
+            None,
+        ),
+    };
+    let db = s.db();
+    let mut st = db
+        .prepare(
+            "SELECT json_extract(data,'$.rule') FROM events WHERE job=?1 AND ev='transition' AND seq>?2 ORDER BY seq",
+        )
+        .unwrap();
+    let rules: Vec<String> = st
+        .query_map(rusqlite::params![JOB, seen], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let (to, e, w, result, closed): (String, i64, i64, Option<String>, Option<i64>) = db
+        .query_row(
+            "SELECT state, epoch, wait_ok, result, closed_at FROM jobs WHERE name=?1",
+            [JOB],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    let line = format!(
+        "{to} [{}] e+{} wait_ok={w} result={} {}",
+        rules.join(","),
+        e - epoch,
+        result.as_deref().unwrap_or("-"),
+        if closed.is_some() { "closed" } else { "open" }
+    );
+    (o.code, line)
+}
+
+/// The exit and the ledger after every command in every job state, against a table written by hand. A starting job
+/// moves to active (T2) on the bound lead's first call, before the command runs. T11 writes its event but leaves the
+/// epoch, finish wait uses up wait_ok, and reopen clears closed_at but keeps the result.
+#[test]
+fn every_state_and_command_gives_its_exit() {
+    use Cmd::*;
+    #[rustfmt::skip]
+    let table: &[(&str, [(i32, &str); 5])] = &[
+        ("starting", [
+            (0, "awaiting_final [T2,T3] e+2 wait_ok=1 result=- open"),
+            (0, "waiting [T2,T5] e+2 wait_ok=0 result=- open"),
+            (0, "done [T2,T7,T8] e+3 wait_ok=1 result=success closed"),
+            (0, "active [T10] e+1 wait_ok=1 result=- open"),
+            (4, "starting [] e+0 wait_ok=1 result=- open"),
+        ]),
+        ("active", [
+            (0, "awaiting_final [T3] e+1 wait_ok=1 result=- open"),
+            (0, "waiting [T5] e+1 wait_ok=0 result=- open"),
+            (0, "done [T7,T8] e+2 wait_ok=1 result=success closed"),
+            (0, "active [T10] e+1 wait_ok=1 result=- open"),
+            (4, "active [] e+0 wait_ok=1 result=- open"),
+        ]),
+        ("awaiting_final", [
+            (4, "awaiting_final [] e+0 wait_ok=1 result=- open"),
+            (4, "awaiting_final [] e+0 wait_ok=1 result=- open"),
+            (0, "done [T7,T8] e+2 wait_ok=1 result=success closed"),
+            (0, "active [T10] e+1 wait_ok=1 result=- open"),
+            (4, "awaiting_final [] e+0 wait_ok=1 result=- open"),
+        ]),
+        ("waiting", [
+            (4, "waiting [] e+0 wait_ok=1 result=- open"),
+            (7, "waiting [] e+0 wait_ok=1 result=- open"),
+            (0, "done [T7,T8] e+2 wait_ok=1 result=success closed"),
+            (0, "active [T10] e+1 wait_ok=1 result=- open"),
+            (4, "waiting [] e+0 wait_ok=1 result=- open"),
+        ]),
+        ("closing", [
+            (4, "closing [] e+0 wait_ok=1 result=- open"),
+            (4, "closing [] e+0 wait_ok=1 result=- open"),
+            (0, "done [T8] e+1 wait_ok=1 result=success closed"),
+            (0, "closing [T11] e+0 wait_ok=1 result=- open"),
+            (4, "closing [] e+0 wait_ok=1 result=- open"),
+        ]),
+        ("held", [
+            (4, "held [] e+0 wait_ok=1 result=abort closed"),
+            (4, "held [] e+0 wait_ok=1 result=abort closed"),
+            (0, "held [] e+0 wait_ok=1 result=abort closed"),
+            (0, "active [T9] e+1 wait_ok=1 result=abort open"),
+            (0, "done [T13] e+1 wait_ok=1 result=abort closed"),
+        ]),
+        ("done", [
+            (4, "done [] e+0 wait_ok=1 result=abort closed"),
+            (4, "done [] e+0 wait_ok=1 result=abort closed"),
+            (0, "done [] e+0 wait_ok=1 result=abort closed"),
+            (6, "done [] e+0 wait_ok=1 result=abort closed"),
+            (7, "done [] e+0 wait_ok=1 result=abort closed"),
+        ]),
+    ];
+    // one thread per state (each cell has its own sandbox)
+    let wrong: Vec<String> = std::thread::scope(|sc| {
+        let rows: Vec<_> = table
+            .iter()
+            .map(|(state, cells)| {
+                sc.spawn(move || {
+                    let mut wrong = Vec::new();
+                    for (cmd, (code, line)) in [PostFinal, FinishWait, Finish, Reopen, Close]
+                        .into_iter()
+                        .zip(cells)
+                    {
+                        let want: Cell = (*code, line.to_string());
+                        let got = run_cell(state, cmd);
+                        if got != want {
+                            wrong.push(format!("{state} × {cmd:?}: want {want:?}, got {got:?}"));
+                        }
+                    }
+                    wrong
+                })
+            })
+            .collect();
+        rows.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
