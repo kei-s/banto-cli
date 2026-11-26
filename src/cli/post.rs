@@ -174,10 +174,10 @@ fn post_from_lead(
         // the declare and decided marks go to events, not to the first line of the body
         let (id, by) = (out.0.posted.id(), Role::Lead.addr());
         if declare {
-            message::mark_declare(tx, &out.0.job, &by, id)?;
+            message::put_mark(tx, &out.0.job, &by, id, message::Mark::Declare)?;
         }
         if decided {
-            message::mark_decided(tx, &out.0.job, &by, id, defer)?;
+            message::put_mark(tx, &out.0.job, &by, id, message::Mark::Decided { defer })?;
         }
         Ok(out)
     })?;
@@ -279,7 +279,13 @@ fn lead_post_tx(
 ) -> Res<(message::PostResult, Vec<i64>)> {
     let r = message::post_as_lead(tx, job, kind, body)?;
     if wake {
-        message::mark_wake(tx, &r.job, &Role::Lead.addr(), r.posted.id())?;
+        message::put_mark(
+            tx,
+            &r.job,
+            &Role::Lead.addr(),
+            r.posted.id(),
+            message::Mark::Wake,
+        )?;
     }
     let mut added = Vec::new();
     if matches!(r.posted, Posted::New(_)) && !cands.is_empty() {

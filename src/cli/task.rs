@@ -323,7 +323,7 @@ fn declare_write(
             timefmt::now_ms(),
         )?
         .id();
-        message::mark_declare(tx, job, &Role::Lead.addr(), id)?;
+        message::put_mark(tx, job, &Role::Lead.addr(), id, message::Mark::Declare)?;
         Some(id)
     };
     Ok((d, overlaps, info))

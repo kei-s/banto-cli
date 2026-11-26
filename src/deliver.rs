@@ -101,20 +101,42 @@ pub enum Delivery {
     Waiting { term: String },
 }
 
+crate::word::word_enum! {
+    /// The word of one delivery attempt in deliveries.result: every writer passes one ([`message::record_delivery`]) and
+    /// the readers parse it here. "Delivered" is a row with [`Attempt::Sent`] (the SQL fragment `not_sent_sql` of
+    /// message writes the same word).
+    pub enum Attempt {
+        /// hc send accepted it, an SDK host passed it, the terminal watcher woke the banto for it, or the receiver's wait
+        /// saw it
+        Sent => "sent",
+        Working => "working",
+        Blocked => "blocked",
+        Gone => "gone",
+        Deferred => "deferred",
+        /// to the banto: the watcher wakes it (or a bundled info)
+        Watch => "watch",
+        Busy => "busy",
+        /// all of them were already read or delivered after the lock was taken
+        Done => "done",
+        Draft => "draft",
+        Waiting => "waiting",
+    }
+}
+
 impl Delivery {
-    /// The word written in deliveries.result.
-    pub fn word(&self) -> &'static str {
+    /// The attempt written in deliveries.result.
+    pub fn attempt(&self) -> Attempt {
         match self {
-            Delivery::Sent { .. } | Delivery::Posted { .. } => "sent",
-            Delivery::Working { .. } => "working",
-            Delivery::Blocked { .. } => "blocked",
-            Delivery::Gone { .. } => "gone",
-            Delivery::Deferred(_) => "deferred",
-            Delivery::ToBanto | Delivery::Bundled => "watch",
-            Delivery::Busy { .. } => "busy",
-            Delivery::AlreadyDone { .. } => "done",
-            Delivery::Draft { .. } => "draft",
-            Delivery::Waiting { .. } => "waiting",
+            Delivery::Sent { .. } | Delivery::Posted { .. } => Attempt::Sent,
+            Delivery::Working { .. } => Attempt::Working,
+            Delivery::Blocked { .. } => Attempt::Blocked,
+            Delivery::Gone { .. } => Attempt::Gone,
+            Delivery::Deferred(_) => Attempt::Deferred,
+            Delivery::ToBanto | Delivery::Bundled => Attempt::Watch,
+            Delivery::Busy { .. } => Attempt::Busy,
+            Delivery::AlreadyDone { .. } => Attempt::Done,
+            Delivery::Draft { .. } => Attempt::Draft,
+            Delivery::Waiting { .. } => Attempt::Waiting,
         }
     }
 
@@ -378,7 +400,7 @@ fn record_all(
 ) -> Res<()> {
     l.write_quiet(|tx| {
         for (id, _) in messages {
-            message::record_delivery(tx, *id, peer.map(Peer::word), d.word())?;
+            message::record_delivery(tx, *id, peer.map(Peer::word), d.attempt())?;
         }
         Ok(())
     })
@@ -695,8 +717,8 @@ pub fn deliver_posted(l: &mut Ledger, env: &Env, id: i64) -> Res<Delivery> {
 /// Whether it was delivered (a deliveries row with result='sent'). Delivered messages are not delivered again.
 pub fn was_sent(conn: &Connection, id: i64) -> Res<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE message=?1 AND result='sent')",
-        params![id],
+        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE message=?1 AND result=?2)",
+        params![id, Attempt::Sent],
         |r| r.get(0),
     )?)
 }
@@ -714,14 +736,14 @@ pub struct Pending {
     pub attempts: i64,
     /// when the last attempt was
     pub last_at: Option<i64>,
-    /// the result of the last attempt (deliveries.result, [`Delivery::word`])
-    pub last_result: Option<String>,
+    /// the result of the last attempt (deliveries.result)
+    pub last_result: Option<Attempt>,
 }
 
 impl Pending {
     /// At the last attempt the recipient's terminal had ended or was missing (`gone`).
     pub fn recipient_gone(&self) -> bool {
-        self.last_result.as_deref() == Some("gone")
+        self.last_result == Some(Attempt::Gone)
     }
 }
 

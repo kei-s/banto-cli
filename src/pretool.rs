@@ -899,7 +899,13 @@ fn mcp_cli_mark(env: &Env, cfg: &crate::config::Config, input: &Value) -> Res<()
             let out =
                 crate::message::post_as_lead(tx, &job, crate::message::MessageKind::Info, &body)?;
             // the decided info's mark goes into events, not the body (the same as `post info --decided`)
-            crate::message::mark_decided(tx, &job, &role.addr(), out.posted.id(), false)?;
+            crate::message::put_mark(
+                tx,
+                &job,
+                &role.addr(),
+                out.posted.id(),
+                crate::message::Mark::Decided { defer: false },
+            )?;
         }
         Ok(())
     })

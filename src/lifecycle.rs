@@ -628,7 +628,13 @@ fn post_info(conn: &Connection, job: &str, body: &str) -> Res<Posted> {
         },
         timefmt::now_ms(),
     )?;
-    message::mark_wake(conn, job, &Role::Lead.addr(), posted.id())?;
+    message::put_mark(
+        conn,
+        job,
+        &Role::Lead.addr(),
+        posted.id(),
+        message::Mark::Wake,
+    )?;
     Ok(posted)
 }
 

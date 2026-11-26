@@ -34,14 +34,14 @@ pub const DEDUP_MS: i64 = 60_000;
 pub const DEFER_MARK: &str = "Decided (later):";
 
 /// Whether the message wakes the banto: anything but info (question, ask-delete included, and final), a declaration info
-/// ([`is_declare`]), and an info the sender posted with `--wake` ([`has_wake_mark`]). Other info (ordinary ones, decided
+/// ([`is_declare`]), and an info the sender posted with `--wake` ([`Mark::Wake`]). Other info (ordinary ones, decided
 /// info ([`has_decided_mark`])) never wakes it, whatever the job's state, and is bundled one line each into the banto's
 /// inbox the next time it wakes ([`is_bundled_info`]).
 pub fn wakes_banto(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<bool> {
     if kind != crate::message::MessageKind::Info || is_declare(conn, id, kind, body)? {
         return Ok(true);
     }
-    has_wake_mark(conn, id)
+    has_mark(conn, id, MarkKind::Wake)
 }
 
 /// "Unread for the receiver" as SQL (`m` is the alias of messages): no `read_at` and not withdrawn (superseded). The one
@@ -59,6 +59,7 @@ pub(crate) use unread_sql;
 /// ([`mark_banto_woken`]), so one message wakes the banto once, whatever its kind.
 macro_rules! not_sent_sql {
     () => {
+        // 'sent' is `deliver::Attempt::Sent`
         "NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message=m.id AND d.result='sent')"
     };
 }
@@ -109,7 +110,7 @@ pub fn banto_wakers(conn: &Connection) -> Res<BantoWake> {
 /// Posted SDK input leaves (so a change of the banto's kind does not wake again for the same message)
 pub fn mark_banto_woken(conn: &Connection, ids: &[i64]) -> Res<()> {
     for id in ids {
-        record_delivery(conn, *id, None, "sent")?;
+        record_delivery(conn, *id, None, crate::deliver::Attempt::Sent)?;
     }
     Ok(())
 }
@@ -122,55 +123,94 @@ pub fn is_bundled_info(conn: &Connection, m: &MessageRow) -> Res<bool> {
         && !wakes_banto(conn, m.id, m.kind, &m.body)?)
 }
 
-/// Whether the sender posted the info with `--wake` (the events mark [`WAKE_INFO_EVENT`]).
-pub fn has_wake_mark(conn: &Connection, id: i64) -> Res<bool> {
-    has_message_event(conn, WAKE_INFO_EVENT, id)
+/// A mark on a message: one events row (data `{"message": <id>, …}`), written in the same transaction as the post and at
+/// most once per message ([`put_mark`]; not again when dedup returned to the same message).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// an urgent info that wakes the banto: `bnt post info --wake` and the info of finish
+    Wake,
+    /// a declaration info: `bnt post info --declare` and the info of a widening declare
+    Declare,
+    /// a decided info (`bnt post info --decided`); `defer` for one that may be read later (`--defer`)
+    Decided { defer: bool },
 }
 
-/// Whether there is an events mark `ev` that points to message `id`.
-pub(crate) fn has_message_event(conn: &Connection, ev: &str, id: i64) -> Res<bool> {
+/// The kind of a mark, without its data: what a reader asks for ([`has_mark`]). Each kind is one events `ev`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    /// [`Mark::Wake`] ([`WAKE_INFO_EVENT`])
+    Wake,
+    /// [`Mark::Declare`] ([`DECLARE_INFO_EVENT`])
+    Declare,
+    /// [`Mark::Decided`] ([`DECIDED_INFO_EVENT`])
+    Decided,
+    /// the question of `bnt ask-delete` ([`names::ASK_DELETE_EVENT`]; written with its paths by `askdel`)
+    AskDelete,
+}
+
+impl MarkKind {
+    /// The events `ev` of the mark.
+    pub const fn ev(self) -> &'static str {
+        match self {
+            MarkKind::Wake => WAKE_INFO_EVENT,
+            MarkKind::Declare => DECLARE_INFO_EVENT,
+            MarkKind::Decided => DECIDED_INFO_EVENT,
+            MarkKind::AskDelete => names::ASK_DELETE_EVENT,
+        }
+    }
+
+    /// The kind of an events `ev` (None for any other ev).
+    fn of_ev(ev: &str) -> Option<Self> {
+        [
+            MarkKind::Wake,
+            MarkKind::Declare,
+            MarkKind::Decided,
+            MarkKind::AskDelete,
+        ]
+        .into_iter()
+        .find(|k| k.ev() == ev)
+    }
+}
+
+impl Mark {
+    pub fn kind(self) -> MarkKind {
+        match self {
+            Mark::Wake => MarkKind::Wake,
+            Mark::Declare => MarkKind::Declare,
+            Mark::Decided { .. } => MarkKind::Decided,
+        }
+    }
+
+    fn data(self, id: i64) -> serde_json::Value {
+        match self {
+            Mark::Wake | Mark::Declare => json!({"message": id}),
+            Mark::Decided { defer } => json!({"message": id, "defer": defer}),
+        }
+    }
+}
+
+/// Whether message `id` has a mark of `kind` (an events row of its ev that points to the message).
+pub fn has_mark(conn: &Connection, id: i64, kind: MarkKind) -> Res<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM events WHERE ev=?1 AND json_extract(data, '$.message')=?2)",
-        params![ev, id],
+        params![kind.ev(), id],
         |r| r.get(0),
     )?)
 }
 
-/// Puts the declaration mark (events [`DECLARE_INFO_EVENT`]) on an info (same transaction as the post; not again when
-/// dedup returned to the same message). `bnt post info --declare` and the info of a widening declare set it.
-pub fn mark_declare(conn: &Connection, job: &str, actor: &str, id: i64) -> Res<()> {
-    if !has_message_event(conn, DECLARE_INFO_EVENT, id)? {
-        event(
-            conn,
-            Some(job),
-            actor,
-            DECLARE_INFO_EVENT,
-            &json!({"message": id}),
-        )?;
+/// Puts `mark` on message `id` (the one writer of [`Mark`]; nothing when the message already has a mark of that kind).
+pub fn put_mark(conn: &Connection, job: &str, actor: &str, id: i64, mark: Mark) -> Res<()> {
+    if !has_mark(conn, id, mark.kind())? {
+        event(conn, Some(job), actor, mark.kind().ev(), &mark.data(id))?;
     }
     Ok(())
 }
 
-/// Puts the decided mark (events [`DECIDED_INFO_EVENT`]; `defer` for one that may be read later) on an info
-/// (`bnt post info --decided`; same transaction as the post; not again when dedup returned to the same message).
-pub fn mark_decided(conn: &Connection, job: &str, actor: &str, id: i64, defer: bool) -> Res<()> {
-    if !has_message_event(conn, DECIDED_INFO_EVENT, id)? {
-        event(
-            conn,
-            Some(job),
-            actor,
-            DECIDED_INFO_EVENT,
-            &json!({"message": id, "defer": defer}),
-        )?;
-    }
-    Ok(())
-}
-
-/// Whether it is a decided info (decided here only): kind info and the decided mark in events ([`mark_decided`]), or a
+/// Whether it is a decided info (decided here only): kind info and the decided mark in events ([`Mark::Decided`]), or a
 /// first line with the decided body mark ([`is_decided_info`]).
 pub fn has_decided_mark(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<bool> {
     Ok(kind == crate::message::MessageKind::Info
-        && (is_decided_info(kind, body) || has_message_event(conn, DECIDED_INFO_EVENT, id)?))
+        && (is_decided_info(kind, body) || has_mark(conn, id, MarkKind::Decided)?))
 }
 
 /// Whether it is a decided info by its body mark: kind info, and the first line (the first non-empty line, spaces around
@@ -194,25 +234,11 @@ pub fn strip_decided_body_mark(first: &str) -> Option<&str> {
 }
 
 /// Whether it is a declaration info (decided here only): kind info, and the declaration mark in events
-/// ([`mark_declare`]) or a first line with the declaration mark ([`is_declare_info`]). The banto answers it with post
+/// ([`Mark::Declare`]) or a first line with the declaration mark ([`is_declare_info`]). The banto answers it with post
 /// answer (go on, or hold and finish) before closing, and done refuses it before the answer.
 pub fn is_declare(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<bool> {
     Ok(kind == crate::message::MessageKind::Info
-        && (is_declare_info(kind, body) || has_message_event(conn, DECLARE_INFO_EVENT, id)?))
-}
-
-/// Puts the `--wake` mark on an info (same transaction as the post; not again when dedup returned to the same message).
-pub fn mark_wake(conn: &Connection, job: &str, actor: &str, id: i64) -> Res<()> {
-    if !has_wake_mark(conn, id)? {
-        event(
-            conn,
-            Some(job),
-            actor,
-            WAKE_INFO_EVENT,
-            &json!({"message": id}),
-        )?;
-    }
-    Ok(())
+        && (is_declare_info(kind, body) || has_mark(conn, id, MarkKind::Declare)?))
 }
 
 /// The events marks of one message (one entry of [`MessageMarks`]). code is the machine code: the `code` of a
@@ -278,11 +304,13 @@ impl MessageMarks {
                     _ => continue,
                 };
                 let m = out.0.entry(id).or_default();
-                match ev.as_str() {
-                    WAKE_INFO_EVENT => m.wake = true,
-                    DECLARE_INFO_EVENT => m.declare = true,
-                    DECIDED_INFO_EVENT => m.decided = true,
-                    _ => {
+                match MarkKind::of_ev(&ev) {
+                    Some(MarkKind::Wake) => m.wake = true,
+                    Some(MarkKind::Declare) => m.declare = true,
+                    Some(MarkKind::Decided) => m.decided = true,
+                    // not read by this query (ask-delete is not in its ev list)
+                    Some(MarkKind::AskDelete) => {}
+                    None => {
                         if m.code.is_none() {
                             m.code = Some(code);
                         }
@@ -297,7 +325,7 @@ impl MessageMarks {
         self.0.get(&id)
     }
 
-    /// The same as [`has_wake_mark`].
+    /// The same as [`has_mark`] with [`MarkKind::Wake`].
     pub fn wake(&self, id: i64) -> bool {
         self.get(id).is_some_and(|m| m.wake)
     }
@@ -636,7 +664,7 @@ pub fn record_delivery(
     conn: &Connection,
     message: i64,
     peer_status: Option<&str>,
-    result: &str,
+    result: crate::deliver::Attempt,
 ) -> Res<()> {
     conn.execute(
         "INSERT INTO deliveries(message, at, peer_status, result) VALUES (?1, ?2, ?3, ?4)",

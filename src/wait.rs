@@ -332,8 +332,14 @@ pub fn wait_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
     root.join(names::LOCKS_DIR).join(format!("wait-{safe}"))
 }
 
-/// Takes the lock of a wait for messages without waiting. None when another wait holds it (that wait returns).
-pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<File>> {
+/// The held lock of a wait for messages (job, recipient): while it lives, delivery leaves new messages to the wait
+/// ([`waiting_for_message`]) instead of waking the recipient. Taken by [`try_wait_lock`]; dropping it lets it go.
+#[derive(Debug)]
+pub struct WaitLock(#[expect(dead_code, reason = "held for its flock until dropped")] File);
+
+/// Free -> held: takes the lock of a wait for messages without waiting. None when another wait holds it (that wait
+/// returns).
+pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<WaitLock>> {
     let path = wait_lock_path(root, job, addr);
     if let Some(d) = path.parent() {
         fs::create_dir_all(d)?;
@@ -344,7 +350,7 @@ pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<File>> {
         .write(true)
         .open(&path)?;
     match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
+        Ok(()) => Ok(Some(WaitLock(f))),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
@@ -560,7 +566,12 @@ pub fn wait(
                     l.write_quiet(|tx| {
                         for (id, ..) in &u {
                             if !deliver::was_sent(tx, *id)? {
-                                crate::message::record_delivery(tx, *id, Some(WAIT_PEER), "sent")?;
+                                crate::message::record_delivery(
+                                    tx,
+                                    *id,
+                                    Some(WAIT_PEER),
+                                    deliver::Attempt::Sent,
+                                )?;
                             }
                         }
                         Ok(())

@@ -25,7 +25,7 @@ use crate::error::{Fail, Res};
 use crate::hc::{self, Peer};
 use crate::ledger::{self, Ledger};
 use crate::message;
-use crate::names::{self, ASK_DELETE_EVENT, BIN, OP_WATCH_WAKE};
+use crate::names::{self, BIN, OP_WATCH_WAKE};
 use crate::queue;
 use crate::timefmt;
 use crate::workers;
@@ -1568,7 +1568,7 @@ fn waker_reason(
 ) -> Res<&'static str> {
     Ok(match kind {
         crate::message::MessageKind::Question => {
-            if message::has_message_event(conn, ASK_DELETE_EVENT, id)? {
+            if message::has_mark(conn, id, message::MarkKind::AskDelete)? {
                 "ask-delete"
             } else {
                 "question"
