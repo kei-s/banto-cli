@@ -786,9 +786,11 @@ pub const OP_HANDOFF_RELEASE: &str = "release";
 pub const OP_HANDOFF_RELEASE_FAILED: &str = "release-failed";
 pub const OP_HANDOFF_HOLD_CLEARED: &str = "hold-cleared";
 /// The ops of [`BANTO_HANDOFF_EVENT`]: the unprocessed input returned by `POST /close` is carried to the new
-/// conversation; the return could not be read, so input may have been dropped.
+/// conversation; the return could not be read, so input may have been dropped; nothing was carried and the new
+/// conversation is told of the unread messages the earlier one was woken for.
 pub const OP_HANDOFF_CARRY: &str = "carry";
 pub const OP_HANDOFF_MAYBE_DROPPED: &str = "maybe-dropped";
+pub const OP_HANDOFF_UNREAD: &str = "unread";
 
 /// The env suffix of the banto's context threshold in thousands of tokens (`BANTO_CONTEXT_K`; config
 /// `[limits] banto_context_k`). No role word, for the same reason as [`BANTO_SUBSCRIPTIONS`].

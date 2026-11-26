@@ -1157,6 +1157,36 @@ fn relaunched(s: &Sandbox, old: FakeHost, n: usize, epoch: i64) -> (FakeHost, St
     (h, sid)
 }
 
+/// A message the old conversation got and left unread is not lost to the new one: with nothing to carry over, the
+/// new conversation still gets a start text, which gives it a turn (handoff::wake's note and unread counts come with
+/// the first turn).
+#[test]
+fn sdk_banto_handoff_with_nothing_carried_tells_the_new_conversation_of_unread() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let o = run(
+        s.lead().args(["post", "info", "--wake"]),
+        Some("before the handoff"),
+    );
+    o.ok();
+    let id = o.message_id();
+    host_state(&s, "idle", 1);
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{:?}", h.inputs());
+    sdk_handoff(&s);
+    host_state(&s, "idle", 1);
+    let (h2, _) = relaunched(&s, h, 0, 2);
+    host_state(&s, "idle", 2);
+    let inputs = h2.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("inbox"),
+        "{inputs:?}"
+    );
+    assert_eq!(inputs[0]["through_hold"], true);
+}
+
 /// A conversation replaced before it got its start text passes that text on to the next conversation.
 #[test]
 fn sdk_banto_handoff_before_the_start_text_passes_it_on() {

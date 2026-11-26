@@ -740,7 +740,20 @@ fn cmd_relaunch(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                     names::OP_HANDOFF_CARRY,
                     json!({"term": term, "to": c.session_id, "count": 0, "input_ids": []}),
                 ),
-                None => return Ok(()),
+                // nothing to carry: a message delivered to the earlier conversation and still unread wakes nobody
+                // again (it is not a waker), so a start text gives the new conversation its first turn, which gets the
+                // note and the unread counts (handoff::wake). Undelivered messages and answered asks wake it anyway
+                None => {
+                    let unread = delivered_unread(tx)?;
+                    if unread == 0 {
+                        return Ok(());
+                    }
+                    (
+                        unread_text(unread),
+                        names::OP_HANDOFF_UNREAD,
+                        json!({"term": term, "to": c.session_id, "unread": unread}),
+                    )
+                }
             },
             Ok(u) => (
                 u.iter()
@@ -1049,6 +1062,26 @@ fn unprocessed_of(v: &Value) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The messages to the banto that are unread and were delivered (a wake was given for them).
+fn delivered_unread(conn: &Connection) -> Res<i64> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT count(*) FROM messages m WHERE m.recipient=?1 AND {} AND {}",
+            message::UNREAD_WHERE,
+            message::delivered_sql!()
+        ),
+        params![context::Role::Banto.kind().as_str()],
+        |r| r.get(0),
+    )?)
+}
+
+/// The start text of a new conversation that carries nothing while messages delivered to the earlier one are unread.
+fn unread_text(unread: i64) -> String {
+    format!(
+        "{BIN} notice: this conversation takes over from the previous banto conversation (handoff). {unread} messages to the banto that the previous conversation was woken for are unread. Read the handoff memo, then run {BIN} inbox"
+    )
 }
 
 /// The notice passed to the new conversation when the reply to `POST /close` could not be read.
