@@ -47,7 +47,8 @@ pub type OnClose = Box<dyn FnMut() + Send>;
 /// The fake host. `GET /state` is idle (working with `busy`); `POST /input` keeps the body and answers 202; `GET
 /// /events` with `pass` sends one input_passed line (chunked) for the last input_id and closes. `POST /close` counts,
 /// calls `on_close`, answers 200 with `close_reply` (default `{"ok":true}`), removes the socket and ends. `POST /hold`
-/// keeps the body in `holds` and answers 200.
+/// keeps the body in `holds` and answers 200. With `stall`, `GET /events` sends no line and keeps the stream open until
+/// the client closes it (a host that took an input but has not passed it).
 pub struct FakeHost {
     pub path: PathBuf,
     pub inputs: Arc<Mutex<Vec<Value>>>,
@@ -55,6 +56,7 @@ pub struct FakeHost {
     pub close_reply: Arc<Mutex<String>>,
     pub pass: Arc<AtomicBool>,
     pub busy: Arc<AtomicBool>,
+    pub stall: Arc<AtomicBool>,
     pub closes: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
     th: Option<std::thread::JoinHandle<()>>,
@@ -83,6 +85,8 @@ impl FakeHost {
         let (h2, r2) = (holds.clone(), close_reply.clone());
         let pass = Arc::new(AtomicBool::new(pass));
         let busy = Arc::new(AtomicBool::new(false));
+        let stall = Arc::new(AtomicBool::new(false));
+        let st2 = stall.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let closes = Arc::new(AtomicU32::new(0));
         let (i2, p2, s2, b2, c2) = (
@@ -164,6 +168,11 @@ impl FakeHost {
                             c,
                             "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
                         );
+                        if st2.load(Ordering::SeqCst) {
+                            let _ = c.flush();
+                            let _ = r.read(&mut [0u8; 1]);
+                            continue;
+                        }
                         let last = i2.lock().unwrap().last().cloned();
                         if p2.load(Ordering::SeqCst)
                             && let Some(v) = last
@@ -187,6 +196,7 @@ impl FakeHost {
             close_reply,
             pass,
             busy,
+            stall,
             closes,
             stop,
             th: Some(th),

@@ -580,6 +580,32 @@ fn deliver_marks_done_only_after_input_passed() {
     assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
 }
 
+/// A host that took POST /input but did not pass it within the limit keeps it and passes it at its next idle: the next
+/// idle does not post the same message again (the agent would get it twice).
+#[test]
+fn deliver_does_not_post_again_what_the_host_kept_past_the_limit() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(false);
+    h.stall.store(true, std::sync::atomic::Ordering::SeqCst);
+    claimed_banto(&s, &h.path);
+    let id = s.insert_message("question", "lead", "banto", "note");
+    run(
+        s.cmd()
+            .env(names::env_var("SDK_PASS_MS"), "300")
+            .args(["sdk", "state", TERM, "idle"]),
+        None,
+    )
+    .ok();
+    assert_eq!(h.inputs().len(), 1);
+    // the host passed it on its own later and is idle again
+    h.stall.store(false, std::sync::atomic::Ordering::SeqCst);
+    h.pass.store(true, std::sync::atomic::Ordering::SeqCst);
+    let o = run(s.cmd().args(["sdk", "state", TERM, "idle"]), None);
+    o.ok();
+    assert_eq!(h.inputs().len(), 1, "{:?} {}", h.inputs(), o.stdout);
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
+}
+
 /// While the registered banto is an SDK conversation in the ledger (convs), the watcher does nothing even without
 /// `BANTO_SURFACE=sdk` and with message that wakes the banto (`ask::banto_is_sdk`)
 #[test]

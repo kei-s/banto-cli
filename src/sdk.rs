@@ -14,8 +14,9 @@
 //!   session-id and generation + 1 is made for the same terminal name, and a detached `bnt sdk relaunch` closes the old
 //!   host, then starts the new one
 //! - Delivery ([`deliver`]): when the target terminal is surface sdk, `POST /input` goes to the socket instead of hc
-//!   send. It counts as delivered once `input_passed` of that input_id shows in the host's `GET /events`. HTTP/1.1 is
-//!   written by hand on std's UnixStream
+//!   send. It counts as delivered once `input_passed` of that input_id shows in the host's `GET /events`, or when the
+//!   host took it and keeps it past the limit (it passes it at its next idle). HTTP/1.1 is written by hand on std's
+//!   UnixStream
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -100,9 +101,10 @@ const WHY_REOPEN: &str = "reopen";
 /// How long a lost check tries to connect to the socket.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long (ms) delivery waits for the host's endpoints (`/state`, `/input`, `/events`). Without `input_passed` in this
-/// time it stays undelivered. An idle host takes and passes at once, so this can be short. Tests replace it with
-/// `BANTO_SDK_PASS_MS`.
+/// How long (ms) delivery waits for the host's endpoints (`/state`, `/input`, `/events`). An input the host took without
+/// `input_passed` in this time is still in the host's queue and counts as delivered (the host passes it at its next idle;
+/// posting it again would pass it twice). An idle host takes and passes at once, so this can be short. Tests replace it
+/// with `BANTO_SDK_PASS_MS`.
 pub const PASS_TIMEOUT_MS: u64 = 10_000;
 
 /// The generation of a `banto start --sdk` conversation (the terminal name changes on each start, so it starts at 1 per
@@ -1619,44 +1621,66 @@ fn json_of(mut r: Resp) -> std::io::Result<(u16, Value)> {
     Ok((r.status, v))
 }
 
-/// Reads `GET /events?after=<after>` (a stream) and returns true when `input_passed` of that input_id shows. False when
-/// it closes without it. A timeout error past `deadline`.
+/// What the host's event stream showed about an input that `POST /input` took.
+enum Passing {
+    /// `input_passed` of that input_id showed
+    Passed,
+    /// the stream closed without it (the host is closing; the input goes to the unprocessed of its close)
+    Closed,
+    /// not within the limit: the host still holds it in its queue and passes it at its next idle
+    Kept,
+}
+
+/// Whether a read error is the end of the time limit (a read timeout is `WouldBlock` or `TimedOut` by platform).
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Reads `GET /events?after=<after>` (a stream) until `input_passed` of that input_id shows, the stream closes, or
+/// `deadline` passes.
 fn wait_passed(
     sock: &Path,
     after: i64,
     input_id: &str,
     deadline: Instant,
-) -> std::io::Result<bool> {
+) -> std::io::Result<Passing> {
     let left = || deadline.saturating_duration_since(Instant::now());
-    let mut r = request(
+    let mut r = match request(
         sock,
         "GET",
         &format!("/events?after={after}"),
         None,
         left().max(Duration::from_millis(1)),
-    )?;
+    ) {
+        Ok(r) => r,
+        Err(e) if is_timeout(&e) => return Ok(Passing::Kept),
+        Err(e) => return Err(e),
+    };
     if r.status != 200 {
-        return Ok(false);
+        return Ok(Passing::Closed);
     }
     loop {
         let rest = left();
         if rest.is_zero() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "timed out waiting for input_passed",
-            ));
+            return Ok(Passing::Kept);
         }
         // after the other side closed, EINVAL (the read returns what is left and ends at once)
         let _ = r.ctl.set_read_timeout(Some(rest));
         let mut line = String::new();
-        if r.body.read_line(&mut line)? == 0 {
-            return Ok(false);
+        match r.body.read_line(&mut line) {
+            Ok(0) => return Ok(Passing::Closed),
+            Ok(_) => {}
+            Err(e) if is_timeout(&e) => return Ok(Passing::Kept),
+            Err(e) => return Err(e),
         }
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         if v["event"] == "input_passed" && v["input_id"] == input_id {
-            return Ok(true);
+            return Ok(Passing::Passed);
         }
     }
 }
@@ -1845,9 +1869,11 @@ fn pass_text(
             )));
         }
     }
+    // A host that took it but did not pass it within the limit still holds it in its queue and passes it at its next idle
+    // (it was idle with an empty queue before the POST); it is delivered, so the next idle does not post it again
     Ok(match wait_passed(&sock, after, input_id, deadline) {
-        Ok(true) => Delivery::Posted { term },
-        Ok(false) => Delivery::Deferred(format!(
+        Ok(Passing::Passed | Passing::Kept) => Delivery::Posted { term },
+        Ok(Passing::Closed) => Delivery::Deferred(format!(
             "the {term} host closed before input_passed (passed again on the next idle)"
         )),
         Err(e) => Delivery::Deferred(format!(
