@@ -34,7 +34,6 @@ use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
 use crate::ext::proc::{gh_timeout, run_ext};
 use crate::flow::{self, short};
 use crate::ledger::Ledger;
-use crate::message;
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull};
 use crate::verify;
@@ -247,12 +246,10 @@ pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
 /// Writes in the ledger that auto-merge was turned off (clears pr_head; for a stop before turning it on again).
 fn auto_off(l: &mut Ledger, job: &str, n: u64, why: &str) -> Res<()> {
     l.write(|tx| {
-        tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
-        message::event(
+        flow::put_pr_head(
             tx,
-            Some(job),
-            "lead",
-            flow::EV_AUTOMERGE,
+            job,
+            None,
             &json!({"op": "disable", "via": "sync", "why": why, "pr": n}),
         )?;
         Ok(())
@@ -308,16 +305,11 @@ fn reenable(
         Ok(c) => c,
         Err(why) => {
             l.write(|tx| {
-                tx.execute(
-                    "UPDATE jobs SET pr_head=NULL WHERE name=?1",
-                    params![job],
-                )?;
-                message::event(
-                    tx,
-                    Some(job),
-                    "lead",
-                    flow::EV_AUTOMERGE,
-                    &json!({"op": "refuse", "why": "head-changed", "via": "sync", "approve": approval,
+                flow::put_pr_head(
+            tx,
+            job,
+            None,
+            &json!({"op": "refuse", "why": "head-changed", "via": "sync", "approve": approval,
                            "approved": approved, "head": head, "disabled": true, "carry": why, "pr": n}),
                 )?;
                 Ok(())
@@ -345,15 +337,10 @@ fn reenable(
     }
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
     l.write(|tx| {
-        tx.execute(
-            "UPDATE jobs SET pr_head=?2 WHERE name=?1",
-            params![job, head],
-        )?;
-        message::event(
+        flow::put_pr_head(
             tx,
-            Some(job),
-            "lead",
-            flow::EV_AUTOMERGE,
+            job,
+            Some(head),
             &json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
                    "method": method, "pr": n, "carried": c.as_ref().map(Carry::json)}),
         )?;

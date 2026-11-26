@@ -1871,6 +1871,22 @@ pub fn pr_head(conn: &Connection, job: &str) -> Res<Option<String>> {
     )?)
 }
 
+/// Writes the auto-merge record of a job and its automerge event in one place: `pr_head` is the head that auto-merge (or
+/// the serial wait) waits on, None when nothing waits. Every write of `pr_head` goes through here.
+pub fn put_pr_head(
+    conn: &Connection,
+    job: &str,
+    head: Option<&str>,
+    data: &serde_json::Value,
+) -> Res<()> {
+    conn.execute(
+        "UPDATE jobs SET pr_head=?2 WHERE name=?1",
+        params![job, head],
+    )?;
+    message::event(conn, Some(job), "lead", EV_AUTOMERGE, data)?;
+    Ok(())
+}
+
 /// When the PR of the auto-merge record (pr_head) is closed ([`PrState::is_closed`]), clears pr_head, writes the automerge
 /// op=stale (PR number, state, via) in events and returns true. For an open PR or a record without a PR it does nothing
 /// and returns false. A gh failure is exit 13 (shared by `pr create` and `automerge disable`; sync does not use it).
@@ -1897,12 +1913,10 @@ pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &PrState, via: &st
     }
     l.write(|tx| {
         let was = pr_head(tx, job)?;
-        tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
-        message::event(
+        put_pr_head(
             tx,
-            Some(job),
-            "lead",
-            EV_AUTOMERGE,
+            job,
+            None,
             &json!({"op": "stale", "pr": n, "state": state, "head": was, "via": via}),
         )?;
         Ok(())
@@ -2943,12 +2957,10 @@ pub fn automerge_enable(
                 disable_auto(&gh, &iwt, n)?;
             }
             l.write(|tx| {
-                tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
-                message::event(
+                put_pr_head(
                     tx,
-                    Some(&job),
-                    "lead",
-                    EV_AUTOMERGE,
+                    &job,
+                    None,
                     &json!({"op": "refuse", "why": "head-changed", "approve": ap,
                            "approved": approved, "head": head, "disabled": was.is_some(),
                            "carry": why_not}),
@@ -3008,15 +3020,10 @@ pub fn automerge_enable(
     let pc = pb.pc;
     enable_auto(&gh, &iwt, n, &head, &pc.method)?;
     l.write(|tx| {
-        tx.execute(
-            "UPDATE jobs SET pr_head=?2 WHERE name=?1",
-            params![job, head],
-        )?;
-        message::event(
+        put_pr_head(
             tx,
-            Some(&job),
-            "lead",
-            EV_AUTOMERGE,
+            &job,
+            Some(&head),
             // `required`: the base's required checks, so the held-PR wake counts only their failures; `strict`: whether
             // they must be up to date, so it wakes for BEHIND only then (`heldpr`)
             &json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
@@ -3092,15 +3099,10 @@ fn serial_merge(
     };
     let method = pb.pc.method.clone();
     l.write(|tx| {
-        tx.execute(
-            "UPDATE jobs SET pr_head=?2 WHERE name=?1",
-            params![job, head],
-        )?;
-        message::event(
+        put_pr_head(
             tx,
-            Some(job),
-            "lead",
-            EV_AUTOMERGE,
+            job,
+            Some(head),
             &json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
                    "how": pb.pc.how, "pr": n, "required": pb.required, "ci": ci, "ready": ready,
                    "carried": carried.map(crate::sync::Carry::json)}),
@@ -3180,14 +3182,7 @@ pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
         disable_auto(&gh, &iwt, n)?;
     }
     l.write(|tx| {
-        tx.execute("UPDATE jobs SET pr_head=NULL WHERE name=?1", params![job])?;
-        message::event(
-            tx,
-            Some(&job),
-            "lead",
-            EV_AUTOMERGE,
-            &json!({"op": "disable", "pr": n}),
-        )?;
+        put_pr_head(tx, &job, None, &json!({"op": "disable", "pr": n}))?;
         Ok(())
     })?;
     Ok(n)
