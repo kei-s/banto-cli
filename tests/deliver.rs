@@ -203,6 +203,44 @@ fn gone_or_missing_terminal_is_exit_6() {
     assert!(s.sent().is_empty());
 }
 
+/// Two terminal rows of one role in one job: delivery goes to the one registered last, even when the state of the older
+/// one was written after that (its end mirrored later).
+#[test]
+fn delivery_goes_to_the_newest_registered_terminal() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let new = "demox-again";
+    run(
+        s.dev().args([
+            "dev",
+            "bind",
+            "--job",
+            JOB,
+            "--role",
+            "lead",
+            "--bind",
+            "bind-again",
+            "--term",
+            new,
+        ]),
+        None,
+    )
+    .ok();
+    s.set_status(new, "idle");
+    s.set_status(LEAD_TERM, "finished");
+    s.db()
+        .execute(
+            "UPDATE terms SET status='gone', status_at=status_at + 60000 WHERE name=?1",
+            [LEAD_TERM],
+        )
+        .unwrap();
+    let o = request(&s, "to the new terminal");
+    o.ok();
+    let sent = s.sent();
+    assert_eq!(sent.len(), 1, "{sent:?} {}", o.stdout);
+    assert_eq!(sent[0].0, new);
+}
+
 #[test]
 fn hc_get_over_1s_falls_back_to_ledger_status() {
     // Not the wall clock itself: against a control where hc answers blocked at once on the same setup, the difference

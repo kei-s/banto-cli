@@ -331,7 +331,9 @@ pub fn is_own_wake(input: &str) -> bool {
     true
 }
 
-/// The recipient's terminal (a terms row): (name, status in the ledger).
+/// The recipient's terminal (a terms row): (name, status in the ledger). With more than one row of the role in the job,
+/// the one registered last (the order of terms rows, `rowid`, as [`context::latest_term`]), not the one whose state
+/// changed last.
 pub fn target_term(
     conn: &Connection,
     job: &str,
@@ -339,7 +341,7 @@ pub fn target_term(
 ) -> Res<Option<(String, Option<String>)>> {
     Ok(conn
         .query_row(
-            "SELECT name, status FROM terms WHERE role=?1 AND job=?2 ORDER BY status_at DESC LIMIT 1",
+            "SELECT name, status FROM terms WHERE role=?1 AND job=?2 ORDER BY rowid DESC LIMIT 1",
             params![recipient, job],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

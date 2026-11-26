@@ -313,7 +313,10 @@ fn term_by_bind(conn: &Connection, bind: &str) -> Res<Option<TermRow>> {
         .optional()?)
 }
 
-/// The newest terminal (by status_at) of the role address `role` (in job `job`; any job for None): its name and session.
+/// The newest terminal of the role address `role` (in job `job`; any job for None): its name and session. Newest is the
+/// row registered last (terms `rowid`: the order rows were first written; [`register_term`] keeps it when it registers
+/// the same name again, and names are fixed per role and job), not the row whose state changed last (status_at changes
+/// with every state the watcher or a delivery copies).
 pub fn latest_term(
     conn: &Connection,
     role: &str,
@@ -322,7 +325,7 @@ pub fn latest_term(
     Ok(conn
         .query_row(
             "SELECT name, session_id FROM terms WHERE role=?1 AND (?2 IS NULL OR job=?2)
-             ORDER BY status_at DESC LIMIT 1",
+             ORDER BY rowid DESC LIMIT 1",
             params![role, job],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
