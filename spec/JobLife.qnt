@@ -23,6 +23,9 @@
 // | Reopen(j) | lifecycle::reopen (Reopen { live }, T9, T10, T11) |
 // | Close(j) | lifecycle::close (Close, T13) |
 // | TermDie(j) | the lead's terminal ends |
+//
+// What the model assumes: the lead may take its steps in any order and read instead of finishing, but a lead with a
+// live terminal keeps taking steps (the steps CanStep says are owed); ClosingLeaves rests on it.
 module JobLife {
   const J: Set[int]
   // the most unread messages a lead may have at once, and how many posts to leads in one run

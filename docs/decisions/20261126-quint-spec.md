@@ -60,6 +60,7 @@ with messages, printed) and the wait lock (`wait::WaitLock`).
 | `Inbox(r)` | `messageview::worker_inbox` -> `message::inbox_claim` -> `inbox_mark` -> `mark_read` |
 | `Withdraw(m)` | `message::withdraw` -> `withdraw_row` -> `set_withdrawn` |
 | `AgentStop(r)` | `hook::stop`: blocks while unread and no wait lock |
+| `AgentStopAgain(r)` | `hook::stop` in the turn after a block (`stop_hook_active`, nothing newer): the turn ends unread, and `deliver::hand_back` makes the delivered ones undelivered (added after the review; `20261127-stage-20c1-hand-back.md`) |
 | `AgentTurn(r)` | a turn the recipient starts by itself |
 | `HostPass(r)` | the SDK host passes a kept input at its idle (`sdk-host/src/host.ts`) |
 | `AgentDie(r)` | the recipient's terminal or host ends |
@@ -120,11 +121,11 @@ the module's `*Base` instance. B: bounded, `age <= K` over every reachable state
 |---|---|---|---|---|
 | 1 | Mail | `ReadIsDelivered`: a message read was shown to its recipient | S | `READ_BEFORE_PRINT`: a lead's wait marks read before it prints (the fault 20b0 fixed) |
 | 2 | Mail | `NoSendWhileWaiting`: no hc send while the recipient's wait waits | S | `UNLOCK_BEFORE_REREAD`: a wait at its limit lets the lock go, then reads (0237551) |
-| 3 | Mail | `SentMeansSomeoneWillRead`: sent and unread means the agent works, a wait has it, or the host keeps it | S | `BG_WAIT_DIES`: a background wait dies while its agent is idle (stage 20a, 3rd chapter, 3) |
+| 3 | Mail | `SentMeansSomeoneWillRead`: sent and unread means the agent works, a wait has it, or the host keeps it | S | `BG_WAIT_DIES`: a background wait dies while its agent is idle (stage 20a, 3rd chapter, 3); `NO_HAND_BACK`: Stop lets a turn end with a sent message unread and leaves it delivered (the fault the review found, fixed in this stage) |
 | 4 | Mail | `WithdrawnIsInert`: a withdrawn message is not pushed | S | `DELIVER_NO_REREAD`: delivery sends what it was given without reading again |
 | 5 | Mail | `UnreadReadWithinK`: an unread message is read within `K_MAIL` steps of its recipient | B | `LATE_SEND`: delivery does not send to an idle terminal |
 | 6 | Mail | `WaitReturnsOnMail`: a waiting wait returns within `K_WAIT` steps once a message is unread | B | `SLOW_WAIT`: the wait needs one more step before it returns |
-| 6a | Mail | `DeliveredOnce`: delivery pushes a message at most once | S | `KEPT_DEFERRED`: a kept SDK input is deferred (the fault 20b5 fixed) |
+| 6a | Mail | `DeliveredOnce`: delivery pushes a message at most once, and once more after each hand back | S | `KEPT_DEFERRED`: a kept SDK input is deferred (the fault 20b5 fixed) |
 | 7 | Wake | `OneWakePerMessage` | S | `NO_UNREAD_MARK`: the watcher does not mark the messages it woke for |
 | 8 | Wake | `WokenIsReceived`: a mark only for a wake the banto got | S | `MARK_BEFORE_POST`: the tick marks before the host took the input |
 | 9 | Wake | `BothSurfacesAgree`: the banto's path gives the reasons of the one judgment (the kick only on the terminal) | S | `SDK_SKIPS_HELD`: the tick skips the held PR |
@@ -179,13 +180,15 @@ the property of its row.
 
   | module | instance | bounds | states | diameter | time |
   |---|---|---|---|---|---|
-  | Mail | `MailBase` (inductive) | 2 recipients, 3 messages, 1 death, 2 turns of their own, 2 waits | (symbolic) | (none) | 24 s |
-  | Mail | `MailLeadRead`, `MailLeadWait` | 1 recipient (a lead), 2 messages, the rest the same | 1,018,561; 325,110 | 27; 22 | 28 s; 19 s |
-  | Mail | `MailWorkerRead`, `MailWorkerWait` | 1 recipient (a worker), 2 messages, the rest the same | 708,403; 281,195 | 26; 22 | 44 s; 57 s |
+  | Mail | `MailBase` (inductive) | 2 recipients, 3 messages, 1 death, 2 turns of their own (or ended past a block), 2 waits | (symbolic) | (none) | 13 s |
+  | Mail | `MailLeadRead`, `MailLeadWait` | 1 recipient (a lead), 2 messages, the rest the same | 5,641,334; 1,375,564 | 33; 26 | 78 s; 25 s |
+  | Mail | `MailWorkerRead`, `MailWorkerWait` | 1 recipient (a worker), 2 messages, the rest the same | 3,928,420; 1,196,227 | 32; 25 | 57 s; 23 s |
   | Wake | `WakeBase` (inductive) | 2 messages, 1 ask (3 rewakes), both surfaces, 1 death, 2 misses | (symbolic) | (none) | 12 s |
   | Wake | `WakeAll` | 1 message, the rest the same | 183,531 | 26 | 9 s |
-  | JobLife | `JobLifeBase` (inductive) | 2 jobs, 2 unread at most, 3 posts, 1 terminal that ends | (symbolic) | (none) | 14 s |
-  | JobLife | `JobLifeOne` | 1 job, the rest the same | 2,894 | 16 | 5 s |
+  | JobLife | `JobLifeBase` (inductive) | 2 jobs, 2 unread at most, 3 posts, 1 terminal that ends | (symbolic) | (none) | 13 s |
+  | JobLife | `JobLifeOne` | 1 job, the rest the same | 2,894 | 15 | 5 s |
+
+  (The numbers are those after the review's fix, with `AgentStopAgain` in the model.)
 
   Why these are enough: two messages to one recipient give a message that comes while another is delivered, waited
   for or printed (stage 20a, 3rd chapter, 3 and 18), and both surfaces of the recipient are chosen at init; two waits
@@ -205,10 +208,10 @@ breaks), in steps of the party:
 
 | property | instance | K | `scripts/latency` |
 |---|---|---|---|
-| `UnreadReadWithinK` | `MailLeadRead` | 23 | L1 and L2 follow the shortest such path: `Post`, `DeliverPost` (left to the wait), `WaitTake` (the 1 s poll), `WaitPrint`, `WaitMark` (5 steps) |
+| `UnreadReadWithinK` | `MailLeadRead` | 29 | L1 and L2 follow the shortest such path: `Post`, `DeliverPost` (left to the wait), `WaitTake` (the 1 s poll), `WaitPrint`, `WaitMark` (5 steps) |
 | `WaitReturnsOnMail` | `MailLeadWait` | 14 | L1, L2: the wait returns at the poll after the post (`WaitTake`) |
-| `UnreadReadWithinK` | `MailWorkerRead` | 39 | (no interval; a worker's wait prints IDs, and the worker reads with `bnt inbox`) |
-| `WaitReturnsOnMail` | `MailWorkerWait` | 24 | (none) |
+| `UnreadReadWithinK` | `MailWorkerRead` | 28 | (no interval; a worker's wait prints IDs, and the worker reads with `bnt inbox`) |
+| `WaitReturnsOnMail` | `MailWorkerWait` | 14 | (none) |
 | `AnsweredAskRelayedWithinK` | `WakeAll` | 20 | (none; the rewake comes 3 min after the answer, then every 10 min, 3 times; L4 is the watcher's `WatchSee`, the 2 s settle, `WatchWake`) |
 | `ClosingLeaves` | `JobLifeOne` | 9 | (none) |
 
@@ -228,8 +231,8 @@ decision record with `scripts/latency` before and after.
   because a mark in a file would let the next change through too; the PR keeps the reason for the review.
 - AGENTS.md, Principles: "Model every interaction" and "Do not add waiting".
 - `mise run spec` (typecheck, the runs of `quint test`, and `quint run` of `Ind`; no Java) is part of `mise run ci`.
-  `mise run spec-verify` (`scripts/spec-verify`) is not: its 24 checks take 6 to 11 minutes on the development machine
-  (6 in the run of the table above, 11 in an earlier run under more load), more than the "a few minutes" that would
+  `mise run spec-verify` (`scripts/spec-verify`) is not: its 25 checks take 6 to 11 minutes on the development machine
+  (about 7 in the run of the table above, 11 in an earlier run under more load), more than the "a few minutes" that would
   go into the check of every commit, and it needs Java and the download of Apalache. It runs in the CI of every pull
   request (below), and a change to a model runs it before its commit.
 - `.github/workflows/spec.yml`: on a pull request, on the runner of the release workflow, the spec map check, `mise run spec`
@@ -263,3 +266,12 @@ decision record with `scripts/latency` before and after.
 - The assumptions the models make (head comments): `deliver_inner` as one step (the hc calls between its reread and
   its record are not split), `bnt inbox`'s output reaching the agent, a background wait not killed while its agent is
   idle, the watcher's exit 2 reaching the banto (it marks before), one terminal per role.
+- "An agent does what it is told". The first form of Mail had the agent always follow a Stop block (its turn could
+  end only with nothing unread), so `SentMeansSomeoneWillRead` held only because of it; the review found the way
+  around it (`active && max <= last` in `hook::stop`) and the fault behind it, fixed by
+  `20261127-stage-20c1-hand-back.md`. The models now have each place an agent may not follow as a step of the
+  environment with a bound: Mail's `AgentStopAgain` and `AgentTurn` (both counted by `MISS`), Wake's `BantoRead`
+  without relaying (counted by `MISS`) and `BantoStop`, which blocks only once per newer ask (`askrelay::stop`).
+  What is left is fairness, not obedience: a working agent, banto or lead takes some step (the steps a model says
+  are owed in `Stuck`). JobLife's lead may do any of its steps in any order; `ClosingLeaves` assumes a lead with a
+  live terminal keeps taking steps while closing (it may read instead of finishing, but not stop forever).
