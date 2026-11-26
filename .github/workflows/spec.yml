@@ -1,0 +1,40 @@
+# The Quint models in spec/ (docs/decisions/20261126-quint-spec.md): the spec map check (a file of spec/map.txt
+# changes with its model, or the PR body has a Spec-unchanged: line), mise run spec and mise run spec-verify. On the
+# self-hosted Mac mini, like the release.
+name: spec
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  spec:
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    steps:
+      # QUINT_HOME (mise.toml [env]) goes under it: Apalache and the evaluator quint downloads, cached below
+      - name: the cache folder of the job
+        run: echo "XDG_CACHE_HOME=${RUNNER_TEMP}/cache" >>"${GITHUB_ENV}"
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          # the spec map check compares with the merge base of the base branch
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5.2.8
+        with:
+          cache: false
+          # only what the models need: quint (on node) and the Java of Apalache
+          install_args: node java npm:@informalsystems/quint
+      # node reads the PR body
+      - name: the spec map check
+        run: sh scripts/check-spec-map.sh
+      - name: the version of quint (the key of the cache)
+        id: quint
+        run: echo "version=$(mise exec -- quint --version)" >>"${GITHUB_OUTPUT}"
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/cache/banto-cli/quint
+          key: quint-${{ steps.quint.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      - run: mise run spec
+      - run: mise run spec-verify

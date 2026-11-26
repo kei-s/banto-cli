@@ -158,9 +158,11 @@ scripts/scan none
 scripts/perf-status none
 scripts/latency none
 
-# The Quint models and their checks: mise run spec and spec-verify check them; no test does
+# The Quint models, their map and their checks: mise run spec and spec-verify check them (mise run lint runs the map
+# check); no test does
 spec/* none
 scripts/spec-verify none
+scripts/check-spec-map.sh none
 
 # Documents
 docs/* docs

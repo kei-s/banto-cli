@@ -1,0 +1,58 @@
+# The code each Quint model follows (scripts/check-spec-map.sh reads it).
+#
+# One line: "<path glob> <model>". A glob works like a sh case pattern (* also crosses /). A file may be on several
+# lines (one per model). In the CI of a pull request, a diff that changes a file of a line must change its model too,
+# or the PR body has a line "Spec-unchanged: <why the model does not change>".
+# A model that does not exist yet is planned: the comment above its lines says which stage makes it, and until then a
+# change to its files needs the Spec-unchanged line.
+
+# Messages, delivery and the waits for them
+src/message.rs spec/Mail.qnt
+src/messageview.rs spec/Mail.qnt
+src/cli/inbox.rs spec/Mail.qnt
+src/cli/post.rs spec/Mail.qnt
+src/deliver.rs spec/Mail.qnt
+src/wait.rs spec/Mail.qnt
+src/workercmd.rs spec/Mail.qnt
+
+# The banto's wakes, on the terminal (the watcher) and the Agent SDK (the host and its tick)
+src/wake.rs spec/Wake.qnt
+src/hook.rs spec/Wake.qnt
+src/hook/hcstatus.rs spec/Wake.qnt
+src/askrelay.rs spec/Wake.qnt
+src/heldpr.rs spec/Wake.qnt
+src/queue.rs spec/Wake.qnt
+src/sdk.rs spec/Wake.qnt
+sdk-host/src/host.ts spec/Wake.qnt
+
+# The state of a job
+src/jobstate.rs spec/JobLife.qnt
+src/lifecycle.rs spec/JobLife.qnt
+src/cli/finish.rs spec/JobLife.qnt
+src/records.rs spec/JobLife.qnt
+
+# Approvals and the operations they let through: stage 20c2 makes spec/Approval.qnt
+src/approval.rs spec/Approval.qnt
+src/ask.rs spec/Approval.qnt
+src/apprledger.rs spec/Approval.qnt
+src/apprnotice.rs spec/Approval.qnt
+src/delegate.rs spec/Approval.qnt
+src/pretool.rs spec/Approval.qnt
+src/flow.rs spec/Approval.qnt
+src/sync.rs spec/Approval.qnt
+src/cli/selfinstall.rs spec/Approval.qnt
+
+# The banto's handoff to a new conversation: stage 20c2 makes spec/Handoff.qnt
+src/handoff.rs spec/Handoff.qnt
+src/handoff/home.rs spec/Handoff.qnt
+src/context.rs spec/Handoff.qnt
+src/sdk.rs spec/Handoff.qnt
+sdk-host/src/host.ts spec/Handoff.qnt
+
+# Steps, slots, the queue of slots, the load gate and pause: stage 20c2 makes spec/Slots.qnt
+src/steps.rs spec/Slots.qnt
+src/verify.rs spec/Slots.qnt
+src/slot.rs spec/Slots.qnt
+src/slotq.rs spec/Slots.qnt
+src/loadgate.rs spec/Slots.qnt
+src/pause.rs spec/Slots.qnt

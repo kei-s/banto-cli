@@ -13,7 +13,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run fmt` | `cargo fmt` |
 | `mise run lint-rust` | `cargo fmt --check` and `cargo clippy --all-targets --features e2e -- -D warnings` |
 | `mise run lint-sh` | `shellcheck` on `scripts/`, `tests/common/` and the sdk-host entry scripts, a check for `$name` right before a non-ASCII character, `scripts/test-changed --check-map`, and that no `package-lock.json` is tracked in `sdk-host/` |
-| `mise run lint-guide` | `scripts/check-guide-decision.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/contributing/` (and no `agent::claude` outside `src/agent/`) |
+| `mise run lint-guide` | `scripts/check-guide-decision.sh` and `scripts/check-spec-map.sh` (PR CI only), `check-guide-reasons.sh` and `check-layers.sh` against the baselines in `docs/contributing/` (and no `agent::claude` outside `src/agent/`) |
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide`, `typos` (spelling; coined words in `_typos.toml`), `scripts/check-banned-words.sh` (no banned words in tracked files or paths) and `actionlint` (the workflows) |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
 | `mise run test-e2e` | `cargo nextest run --features e2e --test e2e`: the scenario tests in `tests/e2e/` |
@@ -61,6 +61,8 @@ These shape every change. The rules in Code and Tests are their concrete form.
 - **Type-system discipline.** Make wrong states impossible to write: an enum instead of a set of bools or a role string, a newtype when two `String`s mean different things, `match` over every variant without a catch-all `_`.
 - **Encode lessons in structure.** When the same review comment comes up twice, turn it into a clippy lint in `[lints]`, a type, a test or a `mise run lint` check, then drop the prose. See "Deterministic first" in Code.
 - **Fix root causes.** Reproduce the fault first, then fix the first place where the code did the wrong thing, and every place with the same fault. Do not hide it with a retry, a default value or a swallowed error unless that state is legitimate.
+- **Model every interaction.** Each exchange between roles (messages, delivery, waits, wakes, the job state, approvals, handoff, slots) has a Quint model in `spec/`, mapped to its code in `spec/map.txt` (which also says which models are still to come). A PR that changes a mapped file changes its model too, and `mise run spec` and `mise run spec-verify` pass; if the model really does not change, the PR body says why on a `Spec-unchanged:` line. Each property has a broken variant in `spec/expect.txt` that must break it.
+- **Do not add waiting.** A change to an interaction must not make agents wait longer: compare `scripts/latency` before and after, and keep the bounds of the models (`age <= K`). Raising a K is a decision record.
 
 Based on the pstack principles (https://github.com/cursor/plugins, pstack/skills/principle-*/SKILL.md), MIT, Copyright (c) 2026 Lauren Tan.
 
