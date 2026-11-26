@@ -3,7 +3,7 @@
 //! An ask (table asks, `bnt ask --ref`) that the user answered on the UI is "unrelayed" while its ref message
 //! is still open: no `bnt post answer` refers to the message, the message is not done or superseded, and the
 //! message's job is not done. The ask must be the last ask on that message (a newer ask means the banto
-//! already read the answer and asked again). The rule is [`ask::relayed_sql`], shared with `bnt inbox` and the
+//! already read the answer and asked again). The rule is [`ask::Relayed`], shared with `bnt inbox` and the
 //! wake notice. The check does not look at `seen_at` (an `inbox` whose output was cut sets it without the banto
 //! reading the lines).
 //!
@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::ask;
@@ -47,28 +47,31 @@ pub struct Unrelayed {
     pub kind: crate::message::MessageKind,
 }
 
-/// Answered asks of the banto whose ref message has no answer yet and whose job is open (oldest first)
+/// Answered asks of the banto that are not relayed ([`ask::Relayed`]) and whose ref message and its job are in the
+/// ledger (oldest first)
 pub fn unrelayed(conn: &Connection) -> Res<Vec<Unrelayed>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT a.id, m.id, m.job, m.kind FROM asks a
-           JOIN messages m ON m.id = a.ref
-           JOIN jobs r ON r.name = m.job
-         WHERE a.state='{}' AND a.asker=?1 AND NOT {}
-         ORDER BY a.id",
-        ask::AskState::Answered,
-        ask::relayed_sql("a")
-    ))?;
-    let rows = st
-        .query_map(params![ask::ASKER], |r| {
-            Ok(Unrelayed {
-                ask: r.get(0)?,
-                message: r.get(1)?,
-                job: r.get(2)?,
-                kind: r.get(3)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    let mut out = Vec::new();
+    for (a, relayed) in ask::answered(conn)? {
+        let Some(m) = a.ref_.filter(|_| relayed.is_none()) else {
+            continue;
+        };
+        let ref_msg: Option<(String, crate::message::MessageKind)> = conn
+            .query_row(
+                "SELECT m.job, m.kind FROM messages m JOIN jobs r ON r.name = m.job WHERE m.id=?1",
+                params![m],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((job, kind)) = ref_msg {
+            out.push(Unrelayed {
+                ask: a.id,
+                message: m,
+                job,
+                kind,
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn rewake_key(ask: i64) -> String {

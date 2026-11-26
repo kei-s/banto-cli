@@ -1743,7 +1743,9 @@ pub(crate) fn pass_asks(
     );
     let d = pass_text(l, env, c, &crate::ask::wake_text(&asks), &input_id, false)?;
     if matches!(d, Delivery::Posted { .. }) {
-        l.write_quiet(|tx| crate::ask::mark_woke(tx, &ids, &c.session_id))?;
+        l.write_quiet(|tx| {
+            crate::ask::transition::woke(tx, &ids, &c.session_id, timefmt::now_ms())
+        })?;
     }
     Ok(Some(d))
 }

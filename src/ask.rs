@@ -9,6 +9,8 @@
 //!   a terminal that is not SDK, its open asks are withdrawn ([`withdraw_if_not_sdk`], called by
 //!   `context::register_banto`)
 //! - Every write puts one line in events (ev=[`names::ASK_EVENT`])
+//! - Every write of an asks row is one of the functions of [`transition`] (open, answer, withdraw, see, woke); whether
+//!   an answered ask was relayed is [`Relayed`], read again each time
 //!
 //! The JSON for the UI (open_asks and open_messages[].ask of `status --json`, asks of `show <job> --json`) comes from
 //! jsonout through [`ask_json`]. The `--approve` match reads them in `message::decide_via` through
@@ -39,6 +41,25 @@ crate::word::word_enum! {
         Open => "open",
         Answered => "answered",
         Withdrawn => "withdrawn",
+    }
+}
+
+/// Why an ask that is not open refuses the transitions `answer` and `withdraw` ([`AskState::open`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotOpen {
+    Answered,
+    Withdrawn,
+}
+
+impl AskState {
+    /// The guard of the transitions `answer` (open -> answered) and `withdraw` (open -> withdrawn): only an open ask
+    /// moves, and the others say which end they reached.
+    pub const fn open(self) -> Result<(), NotOpen> {
+        match self {
+            AskState::Open => Ok(()),
+            AskState::Answered => Err(NotOpen::Answered),
+            AskState::Withdrawn => Err(NotOpen::Withdrawn),
+        }
     }
 }
 
@@ -227,21 +248,6 @@ pub fn banto_is_sdk(conn: &Connection) -> Res<bool> {
     Ok(banto_sdk_conv(conn)?.is_some())
 }
 
-fn withdraw_row(conn: &Connection, a: &Ask, actor: &str, why: &str) -> Res<()> {
-    conn.execute(
-        "UPDATE asks SET state=?2, withdrawn_why=?3 WHERE id=?1",
-        params![a.id, AskState::Withdrawn, why],
-    )?;
-    message::event(
-        conn,
-        a.job.as_deref(),
-        actor,
-        names::ASK_EVENT,
-        &json!({"op": names::OP_ASK_WITHDRAW, "ask": a.id, "ref": a.ref_, "job": a.job, "why": why}),
-    )?;
-    Ok(())
-}
-
 /// Withdraws the open asks whose ref message closed (answered, withdrawn, done; `withdrawn_why` is ref-closed). Every
 /// write goes through this before its commit (`Ledger::write_quiet`), so each way of closing a message need not call it.
 pub fn withdraw_closed_refs(conn: &Connection) -> Res<Vec<i64>> {
@@ -259,7 +265,7 @@ pub fn withdraw_closed_refs(conn: &Connection) -> Res<Vec<i64>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::new();
     for a in hits {
-        withdraw_row(conn, &a, ACTOR_BANTO, names::ASK_WHY_REF_CLOSED)?;
+        transition::withdraw(conn, &a, ACTOR_BANTO, names::ASK_WHY_REF_CLOSED)?;
         out.push(a.id);
     }
     Ok(out)
@@ -276,7 +282,7 @@ pub fn withdraw_if_not_sdk(conn: &Connection) -> Res<Vec<i64>> {
         .into_iter()
         .filter(|a| a.asker == ASKER.as_str())
     {
-        withdraw_row(conn, &a, ACTOR_BANTO, names::ASK_WHY_SURFACE_CHANGED)?;
+        transition::withdraw(conn, &a, ACTOR_BANTO, names::ASK_WHY_SURFACE_CHANGED)?;
         out.push(a.id);
     }
     Ok(out)
@@ -490,18 +496,13 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
         )
         .with_reason(Reason::AskOpen));
     }
-    let now = timefmt::now_ms();
-    conn.execute(
-        "INSERT INTO asks(at, job, ref, asker, session, questions, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![now, job, ref_, ASKER, session, qjson, AskState::Open],
-    )?;
-    let id = conn.last_insert_rowid();
-    message::event(
+    let id = transition::open(
         conn,
         job.as_deref(),
-        ASKER.as_str(),
-        names::ASK_EVENT,
-        &json!({"op": names::OP_ASK_ASK, "ask": id, "ref": ref_, "job": job}),
+        ref_,
+        session,
+        &qjson,
+        timefmt::now_ms(),
     )?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
     Ok((a, false))
@@ -585,29 +586,32 @@ pub fn answer(
 ) -> Res<(Ask, bool)> {
     let role = ctx.require_role(&[RoleKind::Ui], &format!("{BIN} {} answer", names::ASK_CMD))?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
-    if a.state == AskState::Withdrawn {
-        return Err(Fail::new(
-            Code::Already,
-            format!(
-                "ask {} is withdrawn ({})",
-                fmt_id(id),
-                a.withdrawn_why.as_deref().unwrap_or("no reason")
-            ),
-            "nothing to do (close the card)",
-        )
-        .with_reason(Reason::Superseded));
-    }
-    if a.state == AskState::Answered {
-        let again = build_answers(&a, choice, text).ok();
-        if again.is_some() && again == a.answers {
-            return Ok((a, true));
+    match a.state.open() {
+        Err(NotOpen::Withdrawn) => {
+            return Err(Fail::new(
+                Code::Already,
+                format!(
+                    "ask {} is withdrawn ({})",
+                    fmt_id(id),
+                    a.withdrawn_why.as_deref().unwrap_or("no reason")
+                ),
+                "nothing to do (close the card)",
+            )
+            .with_reason(Reason::Superseded));
         }
-        return Err(Fail::new(
-            Code::Already,
-            format!("ask {} is already answered", fmt_id(id)),
-            "nothing to do (one answer only. To add more, tell the banto)",
-        )
-        .with_reason(Reason::Answered));
+        Err(NotOpen::Answered) => {
+            let again = build_answers(&a, choice, text).ok();
+            if again.is_some() && again == a.answers {
+                return Ok((a, true));
+            }
+            return Err(Fail::new(
+                Code::Already,
+                format!("ask {} is already answered", fmt_id(id)),
+                "nothing to do (one answer only. To add more, tell the banto)",
+            )
+            .with_reason(Reason::Answered));
+        }
+        Ok(()) => {}
     }
     if let Some(r) = a.job.as_deref()
         && let Some(r) = message::get_job(conn, r)?
@@ -615,25 +619,7 @@ pub fn answer(
         message::require_open(&r)?;
     }
     let answers = build_answers(&a, choice, text)?;
-    let now = timefmt::now_ms();
-    let actor = role.addr();
-    conn.execute(
-        "UPDATE asks SET state=?2, answers=?3, answered_at=?4, answered_by=?5 WHERE id=?1",
-        params![
-            id,
-            AskState::Answered,
-            serde_json::to_string(&answers)?,
-            now,
-            actor
-        ],
-    )?;
-    message::event(
-        conn,
-        a.job.as_deref(),
-        &actor,
-        names::ASK_EVENT,
-        &json!({"op": names::OP_ASK_ANSWER, "ask": id, "ref": a.ref_, "job": a.job, "answers": answers}),
-    )?;
+    transition::answer(conn, &a, &answers, &role.addr(), timefmt::now_ms())?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
     Ok((a, false))
 }
@@ -642,16 +628,16 @@ pub fn answer(
 pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> Res<bool> {
     ctx.require_role(&[ASKER], &format!("{BIN} {} withdraw", names::ASK_CMD))?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
-    match a.state {
-        AskState::Withdrawn => Ok(false),
-        AskState::Answered => Err(Fail::new(
+    match a.state.open() {
+        Err(NotOpen::Withdrawn) => Ok(false),
+        Err(NotOpen::Answered) => Err(Fail::new(
             Code::Already,
             format!("ask {} has an answer (not withdrawn)", fmt_id(id)),
             format!("read the answer with {BIN} inbox"),
         )
         .with_reason(Reason::Answered)),
-        AskState::Open => {
-            withdraw_row(
+        Ok(()) => {
+            transition::withdraw(
                 conn,
                 &a,
                 ASKER.as_str(),
@@ -662,79 +648,111 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
     }
 }
 
-/// The one rule for "this answered ask was already relayed": an SQL condition on the asks row `a`, true when the ask has
-/// a ref and any of these holds: a message of kind answer refers to the ref message (`bnt post answer <ref>`), the ref
-/// message is done or superseded, its job is done, or a newer ask is on the same ref. An ask without a ref is never
-/// relayed by this rule (no answer message can be matched to it; it is shown until `seen_at`). Used by
-/// [`answered_open`] (inbox, handoff), [`to_wake`] (the wake notice) and `askrelay::unrelayed` (the Stop check and the
-/// SDK rewake), so they all agree
-pub(crate) fn relayed_sql(a: &str) -> String {
-    format!(
-        "({a}.ref IS NOT NULL AND (
-           EXISTS (SELECT 1 FROM messages rx WHERE rx.kind='answer' AND rx.ref={a}.ref)
-           OR EXISTS (SELECT 1 FROM messages rm WHERE rm.id={a}.ref AND (rm.done_at IS NOT NULL OR rm.superseded<>0
-                 OR EXISTS (SELECT 1 FROM jobs rr WHERE rr.name=rm.job AND rr.state='done')))
-           OR EXISTS (SELECT 1 FROM asks rn WHERE rn.ref={a}.ref AND rn.id>{a}.id)))"
-    )
+/// Why an answered ask counts as relayed: the one rule of `bnt inbox` and the handoff ([`answered_open`]), the wake
+/// notice ([`to_wake`]) and the Stop check and the rewake (`askrelay::unrelayed`), so they all agree. It is not stored in
+/// the ledger: [`answered`] reads it again each time. Only an ask with a ref can be relayed (no answer message can be
+/// matched to an ask without one; it is shown until `seen_at`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relayed {
+    /// A message of kind answer refers to the ref message (`bnt post answer <ref>`)
+    Answered,
+    /// The ref message is done or withdrawn
+    RefClosed,
+    /// The ref message's job is done
+    JobDone,
+    /// A newer ask is on the same ref (the banto read the answer and asked again)
+    AskedAgain,
 }
 
-/// The answered asks the banto has not handled yet, oldest first: not relayed ([`relayed_sql`]), and either not read
-/// yet (`seen_at` NULL) or on a ref message. An ask with a ref stays until it is relayed, even after an inbox printed
-/// it (the Stop check waits for the same); a refless ask has nothing to relay, so it stays only until read. `bnt inbox`
-/// lists these at its head and the wake notice ([`to_wake`]) names all of them. With `mark`, sets `seen_at` on the
-/// ones not read yet (the same write as the read mark of inbox).
-pub fn answered_open(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
+impl Relayed {
+    /// The rule: each condition with its SQL on the asks row `a`, in the order it is tried (the first that holds is
+    /// the reason). All are false for an ask without a ref.
+    const RULE: [(Relayed, &str); 4] = [
+        (
+            Relayed::Answered,
+            "EXISTS (SELECT 1 FROM messages rx WHERE rx.kind='answer' AND rx.ref=a.ref)",
+        ),
+        (
+            Relayed::RefClosed,
+            "EXISTS (SELECT 1 FROM messages rm WHERE rm.id=a.ref AND (rm.done_at IS NOT NULL OR rm.superseded<>0))",
+        ),
+        (
+            Relayed::JobDone,
+            "EXISTS (SELECT 1 FROM messages rm JOIN jobs rr ON rr.name=rm.job WHERE rm.id=a.ref AND rr.state='done')",
+        ),
+        (
+            Relayed::AskedAgain,
+            "EXISTS (SELECT 1 FROM asks rn WHERE rn.ref=a.ref AND rn.id>a.id)",
+        ),
+    ];
+}
+
+/// The banto's answered asks, oldest first, each with why it counts as relayed ([`Relayed::RULE`]; None: not relayed
+/// yet).
+pub(crate) fn answered(conn: &Connection) -> Res<Vec<(Ask, Option<Relayed>)>> {
+    let n = COLS.split(", ").count();
+    let rule: Vec<&str> = Relayed::RULE.iter().map(|(_, sql)| *sql).collect();
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks a WHERE state='{answered}' AND asker=?1
-           AND (seen_at IS NULL OR ref IS NOT NULL)
-           AND NOT {} ORDER BY id",
-        relayed_sql("a"),
+        "SELECT {COLS}, {} FROM asks a WHERE state='{answered}' AND asker=?1 ORDER BY id",
+        rule.join(", "),
         answered = AskState::Answered
     ))?;
     let rows = st
-        .query_map(params![ASKER], row)?
+        .query_map(params![ASKER], |r| {
+            let mut why = None;
+            for (i, (reason, _)) in Relayed::RULE.iter().enumerate() {
+                if r.get::<_, bool>(n + i)? {
+                    why = Some(*reason);
+                    break;
+                }
+            }
+            Ok((row(r)?, why))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Of [`answered`], the ones the banto has not handled yet: not relayed, and either not read yet (`seen_at` NULL) or
+/// on a ref message. An ask with a ref stays until it is relayed, even after an inbox printed it (the Stop check waits
+/// for the same); a refless ask has nothing to relay, so it stays only until read.
+fn unhandled(all: Vec<(Ask, Option<Relayed>)>) -> Vec<Ask> {
+    all.into_iter()
+        .filter(|(a, r)| r.is_none() && (a.seen_at.is_none() || a.ref_.is_some()))
+        .map(|(a, _)| a)
+        .collect()
+}
+
+/// The answered asks the banto has not handled yet ([`unhandled`]), oldest first. `bnt inbox` lists these at its head
+/// and the wake notice ([`to_wake`]) names all of them. With `mark`, the ones not read yet are seen
+/// ([`transition::see`]; the same write as the read mark of inbox).
+pub fn answered_open(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
+    let rows = unhandled(answered(conn)?);
     if mark {
         let now = timefmt::now_ms();
-        for a in &rows {
-            conn.execute(
-                "UPDATE asks SET seen_at=?2 WHERE id=?1 AND seen_at IS NULL",
-                params![a.id, now],
-            )?;
+        for a in rows.iter().filter(|a| a.seen_at.is_none()) {
+            transition::see(conn, a, now)?;
         }
     }
     Ok(rows)
 }
 
 /// The asks of the wake notice. Whether to wake is decided by an ask that is answered, not yet read or relayed by the
-/// banto (not [`relayed_sql`]) and not yet woken in conversation `sid` (with `only`, just that ask); when there is one,
-/// the notice names all of [`answered_open`] (also the ones woken or read before but not relayed: `only` narrows the
+/// banto ([`Relayed`]) and not yet woken in conversation `sid` (with `only`, just that ask); when there is one, the
+/// notice names all of [`answered_open`] (also the ones woken or read before but not relayed: `only` narrows the
 /// trigger, not the list). Until it is read (`seen_at`), an ask wakes once per conversation
-/// ([`crate::deliver::wake_ask`], `sdk::after_idle`).
+/// ([`crate::deliver::wake_ask`], `sdk::after_idle`; [`transition::woke`]).
 pub fn to_wake(conn: &Connection, sid: &str, only: Option<i64>) -> Res<Vec<Ask>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT 1 FROM asks a WHERE state='{answered}' AND asker=?1 AND seen_at IS NULL
-           AND (woke_session IS NULL OR woke_session<>?2) AND (?3 IS NULL OR id=?3)
-           AND NOT {} LIMIT 1",
-        relayed_sql("a"),
-        answered = AskState::Answered
-    ))?;
-    if !st.exists(params![ASKER, sid, only])? {
+    let all = answered(conn)?;
+    let due = all.iter().any(|(a, r)| {
+        r.is_none()
+            && a.seen_at.is_none()
+            && a.woke_session.as_deref() != Some(sid)
+            && only.is_none_or(|o| a.id == o)
+    });
+    if !due {
         return Ok(Vec::new());
     }
-    answered_open(conn, false)
-}
-
-/// Sets the wake mark (`woke_at`, `woke_session`). Not for asks already read.
-pub fn mark_woke(conn: &Connection, ids: &[i64], sid: &str) -> Res<()> {
-    let now = timefmt::now_ms();
-    for id in ids {
-        conn.execute(
-            "UPDATE asks SET woke_at=?2, woke_session=?3 WHERE id=?1 AND seen_at IS NULL",
-            params![id, now, sid],
-        )?;
-    }
-    Ok(())
+    Ok(unhandled(all))
 }
 
 /// The wake text for the banto (`bnt: the user answered ask a12 (message 34). Read it with bnt inbox`).
@@ -754,6 +772,111 @@ pub fn wake_text(asks: &[Ask]) -> String {
         "{BIN}: the user answered ask {}{whence}. Read it with {BIN} inbox",
         ids.join(", ")
     )
+}
+
+// ---------------------------------------------------------------- transitions of an ask
+/// Each function is one transition of an ask and the only place that writes it, with its events row (none for the marks
+/// `see` and `woke`). The commands check the state first ([`AskState::open`]). The rewake count of an answered ask is
+/// meta, not the asks row (`askrelay::mark_rewoken`).
+pub(crate) mod transition {
+    use rusqlite::{Connection, params};
+    use serde_json::json;
+
+    use super::{ASKER, AnswerItem, Ask, AskState};
+    use crate::error::Res;
+    use crate::message;
+    use crate::names;
+
+    /// none -> open (`bnt ask`). Returns the new ask's ID.
+    pub fn open(
+        conn: &Connection,
+        job: Option<&str>,
+        ref_: Option<i64>,
+        session: Option<&str>,
+        questions: &str,
+        now: i64,
+    ) -> Res<i64> {
+        conn.execute(
+            "INSERT INTO asks(at, job, ref, asker, session, questions, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![now, job, ref_, ASKER, session, questions, AskState::Open],
+        )?;
+        let id = conn.last_insert_rowid();
+        message::event(
+            conn,
+            job,
+            ASKER.as_str(),
+            names::ASK_EVENT,
+            &json!({"op": names::OP_ASK_ASK, "ask": id, "ref": ref_, "job": job}),
+        )?;
+        Ok(id)
+    }
+
+    /// open -> answered (`bnt ask answer`, the ui).
+    pub fn answer(
+        conn: &Connection,
+        a: &Ask,
+        answers: &[AnswerItem],
+        actor: &str,
+        now: i64,
+    ) -> Res<()> {
+        conn.execute(
+            "UPDATE asks SET state=?2, answers=?3, answered_at=?4, answered_by=?5 WHERE id=?1",
+            params![
+                a.id,
+                AskState::Answered,
+                serde_json::to_string(answers)?,
+                now,
+                actor
+            ],
+        )?;
+        message::event(
+            conn,
+            a.job.as_deref(),
+            actor,
+            names::ASK_EVENT,
+            &json!({"op": names::OP_ASK_ANSWER, "ask": a.id, "ref": a.ref_, "job": a.job, "answers": answers}),
+        )?;
+        Ok(())
+    }
+
+    /// open -> withdrawn, from three entries: `bnt ask withdraw` (the banto), the ref message closed (every write,
+    /// [`super::withdraw_closed_refs`]) and a banto registered on a terminal that is not SDK
+    /// ([`super::withdraw_if_not_sdk`]).
+    pub fn withdraw(conn: &Connection, a: &Ask, actor: &str, why: &str) -> Res<()> {
+        conn.execute(
+            "UPDATE asks SET state=?2, withdrawn_why=?3 WHERE id=?1",
+            params![a.id, AskState::Withdrawn, why],
+        )?;
+        message::event(
+            conn,
+            a.job.as_deref(),
+            actor,
+            names::ASK_EVENT,
+            &json!({"op": names::OP_ASK_WITHDRAW, "ask": a.id, "ref": a.ref_, "job": a.job, "why": why}),
+        )?;
+        Ok(())
+    }
+
+    /// answered, not seen -> seen (`seen_at`): the banto's inbox printed it.
+    pub fn see(conn: &Connection, a: &Ask, now: i64) -> Res<()> {
+        conn.execute(
+            "UPDATE asks SET seen_at=?2 WHERE id=?1 AND seen_at IS NULL",
+            params![a.id, now],
+        )?;
+        Ok(())
+    }
+
+    /// answered, not seen -> woken in conversation `sid` (`woke_at`, `woke_session`): the SDK banto took the wake
+    /// notice (Posted). Not for asks already seen.
+    pub fn woke(conn: &Connection, ids: &[i64], sid: &str, now: i64) -> Res<()> {
+        for id in ids {
+            conn.execute(
+                "UPDATE asks SET woke_at=?2, woke_session=?3 WHERE id=?1 AND seen_at IS NULL",
+                params![id, now, sid],
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Builds `--choice` when the answers can be tied to the decisions of the ref message (questions in the order of the
