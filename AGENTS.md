@@ -17,10 +17,11 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide`, `typos` (spelling; coined words in `_typos.toml`), `scripts/check-banned-words.sh` (no banned words in tracked files or paths) and `actionlint` (the workflows) |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
 | `mise run test-e2e` | `cargo nextest run --features e2e --test e2e`: the scenario tests in `tests/e2e/` |
+| `mise run spec` | the Quint models in `spec/`: `quint typecheck`, `quint test` and a short `quint run` of each (no Java) |
 | `mise run sdk-test` | `scripts/sdk-deps` (node_modules), `node --test` and `tsc --noEmit` in `sdk-host/` (the TypeScript Agent SDK host) |
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) |
-| `mise run ci` | `lint`, `test`, `sdk-test`, `scan` and `deny`, then `test-e2e`; run it before every commit |
+| `mise run ci` | `lint`, `test`, `sdk-test`, `spec`, `scan` and `deny`, then `test-e2e`; run it before every commit |
 | `mise run test-changed [<base>]` | `scripts/test-changed`: only the tests and checks that touch the change, from `scripts/test-changed.map` (`docs/contributing/testing.md`) |
 | `mise run release-check` | `dist build` (the release archive and shell installer, `dist-workspace.toml`), then `scripts/release-smoke`: the installer and `bnt self install` in a throwaway HOME (needs the network for npm) |
 | `mise run install` | `scripts/install.sh`: installs `bnt` into `$HOME` (`bnt help install`); not part of development |

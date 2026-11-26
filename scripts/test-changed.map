@@ -158,6 +158,9 @@ scripts/scan none
 scripts/perf-status none
 scripts/latency none
 
+# The Quint models: mise run spec checks them; no test does
+spec/* none
+
 # Documents
 docs/* docs
 *.md docs

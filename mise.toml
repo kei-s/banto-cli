@@ -98,9 +98,13 @@ description = "Tests and type check of sdk-host (TypeScript): scripts/sdk-deps p
 # the time limit makes a test that would wait forever fail instead of stopping ci (the slowest test takes about 2 s)
 run = "sh scripts/sdk-deps && cd sdk-host && node --test --test-timeout=10000 && node_modules/.bin/tsc --noEmit"
 
+[tasks.spec]
+description = "The Quint models in spec/, each file: quint typecheck, quint test of the runs in its *Base module, and quint run (random runs that check the inductive invariant Ind). Needs no Java"
+run = '''for f in spec/*.qnt; do m=$(basename "$f" .qnt); quint typecheck "$f" && quint test --main="${m}Base" "$f" && quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "$f" || exit 1; done'''
+
 [tasks.ci]
-description = "The checks to pass before every commit: lint, test, sdk-test, scan and deny, then test-e2e"
-depends = ["lint", "test", "sdk-test", "scan", "deny"]
+description = "The checks to pass before every commit: lint, test, sdk-test, spec, scan and deny, then test-e2e"
+depends = ["lint", "test", "sdk-test", "spec", "scan", "deny"]
 # after test, not beside it: the feature e2e builds bnt again into the same target/debug/bnt, which would replace the
 # binary that the other test run is starting
 run = "mise run test-e2e"
