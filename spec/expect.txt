@@ -32,3 +32,15 @@ JobLife JobLifeReopenDone invariant:TransitionsAreTheTable
 JobLife JobLifeCloseNoRecount invariant:NoCloseWithUnread
 JobLife JobLifeKeepWaitOk invariant:WaitNeedsPermission
 JobLife JobLifeSlowClose invariant:ClosingLeaves
+
+# Approval: the approvals and the operations they let through
+Approval ApprovalBase pass
+Approval ApprovalAll pass
+Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
+Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
+Approval ApprovalNoCarryCheck invariant:MergeBoundToHead
+Approval ApprovalToBaseNoTime invariant:MergeBoundToHead
+Approval ApprovalGhIgnoresHead invariant:MergeBoundToHead
+Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
+Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate
+Approval ApprovalUiApproves invariant:UiCannotApprove
