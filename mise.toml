@@ -10,11 +10,18 @@ node = "26.13.1"
 # dist builds the release archive and the shell installer (dist-workspace.toml); actionlint checks the workflows
 cargo-dist = "0.34.0"
 actionlint = "1.7.12"
+# quint checks the models in spec/ (docs/decisions/20261126-quint-spec.md); quint verify downloads Apalache, which runs on Java
+"npm:@informalsystems/quint" = "0.34.0"
+java = "temurin-21.0.13+9.0.LTS"
 
 [env]
 # Limit parallel builds by memory: max(1, min(CPUs, floor(memory GiB / 4))), so 2 on an 8 GiB machine.
 # A CARGO_BUILD_JOBS already set in the environment wins. macOS reads sysctl, Linux /proc/meminfo and nproc; 1 if neither works.
 CARGO_BUILD_JOBS = '''{{ exec(command="j=${CARGO_BUILD_JOBS:-}; case x$j in x|x*[!0-9]*) m=$(sysctl -n hw.memsize 2>/dev/null || :); k=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || :); c=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || :); case x$m in x|x*[!0-9]*) m=0;; esac; case x$k in x|x*[!0-9]*) k=0;; esac; case x$c in x|x*[!0-9]*) c=1;; esac; j=$((m / 4294967296 + k / 4194304)); [ $j -gt $c ] && j=$c; [ $j -lt 1 ] && j=1;; esac; echo $j") }}'''
+
+# quint keeps Apalache and its evaluator here (QUINT_HOME; the default would be ~/.quint), next to the cache of
+# scripts/sdk-deps
+QUINT_HOME = "{{ get_env(name='XDG_CACHE_HOME', default=get_env(name='HOME') ~ '/Library/Caches') }}/banto-cli/quint"
 
 [tasks.fmt]
 description = "Format the Rust code"

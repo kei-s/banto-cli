@@ -1,3 +1,6 @@
 /target
 /sdk-host/node_modules
 /sdk-host/package-lock.json
+
+# what quint verify (Apalache) writes when it runs in the repository
+_apalache-out/
