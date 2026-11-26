@@ -39,7 +39,7 @@ Approval ApprovalAll pass
 Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
 Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
 Approval ApprovalNoCarryCheck invariant:MergeBoundToHead
-Approval ApprovalToBaseNoTime invariant:MergeBoundToHead
+Approval ApprovalToBaseByTime invariant:MergeBoundToHead
 Approval ApprovalGhIgnoresHead invariant:MergeBoundToHead
 Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
 Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate

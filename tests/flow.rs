@@ -151,6 +151,27 @@ impl Repo {
         id
     }
 
+    /// An answer with `--approve <kind>` and the approve event `message::post_answer` writes with it, which keeps the
+    /// integration head at the time of the approval
+    fn approve_at(&self, kind: &str, head: &str) -> i64 {
+        let id = self.approve(kind);
+        self.s
+            .db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'banto', ?3, ?4)",
+                rusqlite::params![
+                    banto_cli::timefmt::now_ms(),
+                    JOB,
+                    names::APPROVE_EVENT,
+                    serde_json::json!({"op": "approve", "message": id, "job": JOB, "kinds": [kind],
+                        "via": "button", "head": head})
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        id
+    }
+
     fn lead(&self) -> Command {
         let mut c = self.s.lead();
         c.env("PATH", path_with_git())
@@ -595,6 +616,28 @@ fn merge_to_base_binds_approval_to_verified_integration() {
     r.approve("merge");
     r.bnt(&["merge", "--to-base"]).ok();
     assert!(r.repo().join("t2.txt").is_file());
+}
+
+/// An approval given at one integration head does not pass a merge of another: the lead moved the integration branch
+/// back to a head that was verified before the approval, and the merge into base is refused
+#[test]
+fn merge_to_base_refuses_a_head_the_approval_was_not_given_at() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    let old = r.verify_integration();
+    r.merged_task("t2");
+    let approved = r.git(&r.repo(), &["rev-parse", INT]);
+    assert_ne!(old, approved);
+    r.approve_at("merge", &approved);
+    r.git(
+        &r.repo(),
+        &["update-ref", &format!("refs/heads/{INT}"), &old],
+    );
+    let before = r.base_head();
+    let o = r.bnt(&["merge", "--to-base"]);
+    o.fails(5);
+    assert_eq!(r.base_head(), before);
+    assert!(r.to_base_events().is_empty());
 }
 
 /// A repo with a remote refuses and points to the PR and auto-merge way

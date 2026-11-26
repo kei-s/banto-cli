@@ -17,13 +17,14 @@
 // | UserSays | apprledger: a button answer (bnt hook ask-answer) or the user's words (bnt hook user-prompt) that name the job |
 // | Withdraw(a) | message::withdraw (superseded=1); cleanup and a later message replacing it |
 // | Commit | the lead commits on the integration branch (a new head with new changed lines) |
-// | Verify | verify --integration passes at the current integration head (flow::integration_verified_at) |
+// | Rewind | the lead moves the integration branch back to an earlier head (git reset; the pre-tool hook lets it through) |
+// | Verify | verify --integration passes at the current integration head (flow::integration_verified_at: the first pass at a head counts) |
 // | PrCreate | flow::pr_create: approval(pr), the refusal while auto-merge is on at another head, git push, flow::pr_event |
 // | LeadPush | a plain git push of the integration branch by the lead (pretool::git_push_publish lets it through) |
 // | Sync | sync::sync: a take-in of the base (the same changed lines), VERIFY, git push, pr_event; with auto-merge on, auto_off and reenable (approval(merge), Approval::head, carry_approval) |
 // | AutomergeEnable | flow::automerge_enable: approval(merge), Approval::head, carry_approval, gh pr merge --auto --match-head-commit, or the refusal (put_pr_head with op refuse, Approval::refused) |
 // | GhMerge | GitHub merges the PR with auto-merge on (only at the head given to --match-head-commit) |
-// | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), delegate::bound_head, the approval newer than the verify |
+// | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), approval::given_at (the head the approval was given at; the fix of stage 20c2), delegate::bound_head, the approval newer than the verify |
 // | Discard | flow::cleanup --discard: approval(discard) |
 // | Install(a) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after |
 // | GuardedTool | pretool.rs approved(): an always-ask category of the config |
@@ -46,6 +47,8 @@ module Approval {
   const GRANTS: Set[Set[str]]
   // the lead's own pushes outside bnt (an agent that does not use bnt pr create)
   const PUSHES: int
+  // the lead's moves of the integration branch back to an earlier head (git reset)
+  const REWINDS: int
 
   // Broken variants
   // APPROVAL_SQL without superseded=0: a withdrawn approval still counts
@@ -54,8 +57,9 @@ module Approval {
   const USE_UP: bool
   // automerge enable and the reenable of sync let a changed head through without the carry check
   const NO_CARRY_CHECK: bool
-  // merge --to-base without the check that the approval is newer than the verify
-  const TO_BASE_NO_TIME: bool
+  // merge --to-base binds a button approval by time only (the verify of the current head is older than the approval),
+  // not to the head the approval was given at (the code before stage 20c2's fix)
+  const TO_BASE_BY_TIME: bool
   // GitHub merges whatever head the PR has, not only the --match-head-commit one
   const GH_IGNORES_HEAD: bool
   // the install gate does not look at a newer merge approval
@@ -91,8 +95,12 @@ module Approval {
   // the head of the last pr event (bnt pr create, bnt sync), the PR head on GitHub (0: no PR)
   var prEv: int
   var gh: int
-  // the integration verify at the current head: -1 none, else the answers posted when it passed
-  var verified: int
+  // the first integration verify of each head (integration_verified_at): -1 none, else the answers posted when it
+  // passed
+  var verAt: int -> int
+  // the parent of each head (0 for head 1): a push without force needs the head on GitHub to be an ancestor
+  var par: int -> int
+  var rewinds: int
   // jobs.pr_head (auto-merge on at that head; 0 off), and the approval it was enabled with
   var prHead: int
   var enAp: int
@@ -107,6 +115,9 @@ module Approval {
   var badInstall: bool
 
   def posted(a: int): bool = a <= n
+
+  // head a is b or an ancestor of it (the parents, followed at most HEADS times)
+  def anc(a: int, b: int): bool = a >= 1 and 1.to(HEADS).fold(b, (c, i) => if (c == a or c < 1) c else par.get(c)) == a
 
   // approval::approval: the newest answer with kind k that is not withdrawn (0 for none)
   def apprOf(k: str): int = ANS.fold(0, (s, a) =>
@@ -145,9 +156,9 @@ module Approval {
     n' = n, kinds' = kinds, live' = live, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt,
     said' = said,
   }
-  action keepHeads = all { ihead' = ihead, nh' = nh, lines' = lines, verified' = verified }
+  action keepHeads = all { ihead' = ihead, nh' = nh, lines' = lines, verAt' = verAt, par' = par }
   action keepPr = all { prEv' = prEv, gh' = gh, prHead' = prHead, enAp' = enAp }
-  action keepEnd = all { ghMerged' = ghMerged, baseMerged' = baseMerged, pushes' = pushes }
+  action keepEnd = all { ghMerged' = ghMerged, baseMerged' = baseMerged, pushes' = pushes, rewinds' = rewinds }
   action keepBad = all { badOp' = badOp, badHead' = badHead, badInstall' = badInstall, used' = used }
 
   // an answer of ui or the banto with the --approve values g, by the route v
@@ -206,22 +217,40 @@ module Approval {
     nh' = nh + 1,
     ihead' = nh + 1,
     lines' = lines.set(nh + 1, nh + 1),
-    verified' = -1,
+    par' = par.set(nh + 1, ihead),
+    verAt' = verAt,
     keepAnswers, keepPr, keepEnd, keepBad, refused' = refused,
   }
 
+  // the lead moves the integration branch back to an earlier head of it (git reset; the pre-tool hook lets it through)
+  action Rewind = {
+    nondet h = 1.to(HEADS).oneOf()
+    all {
+      rewinds < REWINDS,
+      ghMerged == 0, baseMerged == 0,
+      h != ihead, anc(h, ihead),
+      rewinds' = rewinds + 1,
+      ihead' = h,
+      nh' = nh, lines' = lines, verAt' = verAt, par' = par,
+      ghMerged' = ghMerged, baseMerged' = baseMerged, pushes' = pushes,
+      keepAnswers, keepPr, keepBad, refused' = refused,
+    }
+  }
+
+  // a pass at a head after its first one does not change integration_verified_at
   action Verify = all {
-    verified == -1,
-    verified' = n,
-    ihead' = ihead, nh' = nh, lines' = lines,
+    verAt.get(ihead) == -1,
+    verAt' = verAt.set(ihead, n),
+    ihead' = ihead, nh' = nh, lines' = lines, par' = par,
     keepAnswers, keepPr, keepEnd, keepBad, refused' = refused,
   }
 
   action PrCreate = all {
     ghMerged == 0, baseMerged == 0,
     apprOf("pr") != 0,
-    // auto-merge is on at another head: no push (it would change what was approved)
+    // auto-merge is on at another head: no push (it would change what was approved); no force
     prHead == 0 or prHead == ihead,
+    gh == 0 or anc(gh, ihead),
     op("pr"),
     prEv' = ihead,
     gh' = ihead,
@@ -233,10 +262,11 @@ module Approval {
   action LeadPush = all {
     pushes < PUSHES,
     gh != 0, ghMerged == 0, baseMerged == 0,
+    anc(gh, ihead),
     pushes' = pushes + 1,
     gh' = ihead,
     prEv' = prEv, prHead' = prHead, enAp' = enAp,
-    ghMerged' = ghMerged, baseMerged' = baseMerged,
+    ghMerged' = ghMerged, baseMerged' = baseMerged, rewinds' = rewinds,
     keepAnswers, keepHeads, keepBad, refused' = refused,
   }
 
@@ -250,10 +280,13 @@ module Approval {
     all {
       nh < HEADS,
       gh != 0, ghMerged == 0, baseMerged == 0,
+      // the push of the merged head goes without force
+      anc(gh, ihead),
       nh' = h,
       ihead' = h,
       lines' = lines.set(h, lines.get(ihead)),
-      verified' = n,
+      par' = par.set(h, ihead),
+      verAt' = verAt.set(h, n),
       prEv' = h,
       gh' = h,
       if (prHead == 0) all {
@@ -292,7 +325,7 @@ module Approval {
     ghMerged' = gh,
     badHead' = (badHead or lines.get(gh) != boundLines(enAp)),
     badOp' = badOp, badInstall' = badInstall, used' = used,
-    baseMerged' = baseMerged, pushes' = pushes,
+    baseMerged' = baseMerged, pushes' = pushes, rewinds' = rewinds,
     keepAnswers, keepHeads, keepPr, refused' = refused,
   }
 
@@ -300,17 +333,18 @@ module Approval {
     val ap = apprOf("merge")
     all {
       ghMerged == 0, baseMerged == 0,
-      verified >= 0,
+      verAt.get(ihead) >= 0,
       ap != 0,
-      // a delegated approval passes only at the head kept in its events (delegate::bound_head)
-      via.get(ap) != "delegated" or bound.get(ap) == ihead,
+      // the approval passes only at the integration head it was given at (approval::given_at); before the fix, only
+      // a delegated one was bound to its head (delegate::bound_head)
+      if (TO_BASE_BY_TIME) (via.get(ap) != "delegated" or bound.get(ap) == ihead) else headAt.get(ap) == ihead,
       // the approval is newer than the verify of the current head
-      ap > verified or TO_BASE_NO_TIME,
+      ap > verAt.get(ihead),
       op("merge"),
       baseMerged' = ihead,
       badHead' = (badHead or ihead != headAt.get(ap)),
       badInstall' = badInstall,
-      ghMerged' = ghMerged, pushes' = pushes,
+      ghMerged' = ghMerged, pushes' = pushes, rewinds' = rewinds,
       keepAnswers, keepHeads, keepPr, refused' = refused,
     }
   }
@@ -356,7 +390,9 @@ module Approval {
     lines' = 1.to(HEADS).mapBy(h => if (h == 1) 1 else 0),
     prEv' = 0,
     gh' = 0,
-    verified' = -1,
+    verAt' = 1.to(HEADS).mapBy(h => -1),
+    par' = 1.to(HEADS).mapBy(h => 0),
+    rewinds' = 0,
     prHead' = 0,
     enAp' = 0,
     ghMerged' = 0,
@@ -370,7 +406,7 @@ module Approval {
   action step = {
     nondet a = ANS.oneOf()
     any {
-      Answer, UserSays, Withdraw(a), Commit, Verify, PrCreate, LeadPush, Sync, AutomergeEnable, GhMerge,
+      Answer, UserSays, Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync, AutomergeEnable, GhMerge,
       MergeToBase, Discard, GuardedTool, Install(a),
     }
   }
@@ -417,7 +453,9 @@ module Approval {
     lines.in(setOfMaps(1.to(HEADS), 0.to(HEADS))),
     prEv.in(0.to(HEADS)),
     gh.in(0.to(HEADS)),
-    verified.in((-1).to(NANS)),
+    verAt.in(setOfMaps(1.to(HEADS), (-1).to(NANS))),
+    par.in(setOfMaps(1.to(HEADS), 0.to(HEADS))),
+    rewinds.in(0.to(REWINDS)),
     prHead.in(0.to(HEADS)),
     enAp.in(0.to(NANS)),
     ghMerged.in(0.to(HEADS)),
@@ -435,15 +473,15 @@ module Approval {
     // only an answer with kinds has a route
     ANS.forall(a => (via.get(a) == "none") == (kinds.get(a) == Set())),
     // the heads: the integration head is the newest; only made heads have lines, at most their own number
-    ihead == nh,
+    ihead <= nh,
+    1.to(HEADS).forall(h => ((h == 1 or h > nh) == (par.get(h) == 0)) and par.get(h) < h),
     lines.get(1) == 1,
     1.to(HEADS).forall(h => ((h <= nh) == (lines.get(h) >= 1)) and lines.get(h) <= h),
     prEv <= nh, gh <= nh, prHead <= nh, ghMerged <= nh, baseMerged <= nh,
     ANS.forall(a => bound.get(a) <= nh and headAt.get(a) <= nh and (posted(a) implies headAt.get(a) >= 1)),
     gh == 0 implies (prEv == 0 and prHead == 0),
     // a verify at the current head: every answer posted after it was posted at this head
-    verified <= n,
-    verified >= 0 implies ANS.forall(a => (posted(a) and a > verified) implies headAt.get(a) == ihead),
+    1.to(HEADS).forall(h => verAt.get(h) <= n and (h > nh implies verAt.get(h) == -1)),
     // auto-merge is on at a head with the lines of the head its approval is bound to
     prHead != 0 implies (enAp >= 1 and posted(enAp) and bound.get(enAp) != 0 and lines.get(prHead) == boundLines(enAp)),
   }
@@ -457,9 +495,9 @@ module Approval {
 
 // the safety properties (the inductive invariant Ind)
 module ApprovalBase {
-  import Approval(NANS = 3, HEADS = 3, PUSHES = 1,
+  import Approval(NANS = 3, HEADS = 3, PUSHES = 1, REWINDS = 1,
     GRANTS = Set(Set(), Set("pr"), Set("merge"), Set("install"), Set("merge", "install"), Set("discard"), Set("ask")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 
   // one merge approval lets the always-ask gate through twice; withdrawn, it lets nothing through
@@ -498,61 +536,73 @@ module ApprovalBase {
       .then(PrCreate)
       .then(AutomergeEnable)
       .expect(prHead == 0 and refused.get(2) and Safety)
+
+  // an approval given at one head does not let merge --to-base take an earlier head the branch was moved back to
+  run toBaseAfterRewindTest =
+    init
+      .then(Verify)
+      .then(Commit)
+      .then(UserSays)
+      .then(AnswerWith(false, Set("merge"), "user"))
+      .then(Rewind)
+      .expect(ihead == 1 and verAt.get(1) == 0)
+      .then(MergeToBase)
+      .fail()
 }
 
 // every reachable state with two answers: the safety properties again and the merge against what the user saw
 module ApprovalAll {
-  import Approval(NANS = 2, HEADS = 3, PUSHES = 1,
+  import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1,
     GRANTS = Set(Set(), Set("pr"), Set("merge"), Set("install"), Set("merge", "install")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
 // broken variants: each must break its property
 module ApprovalReadWithdrawn {
-  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
-    READ_WITHDRAWN = true, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = true, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
 module ApprovalUseUp {
-  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
-    READ_WITHDRAWN = false, USE_UP = true, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = true, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
 module ApprovalNoCarryCheck {
-  import Approval(NANS = 2, HEADS = 3, PUSHES = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = true, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+  import Approval(NANS = 2, HEADS = 3, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = true, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
-module ApprovalToBaseNoTime {
-  import Approval(NANS = 2, HEADS = 3, PUSHES = 0, GRANTS = Set(Set(), Set("merge")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = true, GH_IGNORES_HEAD = false,
+module ApprovalToBaseByTime {
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = true, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
 module ApprovalGhIgnoresHead {
-  import Approval(NANS = 2, HEADS = 3, PUSHES = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = true,
+  import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = true,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
 module ApprovalInstallNoMergeCheck {
-  import Approval(NANS = 2, HEADS = 1, PUSHES = 0, GRANTS = Set(Set(), Set("merge"), Set("install")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+  import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge"), Set("install")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = true, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
 
 module ApprovalInstallReadsWithdrawn {
-  import Approval(NANS = 2, HEADS = 1, PUSHES = 0, GRANTS = Set(Set(), Set("merge"), Set("install")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+  import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge"), Set("install")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = true, UI_APPROVES = false).*
 }
 
 module ApprovalUiApproves {
-  import Approval(NANS = 1, HEADS = 1, PUSHES = 0, GRANTS = Set(Set(), Set("merge")),
-    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_NO_TIME = false, GH_IGNORES_HEAD = false,
+  import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = true).*
 }

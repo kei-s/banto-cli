@@ -748,6 +748,24 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
                 |x| x.get(0),
             )?)
         })?;
+        // an approval passes only at the integration head it was given at (a branch moved back to a head verified
+        // before the approval is not what was approved)
+        if let Some(at) = l.read(|tx| crate::approval::given_at(tx, &job, ap))?
+            && !same_sha(&at, &head)
+        {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "merge approval {ap} was given at integration head {}, not the current integration head {}. Not merging into base",
+                    short(&at),
+                    short(&head)
+                ),
+                format!(
+                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} (ask with buttons)",
+                    short(&head)
+                ),
+            ));
+        }
         // a delegated approval passes only at the head kept in events (it goes straight into the base, so no carry)
         if let Some(Err(why)) = l.read(|tx| crate::delegate::bound_head(tx, &job, ap, &head))? {
             return Err(Fail::new(

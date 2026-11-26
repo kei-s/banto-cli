@@ -114,6 +114,20 @@ impl Approval {
     }
 }
 
+/// The integration head an approval was given at: the head the approve event of answer `ap` kept
+/// (`message::post_answer` writes it for every route; None for an answer without that event or without a head).
+pub fn given_at(conn: &Connection, job: &str, ap: i64) -> Res<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(data, '$.head') FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.message')=?3 ORDER BY seq DESC LIMIT 1",
+            params![job, crate::names::APPROVE_EVENT, ap],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// The newer merge approval of the job when there is one: an install approval (message `install`) counts only when no
 /// merge approval is newer (the same answer with `--approve merge,install` has the same ID and counts). `bnt next` and
 /// the gate of `bnt self install` both use it.
