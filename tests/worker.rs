@@ -4993,6 +4993,33 @@ fn report_ignores_withdrawn_message() {
     assert_eq!(reports(&s).len(), 1);
 }
 
+/// A withdrawn instruction is not unread: the worker's wait for messages does not return for it and times out
+#[test]
+fn wait_does_not_return_for_withdrawn_message() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    run(
+        herd(&s).args(["post", "rework", T]),
+        Some("an instruction to withdraw"),
+    )
+    .ok();
+    let id: i64 = s
+        .db()
+        .query_row(
+            "SELECT id FROM messages WHERE kind='rework' AND recipient='worker:t1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    run(herd(&s).args(["withdraw", &id.to_string()]), None).ok();
+    let mut c = bound_worker(&s, T, WORKER_SID);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .args(["wait", "--message", "--timeout", "0.5"]);
+    let o = run(&mut c, None);
+    o.fails(16);
+    assert!(!o.stdout.contains("unread"), "{}", o.stdout);
+}
+
 #[test]
 fn next_waits_while_worker_has_not_read_instruction_after_report() {
     let s = lab("scratch");
