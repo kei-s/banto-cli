@@ -497,7 +497,8 @@ fn deliver_inner(
         return Ok(Delivery::Busy { term });
     };
     // whether the recipient's wait is waiting for messages; looked at before the reread (wait records the delivery before
-    // it lets the lock go, so when the lock is free here, the reread below sees wait's record)
+    // it lets the lock go, so when the lock is free here, the reread below sees wait's record; a wait at its limit reads
+    // once more and records inside this delivery lock, before it lets its lock go)
     let waiting = conv.is_none() && wait::waiting_for_message(&l.root, job, recipient);
     // do not send messages that were read or delivered while waiting for the lock (after the previous delivery sent and
     // recorded them)

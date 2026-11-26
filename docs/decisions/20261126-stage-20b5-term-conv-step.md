@@ -83,6 +83,22 @@ stage 20b4 first, and fixes the ones that happen (answer 4594: 1 = A).
      so a delivery that saw the lock held is always followed by that read. Test: tests/worker.rs
      `lead_wait_at_its_limit_returns_a_message_that_came_meanwhile`, with the door `BANTO_DEV_WAIT_TIMEOUT_HOLD` (only
      with `BANTO_DEV=1`; `sys::dev_hold` is the one form of these doors, the tick's too).
+
+     The first form of this fix (0237551) let the wait lock go and then read. That broke what delivery relies on
+     (src/deliver.rs, before its reread: "wait records the delivery before it lets the lock go"): a delivery that ran
+     between the lock going and the read found the lock free and the message not sent, and hc sent it, while the wait
+     returned it too, so a background wait got the message twice (review finding 1). Now the read once more and its
+     sent record happen inside the recipient's delivery lock (`deliver::deliver_lock` on the terminal of
+     `context::latest_term`; the same lock `deliver_inner` holds until it records), and the wait lock goes only after
+     them. A delivery that saw the wait lock held ended before the wait got the delivery lock, so the read sees its
+     message (nothing is missed). One that comes while the wait holds the delivery lock is Busy and sends nothing; its
+     message was written before it tried the lock, and the wait's return makes the recipient read its messages, as Busy
+     means for a delivery. One that comes after both locks go reads again and finds the sent record (nothing twice). The
+     wait waits for the delivery lock only while a delivery holds it, and a delivery that sees the wait lock held
+     records `waiting` and lets it go at once. Test: tests/worker.rs
+     `lead_wait_at_its_limit_and_a_delivery_at_its_reread_pass_a_message_once`, with the door
+     `BANTO_DEV_WAIT_REREAD_HOLD` right before the read (it fails on the first form: the lead got an hc send and the
+     wait's output).
    - 19 (the SDK host gets a message twice): **happens.** When `input_passed` did not show within `PASS_TIMEOUT_MS`
      after the host took `POST /input`, the delivery was deferred; the host kept the input and passed it at its next
      idle, and that idle posted the same messages again. Fixed: `wait_passed` returns `Passing { Passed, Closed, Kept }`

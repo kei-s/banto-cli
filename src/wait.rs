@@ -513,6 +513,7 @@ pub fn wait(
     poll: Duration,
     ready: Option<&Path>,
     timeout_hold: Option<&Path>,
+    reread_hold: Option<&Path>,
     idle: Duration,
 ) -> Res<Option<Came>> {
     let start = Instant::now();
@@ -695,13 +696,30 @@ pub fn wait(
             if let Some(h) = timeout_hold {
                 crate::sys::dev_hold(h);
             }
-            // A delivery that saw the lock held did not send and left the message to this wait. Let the lock go, then read
-            // once more: a message posted before that delivery looked at the lock is seen here
-            drop(lock);
-            if watch_message && let Some(u) = take_unread(l, addr, job)? {
-                return Ok(Some(Came::Message(u)));
+            // A delivery that saw the wait lock held did not send and left the message to this wait, so read once more.
+            // The read and its sent record happen inside the recipient's delivery lock, and the wait lock goes only
+            // after them: a delivery that saw the wait lock held has ended before this read (its message is seen), one
+            // that comes during it finds the delivery lock held and sends nothing (the wait's return makes the
+            // recipient read), and one after it sees the sent record when it reads again
+            let _deliver = match (&lock, job) {
+                (Some(_), Some(r)) => {
+                    match l.read(|tx| crate::context::latest_term(tx, addr, Some(r)))? {
+                        Some(t) => Some(deliver::deliver_lock(&l.root, &t.name)?),
+                        None => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(h) = reread_hold {
+                crate::sys::dev_hold(h);
             }
-            return Ok(None);
+            let u = if watch_message {
+                take_unread(l, addr, job)?
+            } else {
+                None
+            };
+            drop(lock);
+            return Ok(u.map(Came::Message));
         }
         let left = timeout.saturating_sub(start.elapsed());
         std::thread::sleep(sleep.min(left));

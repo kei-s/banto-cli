@@ -517,9 +517,15 @@ pub const DEV_VERIFY_LOCK_LOG: &str = "DEV_VERIFY_LOCK_LOG";
 pub const DEV_TICK_HOLD: &str = "DEV_TICK_HOLD";
 
 /// The env suffix of a hold file for `bnt wait` (test only; only with `BANTO_DEV=1`): while the file exists, a wait that
-/// reached its limit stops after its last read of the ledger, still holding the message lock, writes `<file>.ready` and
-/// waits until the test removes the file, so a test can post a message between that read and the return.
+/// reached its limit stops after its last read of the ledger, still holding the message lock and before it takes the
+/// recipient's delivery lock, writes `<file>.ready` and waits until the test removes the file, so a test can post a
+/// message between that read and the return.
 pub const DEV_WAIT_TIMEOUT_HOLD: &str = "DEV_WAIT_TIMEOUT_HOLD";
+
+/// The env suffix of a hold file for `bnt wait` (test only; only with `BANTO_DEV=1`): while the file exists, a wait that
+/// reached its limit stops right before it reads the ledger once more (holding the recipient's delivery lock), writes `<file>.ready` and waits until the test
+/// removes the file, so a test can run a delivery at that moment.
+pub const DEV_WAIT_REREAD_HOLD: &str = "DEV_WAIT_REREAD_HOLD";
 
 /// The base the VERIFY command compares with (`BANTO_VERIFY_BASE`: the integration branch for a task,
 /// `origin/<base>` for the integration). A project's "tests for the change" entry point reads it with

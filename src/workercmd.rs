@@ -1397,6 +1397,10 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         .banto(names::DEV_WAIT_TIMEOUT_HOLD)
         .filter(|_| env.dev_enabled())
         .map(Path::new);
+    let reread_hold = env
+        .banto(names::DEV_WAIT_REREAD_HOLD)
+        .filter(|_| env.dev_enabled())
+        .map(Path::new);
     let started = std::time::Instant::now();
     // the lines of the verify run from inside the lead's wait (at the head of the output)
     let mut out: Vec<String> = Vec::new();
@@ -1418,6 +1422,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             // for tests: the mark file of entering the reread (only with `BANTO_DEV=1`)
             ready,
             timeout_hold,
+            reread_hold,
             idle,
         )?;
         // a lead's background wait: when a worker step was refused at a gate, and the gate opens and the turn is taken, run it

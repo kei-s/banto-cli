@@ -4106,6 +4106,40 @@ fn lead_wait_at_its_limit_returns_a_message_that_came_meanwhile() {
     assert!(!s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
 }
 
+/// A delivery that runs while a wait at its limit reads the ledger once more does not hc send what the wait returns: the
+/// message reaches the lead once, through the wait.
+#[test]
+fn lead_wait_at_its_limit_and_a_delivery_at_its_reread_pass_a_message_once() {
+    let s = lab("scratch");
+    let hold = s.dir.join("reread-hold");
+    fs::write(&hold, "").unwrap();
+    let mut c = herd(&s);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_WAIT_REREAD_HOLD), &hold)
+        .env(names::env_var("WAIT_POLL_MS"), "100")
+        .args(["wait", "--timeout", "1"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the wait reached its limit"
+    );
+    let mut b = s.banto();
+    s.wire(&mut b);
+    // the poster does not wait for the delivery's end here: the wait holds back until the hold file goes
+    let mut post = Bg::spawn(b.args(["post", "request", JOB]), "at the reread");
+    let posted = post.wait_for(Duration::from_secs(10));
+    fs::remove_file(&hold).unwrap();
+    let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    let p = posted
+        .or_else(|| post.wait_for(Duration::from_secs(10)))
+        .expect("the post ends");
+    assert_eq!(p.code, 0, "{}\n{}", p.stdout, p.stderr);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Got: 1 unread (request"), "{}", o.stdout);
+    assert!(!s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
+}
+
 #[test]
 fn report_to_idle_lead_without_wait_is_sent_by_hc() {
     let s = lab("scratch");
