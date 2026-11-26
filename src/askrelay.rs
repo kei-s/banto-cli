@@ -12,8 +12,8 @@
 //!   previous block (meta [`names::ASK_RELAY_STOP_META`])
 //! - A ledger that cannot be opened or a busy lock lets the Stop through
 //!
-//! The idle banto is woken again for the same asks ([`rewake`]): an SDK banto by `bnt sdk tick`
-//! (`sdk::ask_rewake`), a terminal banto by the watcher's timed re-read (`hook` `Watch::check`). First
+//! The idle banto is woken again for the same asks ([`rewake`], the reason `wake::WakeReason::Rewake`): an SDK
+//! banto by `bnt sdk tick`, a terminal banto by the watcher's timed re-read (`wake::due`). First
 //! [`REWAKE_FIRST_MS`] after the answer, then every [`REWAKE_EVERY_MS`], at most [`REWAKE_MAX`] times per ask. The
 //! count and the last time are in meta ([`names::ASK_REWAKE_META`]).
 

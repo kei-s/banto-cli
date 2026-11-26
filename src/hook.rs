@@ -28,6 +28,7 @@ use crate::message;
 use crate::names::{self, BIN, OP_WATCH_WAKE};
 use crate::queue;
 use crate::timefmt;
+use crate::wake::{self, WakeReason};
 use crate::workers;
 
 pub mod hcstatus;
@@ -57,6 +58,8 @@ pub const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 pub const WATCH_MAX_MS: u64 = (86_400 - 600) * 1000;
 /// How long to wait for an old watcher to let the lock go.
 pub const WATCH_LOCK_WAIT: Duration = Duration::from_secs(3);
+/// The actor of the watcher's events and marks.
+const WATCH_ACTOR: &str = "hook:watch";
 /// How many messages the block reason of stop lists.
 pub const REASON_LIST_MAX: usize = 20;
 /// The most it reads from stdin (the hook JSON).
@@ -981,7 +984,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         message::event(
             tx,
             None,
-            "hook:watch",
+            WATCH_ACTOR,
             "note",
             &json!({"op": "watch-start", "pid": std::process::id()}),
         )?;
@@ -1004,7 +1007,6 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         minute_ms: minute,
         spawned: HashMap::new(),
         idle_terms: HashSet::new(),
-        root: root.clone(),
         hc_path: hc_path.clone(),
         held_child: None,
     };
@@ -1020,7 +1022,7 @@ fn note_mismatch(l: &mut Ledger, why: &str, event: Option<&str>, source: Option<
         message::event(
             tx,
             None,
-            "hook:watch",
+            WATCH_ACTOR,
             "note",
             &json!({"op": "watch-mismatch", "why": why, "event": event, "source": source}),
         )?;
@@ -1052,55 +1054,14 @@ struct Watch {
     known: HashSet<String>,
     /// the watcher's "minute" (ms; the unit of the redelivery intervals and of "undelivered 30 minutes")
     minute_ms: i64,
-    /// when a redelivery was handed to a child process and how many attempts there were then (message ID → (ms, count)). It
-    /// is not handed again until the child records an attempt (the ledger's attempt count grows); after that the ledger's
-    /// attempts alone decide the next one
-    spawned: HashMap<i64, (i64, i64)>,
+    /// the redeliveries handed to a child process and not recorded by it yet (message ID → hand-off; `wake::redeliver`)
+    spawned: HashMap<i64, wake::Handed>,
     /// terminals that became idle or done (not working) by hc events (with undelivered messages they are redelivered at once)
     idle_terms: HashSet<String>,
-    /// the state root (for the free space)
-    root: PathBuf,
     /// hc (before waking for a free slot, the concurrency is checked the same way as start; without hc, no wake)
     hc_path: Option<PathBuf>,
     /// The child reading the PRs of held jobs (`bnt hook held-pr`; at most one at a time)
     held_child: Option<Child>,
-}
-
-/// The unread messages to the banto, and those among them that trigger a wake (`message::banto_wakers`).
-struct Eligible {
-    /// all unread messages (ID, kind); the wake text counts them (bundled info rides along)
-    unread: Vec<(i64, message::MessageKind)>,
-    /// the IDs of the messages among them that trigger a wake and are not delivered yet, with the reason
-    /// (`message::wakes_banto`)
-    wakers: Vec<(i64, &'static str)>,
-}
-
-/// Why the watcher wakes.
-struct WakeWhy {
-    /// None when no message triggers a wake (all of them were delivered)
-    unread: Option<Eligible>,
-    /// The stale notice due (`deliver::stale_wake`; undelivered past 30 min or terminal gone past 5 min, not yet woken)
-    stale: Option<deliver::StaleWake>,
-    /// a lead slot is free and the queue has an item that can start (the ledger's view; hc checks it before the wake)
-    queue: Option<queue::WakeCand>,
-    /// Answered asks not relayed and due for a rewake (`askrelay::rewake`). Counted again and marked in one
-    /// write just before the wake
-    rewake: bool,
-    /// the mark for waking up again after /clear (meta [`names::BANTO_KICK_META`]) holds this conversation's session_id
-    kick: bool,
-    /// The wake due for held jobs' PRs (`heldpr::wake`; the child `bnt hook held-pr` writes what it read)
-    held: Option<crate::heldpr::HeldWake>,
-}
-
-impl WakeWhy {
-    fn any(&self) -> bool {
-        self.unread.is_some()
-            || self.stale.is_some()
-            || self.queue.is_some()
-            || self.rewake
-            || self.kick
-            || self.held.is_some()
-    }
 }
 
 impl Watch {
@@ -1211,29 +1172,21 @@ impl Watch {
             // handing to a child counts as an attempt (not handed again until the child records); once the child recorded, the
             // ledger's attempts decide (keeping the hand-off time could be read as later than the record time and stretch the
             // interval)
-            if self
-                .spawned
-                .get(&p.id)
-                .is_some_and(|(_, n)| p.attempts > *n)
-            {
+            if self.spawned.get(&p.id).is_some_and(|h| h.recorded(p)) {
                 self.spawned.remove(&p.id);
             }
-            let spawned = self.spawned.get(&p.id).map(|(t, _)| *t);
-            let scheduled = deliver::next_due(
-                &deliver::Pending {
-                    last_at: p.last_at.max(spawned),
-                    attempts: p.attempts + i64::from(spawned.is_some()),
-                    ..p.clone()
-                },
-                minute,
-            ) <= now;
-            let woke = !idle.is_empty()
-                && spawned.is_none_or(|t| now - t >= minute)
-                && self
-                    .l
-                    .read(|tx| deliver::target_term(tx, &p.job, &p.recipient))?
-                    .is_some_and(|(t, _)| idle.contains(&t));
-            if scheduled || woke {
+            let go = match wake::redeliver(p, self.spawned.get(&p.id).copied(), now, minute) {
+                wake::Redeliver::Now => true,
+                wake::Redeliver::IfIdle => {
+                    !idle.is_empty()
+                        && self
+                            .l
+                            .read(|tx| deliver::target_term(tx, &p.job, &p.recipient))?
+                            .is_some_and(|(t, _)| idle.contains(&t))
+                }
+                wake::Redeliver::NotYet => false,
+            };
+            if go {
                 due.push(p.id);
             }
         }
@@ -1242,11 +1195,11 @@ impl Watch {
         if !due.is_empty() {
             deliver::spawn_redeliver(&self.env, &due, 0)?;
             for id in &due {
-                let n = pending
+                let attempts = pending
                     .iter()
                     .find(|p| p.id == *id)
                     .map_or(0, |p| p.attempts);
-                self.spawned.insert(*id, (now, n));
+                self.spawned.insert(*id, wake::Handed { at: now, attempts });
             }
         }
         Ok(!self
@@ -1357,7 +1310,8 @@ impl Watch {
         Ok(())
     }
 
-    /// Counts the unread messages to the banto. Some when it wakes (it waits only for settle, then counts again).
+    /// Reads why the banto is woken (`wake::due`, surface terminal). Some when it wakes: it waits only for settle, reads
+    /// again, gives every reason in one exit 2 and writes the mark of each just before it (`wake::mark`).
     /// `timed`: this is the timed re-read (only it gives the ask rewake)
     fn check(&mut self, settle: Duration, timed: bool) -> Res<Option<HookOut>> {
         self.known = self.l.read(|tx| {
@@ -1367,14 +1321,15 @@ impl Watch {
                 .collect::<rusqlite::Result<HashSet<_>>>()?;
             Ok(names)
         })?;
-        if !self.why(timed)?.any() {
+        if self.due(timed)?.is_empty() {
             return Ok(None);
         }
         std::thread::sleep(settle);
-        let why = self.why(timed)?;
-        if !why.any() {
+        let due = self.due(timed)?;
+        if due.is_empty() {
             return Ok(None);
         }
+        let now = timefmt::now_ms();
         let mut lines = Vec::new();
         // the count per wake reason (events op=wake, for measuring)
         let mut reasons = serde_json::Map::new();
@@ -1384,57 +1339,75 @@ impl Watch {
                 reasons.insert(k.to_string(), json!(v + n as u64));
             }
         };
-        if let Some(Eligible { unread, wakers }) = &why.unread {
-            // The wakers are marked delivered (`sent`), the same mark a Posted SDK input leaves: one message wakes the
-            // banto once (bundled infos ride along and are not marked).
-            let ids: Vec<i64> = wakers.iter().map(|(id, _)| *id).collect();
-            self.l
-                .write_quiet(|tx| message::mark_banto_woken(tx, &ids))?;
-            for (_, why) in wakers {
-                count(why, 1);
-            }
-            count(
-                "bundled",
-                unread
-                    .iter()
-                    .filter(|(id, _)| !wakers.iter().any(|(w, _)| w == id))
-                    .count(),
-            );
-            lines.push(wake_reason(unread));
-        }
-        if let Some(st) = &why.stale {
-            // The shared mark (`deliver::mark_stale_woken`), written just before exit 2
-            let ids: Vec<i64> = st.message.iter().map(|p| p.id).collect();
-            self.l
-                .write_quiet(|tx| deliver::mark_stale_woken(tx, &ids))?;
-            lines.extend(st.lines.iter().cloned());
-            count("stale", st.message.len());
-        }
         // One time-based wake at a time, the same order as `bnt sdk tick`: the rewake for an answer the user
         // is waiting on first; the free-slot wake waits for the next read
-        let rewoken = why.rewake
-            && self.ask_rewake().is_some_and(|t| {
-                lines.push(t);
-                count("rewake", 1);
-                true
-            });
-        if !rewoken
-            && let Some(c) = &why.queue
-            && let Some(line) = self.queue_wake(c)
-        {
-            lines.push(line);
-            count("queue", 1);
-        }
-        if let Some(h) = &why.held {
-            self.l
-                .write_quiet(|tx| crate::heldpr::mark_woken(tx, &h.items, "hook:watch"))?;
-            lines.extend(h.lines.iter().cloned());
-            count("held-pr", h.items.len());
-        }
-        // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does not wake)
-        if why.kick && self.take_kick() {
-            lines.insert(0, kick_reason());
-            count("kick", 1);
+        let mut rewoken = false;
+        for r in &due {
+            match r {
+                WakeReason::Unread(u) => {
+                    // The wakers are marked delivered (`sent`), the same mark a Posted SDK input leaves: one message
+                    // wakes the banto once (bundled infos ride along and are not marked).
+                    self.l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
+                    for (_, why) in &u.wakers {
+                        count(why, 1);
+                    }
+                    count(
+                        "bundled",
+                        u.unread
+                            .iter()
+                            .filter(|(id, _)| !u.wakers.iter().any(|(w, _)| w == id))
+                            .count(),
+                    );
+                    lines.push(wake_reason(&u.unread));
+                }
+                WakeReason::Stale(st) => {
+                    self.l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
+                    lines.extend(st.lines.iter().cloned());
+                    count("stale", st.message.len());
+                }
+                WakeReason::Rewake(_) => {
+                    if let Some(t) = self.ask_rewake() {
+                        lines.push(t);
+                        count("rewake", 1);
+                        rewoken = true;
+                    }
+                }
+                // The free slot is checked the same way as start (hc's live lead terminals too), and the pair is
+                // remembered only when it wakes. When hc does not answer or the live lead terminals fill the slots, it
+                // neither wakes nor remembers (right after a job is done its lead's terminal is still live; remembering
+                // then would never wake for the same pair after the terminal goes and the slot frees). While the gate's
+                // turn token is held ([`crate::loadgate::turn_live`]) or cannot be read, it neither wakes nor remembers
+                // either.
+                WakeReason::Queue(c) => {
+                    if !rewoken
+                        && let Some(n) = queue::wake_free(&mut self.l, self.hc_path.as_deref(), c)
+                    {
+                        let _ = self.l.write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR));
+                        lines.push(queue::wake_line(n, c));
+                        count("queue", 1);
+                    }
+                }
+                WakeReason::HeldPr(h) => {
+                    self.l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
+                    lines.extend(h.lines.iter().cloned());
+                    count("held-pr", h.items.len());
+                }
+                // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
+                // not wake)
+                WakeReason::Kick { .. } => {
+                    if self
+                        .l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))
+                        .unwrap_or(false)
+                    {
+                        lines.insert(0, kick_reason());
+                        count("kick", 1);
+                    }
+                }
+            }
         }
         if lines.is_empty() {
             return Ok(None);
@@ -1443,24 +1416,13 @@ impl Watch {
             message::event(
                 tx,
                 None,
-                "hook:watch",
+                WATCH_ACTOR,
                 "note",
                 &json!({"op": OP_WATCH_WAKE, "reasons": reasons}),
             )?;
             Ok(())
         });
         Ok(Some(HookOut::wake(lines.join("\n"))))
-    }
-
-    /// The wake for a free slot: the free slot is checked the same way as start (hc's live lead terminals too). The pair is
-    /// remembered only when it wakes. When hc does not answer or the live lead terminals fill the slots, it neither wakes nor
-    /// remembers (right after a job is done its lead's terminal is still live; remembering then would never wake for the same
-    /// pair after the terminal goes and the slot frees). While the gate's turn token is held ([`crate::loadgate::turn_live`])
-    /// or cannot be read, it neither wakes nor remembers either.
-    fn queue_wake(&mut self, c: &queue::WakeCand) -> Option<String> {
-        let n = queue::wake_free(&mut self.l, self.hc_path.as_deref(), c)?;
-        let _ = self.l.write_quiet(|tx| queue::mark_woken(tx, c));
-        Some(queue::wake_line(n, c))
     }
 
     /// The ask rewake: read the due asks again and count them in one write (the count is written only for the
@@ -1475,112 +1437,22 @@ impl Watch {
                 let Some(r) = crate::askrelay::rewake(tx, now)? else {
                     return Ok(None);
                 };
-                crate::askrelay::mark_rewoken(tx, &r.asks, now)?;
-                Ok(Some(r.text))
+                let text = r.text.clone();
+                wake::mark(tx, &WakeReason::Rewake(r), now, WATCH_ACTOR)?;
+                Ok(Some(text))
             })
             .ok()
             .flatten()
     }
 
-    /// Removes the wake-up mark (whose value is this conversation's session_id). True when removed.
-    fn take_kick(&mut self) -> bool {
-        self.l
-            .write_quiet(|tx| ledger::meta_del_if(tx, names::BANTO_KICK_META, &self.session))
-            .unwrap_or(false)
+    /// Why the banto is woken now (`wake::due`; the watcher's conversation and whether this is the timed re-read).
+    fn due(&mut self, timed: bool) -> Res<Vec<WakeReason>> {
+        let surface = wake::Surface::Terminal {
+            session: &self.session,
+            timed,
+        };
+        wake::due(&mut self.l, &self.env, timefmt::now_ms(), surface)
     }
-
-    /// Why it wakes (unread messages to the banto, an "undelivered 30 minutes" not woken for yet, the wake-up mark after
-    /// /clear).
-    fn why(&mut self, timed: bool) -> Res<WakeWhy> {
-        let unread = self.eligible()?;
-        let now = timefmt::now_ms();
-        let minute = self.minute_ms;
-        // Only while the registered banto is not an SDK conversation: then `bnt sdk tick` gives the stale notice
-        // with the same judgment and mark, so the two paths never both act for one ledger
-        let stale = self.l.read(|tx| {
-            if crate::ask::banto_is_sdk(tx)? {
-                return Ok(None);
-            }
-            deliver::stale_wake(tx, now, minute)
-        })?;
-        // write the queue items released by after: in events once (the same as next)
-        queue::note_released(&mut self.l);
-        // on failure, lean to not waking. When it sees the gate closed, remove the wake mark
-        let queue = queue::wake_scan(&mut self.l, &self.env, &self.root);
-        // Only on the timed re-read, like `bnt sdk tick` (not `sdk state … idle`): at the read right after Stop the
-        // Stop check has just named the same asks. And only while the registered banto is not an SDK
-        // conversation: then `bnt sdk tick` gives the rewake (`ask::banto_sdk_conv`), so the two paths never
-        // both act for one ledger
-        let rewake = timed
-            && self.l.read(|tx| {
-                Ok(!crate::ask::banto_is_sdk(tx)?
-                    && crate::askrelay::rewake(tx, timefmt::now_ms())?.is_some())
-            })?;
-        let kick = self.l.read(|tx| {
-            Ok(ledger::meta_get(tx, names::BANTO_KICK_META)?.as_deref()
-                == Some(self.session.as_str()))
-        })?;
-        // The same judgment and mark as `bnt sdk tick`; only while the banto is not an SDK conversation
-        let held = self.l.read(|tx| {
-            if crate::ask::banto_is_sdk(tx)? {
-                return Ok(None);
-            }
-            crate::heldpr::wake(tx, now, minute)
-        })?;
-        Ok(WakeWhy {
-            unread,
-            stale,
-            queue,
-            rewake,
-            kick,
-            held,
-        })
-    }
-
-    /// The unread messages to the banto (None when nothing triggers a wake or all were delivered, that is, woken for). The
-    /// judgment is `message::banto_wakers` (the same as the SDK idle). Triggers are `message::wakes_banto` (question, final,
-    /// a declaration info, an info with `--wake`); an ordinary info never triggers, whatever the job's state.
-    fn eligible(&mut self) -> Res<Option<Eligible>> {
-        let found = self.l.read(|tx| {
-            let w = message::banto_wakers(tx)?;
-            let mut wakers = Vec::new();
-            for id in &w.wakers {
-                let (kind, body): (message::MessageKind, String) = tx.query_row(
-                    "SELECT kind, body FROM messages WHERE id=?1",
-                    params![id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
-                wakers.push((*id, waker_reason(tx, *id, kind, &body)?));
-            }
-            Ok((w.unread, wakers))
-        })?;
-        let (unread, wakers) = found;
-        Ok((!wakers.is_empty()).then_some(Eligible { unread, wakers }))
-    }
-}
-
-/// The reason of a triggering message (the key in `reasons` of the events op=wake).
-fn waker_reason(
-    conn: &Connection,
-    id: i64,
-    kind: message::MessageKind,
-    body: &str,
-) -> Res<&'static str> {
-    Ok(match kind {
-        crate::message::MessageKind::Question => {
-            if message::has_mark(conn, id, message::MarkKind::AskDelete)? {
-                "ask-delete"
-            } else {
-                "question"
-            }
-        }
-        crate::message::MessageKind::Final => "final",
-        crate::message::MessageKind::Info if message::is_declare(conn, id, kind, body)? => {
-            "declare"
-        }
-        crate::message::MessageKind::Info => "wake-info",
-        _ => "other",
-    })
 }
 
 /// The wake text when waking up again after /clear.

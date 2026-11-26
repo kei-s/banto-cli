@@ -41,6 +41,7 @@ use crate::message;
 use crate::names::{self, BIN};
 use crate::sys;
 use crate::timefmt;
+use crate::wake::{self, WakeReason};
 
 pub const EV: &str = "conv";
 
@@ -291,9 +292,9 @@ pub fn after_idle(l: &mut Ledger, env: &Env, term: &str) -> Res<()> {
     Ok(())
 }
 
-/// The free-slot wake for the SDK banto (the terminal watcher's `queue_wake`, through the socket). None when `term`
-/// is not the registered SDK banto or there is nothing to wake. It holds the banto's delivery lock, and marks
-/// the pair only when the line is posted.
+/// The free-slot wake for the SDK banto (`wake::queue`, the terminal watcher's same judgment, through the socket). None
+/// when `term` is not the registered SDK banto or there is nothing to wake. It holds the banto's delivery lock, and
+/// marks the pair (`wake::mark`) only when the line is posted.
 pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
         return Ok(None);
@@ -307,8 +308,7 @@ pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
     if let Some(d) = prompt_first(l, &c)? {
         return Ok(Some(d));
     }
-    let root = l.root.clone();
-    let Some(cand) = crate::queue::wake_scan(l, env, &root) else {
+    let Some(cand) = wake::queue(l, env) else {
         return Ok(None);
     };
     let hc_path = hc::check(l, env).ok().map(|i| i.path);
@@ -325,7 +325,8 @@ pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
         false,
     )?;
     if matches!(d, Delivery::Posted { .. }) {
-        l.write_quiet(|tx| crate::queue::mark_woken(tx, &cand))?;
+        let r = WakeReason::Queue(cand);
+        l.write_quiet(|tx| wake::mark(tx, &r, timefmt::now_ms(), ACTOR_HOST))?;
     }
     Ok(Some(d))
 }
@@ -1319,9 +1320,9 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     Ok(())
 }
 
-/// `bnt sdk tick <terminal> --epoch N` (the banto's host, on its timer while idle): the rewake for answered asks
-/// not relayed ([`ask_rewake`]), else the stale notice ([`stale_wake`]), else the free-slot wake ([`queue_wake`]). It
-/// never writes the state. A closed or lost conversation, or another epoch, does nothing.
+/// `bnt sdk tick <terminal> --epoch N` (the banto's host, on its timer while idle): one wake ([`tick_wake`]: the
+/// rewake for answered asks not relayed, else the stale notice, else the held jobs' PRs), else the free-slot wake
+/// ([`queue_wake`]). It never writes the state. A closed or lost conversation, or another epoch, does nothing.
 fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let a = Args::parse(rest, &["epoch"], &[], usage)?;
     let term = one_term(&a, usage)?;
@@ -1335,19 +1336,11 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         );
         return Ok(());
     }
-    // One input per tick: the rewake for an answer the user is waiting on comes first; the free-slot wake
-    // waits for the next tick.
-    // The stale notice (undelivered 30 min, terminal gone 5 min) sits between them, like in the watcher's text.
-    // The held jobs' PRs come after the stale notice
-    let d = match ask_rewake(&mut l, env, term)? {
+    // One input per tick (`wake::Surface::Sdk`): the rewake for an answer the user is waiting on comes first, the
+    // free-slot wake last
+    let d = match tick_wake(&mut l, env, term)? {
         Some(d) => Some(d),
-        None => match stale_wake(&mut l, env, term)? {
-            Some(d) => Some(d),
-            None => match held_pr_wake(&mut l, env, term)? {
-                Some(d) => Some(d),
-                None => queue_wake(&mut l, env, term)?,
-            },
-        },
+        None => queue_wake(&mut l, env, term)?,
     };
     match d {
         Some(d) => println!("{}", d.line()),
@@ -1356,10 +1349,12 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     Ok(())
 }
 
-/// Wake the idle SDK banto again for answered asks that are still not relayed (`askrelay::rewake_due`). None
-/// when `term` is not the registered SDK banto or nothing is due. It holds the banto's delivery lock and
-/// counts the rewake only when the text is posted.
-pub(crate) fn ask_rewake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
+/// The tick's wake for the idle SDK banto: the first reason due of the rewake, the stale notice and the held jobs' PRs
+/// (`wake::due` with `wake::Surface::Sdk`; the held turn spawns the PR reader `bnt hook held-pr` and judges only what
+/// the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the banto's
+/// delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer due,
+/// the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
+fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
         return Ok(None);
     };
@@ -1367,99 +1362,60 @@ pub(crate) fn ask_rewake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
         return Ok(None);
     }
     let now = timefmt::now_ms();
-    if l.read(|tx| crate::askrelay::rewake(tx, now))?.is_none() {
-        return Ok(None);
-    }
-    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
-        return Ok(Some(Delivery::Busy { term: c.term }));
+    let mut tried: Option<WakeReason> = None;
+    let r = loop {
+        let Some(r) = wake::due(
+            l,
+            env,
+            now,
+            wake::Surface::Sdk {
+                after: tried.as_ref(),
+            },
+        )?
+        .into_iter()
+        .next() else {
+            return Ok(None);
+        };
+        let Some(lock) = deliver::try_deliver_lock(&l.root, term)? else {
+            return Ok(Some(Delivery::Busy { term: c.term }));
+        };
+        if let Some(d) = prompt_first(l, &c)? {
+            return Ok(Some(d));
+        }
+        if let Some(again) = wake::again(l, env, now, &r)? {
+            break (again, lock);
+        }
+        // no longer due inside the lock: the next reason gets its turn, outside the lock again
+        drop(lock);
+        tried = Some(r);
     };
-    if let Some(d) = prompt_first(l, &c)? {
-        return Ok(Some(d));
-    }
-    // Read again inside the lock (another tick may have just counted them)
-    let Some(r) = l.read(|tx| crate::askrelay::rewake(tx, now))? else {
-        return Ok(None);
+    let (r, _lock) = r;
+    let (text, what) = match &r {
+        WakeReason::Rewake(w) => (w.text.clone(), ("rewake", join_ids(&w.asks))),
+        WakeReason::Stale(st) => {
+            let ids: Vec<i64> = st.message.iter().map(|p| p.id).collect();
+            (st.lines.join("\n"), ("stale", join_ids(&ids)))
+        }
+        WakeReason::HeldPr(h) => {
+            let jobs: Vec<&str> = h.items.iter().map(|(j, _)| j.as_str()).collect();
+            (h.lines.join("\n"), ("held-pr", jobs.join("-")))
+        }
+        // `wake::due` gives none of these for the SDK tick (the unread messages come at the idle, the free slot from
+        // queue_wake, and the kick is the terminal watcher's)
+        WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => return Ok(None),
     };
-    let joined: Vec<String> = r.asks.iter().map(i64::to_string).collect();
-    let input_id = format!("{BIN}-rewake-{}-{now}", joined.join("-"));
-    let d = pass_text(l, env, &c, &r.text, &input_id, false)?;
+    let input_id = format!("{BIN}-{}-{}-{now}", what.0, what.1);
+    let d = pass_text(l, env, &c, &text, &input_id, false)?;
     if matches!(d, Delivery::Posted { .. }) {
-        l.write_quiet(|tx| crate::askrelay::mark_rewoken(tx, &r.asks, now))?;
+        l.write_quiet(|tx| wake::mark(tx, &r, now, ACTOR_HOST))?;
     }
     Ok(Some(d))
 }
 
-/// The stale notice for the idle SDK banto (the terminal watcher's "undelivered 30 min" and "terminal gone 5 min",
-/// `deliver::stale_wake`). None when `term` is not the registered SDK banto or nothing is due. It holds the
-/// banto's delivery lock and writes the shared mark (`deliver::mark_stale_woken`) only when the text is posted.
-pub(crate) fn stale_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
-    let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
-        return Ok(None);
-    };
-    if c.term != term {
-        return Ok(None);
-    }
-    let now = timefmt::now_ms();
-    let minute = deliver::minute_ms(env);
-    if l.read(|tx| deliver::stale_wake(tx, now, minute))?.is_none() {
-        return Ok(None);
-    }
-    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
-        return Ok(Some(Delivery::Busy { term: c.term }));
-    };
-    if let Some(d) = prompt_first(l, &c)? {
-        return Ok(Some(d));
-    }
-    // Read again inside the lock (another tick may have just marked them)
-    let Some(st) = l.read(|tx| deliver::stale_wake(tx, now, minute))? else {
-        return Ok(None);
-    };
-    let ids: Vec<i64> = st.message.iter().map(|p| p.id).collect();
-    let joined: Vec<String> = ids.iter().map(i64::to_string).collect();
-    let input_id = format!("{BIN}-stale-{}-{now}", joined.join("-"));
-    let d = pass_text(l, env, &c, &st.lines.join("\n"), &input_id, false)?;
-    if matches!(d, Delivery::Posted { .. }) {
-        l.write_quiet(|tx| deliver::mark_stale_woken(tx, &ids))?;
-    }
-    Ok(Some(d))
-}
-
-/// The wake for held jobs' PRs for the idle SDK banto (the terminal watcher's same wake, `heldpr::wake`). It spawns the
-/// reader `bnt hook held-pr` (`heldpr::spawn_read`) and judges only what the ledger already has. None when `term` is
-/// not the registered SDK banto or nothing is due. It holds the banto's delivery lock and writes the shared mark
-/// (`heldpr::mark_woken`) only when the text is posted.
-pub(crate) fn held_pr_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
-    let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
-        return Ok(None);
-    };
-    if c.term != term {
-        return Ok(None);
-    }
-    // read in a child (gh can take up to its timeout per PR, and the host runs its bnt calls in one chain); the result
-    // reaches the ledger and a later tick wakes for it
-    let _ = l.read(|tx| crate::heldpr::spawn_read(tx, env));
-    let minute = deliver::minute_ms(env);
-    let now = timefmt::now_ms();
-    if l.read(|tx| crate::heldpr::wake(tx, now, minute))?.is_none() {
-        return Ok(None);
-    }
-    let Some(_lock) = deliver::try_deliver_lock(&l.root, term)? else {
-        return Ok(Some(Delivery::Busy { term: c.term }));
-    };
-    if let Some(d) = prompt_first(l, &c)? {
-        return Ok(Some(d));
-    }
-    // read again inside the lock (another tick may have just marked them)
-    let Some(h) = l.read(|tx| crate::heldpr::wake(tx, now, minute))? else {
-        return Ok(None);
-    };
-    let jobs: Vec<&str> = h.items.iter().map(|(j, _)| j.as_str()).collect();
-    let input_id = format!("{BIN}-held-pr-{}-{now}", jobs.join("-"));
-    let d = pass_text(l, env, &c, &h.lines.join("\n"), &input_id, false)?;
-    if matches!(d, Delivery::Posted { .. }) {
-        l.write_quiet(|tx| crate::heldpr::mark_woken(tx, &h.items, ACTOR_HOST))?;
-    }
-    Ok(Some(d))
+/// The IDs joined by `-` (for an input_id).
+fn join_ids(ids: &[i64]) -> String {
+    let v: Vec<String> = ids.iter().map(i64::to_string).collect();
+    v.join("-")
 }
 
 fn cmd_closed(rest: &[String], env: &Env, usage: &str) -> Res<()> {
