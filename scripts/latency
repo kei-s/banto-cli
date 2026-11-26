@@ -4,12 +4,16 @@
 # Usage: scripts/latency <bnt binary> [runs (default 20)]
 #   L1: the banto's `bnt post request` -> the lead's `bnt wait` returns
 #   L2: a bound worker's `bnt report` -> the lead's `bnt wait` returns
-# Prints one line per run (the post or report itself, and post to return, in ms), then for L1 and L2 the median and the
-# 90th percentile of "post to return". Exit 0, or 2 on a usage error or when bnt fails.
+#   L4: the lead's `bnt post question` to the banto -> the banto's watcher (`bnt hook watch`) ends with exit 2
+# Prints one line per run (the post or report itself, and post to return, in ms), then for L1, L2 and L4 the median and
+# the 90th percentile of "post to return". Exit 0, or 2 on a usage error or when bnt fails.
 # - Each run uses a throwaway HOME and BANTO_ROOT (removed at the end). No terminal host: the delivery sees the wait
 #   lock and leaves the message to the wait (deliveries result `waiting`), so no real terminal or service is touched
 # - The wait starts first; the post goes 0.3 s after the wait's ready mark (BANTO_DEV_WAIT_READY), so that the wait is in
 #   its reread loop. A time is the wall clock measured with perl's Time::HiRes
+# - L4 starts the watcher with its default poll and settle times (and a lifetime of 30 s instead of a day) (no hc events, so it notices the post by reading the
+#   ledger again); the post goes 0.3 s after the watcher's lock holds its pid. The banto registers with this script's
+#   pid as its agent pid (BANTO_DEV_CLAUDE_PID), and the watcher gets the same pid
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
   echo "Usage: scripts/latency <bnt binary> [runs]" >&2
@@ -66,7 +70,8 @@ must() {
   fi
 }
 
-# A new sandbox: a job, a bound lead, a registered banto and (for L2) a bound worker of task t1
+# A new sandbox: a job, a bound lead, a registered banto (the arguments are extra variables for its register) and (for
+# L2) a bound worker of task t1
 setup() {
   dir="${tmp}/run"
   rm -rf "${dir}"
@@ -74,7 +79,7 @@ setup() {
   must "dev seed-job" sb BANTO_DEV=1 "${bnt}" dev seed-job "${job}" --state active
   must "dev bind lead" sb BANTO_DEV=1 "${bnt}" dev bind --job "${job}" --role lead --bind bind-lead-0001 \
     --session session-lead-1
-  must "banto register" sb HC_TERMINAL_ID=term-banto-1 CLAUDE_CODE_SESSION_ID=session-banto-1 "${bnt}" banto register
+  must "banto register" sb "$@" HC_TERMINAL_ID=term-banto-1 CLAUDE_CODE_SESSION_ID=session-banto-1 "${bnt}" banto register
   must "dev bind worker" sb BANTO_DEV=1 "${bnt}" dev bind --job "${job}" --role worker --task t1 \
     --bind bind-worker-0001 --session session-worker-1
 }
@@ -137,6 +142,43 @@ l2() {
   echo "$((t1 - t0)) $(($(cat "${dir}/end") - t0))"
 }
 
+# One L4 run: prints "post_ms total_ms"
+l4() {
+  setup BANTO_DEV=1 BANTO_DEV_CLAUDE_PID="$$"
+  (
+    echo '{"session_id": "session-banto-1", "hook_event_name": "Stop"}' |
+      sb BANTO_DEV=1 BANTO_DEV_CLAUDE_PID="$$" BANTO_WATCH_MAX_MS=30000 HC_TERMINAL_ID=term-banto-1 \
+        "${bnt}" hook watch >"${dir}/watch.out" 2>&1 || true
+    ms >"${dir}/end"
+  ) &
+  wpid=$!
+  lock="${dir}/root/locks/watch"
+  n=0
+  while ! { [ -s "${lock}" ] && [ "$(head -n 1 "${lock}")" -gt 0 ] 2>/dev/null; }; do
+    n=$((n + 1))
+    if [ "${n}" -gt 1500 ]; then
+      echo "the watcher did not take its lock:" >&2
+      cat "${dir}/watch.out" >&2
+      exit 2
+    fi
+    nap 0.02
+  done
+  nap 0.3
+  t0=$(ms)
+  printf '## Decision 1: Title\n- Decide: what\n- Options: A / B\n- Recommend: A\n- Why: fast\n- If not chosen: A\n' |
+    sb BANTO_ROLE=lead BANTO_JOB="${job}" BANTO_BIND=bind-lead-0001 CLAUDE_CODE_SESSION_ID=session-lead-1 \
+      "${bnt}" post question >"${dir}/post.out" 2>&1 || true
+  t1=$(ms)
+  wait "${wpid}" || true
+  wpid=""
+  if ! grep -q ': 1 unread for the banto' "${dir}/watch.out"; then
+    echo "the watcher did not wake the banto:" >&2
+    cat "${dir}/post.out" "${dir}/watch.out" >&2
+    exit 2
+  fi
+  echo "$((t1 - t0)) $(($(cat "${dir}/end") - t0))"
+}
+
 # The median and the 90th percentile (nearest rank) of the numbers in file $1
 stats() {
   sort -n "$1" | awk '{ v[NR] = $1 } END {
@@ -146,7 +188,7 @@ stats() {
   }'
 }
 
-for name in l1 l2; do
+for name in l1 l2 l4; do
   : >"${tmp}/${name}"
   i=1
   while [ "${i}" -le "${runs}" ]; do
@@ -158,3 +200,4 @@ for name in l1 l2; do
 done
 echo "L1 (post request -> lead wait returns): $(stats "${tmp}/l1")"
 echo "L2 (worker report -> lead wait returns): $(stats "${tmp}/l2")"
+echo "L4 (question to the banto -> watcher exit 2): $(stats "${tmp}/l4")"
