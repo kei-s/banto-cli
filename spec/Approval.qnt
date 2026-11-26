@@ -550,10 +550,11 @@ module ApprovalBase {
       .fail()
 }
 
-// every reachable state with two answers: the safety properties again and the merge against what the user saw
+// every reachable state with two answers of pr or merge (install reads no head; the inductive check has it): the
+// safety properties again and the merge against what the user saw
 module ApprovalAll {
   import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1,
-    GRANTS = Set(Set(), Set("pr"), Set("merge"), Set("install"), Set("merge", "install")),
+    GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, GH_IGNORES_HEAD = false,
     INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false).*
 }
