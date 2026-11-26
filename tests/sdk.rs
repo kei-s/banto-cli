@@ -1273,6 +1273,44 @@ fn answered_ask_wakes_idle_sdk_banto_until_inbox() {
     assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
 }
 
+/// An answered ask the banto has not read wakes it once per conversation: the idle of the conversation that was woken
+/// gives nothing more, and a conversation other than the one woken before is woken again
+#[test]
+fn answered_ask_wakes_each_new_conversation_once_until_read() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, asker, questions, state) VALUES (1, ?1, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            [JOB],
+        )
+        .unwrap();
+    let mut ui = s.cmd();
+    ui.env(names::env_var("ROLE"), "ui")
+        .args(["ask", "answer", "a1", "--choice", "1=1"]);
+    run(&mut ui, None).ok();
+    let idle = |s: &Sandbox| {
+        run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    };
+    assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
+    idle(&s);
+    assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
+    s.db()
+        .execute("UPDATE asks SET woke_session='sid-before' WHERE id=1", [])
+        .unwrap();
+    idle(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 2, "{inputs:?}");
+    assert!(
+        inputs[1]["text"].as_str().unwrap().contains("a1"),
+        "{inputs:?}"
+    );
+}
+
 // ---- the register of an SDK banto and where deliveries go ---------------------------------------------------------
 
 const SDK_ADDR: &str = "t4k1";

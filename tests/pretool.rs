@@ -1323,6 +1323,39 @@ fn guard_rules_need_the_category_approval_and_banto_is_asked() {
     assert_eq!(guarded(&f, WORKER_PID, &rm), deny);
 }
 
+/// One approval lets the same kind of operation through any number of times until it is withdrawn, and one answer
+/// with several kinds approves each of them
+#[test]
+fn guard_approval_passes_again_until_it_is_withdrawn() {
+    let f = farm();
+    f.s.allow_mcp(JOB);
+    f.s.write_config(GUARDS);
+    let deny = Some("deny".to_string());
+    let ce = bash_input(
+        "aws ce get-cost-and-usage --time-period Start=2026-11-01,End=2026-11-19 --granularity DAILY --metrics UnblendedCost",
+        &f.wt,
+    );
+    let rm = bash_input("aws s3 rm s3://b/k", &f.wt);
+    let db = f.s.db();
+    db.execute(
+        "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at) VALUES (?1, 'answer', 'banto', 'lead', 'you may', 'billing,data-delete', 0)",
+        rusqlite::params![JOB],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    for _ in 0..2 {
+        assert_eq!(guarded(&f, WORKER_PID, &ce), None);
+        assert_eq!(guarded(&f, WORKER_PID, &rm), None);
+    }
+    db.execute(
+        "UPDATE messages SET superseded=1, read_at=1, done_at=1 WHERE id=?1",
+        [id],
+    )
+    .unwrap();
+    assert_eq!(guarded(&f, WORKER_PID, &ce), deny);
+    assert_eq!(guarded(&f, WORKER_PID, &rm), deny);
+}
+
 // ---- a CLI in place of an unavailable MCP ([[mcp_fallback]]) -------------------------------------
 
 /// In an --mcp job where the check recorded aws-mcp as unavailable, a worker's `aws s3 ls` passes and leaves one mark

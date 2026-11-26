@@ -2149,6 +2149,39 @@ fn banto_stop_blocks_until_the_answered_ask_is_relayed() {
     assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
 }
 
+/// Besides a post answer, an answered ask counts as relayed when its message is done, its job is done, or a newer
+/// ask is on the same message: each one alone lets the banto's Stop pass
+#[test]
+fn banto_stop_passes_once_the_answered_ask_is_relayed_in_any_way() {
+    let ways: [(&str, &str); 3] = [
+        (
+            "the message is done",
+            "UPDATE messages SET read_at=2, done_at=2 WHERE id=?1",
+        ),
+        (
+            "the job is done",
+            "UPDATE jobs SET state='done' WHERE name=(SELECT job FROM messages WHERE id=?1)",
+        ),
+        (
+            "a newer ask is on the message",
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state)
+               SELECT 3, job, id, 'banto', '[{"question":"q2","header":"","options":[],"multi_select":false}]', 'open'
+               FROM messages WHERE id=?1"#,
+        ),
+    ];
+    for (why, sql) in ways {
+        let s = Sandbox::seeded();
+        let tr = transcript_text(&s, "Going on.");
+        let qid = question_with_ask(&s, "answered");
+        assert!(
+            block_reason(&banto_stop_plain(&s, &tr)).is_some(),
+            "{why}: blocks before"
+        );
+        s.db().execute(sql, [qid]).unwrap();
+        assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None, "{why}");
+    }
+}
+
 /// An open ask or an info only passes. On the same ledger, it blocks when the answer comes
 #[test]
 fn banto_stop_passes_open_asks_and_info_then_blocks_once_answered() {
