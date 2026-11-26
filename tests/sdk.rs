@@ -851,6 +851,36 @@ fn sdk_banto_handoff_holds_message_posted_while_idle() {
     relaunch_flow(false);
 }
 
+/// The handoff closes the old conversation but leaves terms.status alone: the terminal name belongs to the new
+/// conversation, whose claim makes it idle (until then it keeps the old state, not closed).
+#[test]
+fn sdk_banto_handoff_closes_the_old_conversation_without_closing_its_terminal() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    sdk_handoff(&s);
+    host_state(&s, "idle", 1);
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(30), || s
+            .dir
+            .join("hc-status")
+            .join(TERM)
+            .exists()),
+        "the host starts again"
+    );
+    let state: Option<String> = s
+        .db()
+        .query_row(
+            "SELECT state FROM convs WHERE session_id=?1",
+            [CONV_SID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state.as_deref(), Some("closed"));
+    assert_eq!(s.term_status(TERM).as_deref(), Some("idle"));
+}
+
 /// `working`: whether the host is working (in a turn) or idle at the post.
 fn relaunch_flow(working: bool) {
     let s = Sandbox::seeded();
