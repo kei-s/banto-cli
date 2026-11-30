@@ -18,7 +18,8 @@
 #      built bnt, run in the built tree (so `mise which node` reads the mise.toml of that commit), with the approval
 #      arguments. Its exit code is the exit code of this script.
 #   The approval: --approved <message ID> --job <job>, or BANTO_INSTALL_APPROVED and BANTO_INSTALL_JOB; --first-install,
-#   or BANTO_INSTALL_FIRST=1, only when there is no ledger yet. Arguments win over the variables.
+#   or BANTO_INSTALL_FIRST=1, only when there is no ledger yet. Arguments win over the variables. With none of them, a
+#   HOME with no ledger and no installed bnt is a first install; otherwise it stops before the build (exit 2).
 # Usage: sh scripts/install.sh [<SHA>] [--approved <message ID> --job <job> | --first-install] [--dirty] [--force |
 #        --skip-contained] [--bin <built bnt>]
 #   --force           install even an ancestor of the current version (passed to bnt self install)
@@ -88,6 +89,20 @@ case $first in
 esac
 
 [ -n "${HOME:-}" ] || die "no HOME"
+# No approval inputs: a HOME with no ledger and no installed bnt (in the place now or the old one) is a first install;
+# with either one, the inputs are needed, so stop before the build. bnt self install checks the approval as before
+if [ "${first}" = 0 ] && [ -z "${approved}" ] && [ -z "${job}" ]; then
+  for f in "$HOME/.local/state/banto/banto.db" "$HOME/.local/share/banto/bin/bnt" \
+    "$HOME/.claude/banto/bin/bnt"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+      echo "install: no install approval (found ${f})" >&2
+      echo "Fix: a first install (no ledger yet): sh scripts/install.sh --first-install; after that: sh scripts/install.sh --approved <message ID> --job <job> (the banto's answer with --approve install)" >&2
+      exit 2
+    fi
+  done
+  first=1
+  echo "install: no ledger and no installed bnt in this HOME, so this is a first install (--first-install)" >&2
+fi
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "${repo}"
 if [ -n "${bin}" ]; then

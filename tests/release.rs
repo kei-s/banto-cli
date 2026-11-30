@@ -25,8 +25,8 @@ use banto_cli::agent::claude::{
 };
 use banto_cli::names::{
     BIN, BIN_LINK_REL, CONFIG_DIR, CONFIG_FILE, DB_FILE, DOCS_DIR_REL, INSTALL_APPROVED_ENV,
-    INSTALL_FIRST_ENV, INSTALL_JOB_ENV, RELEASES_REL, ROLLBACK_REL, STATE_ROOT_REL, STATS_BIN,
-    XDG_CONFIG_DEFAULT_REL, env_var,
+    INSTALL_FIRST_ENV, INSTALL_JOB_ENV, OLD_PLACE_REL, RELEASES_REL, ROLLBACK_REL, STATE_ROOT_REL,
+    STATS_BIN, XDG_CONFIG_DEFAULT_REL, env_var,
 };
 
 const SQLITE3: &str = "/usr/bin/sqlite3";
@@ -995,6 +995,47 @@ fn install_sh_passes_first_install_to_gate() {
     assert_eq!(sb.history().last().unwrap().result, "ok");
 }
 
+/// install.sh with no approval inputs, in a HOME with no ledger and no installed bnt, is a first install, and it ends
+/// with exit 0 when PATH has neither bnt nor the folder it was installed to
+#[test]
+fn install_sh_without_ledger_or_bnt_is_a_first_install() {
+    let sb = Sandbox::new();
+    let h = sb.commit();
+    let out = sb
+        .bare_cmd("/bin/sh")
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .arg(sb.repo().join("scripts/install.sh"))
+        .args(["--bin", REAL_BNT])
+        .output()
+        .unwrap();
+    sb.ok(out);
+    assert_eq!(sb.current(), h);
+    assert_eq!(sb.history().last().unwrap().result, "ok");
+}
+
+/// An install from a HOME with a ledger or an installed bnt still needs the approval inputs: with none, exit 2 and
+/// nothing is switched or written to history
+#[test]
+fn install_sh_without_approval_stops_when_a_ledger_or_bnt_is_there() {
+    // an installed bnt, no ledger
+    let (sb, vers) = Sandbox::installed(1);
+    assert!(!sb.state().join(DB_FILE).exists());
+    let h = sb.commit();
+    let hist = sb.history().len();
+    let (code, err) = code_and_err(&gate_install(&sb, &h, &[]));
+    assert_eq!(code, Some(2), "{err}");
+    assert_eq!(sb.current(), vers[0]);
+    assert_eq!(sb.history().len(), hist);
+    // a ledger, no installed bnt
+    let sb = Sandbox::new();
+    let h = sb.commit();
+    seed_job(&sb, GATE_A);
+    let (code, err) = code_and_err(&gate_install(&sb, &h, &[]));
+    assert_eq!(code, Some(2), "{err}");
+    assert!(fs::symlink_metadata(sb.link()).is_err());
+    assert!(!sb.rel().join("history").exists());
+}
+
 /// An install with a link but no history adds the linked version as a seed line, and it can be rolled back to
 #[test]
 fn first_install_seeds_history_with_the_linked_version() {
@@ -1520,6 +1561,8 @@ fn script_paths_match_names_rs() {
         banto_cli::names::RELEASES_HISTORY
     )));
     assert!(sh.contains(&format!("\"$HOME/{BIN_LINK_REL}\"")));
+    assert!(sh.contains(&format!("\"$HOME/{STATE_ROOT_REL}/{DB_FILE}\"")));
+    assert!(sh.contains(&format!("\"$HOME/{OLD_PLACE_REL}/bin/{BIN}\"")));
     // The script file names
     assert!(ROLLBACK_REL.ends_with("/bnt-rollback"));
     assert!(src_dir().join("scripts/bnt-rollback").is_file());
@@ -2812,7 +2855,6 @@ fn install_requires_install_answer_of_the_job() {
     let h1 = sb.commit();
     // Missing or malformed approval arguments are a usage error (exit 2, nothing written)
     for args in [
-        &[][..],
         &["--approved", "1"][..],
         &["--job", GATE_A][..],
         &["--approved", "x1", "--job", GATE_A][..],

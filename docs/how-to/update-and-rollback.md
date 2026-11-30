@@ -19,7 +19,9 @@ The answer is checked on a copy of the ledger before anything switches.
 ## Install from source
 
 After the first install, a lead installs a merged change after you approve it (`--approve install`); the lead's steps
-are `bnt help install`. To install your local HEAD yourself: `mise run install` (`--dirty` for uncommitted changes).
+are `bnt help install`. To install your local HEAD yourself: `mise run install -- --approved <message ID> --job <job>`
+(`--dirty` for uncommitted changes). Without the approval arguments it stops before the build (exit 2), because a
+ledger or an installed `bnt` is there.
 
 `scripts/install.sh` builds the commit in a throwaway worktree and runs `bnt self install` of the built `bnt`, which
 switches only when the smoke test and the ledger copy check pass; otherwise nothing changes. It refuses a commit that

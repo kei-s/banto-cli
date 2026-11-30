@@ -46,11 +46,16 @@ From source instead (needs mise and Rust):
 ```sh
 git clone https://github.com/kei-s/banto-cli.git && cd banto-cli
 mise trust && mise install
-mise run install -- --first-install
+mise run install
 ```
 
-`scripts/install.sh` builds HEAD in a throwaway worktree and runs `bnt self install` of the built `bnt`. The flags are
-in `bnt self install --help` and at the top of `scripts/install.sh`.
+`scripts/install.sh` builds HEAD in a throwaway worktree and runs `bnt self install` of the built `bnt`. With no
+approval arguments, it takes a HOME with no ledger (`~/.local/state/banto/banto.db`) and no installed `bnt`
+(`~/.local/share/banto/bin/bnt`, or `~/.claude/banto/bin/bnt` from before the move) as a first install, the same as
+`--first-install`. If either one is there, it stops before the build (exit 2) and prints the arguments to use. The
+flags are in `bnt self install --help` and at the top of `scripts/install.sh`.
+
+The install calls the installed `bnt` by its absolute path, so it does not need `~/.local/share/banto/bin` on `PATH`.
 
 ## Check the install
 
