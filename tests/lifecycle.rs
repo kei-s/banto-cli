@@ -2025,14 +2025,6 @@ fn start_with(s: &Sandbox, extra: &[&str], short: &str, theme: &str) -> Out {
     run(&mut c, Some("job"))
 }
 
-fn exclusive_col(s: &Sandbox, job: &str) -> i64 {
-    s.db()
-        .query_row("SELECT exclusive FROM declares WHERE job=?1", [job], |r| {
-            r.get(0)
-        })
-        .unwrap()
-}
-
 #[test]
 fn repo_paths_overlap_is_noticed_and_passes() {
     let s = seeded_lc("none");
@@ -2102,8 +2094,10 @@ fn repo_paths_overlap_is_noticed_and_passes() {
     );
 }
 
+/// `--exclusive` is gone: start, queue add and declare refuse it as an unknown option (exit 2) and write nothing. Two kind
+/// repo jobs start even when their shared paths overlap, and the overlap is told
 #[test]
-fn exclusive_is_ignored_and_repo_shared_overlap_passes() {
+fn exclusive_is_refused_and_repo_shared_overlap_passes() {
     let s = seeded_lc("none");
     let r = repo_dir(&s, "repo-a");
     start_with(
@@ -2114,20 +2108,19 @@ fn exclusive_is_ignored_and_repo_shared_overlap_passes() {
     )
     .ok();
     let a1 = s.job_name("a1-x");
-    // two kind repo jobs start even when --exclusive and shared overlap, and the overlap is told
-    let o = start_with(
-        &s,
-        &[
-            "--exclusive",
-            "--paths",
-            "docs",
-            "--shared",
-            "Cargo.lock",
-            &r,
-        ],
-        "e1",
-        "e1-x",
-    );
+    let shared = ["--paths", "docs", "--shared", "Cargo.lock", &r];
+    let mut with_flag = vec!["--exclusive"];
+    with_flag.extend(shared);
+    start_with(&s, &with_flag, "e1", "e1-x").fails(2);
+    run(
+        fore(&s)
+            .args(["queue", "add", "--project", "p"])
+            .args(&with_flag)
+            .args(["q1", "q1-x"]),
+        Some("job"),
+    )
+    .fails(2);
+    let o = start_with(&s, &shared, "e1", "e1-x");
     o.ok();
     assert!(
         o.stdout
@@ -2135,12 +2128,16 @@ fn exclusive_is_ignored_and_repo_shared_overlap_passes() {
         "{}",
         o.stdout
     );
-    assert!(o.stderr.contains("--exclusive"), "{}", o.stderr);
-    assert_eq!(exclusive_col(&s, &s.job_name("e1-x")), 0);
+    run(herd(&s).args(["declare", "--exclusive"]), None).fails(2);
+    let queued: i64 = s
+        .db()
+        .query_row("SELECT count(*) FROM queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 0);
 }
 
 #[test]
-fn queue_next_does_not_hold_same_repo_behind_exclusive() {
+fn queue_next_does_not_hold_same_repo_behind_a_skipped_item() {
     let s = seeded_lc("none");
     let r = repo_dir(&s, "repo-a");
     // machine holds src, so the src item is skipped for the overlap
@@ -2161,8 +2158,8 @@ fn queue_next_does_not_hold_same_repo_behind_exclusive() {
     .ok();
     for (args, body) in [
         (
-            vec!["--exclusive", "--paths", "src", &r, "q1", "q1-x"],
-            "exclusive",
+            vec!["--paths", "src", &r, "q1", "q1-x"],
+            "overlaps the machine job",
         ),
         (vec!["--paths", "docs", &r, "q2", "q2-x"], "same repo"),
     ] {

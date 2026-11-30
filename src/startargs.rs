@@ -55,17 +55,6 @@ pub(crate) fn start_usage() -> String {
     )
 }
 
-/// With `--exclusive`, one warning line on stderr (it is ignored and does not stop anything).
-pub(crate) fn warn_exclusive(args: &[String]) {
-    let flag = format!("--{}", names::EXCLUSIVE_FLAG);
-    if args.contains(&flag) {
-        eprintln!(
-            "Warning: ignored {flag} (overlapping declarations between repo jobs are reported and let through. Set the order with {BIN} queue add --{}. This argument will be removed)",
-            names::QUEUE_AFTER_FLAG
-        );
-    }
-}
-
 /// Checks the arguments of start (the caller removes `--from-queue` first).
 pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
     let usage = start_usage();
@@ -83,7 +72,6 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         ],
         &[
             "wait-ok",
-            names::EXCLUSIVE_FLAG,
             names::MCP_FLAG,
             names::WEB_FLAG,
             names::ARTIFACT_FLAG,
@@ -186,7 +174,6 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
     }
     let paths = split_list(a.val("paths"));
     let shared = split_list(a.val("shared"));
-    // --exclusive is accepted and ignored (the start or queue add that got it prints the warning)
     let declare = if paths.is_empty() && shared.is_empty() {
         None
     } else {

@@ -17,7 +17,7 @@ use crate::lifecycle::{self, Outcome, Route};
 use crate::message;
 use crate::names::{self, BIN};
 use crate::records;
-use crate::startargs::{StartArgs, parse_start, start_usage, valid_word, warn_exclusive};
+use crate::startargs::{StartArgs, parse_start, start_usage, valid_word};
 use crate::timefmt;
 
 use super::finish::route_word;
@@ -93,9 +93,6 @@ pub(super) fn cmd_start(rest: &[String], env: &Env) -> Res<()> {
             StartFrom::Args(Box::new(sa))
         }
     };
-    if from_queue.is_none() {
-        warn_exclusive(rest);
-    }
     // no new work with a broken config (refused before the ledger is opened)
     let cfg = Config::load(env);
     cfg.require_sound("start")?;

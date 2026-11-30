@@ -215,7 +215,7 @@ pub fn help_phase(name: &str) -> String {
 1. Decide parallel or serial (see running jobs with {BIN} status): kind repo jobs run in parallel even if their paths
    overlap (start shows the overlap; the one that reaches main later merges it in with {BIN} sync. --shared overlaps are shown and
    pass too; the job that declared first owns them). To order them, queue with {BIN} queue add --after <job> (a prerequisite
-   branch is the other's branch, a job that bumps the ledger SCHEMA major, and so on. --exclusive is accepted and ignored). For kind machine and external, start stops on an overlap in the same repo (exit 12), and shows running jobs in other repos
+   branch is the other's branch, a job that bumps the ledger SCHEMA major, and so on). For kind machine and external, start stops on an overlap in the same repo (exit 12), and shows running jobs in other repos
    as \"In parallel: job <name> (kind, repo)\" and goes on (the banto decides whether to serialize). If unsure, ask the user
 2. machine and external need --rollback '<how to undo>' (missing or empty: exit 2; it stays in the ledger and {BIN} show shows it)
 3. Pass the job text in the user's own words on stdin:
@@ -237,8 +237,8 @@ pub fn help_phase(name: &str) -> String {
 1. Queue: cat job.md | {BIN} queue add [--reason '<why>'] <same args as start> (the args pass the same checks as start)
 2. List: {BIN} queue list (add --all to also see started and cancelled ones)
 3. Check for a free slot: {BIN} queue next (checks the running limit and declaration overlaps, shows the first one that can start. Does not start it)
-   No free slot: exit 12; wait for a running job to finish. Declaration overlaps between kind repo jobs are shown, not skipped.
-   --exclusive is ignored (order with queue add --after)
+   No free slot: exit 12; wait for a running job to finish. Declaration overlaps between kind repo jobs are shown, not skipped
+   (order with queue add --after)
 4. Start: {BIN} start --from-queue <ID> (starts with the queued args and job text, writes the started job name to the queue. Second time: exit 7)
 5. Cancel: {BIN} queue cancel <ID> --reason '<why>' (only ones not started yet; the reason is required. Leaves list, next and start --from-queue,
    stays in list --all with the reason, recorded in events. Started or already cancelled: exit 7. To start again, queue it again with queue add)

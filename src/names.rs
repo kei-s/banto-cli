@@ -332,10 +332,6 @@ pub const HERDR_KEY_STATUS_OSC: &str = "status_osc";
 /// The env suffix of `[herdr] status_osc` (`BANTO_HERDR_STATUS_OSC`; true/false or 1/0).
 pub const HERDR_STATUS_OSC: &str = "HERDR_STATUS_OSC";
 
-/// An argument of `start`, `queue add` and `declare` that is accepted and ignored (`--exclusive`; no value). It prints
-/// one warning line, and the declare counts as exclusive=0.
-pub const EXCLUSIVE_FLAG: &str = "exclusive";
-
 /// The `start` argument of a job that may use MCP (`--mcp`; no value).
 pub const MCP_FLAG: &str = "mcp";
 

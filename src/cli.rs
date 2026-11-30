@@ -106,7 +106,7 @@ Commands:
                                       declare the paths you touch (lead. Adds to the current declaration: items you leave out stay, and
                                       paths and shared are appended. --replace replaces with only the items you give (paths and shared you
                                       leave out become empty). An overlap (paths, shared) between kind repo jobs is
-                                      reported and let through. An overlap involving a kind other than repo is exit 12. --exclusive warns and is ignored.
+                                      reported and let through. An overlap involving a kind other than repo is exit 12.
                                       If you widen the scope, bnt posts the declaration info to the banto (do not post it yourself))
   worker <task> [--force]             read the brief briefs/<task>.md, make a worktree and launch a worker (lead.
                                       The load and free-space gates are the same as start)

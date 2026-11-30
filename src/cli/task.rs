@@ -10,7 +10,7 @@ use crate::error::{Code, Fail, Res};
 use crate::message;
 use crate::names::{self, BIN};
 use crate::records::{self, Declare, TaskPatch};
-use crate::startargs::{split_list, warn_exclusive};
+use crate::startargs::split_list;
 use crate::timefmt;
 
 pub(super) fn cmd_task(rest: &[String], env: &Env) -> Res<()> {
@@ -211,11 +211,10 @@ pub(super) fn cmd_declare(rest: &[String], env: &Env) -> Res<()> {
     let a = Args::parse(
         rest,
         &["paths", "shared", "repo", "base"],
-        &[names::EXCLUSIVE_FLAG, "replace"],
+        &["replace"],
         &usage,
     )?;
     no_args(&a.pos, &usage)?;
-    warn_exclusive(rest);
     let (mut l, ctx) = open_ctx(env)?;
     if a.flags.is_empty() {
         let job = ctx.job.clone().ok_or_else(|| {
@@ -235,12 +234,6 @@ pub(super) fn cmd_declare(rest: &[String], env: &Env) -> Res<()> {
     let shared = split_list(a.val("shared"));
     let replace = a.has("replace");
     if paths.is_empty() && shared.is_empty() {
-        // --exclusive alone is ignored and writes nothing, so a script that still passes it goes on
-        if a.has(names::EXCLUSIVE_FLAG) {
-            println!("Declaration unchanged (ignored --exclusive)");
-            println!("{}nothing to do", names::NEXT_MARK);
-            return Ok(());
-        }
         return Err(Fail::usage(
             "--paths or --shared is required (--replace alone writes nothing)",
             usage,

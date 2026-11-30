@@ -29,8 +29,8 @@ strings in many places, so a typo or a missing case compiled.
 
 - `strum` or another derive crate for the word tables: one small macro covers what is needed without a dependency.
 - Newtypes over `String` for the words: they would still accept any word, and a `match` could not be exhaustive.
-- Removing `--exclusive` (accepted and ignored): queued items keep their arguments in the ledger (`queue.args`), so an
-  item queued with `--exclusive` would stop parsing at `start --from-queue`. It needs its own decision.
+- Removing the exclusive flag (accepted and ignored): queued items keep their arguments in the ledger (`queue.args`), so an
+  item queued with the flag would stop parsing at `start --from-queue`. It needs its own decision.
 
 ## Unverified
 

@@ -7,8 +7,8 @@
 //!   op=cancel); the shape of the queue table does not change (no ledger migration, and the UI reads it from events)
 //! - next: when the concurrency limit has room, shows the first item that is neither started nor cancelled (items that
 //!   would stop on an overlap with a running job's declaration are skipped). Overlaps between kind repo jobs are not
-//!   skipped; they are shown with a notice. `--exclusive` is ignored (later items of the same repo are shown too; set the
-//!   order with `--after`). It does not start anything (`bnt start --from-queue <ID>` starts it and writes the started
+//!   skipped; they are shown with a notice (later items of the same repo are shown too; set the order with `--after`).
+//!   It does not start anything (`bnt start --from-queue <ID>` starts it and writes the started
 //!   job's name in `started`)
 //! - hold, unhold: the banto's mark to put an item back on purpose. Like cancel it is written only in events (ev=queue,
 //!   op=hold|unhold), and the last hold or unhold decides (the queue table and SCHEMA do not change). next skips held
@@ -34,7 +34,7 @@ use crate::lifecycle;
 use crate::message;
 use crate::names::{self, BIN, NEXT_MARK as NEXT};
 use crate::records::{self, JobState, first_line};
-use crate::startargs::{StartArgs, parse_start, warn_exclusive};
+use crate::startargs::{StartArgs, parse_start};
 use crate::timefmt;
 
 #[derive(Debug, Clone)]
@@ -1014,7 +1014,6 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             }
             // check with the same parser as start first (so that a wrong form is not found only after it was queued)
             parse_start(&args)?;
-            warn_exclusive(&args);
             let external = external.map(|p| load_external_file(&p)).transpose()?;
             let (mut l, ctx) = open_ctx(env)?;
             ctx.require_role(
