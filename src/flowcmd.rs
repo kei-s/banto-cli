@@ -11,16 +11,35 @@ use crate::names::{BIN, NEXT_MARK};
 use crate::sync;
 use crate::workers;
 
-pub fn cmd_merge(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} merge <task> | --to-base");
-    let a = Args::parse(rest, &[], &["to-base"], &usage)?;
-    if a.has("to-base") {
-        no_args(&a.pos, &usage)?;
-        return merge_to_base(env);
+/// The arguments of `bnt merge`, parsed once.
+enum MergeArgs {
+    /// `bnt merge <task>`: the task's verified head into the integration branch
+    Task(String),
+    /// `bnt merge --to-base`: the integration branch into base (a repo without a remote)
+    ToBase,
+}
+
+impl MergeArgs {
+    fn parse(rest: &[String]) -> Res<MergeArgs> {
+        let usage = format!("{BIN} merge <task> | --to-base");
+        let a = Args::parse(rest, &[], &["to-base"], &usage)?;
+        if a.has("to-base") {
+            no_args(&a.pos, &usage)?;
+            return Ok(MergeArgs::ToBase);
+        }
+        let [task] = a.pos.as_slice() else {
+            return Err(Fail::usage("give one task", usage));
+        };
+        Ok(MergeArgs::Task(task.clone()))
     }
-    let [task] = a.pos.as_slice() else {
-        return Err(Fail::usage("give one task", usage));
+}
+
+pub fn cmd_merge(rest: &[String], env: &Env) -> Res<()> {
+    let task = match MergeArgs::parse(rest)? {
+        MergeArgs::ToBase => return merge_to_base(env),
+        MergeArgs::Task(t) => t,
     };
+    let task = task.as_str();
     let (mut l, ctx) = open_ctx(env)?;
     let (m, branch, iwt, swept) = flow::merge(&mut l, &ctx, task)?;
     match m {
@@ -81,85 +100,66 @@ fn merge_to_base(env: &Env) -> Res<()> {
     Ok(())
 }
 
+/// The arguments of `bnt cleanup`, parsed once.
+enum CleanupArgs {
+    /// `--sweep-done`: the build output in the workspaces of closed jobs
+    SweepDone,
+    /// `--stray`: the terminals of tasks that are gone
+    Stray,
+    /// tasks by name, `--merged` or `--discard [<task>…]`
+    Pick(Pick),
+}
+
+impl CleanupArgs {
+    fn parse(rest: &[String]) -> Res<CleanupArgs> {
+        let usage = format!(
+            "{BIN} cleanup <task>… | --merged | --discard [<task>…] | --stray | --sweep-done"
+        );
+        let a = Args::parse(
+            rest,
+            &[],
+            &["merged", "discard", "stray", "sweep-done"],
+            &usage,
+        )?;
+        if a.has("sweep-done") {
+            if a.has("merged") || a.has("discard") || a.has("stray") || !a.pos.is_empty() {
+                return Err(Fail::usage(
+                    "--sweep-done takes no task, --merged, --discard or --stray",
+                    usage,
+                ));
+            }
+            return Ok(CleanupArgs::SweepDone);
+        }
+        if a.has("stray") {
+            if a.has("merged") || a.has("discard") || !a.pos.is_empty() {
+                return Err(Fail::usage(
+                    "--stray takes no task, --merged or --discard",
+                    usage,
+                ));
+            }
+            return Ok(CleanupArgs::Stray);
+        }
+        let pick = match (a.has("merged"), a.has("discard"), a.pos.is_empty()) {
+            (true, true, _) => {
+                return Err(Fail::usage("give --merged or --discard, not both", usage));
+            }
+            (true, false, true) => Pick::Merged,
+            (true, false, false) => return Err(Fail::usage("--merged takes no task", usage)),
+            (false, true, _) => Pick::Discard(a.pos),
+            (false, false, false) => Pick::Tasks(a.pos),
+            (false, false, true) => {
+                return Err(Fail::usage("give a task, --merged or --discard", usage));
+            }
+        };
+        Ok(CleanupArgs::Pick(pick))
+    }
+}
+
 pub fn cmd_cleanup(rest: &[String], env: &Env) -> Res<()> {
-    let usage =
-        format!("{BIN} cleanup <task>… | --merged | --discard [<task>…] | --stray | --sweep-done");
-    let a = Args::parse(
-        rest,
-        &[],
-        &["merged", "discard", "stray", "sweep-done"],
-        &usage,
-    )?;
-    if a.has("sweep-done") {
-        if a.has("merged") || a.has("discard") || a.has("stray") || !a.pos.is_empty() {
-            return Err(Fail::usage(
-                "--sweep-done takes no task, --merged, --discard or --stray",
-                usage,
-            ));
-        }
-        let (mut l, ctx) = open_ctx(env)?;
-        let done = flow::sweep_done(&mut l, env, &ctx)?;
-        let bytes: u64 = done.iter().map(|r| r.swept.bytes).sum();
-        let dirs: usize = done.iter().map(|r| r.swept.dirs).sum();
-        if dirs == 0 {
-            println!("No build output to remove in the workspaces of closed jobs");
-        } else {
-            println!(
-                "Cleaned up: {dirs} build output dirs in the workspaces of closed jobs (about {} MB)",
-                flow::mb(bytes)
-            );
-        }
-        for r in &done {
-            let mut line = format!(
-                "{}: {} dirs (about {} MB)",
-                r.job,
-                r.swept.dirs,
-                flow::mb(r.swept.bytes)
-            );
-            for n in &r.swept.notes {
-                line.push_str(&format!(". Note: {n}"));
-            }
-            println!("{line}");
-        }
-        println!(
-            "{NEXT_MARK}nothing to do (worktrees, branches, the ledger and reports are kept; workspaces of active jobs are not touched)"
-        );
-        return Ok(());
-    }
-    if a.has("stray") {
-        if a.has("merged") || a.has("discard") || !a.pos.is_empty() {
-            return Err(Fail::usage(
-                "--stray takes no task, --merged or --discard",
-                usage,
-            ));
-        }
-        let (mut l, ctx) = open_ctx(env)?;
-        let done = workers::cleanup_stray(&mut l, env, &ctx)?;
-        if done.is_empty() {
-            println!("No stray terminals");
-        } else {
-            println!("Cleaned up: {} stray terminals", done.len());
-            for x in &done {
-                println!(
-                    "{}: stopped and removed (job {}, task {}, {})",
-                    x.term, x.job, x.task, x.role
-                );
-            }
-        }
-        println!(
-            "{NEXT_MARK}nothing to do (worktrees and branches are kept. If not needed, reopen the job and ask the lead to clean up)"
-        );
-        return Ok(());
-    }
-    let pick = match (a.has("merged"), a.has("discard"), a.pos.is_empty()) {
-        (true, true, _) => return Err(Fail::usage("give --merged or --discard, not both", usage)),
-        (true, false, true) => Pick::Merged,
-        (true, false, false) => return Err(Fail::usage("--merged takes no task", usage)),
-        (false, true, _) => Pick::Discard(a.pos.clone()),
-        (false, false, false) => Pick::Tasks(a.pos.clone()),
-        (false, false, true) => {
-            return Err(Fail::usage("give a task, --merged or --discard", usage));
-        }
+    let pick = match CleanupArgs::parse(rest)? {
+        CleanupArgs::SweepDone => return cleanup_sweep_done(env),
+        CleanupArgs::Stray => return cleanup_stray(env),
+        CleanupArgs::Pick(p) => p,
     };
     let (mut l, ctx) = open_ctx(env)?;
     let done = flow::cleanup(&mut l, env, &ctx, &pick)?;
@@ -178,6 +178,59 @@ pub fn cmd_cleanup(rest: &[String], env: &Env) -> Res<()> {
     }
     println!(
         "{NEXT_MARK}nothing to do (the integration worktree is kept; it goes after the PR and finish)"
+    );
+    Ok(())
+}
+
+/// `bnt cleanup --sweep-done`.
+fn cleanup_sweep_done(env: &Env) -> Res<()> {
+    let (mut l, ctx) = open_ctx(env)?;
+    let done = flow::sweep_done(&mut l, env, &ctx)?;
+    let bytes: u64 = done.iter().map(|r| r.swept.bytes).sum();
+    let dirs: usize = done.iter().map(|r| r.swept.dirs).sum();
+    if dirs == 0 {
+        println!("No build output to remove in the workspaces of closed jobs");
+    } else {
+        println!(
+            "Cleaned up: {dirs} build output dirs in the workspaces of closed jobs (about {} MB)",
+            flow::mb(bytes)
+        );
+    }
+    for r in &done {
+        let mut line = format!(
+            "{}: {} dirs (about {} MB)",
+            r.job,
+            r.swept.dirs,
+            flow::mb(r.swept.bytes)
+        );
+        for n in &r.swept.notes {
+            line.push_str(&format!(". Note: {n}"));
+        }
+        println!("{line}");
+    }
+    println!(
+        "{NEXT_MARK}nothing to do (worktrees, branches, the ledger and reports are kept; workspaces of active jobs are not touched)"
+    );
+    Ok(())
+}
+
+/// `bnt cleanup --stray`.
+fn cleanup_stray(env: &Env) -> Res<()> {
+    let (mut l, ctx) = open_ctx(env)?;
+    let done = workers::cleanup_stray(&mut l, env, &ctx)?;
+    if done.is_empty() {
+        println!("No stray terminals");
+    } else {
+        println!("Cleaned up: {} stray terminals", done.len());
+        for x in &done {
+            println!(
+                "{}: stopped and removed (job {}, task {}, {})",
+                x.term, x.job, x.task, x.role
+            );
+        }
+    }
+    println!(
+        "{NEXT_MARK}nothing to do (worktrees and branches are kept. If not needed, reopen the job and ask the lead to clean up)"
     );
     Ok(())
 }
@@ -213,31 +266,49 @@ pub fn print_finish_sweep(l: &mut crate::ledger::Ledger, env: &Env, job: &str) {
     }
 }
 
+/// The arguments of `bnt pr create`, parsed once.
+struct PrCreateArgs {
+    /// `--title`, not empty
+    title: String,
+    /// `--file` as given (made absolute against the caller's cwd before use)
+    file: String,
+}
+
+impl PrCreateArgs {
+    fn parse(rest: &[String]) -> Res<PrCreateArgs> {
+        let usage = format!("{BIN} pr create --title <title> --file <body-file>");
+        let Some(sub) = rest.first().map(String::as_str) else {
+            return Err(Fail::usage("no pr subcommand", usage));
+        };
+        if sub != "create" {
+            return Err(Fail::usage(format!("unknown pr subcommand: {sub}"), usage));
+        }
+        let a = Args::parse(&rest[1..], &["title", "file"], &[], &usage)?;
+        no_args(&a.pos, &usage)?;
+        let (Some(title), Some(file)) = (a.val("title"), a.val("file")) else {
+            return Err(Fail::usage("--title and --file are required", usage));
+        };
+        if title.trim().is_empty() {
+            return Err(Fail::usage("--title is empty", usage));
+        }
+        Ok(PrCreateArgs {
+            title: title.to_string(),
+            file: file.to_string(),
+        })
+    }
+}
+
 pub fn cmd_pr(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} pr create --title <title> --file <body-file>");
-    let Some(sub) = rest.first().map(String::as_str) else {
-        return Err(Fail::usage("no pr subcommand", usage));
-    };
-    if sub != "create" {
-        return Err(Fail::usage(format!("unknown pr subcommand: {sub}"), usage));
-    }
-    let a = Args::parse(&rest[1..], &["title", "file"], &[], &usage)?;
-    no_args(&a.pos, &usage)?;
-    let (Some(title), Some(file)) = (a.val("title"), a.val("file")) else {
-        return Err(Fail::usage("--title and --file are required", usage));
-    };
-    if title.trim().is_empty() {
-        return Err(Fail::usage("--title is empty", usage));
-    }
+    let PrCreateArgs { title, file } = PrCreateArgs::parse(rest)?;
     let (mut l, ctx) = open_ctx(env)?;
     // gh runs in the integration worktree, so a relative path is made absolute against the caller's cwd first
-    let file = std::path::absolute(PathBuf::from(file)).map_err(|e| {
+    let file = std::path::absolute(PathBuf::from(&file)).map_err(|e| {
         Fail::usage(
             format!("cannot make the body file path absolute: {file} ({e})"),
             "pass an absolute path to --file",
         )
     })?;
-    let o = flow::pr_create(&mut l, env, &ctx, title, &file)?;
+    let o = flow::pr_create(&mut l, env, &ctx, &title, &file)?;
     println!(
         "{}: {} (head {})",
         if o.created {
@@ -257,23 +328,53 @@ pub fn cmd_pr(rest: &[String], env: &Env) -> Res<()> {
     Ok(())
 }
 
-pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} automerge enable [--method merge|squash|rebase] | disable");
-    let Some(sub) = rest.first().map(String::as_str) else {
-        return Err(Fail::usage("give enable or disable", usage));
-    };
-    let a = Args::parse(&rest[1..], &["method"], &[], &usage)?;
-    no_args(&a.pos, &usage)?;
-    match sub {
-        "enable" => {
-            let method = a.val("method");
-            if let Some(m) = method
-                && !flow::METHODS.iter().any(|(x, _)| *x == m)
-            {
-                return Err(Fail::usage(format!("--method {m} is not allowed"), usage));
+/// The arguments of `bnt automerge`, parsed once.
+enum AutomergeArgs {
+    /// `enable [--method m]`: m is one of [`flow::METHODS`]
+    Enable { method: Option<String> },
+    /// `disable`
+    Disable,
+}
+
+impl AutomergeArgs {
+    fn parse(rest: &[String]) -> Res<AutomergeArgs> {
+        let usage = format!("{BIN} automerge enable [--method merge|squash|rebase] | disable");
+        let Some(sub) = rest.first().map(String::as_str) else {
+            return Err(Fail::usage("give enable or disable", usage));
+        };
+        let a = Args::parse(&rest[1..], &["method"], &[], &usage)?;
+        no_args(&a.pos, &usage)?;
+        match sub {
+            "enable" => {
+                let method = a.val("method");
+                if let Some(m) = method
+                    && !flow::METHODS.iter().any(|(x, _)| *x == m)
+                {
+                    return Err(Fail::usage(format!("--method {m} is not allowed"), usage));
+                }
+                Ok(AutomergeArgs::Enable {
+                    method: method.map(str::to_string),
+                })
             }
+            "disable" => {
+                if a.has("method") {
+                    return Err(Fail::usage("disable takes no --method", usage));
+                }
+                Ok(AutomergeArgs::Disable)
+            }
+            other => Err(Fail::usage(
+                format!("unknown automerge subcommand: {other}"),
+                usage,
+            )),
+        }
+    }
+}
+
+pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
+    match AutomergeArgs::parse(rest)? {
+        AutomergeArgs::Enable { method } => {
             let (mut l, ctx) = open_ctx(env)?;
-            let o = flow::automerge_enable(&mut l, env, &ctx, method)?;
+            let o = flow::automerge_enable(&mut l, env, &ctx, method.as_deref())?;
             println!("{}", o.line);
             if o.way == flow::Way::Serial {
                 if o.merged {
@@ -320,20 +421,13 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
             );
             Ok(())
         }
-        "disable" => {
-            if a.has("method") {
-                return Err(Fail::usage("disable takes no --method", usage));
-            }
+        AutomergeArgs::Disable => {
             let (mut l, ctx) = open_ctx(env)?;
             let n = flow::automerge_disable(&mut l, env, &ctx)?;
             println!("Disabled auto-merge (and the serial wait): PR {n}");
             println!("{NEXT_MARK}tell the banto why ({BIN} post info or the finish body)");
             Ok(())
         }
-        other => Err(Fail::usage(
-            format!("unknown automerge subcommand: {other}"),
-            usage,
-        )),
     }
 }
 

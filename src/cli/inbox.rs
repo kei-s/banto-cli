@@ -301,16 +301,36 @@ pub(super) fn cmd_done(rest: &[String], env: &Env) -> Res<()> {
     Ok(())
 }
 
+/// The arguments of `bnt withdraw`, parsed once.
+struct WithdrawArgs {
+    /// the message
+    id: i64,
+    /// `--reason`, trimmed (None when missing or blank)
+    reason: Option<String>,
+}
+
+impl WithdrawArgs {
+    fn parse(rest: &[String]) -> Res<WithdrawArgs> {
+        let usage = format!("{BIN} withdraw <message-id> [--reason R]");
+        let a = Args::parse(rest, &["reason"], &[], &usage)?;
+        let [id] = a.pos.as_slice() else {
+            return Err(Fail::usage("pass one message id", usage));
+        };
+        Ok(WithdrawArgs {
+            id: parse_id(id)?,
+            reason: a
+                .val("reason")
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(str::to_string),
+        })
+    }
+}
+
 pub(super) fn cmd_withdraw(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} withdraw <message-id> [--reason R]");
-    let a = Args::parse(rest, &["reason"], &[], &usage)?;
-    let [id] = a.pos.as_slice() else {
-        return Err(Fail::usage("pass one message id", usage));
-    };
-    let id = parse_id(id)?;
-    let reason = a.val("reason").map(str::trim).filter(|r| !r.is_empty());
+    let WithdrawArgs { id, reason } = WithdrawArgs::parse(rest)?;
     let (mut l, ctx) = open_ctx(env)?;
-    match l.write(|tx| message::withdraw(tx, &ctx, id, reason))? {
+    match l.write(|tx| message::withdraw(tx, &ctx, id, reason.as_deref()))? {
         message::Withdrawn::Done(m) => println!(
             "{id}: withdrawn ({} {}→{}, job {})",
             m.kind, m.sender, m.recipient, m.job
