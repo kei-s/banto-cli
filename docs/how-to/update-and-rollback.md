@@ -25,8 +25,8 @@ are `bnt help install`. To install your local HEAD yourself: `mise run install` 
 switches only when the smoke test and the ledger copy check pass; otherwise nothing changes. It refuses a commit that
 is older than the current version (an ancestor of it; `--force` installs it anyway). A commit from before
 `scripts/install.sh` ran `bnt self install` cannot be installed this way, even with `--force`: go back to such a
-version with `bnt-rollback`. After that, the install line of that version's `bnt next` does not work; install from a
-newer checkout.
+version with `bnt-rollback`, which warns about it. After that, the install line of that version's `bnt next` does not
+work; install from a newer checkout.
 
 ## Move from ~/.claude/banto
 

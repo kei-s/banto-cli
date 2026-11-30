@@ -659,6 +659,39 @@ fn smoke_failure_switches_nothing_and_records_ng() {
     assert_eq!(sb2.history().last().unwrap().result, "ng-smoke");
 }
 
+/// A rollback to a version whose bnt has no `self install --repo` (from before scripts/install.sh installed with it)
+/// warns that scripts/install.sh cannot install that version, and still goes back (exit 0). A rollback to a version that
+/// has it does not warn
+#[test]
+fn rollback_to_a_version_before_install_sh_warns() {
+    let (sb, v) = Sandbox::installed(2);
+    let (h1, h2) = (v[0].clone(), v[1].clone());
+    let out = sb.rollback(&[]);
+    let (code, err) = code_and_err(&out);
+    assert_eq!((code, sb.current()), (Some(0), h1.clone()), "{err}");
+    assert!(!err.contains("scripts/install.sh"), "{err}");
+    sb.ok(sb.rollback(&[&h2]));
+    // h1 becomes a version whose bnt answers self install --help without --repo (removed first: the template may share
+    // the file through a hard link)
+    let bin = sb.rel().join(&h1).join(BIN);
+    fs::remove_file(&bin).unwrap();
+    fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nif [ \"$1 $2 $3\" = 'self install --help' ]; then\n  echo 'Usage: bnt self install (--approved <message ID> --job <job> | --first-install) [--force]'\n  exit 0\nfi\nexec '{REAL_BNT}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    common::make_executable(&bin);
+    let out = sb.rollback(&[&h1]);
+    let (code, err) = code_and_err(&out);
+    assert_eq!((code, sb.current()), (Some(0), h1.clone()), "{err}");
+    assert!(
+        err.contains(&h1) && err.contains("scripts/install.sh"),
+        "{err}"
+    );
+}
+
 /// After A, B, C, a rollback with no argument goes to B and again to A (it does not go back and forth). The guides and hooks.json are those of that version
 #[test]
 fn rollback_walks_back_through_history_with_docs() {

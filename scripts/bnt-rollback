@@ -10,7 +10,8 @@
 # A rollback switches the symlinks (bin/bnt, and bin/bnt-stats when the version has it), ~/.local/share/banto/*.md and
 # the plugin saved under releases/<hash>/, then installs the plugin and removes the bnt hooks from settings.json with the
 # restored bnt. When the hook step fails the rollback is still done (a warning and exit 5).
-# It refuses (exit 1, nothing switched) a version from before bnt moved to ~/.local/share/banto.
+# It refuses (exit 1, nothing switched) a version from before bnt moved to ~/.local/share/banto, and warns about a
+# version from before scripts/install.sh installed with bnt self install (no install from source for it).
 # The guides become the set of the restored version: names that some version shipped (releases/*/docs/) and the
 # restored one does not are removed; a *.md the user put there is kept. When the banto home ($state/banto/home) exists,
 # its copy of the banto guide becomes the restored one too (the instructions file and other files stay).
@@ -121,6 +122,13 @@ fi
 # The saved hooks.json of a version tells its place (none saved: older still)
 if ! grep -q -F "${HOME}/.local/share/banto/bin/bnt hook " "$rel/$to/plugin/hooks/hooks.json" 2>/dev/null; then
   die "${to} is from before bnt moved to ~/.local/share/banto (it expects ~/.claude/banto, which is gone), so it would run without its guides and hooks. Nothing was switched (current version: ${cur}). To go back to it, follow \"Go back to a version from before the move\" in docs/how-to/update-and-rollback.md"
+fi
+
+# A version from before scripts/install.sh ran `bnt self install --repo` (its bnt has no --repo, the check of install.sh)
+# cannot be installed from source again, and the install line its bnt next prints names a script a later install
+# removed (docs/decisions/20261125-source-install-self.md). Say so; the rollback goes on
+if ! "$rel/$to/bnt" self install --help 2>/dev/null </dev/null | grep -q -e '--repo <dir>'; then
+  echo "bnt-rollback: Warning: ${to} is from before scripts/install.sh installed with bnt self install: the install line its bnt next prints does not work, and scripts/install.sh cannot install ${to} again. Install later versions with scripts/install.sh of a newer checkout (docs/how-to/update-and-rollback.md)" >&2
 fi
 
 ln -sfn "$rel/$to/bnt" "$link"
