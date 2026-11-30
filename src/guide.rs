@@ -438,7 +438,7 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
    The banto answers a final with --wait-ok (you may wait) or --no-wait (close as the answer says))
 4. With unread messages it cannot close (exit 5). Read with {BIN} inbox first
 5. If it stopped halfway (closing), run the same {BIN} finish again (continues)
-6. Do not write project records anywhere else. The job result stays in the ledger events
+6. Write project records only in {projects}/<project>/ under the state root ({pitfalls}, {memory}). The job result stays in the ledger events
 7. After closing, target (cargo build output) under the workspace (jobs/<job>/wt) is deleted. On done, task worktrees that are merged
    with no uncommitted changes, and the integration worktree whose PR was merged or closed or whose result is abort, are deleted too
    (branches stay). hold keeps worktrees. What stays is shown with the reason and a command to delete it by hand
@@ -448,7 +448,10 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
             cands = names::NEXT_CANDS_HEAD,
             history = crate::decisions::HISTORY_HEAD,
             cand_none = "none",
-            cmax = names::NEXT_CANDS_MAX
+            cmax = names::NEXT_CANDS_MAX,
+            projects = names::PROJECTS_DIR,
+            pitfalls = names::PROJECT_PITFALLS,
+            memory = names::PROJECT_MEMORY
         ),
         "stuck" => format!(
             "\
