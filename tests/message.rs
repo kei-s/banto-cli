@@ -844,7 +844,7 @@ fn post_actor(s: &Sandbox, message: i64) -> String {
 fn ui_answers_question_and_final_as_ui_and_is_delivered() {
     let s = Sandbox::seeded();
     s.hc();
-    s.set_status("demox", "done");
+    s.set_status(LEAD_TERM, "done");
     let q = post_lead(&s, "question", &decisions_body(1, false)).message_id();
     let o = run(
         s.with_hc(ui(&s).args(["post", "answer", &q.to_string(), "--choice", "1=1"])),
@@ -1151,7 +1151,7 @@ fn ui_answer(s: &Sandbox, id: &str, json: bool) -> Out {
 fn question_with_hc(st: &'static str) -> impl Fn(&Sandbox) -> i64 {
     move |s: &Sandbox| {
         s.hc();
-        s.set_status("demox", st);
+        s.set_status(LEAD_TERM, st);
         post_lead(s, "question", &decisions_body(1, false)).message_id()
     }
 }
@@ -1174,7 +1174,7 @@ fn ui_answer_refused_when_decision_needs_approval() {
     for kind in ["question", "final"] {
         let s = Sandbox::seeded();
         s.hc();
-        s.set_status("demox", "done");
+        s.set_status(LEAD_TERM, "done");
         let q = post_lead(
             &s,
             kind,
@@ -1224,7 +1224,7 @@ fn ui_answer_refused_when_decision_needs_approval() {
     // a message whose decisions need no approval ("none") can still be answered by the ui
     let s = Sandbox::seeded();
     s.hc();
-    s.set_status("demox", "done");
+    s.set_status(LEAD_TERM, "done");
     let q = post_lead(
         &s,
         "question",
@@ -1249,7 +1249,7 @@ fn answer_json_exit_0_delivered_as_ui() {
 fn answer_json_rerun_decisions_at_first_answer() {
     let s = Sandbox::seeded();
     s.hc();
-    s.set_status("demox", "done");
+    s.set_status(LEAD_TERM, "done");
     let q = post_lead(&s, "question", &decisions_body(1, false)).message_id();
     let qs = q.to_string();
     let a = ui_answer(&s, &qs, true);

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
-use crate::context::{self, Ctx, Role};
+use crate::context::{self, Ctx, JobTerm, Role};
 use crate::ctx::{Args, open_ctx, read_body, read_body_opt};
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
@@ -204,19 +204,20 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         ));
     }
     let hc_path = hc::check(l, env)?.path;
+    let term = JobTerm::Lead.name(&short);
     // a live terminal with the same name (exit 2)
-    match hc::is_live(&hc_path, &short) {
+    match hc::is_live(&hc_path, &term) {
         Some(false) => {}
         Some(true) => {
             return Err(Fail::usage(
-                format!("hc has a live terminal with the same name {short}"),
+                format!("hc has a live terminal with the same name {term}"),
                 "use another short name (check with hc ls)",
             ));
         }
         None => {
             return Err(Fail::new(
                 Code::External,
-                format!("hc get {short} does not answer"),
+                format!("hc get {term} does not answer"),
                 format!("{}, then run it again", crate::hc::FIX_RUNNING),
             ));
         }
@@ -290,7 +291,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     let banto = l.read(|tx| context::banto_term(tx))?;
     let la = Launch {
         agent,
-        term: short.clone(),
+        term,
         role: Role::Lead,
         job: name.clone(),
         bind,
@@ -313,7 +314,8 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         lead_wait_started(env, l, &hc_path, &la, repo.as_deref().map(Path::new))?.lines()
     };
     let mut lines = vec![format!(
-        "Started: {name} (lead {short}, {kind}{}). First request: {}",
+        "Started: {name} (lead {}, {kind}{}). First request: {}",
+        la.term,
         if sdk { ", Agent SDK host" } else { "" },
         out.message
     )];
@@ -363,9 +365,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
     let body = read_body_opt()?;
     let r = l.read(|tx| message::resolve_job(tx, target))?;
-    let term = l
-        .read(|tx| records::lead_term(tx, &r.name))?
-        .unwrap_or_else(|| r.short.clone());
+    let term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
     let hc_path = hc::check(&mut l, env)?.path;
     let live = hc::is_live(&hc_path, &term);
     let agent = crate::config::Config::load(env).agent_kind(env)?;
@@ -404,7 +404,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         model: out.job.model.clone(),
         prompt: launch::lead_prompt(env, &lifecycle::reopen_extra(&out))?,
         add_dirs: vec![dir, home.join(names::DOCS_DIR_REL)],
-        herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &term),
+        herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &r.short),
         mcp,
         web,
         artifact,

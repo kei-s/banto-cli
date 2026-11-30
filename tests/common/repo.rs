@@ -156,7 +156,7 @@ impl Repo {
         self.git(&wt, &["add", "."]);
         self.git(&wt, &["commit", "-q", "-m", &format!("change of {task}")]);
         let head = self.git(&wt, &["rev-parse", "HEAD"]);
-        let term = format!("demox-{task}");
+        let term = format!("{LEAD_TERM}-{task}");
         self.s
             .db()
             .execute(

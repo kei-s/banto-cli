@@ -22,6 +22,8 @@ pub const TEST_TZ: &str = "Asia/Tokyo";
 pub const TEST_TZ_OFFSET_MS: i64 = 9 * 3600 * 1000;
 pub const BIND: &str = "bind-lead-0001";
 pub const SID: &str = "session-lead-1";
+/// The lead's terminal of the job [`JOB`] (short `demox`), as bnt names it.
+pub const LEAD_TERM: &str = "bnt-demox";
 pub const BANTO_TERM: &str = "term-banto-1";
 /// The banto's claude session (`bnt banto register` stores it and the watcher compares it).
 pub const BANTO_SID: &str = "session-banto-1";

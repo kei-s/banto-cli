@@ -17,7 +17,6 @@ use banto_cli::agent::claude;
 use banto_cli::names;
 use common::*;
 
-const SHORT: &str = "demox";
 const T: &str = "t1";
 const WORKER_SID: &str = "session-worker-t1";
 const INT: &str = "banto/demo-x";
@@ -43,7 +42,7 @@ fn lab(kind: &str) -> Sandbox {
     run(s.banto().args(["banto", "register"]), None).ok();
     run(s.dev().args(["dev", "seed-job", JOB, "--kind", kind]), None).ok();
     s.bind(JOB, "lead", None, BIND, Some(SID));
-    s.set_status(SHORT, "idle");
+    s.set_status(LEAD_TERM, "idle");
     if kind == "repo" || kind == "machine" {
         let repo = repo_dir(&s);
         // with a local name and email: bnt merge commits need them, and CI's ubuntu cannot guess them (empty ident)
@@ -113,7 +112,7 @@ fn start_worker(s: &Sandbox, task: &str, b: &str) -> Out {
 
 /// Starts a worker and makes a command of the worker bound with that bind
 fn bound_worker(s: &Sandbox, task: &str, sid: &str) -> Command {
-    let term = format!("{SHORT}-{task}");
+    let term = format!("{LEAD_TERM}-{task}");
     let bind = s.bind_of(&term);
     s.session_start("worker", JOB, Some(task), &bind, sid);
     let mut c = s.cmd();
@@ -187,21 +186,23 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     );
     assert_eq!(s.task_col::<i64>(T, "review"), 1);
     assert_eq!(s.task_col::<String>(T, "allow"), "src/");
-    assert_eq!(s.task_col::<String>(T, "worker"), "demox-t1");
+    assert_eq!(s.task_col::<String>(T, "worker"), "bnt-demox-t1");
     assert_eq!(s.task_col::<String>(T, "wt"), w.display().to_string());
     assert_eq!(s.task_col::<String>(T, "branch"), "banto/demo-x--t1");
     // the terminal, the bind and the arguments of hc run
-    let bind = s.bind_of("demox-t1");
+    let bind = s.bind_of("bnt-demox-t1");
     assert_eq!(bind.len(), 32);
     let role: String = s
         .db()
-        .query_row("SELECT role FROM terms WHERE name='demox-t1'", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT role FROM terms WHERE name='bnt-demox-t1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(role, "worker:t1");
     let a = s.hc_run_args(0);
-    assert!(has_pair(&a, "--name", "demox-t1"), "{a:?}");
+    assert!(has_pair(&a, "--name", "bnt-demox-t1"), "{a:?}");
     assert!(has_pair(&a, "--cwd", &w.display().to_string()));
     for (k, v) in [("role", "worker"), ("job", JOB), ("task", T)] {
         assert!(
@@ -424,7 +425,7 @@ fn worker_refuses_later_wave_until_earlier_wave_merged() {
     start_worker(&s, "d", &waved(2)).ok();
     report_done(&s, "b");
     mark_merged(&s, "b");
-    s.set_status("demox-d", "finished");
+    s.set_status("bnt-demox-d", "finished");
     run(herd(&s).args(["cleanup", "--discard", "d"]), None).ok();
     assert!(s.task_col::<Option<i64>>("d", "removed_at").is_some());
     ledger_task(&s, "e", 3);
@@ -472,7 +473,7 @@ fn worker_wave_gate_scratch_waits_until_checked_like_next() {
     assert!(n.contains("wave 0"), "{n}");
     assert!(!n.contains("worker d"), "{n}");
     // restarting the worker of x of wave 2 that went down is not refused
-    s.set_status("demox-x", "finished");
+    s.set_status("bnt-demox-x", "finished");
     let o = run(herd(&s).args(["worker", "x"]), None);
     o.ok();
     assert!(
@@ -632,7 +633,7 @@ fn worker_answers_trust_dialog_with_down_enter() {
             "{status}: {}",
             o.stdout
         );
-        let key = format!("keys demox-{task} down enter");
+        let key = format!("keys bnt-demox-{task} down enter");
         assert!(s.hc_calls().contains(&key), "{status}: {:?}", s.hc_calls());
     }
 }
@@ -689,7 +690,7 @@ fn worker_answers_trust_then_add_dir_dialog() {
     assert_eq!(
         s.hc_calls()
             .iter()
-            .filter(|l| *l == "keys demox-t1 down enter")
+            .filter(|l| *l == "keys bnt-demox-t1 down enter")
             .count(),
         2
     );
@@ -723,7 +724,7 @@ fn worker_add_dir_dialog_for_other_folder_is_not_answered_and_times_out() {
 fn worker_resends_answer_after_it_was_dropped() {
     let s = lab("machine");
     let keys_of = |task: &str| {
-        let key = format!("keys demox-{task} ");
+        let key = format!("keys bnt-demox-{task} ");
         s.hc_calls().iter().filter(|l| l.starts_with(&key)).count()
     };
     fs::write(s.dir.join("hc-run-status"), "starting").unwrap();
@@ -787,7 +788,7 @@ fn worker_not_confirmed_in_time_is_pending_and_later_binding_confirms() {
     fs::write(s.dir.join("hc-run-status"), "starting").unwrap();
     fs::write(s.dir.join("hc-run-screen"), "some screen\n").unwrap();
     worker_short_wait(&s).ok();
-    let bind = s.bind_of("demox-t1");
+    let bind = s.bind_of("bnt-demox-t1");
     assert_eq!(boot_ops(&s, names::OP_BOOT_PENDING, &bind), 1);
     assert_eq!(boot_ops(&s, names::OP_BOOT_CONFIRMED, &bind), 0);
     s.session_start("worker", JOB, Some(T), &bind, WORKER_SID);
@@ -816,7 +817,7 @@ fn worker_bound_by_session_start_is_started_without_status() {
     fs::write(&p, script).unwrap();
     make_executable(&p);
     worker_short_wait(&s).ok();
-    let bind = s.bind_of("demox-t1");
+    let bind = s.bind_of("bnt-demox-t1");
     let sid: Option<String> = s
         .db()
         .query_row("SELECT session_id FROM terms WHERE bind=?1", [&bind], |r| {
@@ -835,6 +836,45 @@ fn worker_terminal_not_found_after_launch_fails() {
     worker_short_wait(&s).fails(13);
 }
 
+/// Another orchestrator on the same hc names its terminals `<short>-<task>` too (no bnt label). bnt's worker has a
+/// name of its own: `bnt worker` launches it instead of calling the other terminal "already awake", a rework goes to
+/// bnt's worker only, and `cleanup --stray` after the job closed stops bnt's worker only.
+#[test]
+fn worker_leaves_another_orchestrators_terminal_of_the_bare_name() {
+    let s = lab("scratch");
+    let other = "demox-t1";
+    s.set_status(other, "idle");
+    let o = start_worker(&s, T, &brief("true", "none", "no", None));
+    o.ok();
+    assert!(!o.stdout.contains("Already awake"), "{}", o.stdout);
+    assert_eq!(s.hc_run_count(), 1);
+    let a = s.hc_run_args(0);
+    assert!(
+        a.windows(2)
+            .any(|w| w[0] == "--name" && w[1] == "bnt-demox-t1"),
+        "{a:?}"
+    );
+    run(herd(&s).args(["post", "rework", T]), Some("fix it")).ok();
+    let sent: Vec<String> = s.sent().into_iter().map(|(t, _)| t).collect();
+    assert_eq!(sent, vec!["bnt-demox-t1".to_string()]);
+    s.db()
+        .execute("UPDATE jobs SET state='done' WHERE name=?1", [JOB])
+        .unwrap();
+    run(fore(&s).args(["cleanup", "--stray"]), None).ok();
+    assert!(
+        s.hc_calls()
+            .contains(&"kill --json bnt-demox-t1".to_string()),
+        "{:?}",
+        s.hc_calls()
+    );
+    let touched: Vec<String> = s
+        .hc_calls()
+        .into_iter()
+        .filter(|c| c.split_whitespace().last() == Some(other))
+        .collect();
+    assert!(touched.is_empty(), "{touched:?}");
+}
+
 #[test]
 fn worker_live_is_noop_and_gone_relaunches_reusing_worktree_without_setup() {
     let s = lab("repo");
@@ -844,8 +884,8 @@ fn worker_live_is_noop_and_gone_relaunches_reusing_worktree_without_setup() {
     o.ok();
     assert!(o.stdout.contains("Already awake"), "{}", o.stdout);
     assert_eq!(s.hc_run_count(), 1);
-    let first = s.bind_of("demox-t1");
-    s.set_status("demox-t1", "finished");
+    let first = s.bind_of("bnt-demox-t1");
+    s.set_status("bnt-demox-t1", "finished");
     let o = run(herd(&s).args(["worker", T]), None);
     o.ok();
     assert!(
@@ -859,7 +899,7 @@ fn worker_live_is_noop_and_gone_relaunches_reusing_worktree_without_setup() {
         fs::read_to_string(wt(&s, T).join("count.txt")).unwrap(),
         "x\n"
     );
-    assert_ne!(s.bind_of("demox-t1"), first);
+    assert_ne!(s.bind_of("bnt-demox-t1"), first);
 }
 
 #[test]
@@ -903,7 +943,7 @@ fn child_claude_of_worker_cannot_write_exit_3() {
         .env(names::env_var("ROLE"), "worker")
         .env(names::env_var("JOB"), JOB)
         .env(names::env_var("TASK"), T)
-        .env(names::env_var("BIND"), s.bind_of("demox-t1"))
+        .env(names::env_var("BIND"), s.bind_of("bnt-demox-t1"))
         .env("CLAUDE_CODE_SESSION_ID", "session-child-of-worker");
     s.wire(&mut child);
     let o = run(child.args(["report"]), None);
@@ -914,7 +954,7 @@ fn child_claude_of_worker_cannot_write_exit_3() {
         "worker",
         JOB,
         Some(T),
-        &s.bind_of("demox-t1"),
+        &s.bind_of("bnt-demox-t1"),
         "session-child-of-worker",
     );
     run(d.args(["report"]), None).ok();
@@ -957,7 +997,7 @@ fn report_posts_to_lead_with_sha_and_delivers() {
     assert!(
         s.sent()
             .iter()
-            .any(|(t, m)| t == SHORT && m.contains("report")),
+            .any(|(t, m)| t == LEAD_TERM && m.contains("report")),
         "{:?}",
         s.sent()
     );
@@ -985,7 +1025,7 @@ fn report_with_file_and_held_is_exit_6_keeping_the_file_and_closing_posts() {
         .execute("UPDATE jobs SET state='held' WHERE name=?1", [JOB])
         .unwrap();
     fs::write(&f, "STATUS: DONE\n").unwrap();
-    let mut d = s.worker(T, &s.bind_of("demox-t1"), WORKER_SID);
+    let mut d = s.worker(T, &s.bind_of("bnt-demox-t1"), WORKER_SID);
     s.wire(&mut d);
     let o = run(d.args(["report", "--file", &f.display().to_string()]), None);
     o.fails(6);
@@ -1113,7 +1153,7 @@ fn reviewer_report_refuses_missing_verdict_without_posting() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let bind = s.bind_of("demox-t1-reviewer");
+    let bind = s.bind_of("bnt-demox-t1-reviewer");
     s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     let f = job_dir(&s).join("reports/t1.reviewer.md");
     let reviewer_report = || {
@@ -1146,14 +1186,14 @@ fn reviewer_report_refuses_missing_verdict_without_posting() {
 
 /// Starts worker t1, points the pid of its terminal's claude at the fake claude, and reports with `CLAUDE_PID`
 fn report_under(s: &Sandbox, fake: &FakeClaude) -> Out {
-    set_term_pid(s, "demox-t1", fake.pid());
+    set_term_pid(s, "bnt-demox-t1", fake.pid());
     // a report with the same content is not posted again, so each child gets other content
     fs::write(
         job_dir(s).join("reports/t1.md"),
         format!("STATUS: DONE\nchild {}\n", fake.child),
     )
     .unwrap();
-    let mut d = s.worker(T, &s.bind_of("demox-t1"), WORKER_SID);
+    let mut d = s.worker(T, &s.bind_of("bnt-demox-t1"), WORKER_SID);
     s.wire(&mut d);
     d.env("CLAUDE_PID", fake.pid().to_string());
     run(d.args(["report"]), None)
@@ -1163,7 +1203,13 @@ fn report_under(s: &Sandbox, fake: &FakeClaude) -> Out {
 fn report_warns_and_records_stray_process_in_other_group_but_succeeds() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.session_start("worker", JOB, Some(T), &s.bind_of("demox-t1"), WORKER_SID);
+    s.session_start(
+        "worker",
+        JOB,
+        Some(T),
+        &s.bind_of("bnt-demox-t1"),
+        WORKER_SID,
+    );
     let fake = FakeClaude::spawn(&s.dir, true, "sleep");
     let o = report_under(&s, &fake);
     o.ok();
@@ -1192,7 +1238,13 @@ fn report_warns_and_records_stray_process_in_other_group_but_succeeds() {
 fn report_is_quiet_without_stray_process() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.session_start("worker", JOB, Some(T), &s.bind_of("demox-t1"), WORKER_SID);
+    s.session_start(
+        "worker",
+        JOB,
+        Some(T),
+        &s.bind_of("bnt-demox-t1"),
+        WORKER_SID,
+    );
     // a child in claude's group, caffeinate, or an MCP server is not counted as left over
     for (own, name) in [
         (false, "sleep"),
@@ -1222,7 +1274,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     o.ok();
     let n = s.hc_run_count() - 1;
     let a = s.hc_run_args(n);
-    assert!(has_pair(&a, "--name", "demox-t1-reviewer"), "{a:?}");
+    assert!(has_pair(&a, "--name", "bnt-demox-t1-reviewer"), "{a:?}");
     assert!(has_pair(&a, "--model", "opus"));
     assert!(has_pair(&a, "--cwd", &wt(&s, T).display().to_string()));
     assert!(has_pair(
@@ -1252,7 +1304,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     assert!(o.stdout.contains("Already awake"));
     assert_eq!(s.hc_run_count(), n + 1);
     // the reviewer's report is reports/<task>.reviewer.md by default
-    let bind = s.bind_of("demox-t1-reviewer");
+    let bind = s.bind_of("bnt-demox-t1-reviewer");
     s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     fs::write(job_dir(&s).join("reports/t1.reviewer.md"), "VERDICT: OK\n").unwrap();
     let mut v = s.cmd();
@@ -1391,7 +1443,7 @@ fn rework_up_to_two_then_exit_5_and_worker_reads_it() {
     assert_eq!(n, 2);
     // delivered to the worker's terminal and readable in the worker's inbox
     assert!(
-        s.sent().iter().any(|(t, _)| t == "demox-t1"),
+        s.sent().iter().any(|(t, _)| t == "bnt-demox-t1"),
         "{:?}",
         s.sent()
     );
@@ -1409,7 +1461,7 @@ fn rework_to_gone_worker_suggests_worker_not_reopen() {
     // when the worker's terminal is down, it suggests restarting the worker, not the lead's reopen
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let o = run(
         herd(&s).args(["post", "rework", T]),
         Some("to the worker that went down"),
@@ -1456,9 +1508,9 @@ fn show_and_status_do_not_say_working_for_finished_workers() {
     // the watcher missed hc events, and the ledger still says working for workers that hc shows ended or gone
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    let gone = "demox-t1"; // finished in hc
-    let vanished = "demox-t9"; // hc get says not_found
-    let alive = "demox-t8"; // idle in hc (the ledger's state is shown as it is)
+    let gone = "bnt-demox-t1"; // finished in hc
+    let vanished = "bnt-demox-t9"; // hc get says not_found
+    let alive = "bnt-demox-t8"; // idle in hc (the ledger's state is shown as it is)
     for (n, task) in [(vanished, "t9"), (alive, "t8")] {
         s.db()
             .execute(
@@ -1532,10 +1584,10 @@ fn relaunched_worker_forgets_the_gone_status() {
     // a restarted worker does not carry the state (gone) of the earlier terminal
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.set_status("demox-t1", "finished");
-    set_term_status(&s, "demox-t1", "gone");
+    s.set_status("bnt-demox-t1", "finished");
+    set_term_status(&s, "bnt-demox-t1", "gone");
     run(herd(&s).args(["worker", T]), None).ok();
-    assert_ne!(s.term_status("demox-t1").as_deref(), Some("gone"));
+    assert_ne!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
 }
 
 #[test]
@@ -2184,7 +2236,7 @@ fn lead_bg_wait_reruns_worker_refused_by_load_gate_when_it_opens() {
         "wait does not start reading again"
     );
     fs::write(&load, "1\n").unwrap();
-    let name = format!("--name {SHORT}-{T} ");
+    let name = format!("--name {LEAD_TERM}-{T} ");
     assert!(
         s.wait_until(Duration::from_secs(30), || s
             .hc_calls()
@@ -3053,7 +3105,7 @@ fn wait_worker_returns_on_blocked_and_on_change() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     // without a name: waiting for permission returns at once
-    s.set_status("demox-t1", "blocked");
+    s.set_status("bnt-demox-t1", "blocked");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .args(["wait", "--timeout", "5"]);
@@ -3067,14 +3119,16 @@ fn wait_worker_returns_on_blocked_and_on_change() {
     );
     let term_status = || -> String {
         s.db()
-            .query_row("SELECT status FROM terms WHERE name='demox-t1'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT status FROM terms WHERE name='bnt-demox-t1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap()
     };
     assert_eq!(term_status(), "blocked");
     // with a name: it returns when the state changes
-    s.set_status("demox-t1", "working");
+    s.set_status("bnt-demox-t1", "working");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .args(["wait", "--worker", T, "--timeout", "20"]);
@@ -3085,7 +3139,7 @@ fn wait_worker_returns_on_blocked_and_on_change() {
         s.wait_until(Duration::from_secs(10), || term_status() == "working"),
         "wait does not copy the starting state to the ledger"
     );
-    s.set_status("demox-t1", "idle");
+    s.set_status("bnt-demox-t1", "idle");
     let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(
@@ -3220,7 +3274,7 @@ fn worker_and_reviewer_use_config_models_and_refuse_broken_config() {
     assert!(o.stderr.contains("broken config"), "{}", o.stderr);
     let mut c = herd(&s);
     c.env(names::env_var("CONFIG"), &cfg).args(["reviewer", T]);
-    s.set_status("demox-t1-reviewer", "finished");
+    s.set_status("bnt-demox-t1-reviewer", "finished");
     run(&mut c, None).fails(5);
     assert_eq!(s.hc_run_count(), n0 + 2);
 }
@@ -3474,7 +3528,7 @@ fn setup_does_not_get_role_or_binding() {
 fn worker_and_reviewer_go_to_the_leads_workers_tab_and_name_it() {
     let s = lab("repo");
     s.set_labels(
-        SHORT,
+        LEAD_TERM,
         &serde_json::json!({
             names::HERDR_SPACE_LABEL: "sp-x",
             names::HERDR_TAB_LABEL: "tbbanto-demox-1",
@@ -3498,7 +3552,7 @@ fn worker_and_reviewer_go_to_the_leads_workers_tab_and_name_it() {
     c.env(names::env_var("HERDR_APP_BIN"), &app);
     run(c.args(["reviewer", T]), None).ok();
     let a = s.hc_run_args(s.hc_run_count() - 1);
-    assert!(has_pair(&a, "--name", "demox-t1-reviewer"), "{a:?}");
+    assert!(has_pair(&a, "--name", "bnt-demox-t1-reviewer"), "{a:?}");
     assert_eq!(herdr_labels(&a), want);
     assert!(a.iter().any(|x| x == "--no-parent"), "{a:?}");
     // only set again with the same name (harmless)
@@ -3510,7 +3564,7 @@ fn worker_without_both_herdr_labels_on_lead_adds_none() {
     let s = lab("repo");
     // not set with only a space
     s.set_labels(
-        SHORT,
+        LEAD_TERM,
         &serde_json::json!({ names::HERDR_SPACE_LABEL: "sp-x" }),
     );
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
@@ -3538,16 +3592,16 @@ fn next_says_redispatch_when_worker_terminal_is_gone() {
     let (out, _) = next_last(&s);
     assert!(out.contains("- t1: the worker is working"), "{out}");
     // still working when hc does not answer (get goes past its 1 second limit)
-    s.set_status("demox-t1", "hang");
+    s.set_status("bnt-demox-t1", "hang");
     let (out, _) = next_last(&s);
     assert!(out.contains("- t1: the worker is working"), "{out}");
     // finished: went down → bnt worker t1
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let (out, last) = next_last(&s);
     assert!(out.contains("- t1: the worker is down"), "{out}");
     assert_eq!(last, format!("Next: {} worker {T}", names::BIN), "{out}");
     // not_found (the terminal is gone) is the same
-    fs::remove_file(s.dir.join("hc-status/demox-t1")).unwrap();
+    fs::remove_file(s.dir.join("hc-status/bnt-demox-t1")).unwrap();
     let (out, last) = next_last(&s);
     assert!(out.contains("- t1: the worker is down"), "{out}");
     // running what next says restarts it (the worktree is used again)
@@ -3572,7 +3626,7 @@ fn next_says_redispatch_when_worker_terminal_is_gone() {
     let mut d = bound_worker(&s, T, worker_sid);
     run(d.arg("report"), None).ok();
     run(herd(&s).arg("inbox"), None).ok();
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let (out, last) = next_last(&s);
     assert!(!out.contains("the worker is down"), "{out}");
     assert!(last.contains(&format!("verify {T}")), "{out}");
@@ -3583,7 +3637,7 @@ fn wait_returns_for_worker_already_gone_before_waiting() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     // down before the wait began → returns at once even without a name
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let mut c = herd(&s);
     // returning at the limit is exit 10 (ok means it saw the worker go down before the limit; no wall clock)
     c.env(names::env_var("WAIT_POLL_MS"), "50")
@@ -3625,7 +3679,7 @@ fn wait_returns_when_unreported_worker_stays_idle() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     // a Claude that ended its turn is done in hc
-    s.set_status("demox-t1", "done");
+    s.set_status("bnt-demox-t1", "done");
     for args in [
         vec!["wait", "--timeout", "20"],
         vec!["wait", "--worker", T, "--timeout", "20"],
@@ -3642,7 +3696,7 @@ fn wait_returns_when_unreported_worker_stays_idle() {
             "{args:?}\n{}",
             o.stdout
         );
-        assert!(o.stdout.contains("hc read demox-t1"), "{}", o.stdout);
+        assert!(o.stdout.contains("hc read bnt-demox-t1"), "{}", o.stdout);
         assert!(
             o.stdout
                 .contains(&format!("{} post rework {T}", names::BIN)),
@@ -3658,7 +3712,7 @@ fn wait_returns_when_unreported_worker_stays_idle() {
         assert!(t.elapsed() >= Duration::from_millis(300), "{args:?}");
     }
     // idle (the state right after the start) is the same
-    s.set_status("demox-t1", "idle");
+    s.set_status("bnt-demox-t1", "idle");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .env(names::env_var(IDLE_MS), "100")
@@ -3667,7 +3721,7 @@ fn wait_returns_when_unreported_worker_stays_idle() {
     o.ok();
     assert!(o.stdout.contains("idle for"), "{}", o.stdout);
     // working does not return
-    s.set_status("demox-t1", "working");
+    s.set_status("bnt-demox-t1", "working");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .env(names::env_var(IDLE_MS), "100")
@@ -3678,7 +3732,7 @@ fn wait_returns_when_unreported_worker_stays_idle() {
 /// The worker runs its own VERIFY (it ends on the signal `go`); a bare lead wait (`--timeout 20`) starts reading
 /// again, then the signal is given, and this waits until the ledger has the end of the verify. Returns the wait.
 fn worker_verify_ends_under_bare_wait(s: &Sandbox, go: &Path, idle_ms: &str) -> Bg {
-    s.set_status("demox-t1", "working");
+    s.set_status("bnt-demox-t1", "working");
     let mut d = bound_worker(s, T, WORKER_SID);
     d.env(names::env_var("VERIFY_RETURN_MS"), "100")
         .args(["verify"]);
@@ -3763,7 +3817,7 @@ fn bare_wait_returns_stopped_when_worker_does_not_report_after_own_verify() {
     )
     .ok();
     let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "300");
-    s.set_status("demox-t1", "done");
+    s.set_status("bnt-demox-t1", "done");
     let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(
@@ -3810,7 +3864,7 @@ fn worker_without_hc_status_is_not_stopped_while_a_tool_runs() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     // A live worker terminal gives hc no status
-    s.set_status("demox-t1", "nostatus");
+    s.set_status("bnt-demox-t1", "nostatus");
     // The turn ended once, then a tool (a long foreground Bash) started
     worker_hook(&s, "stop", &stop_input());
     worker_hook(&s, "stop", &stop_input());
@@ -3822,7 +3876,7 @@ fn worker_without_hc_status_is_not_stopped_while_a_tool_runs() {
 fn worker_without_hc_status_is_stopped_after_its_turn_ends() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.set_status("demox-t1", "nostatus");
+    s.set_status("bnt-demox-t1", "nostatus");
     // The first Stop blocks (not reported yet): the turn goes on
     worker_hook(&s, "stop", &stop_input());
     not_stopped(&s);
@@ -3852,7 +3906,7 @@ fn wait_does_not_return_for_reported_idle_worker() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     worker_reports(&s, WORKER_SID);
-    s.set_status("demox-t1", "done");
+    s.set_status("bnt-demox-t1", "done");
     // a timeout well past the threshold (100ms)
     for args in [
         vec!["wait", "--timeout", "1.5"],
@@ -3881,7 +3935,7 @@ fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     worker_reports(&s, WORKER_SID);
     run(herd(&s).args(["post", "rework", T]), Some("fix this")).ok();
     // after the rework the terminal ended without a report (it returns even if it had already ended when the wait began)
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .args(["wait", "--timeout", "5"]);
@@ -3906,7 +3960,7 @@ fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     );
     assert_eq!(last, format!("Next: {} worker {T}", names::BIN), "{out}");
     // reporting again does not return
-    s.set_status("demox-t1", "idle");
+    s.set_status("bnt-demox-t1", "idle");
     run(bound_worker(&s, T, WORKER_SID).arg("inbox"), None).ok();
     // after a rework the report is written again (the same content is refused as the report of an earlier attempt)
     fs::write(
@@ -3916,7 +3970,7 @@ fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     .unwrap();
     run(bound_worker(&s, T, WORKER_SID).arg("report"), None).ok();
     run(herd(&s).arg("inbox"), None).ok();
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .args(["wait", "--timeout", "0.5"]);
@@ -3929,10 +3983,10 @@ fn next_counts_idle_from_rework_not_from_old_status_at() {
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     worker_reports(&s, WORKER_SID);
     // long after the report, still done (status_at made old)
-    s.set_status("demox-t1", "done");
+    s.set_status("bnt-demox-t1", "done");
     s.db()
         .execute(
-            "UPDATE terms SET status='done', status_at=1 WHERE name='demox-t1'",
+            "UPDATE terms SET status='done', status_at=1 WHERE name='bnt-demox-t1'",
             [],
         )
         .unwrap();
@@ -3949,16 +4003,16 @@ fn next_counts_idle_from_rework_not_from_old_status_at() {
         o.stdout
     );
     // the working state is copied to the ledger (counting can start again from when it went back to idle)
-    s.set_status("demox-t1", "working");
+    s.set_status("bnt-demox-t1", "working");
     run(herd(&s).arg("next"), None).ok();
-    assert_eq!(s.term_status("demox-t1").as_deref(), Some("working"));
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("working"));
 }
 
 #[test]
 fn next_says_worker_stopped_without_report_when_idle() {
     let s = lab("repo");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.set_status("demox-t1", "done");
+    s.set_status("bnt-demox-t1", "done");
     // working until the threshold (default 5 minutes)
     let (out, _) = next_last(&s);
     assert!(out.contains("- t1: the worker is working"), "{out}");
@@ -3970,10 +4024,10 @@ fn next_says_worker_stopped_without_report_when_idle() {
     let out = o.stdout;
     let last = out.lines().last().unwrap_or("");
     assert!(
-        out.contains("- t1: the worker stopped without a report (terminal demox-t1 idle for"),
+        out.contains("- t1: the worker stopped without a report (terminal bnt-demox-t1 idle for"),
         "{out}"
     );
-    assert!(last.contains("hc read demox-t1"), "{out}");
+    assert!(last.contains("hc read bnt-demox-t1"), "{out}");
     assert!(
         last.contains(&format!("{} post rework {T}", names::BIN)),
         "{out}"
@@ -3987,7 +4041,7 @@ fn next_says_worker_stopped_without_report_when_idle() {
         "{out}"
     );
     // back to work, it is working
-    s.set_status("demox-t1", "working");
+    s.set_status("bnt-demox-t1", "working");
     let mut c = herd(&s);
     c.env(names::env_var(IDLE_MS), "0").arg("next");
     let o = run(&mut c, None);
@@ -4055,7 +4109,11 @@ fn report_to_lead_waiting_in_background_is_not_sent_by_hc() {
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("Got: 1 unread (report"), "{}", o.stdout);
     // no hc send to the lead (only the notice that wait finished wakes it)
-    assert!(!s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
+    assert!(
+        !s.sent().iter().any(|(t, _)| t == LEAD_TERM),
+        "{:?}",
+        s.sent()
+    );
     // wait recorded that it delivered (a redelivery after the lock frees sends nothing)
     let ds = deliveries_of(&s, "report");
     assert!(
@@ -4103,7 +4161,11 @@ fn lead_wait_at_its_limit_returns_a_message_that_came_meanwhile() {
     let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("Got: 1 unread (request"), "{}", o.stdout);
-    assert!(!s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
+    assert!(
+        !s.sent().iter().any(|(t, _)| t == LEAD_TERM),
+        "{:?}",
+        s.sent()
+    );
 }
 
 /// A delivery that runs while a wait at its limit reads the ledger once more does not hc send what the wait returns: the
@@ -4137,7 +4199,11 @@ fn lead_wait_at_its_limit_and_a_delivery_at_its_reread_pass_a_message_once() {
     assert_eq!(p.code, 0, "{}\n{}", p.stdout, p.stderr);
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("Got: 1 unread (request"), "{}", o.stdout);
-    assert!(!s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
+    assert!(
+        !s.sent().iter().any(|(t, _)| t == LEAD_TERM),
+        "{:?}",
+        s.sent()
+    );
 }
 
 #[test]
@@ -4154,21 +4220,25 @@ fn report_to_idle_lead_without_wait_is_sent_by_hc() {
     let o = run(d.args(["report"]), None);
     o.ok();
     assert!(o.stdout.contains("delivered"), "{}", o.stdout);
-    assert!(s.sent().iter().any(|(t, _)| t == SHORT), "{:?}", s.sent());
+    assert!(
+        s.sent().iter().any(|(t, _)| t == LEAD_TERM),
+        "{:?}",
+        s.sent()
+    );
 }
 
 #[test]
 fn next_shows_blocked_worker_and_how_to_cancel() {
     let s = lab("repo");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    s.set_status("demox-t1", "blocked");
+    s.set_status("bnt-demox-t1", "blocked");
     let (out, last) = next_last(&s);
     assert!(
         out.starts_with("Phase: blocked (waiting for permission: 1)"),
         "{out}"
     );
     assert!(
-        out.contains("- t1: the worker is waiting for permission (terminal demox-t1). Do not answer the permission prompt"),
+        out.contains("- t1: the worker is waiting for permission (terminal bnt-demox-t1). Do not answer the permission prompt"),
         "{out}"
     );
     // the rules for waiting for permission (lead-workers.md) are pointed to by absolute path
@@ -4180,15 +4250,15 @@ fn next_shows_blocked_worker_and_how_to_cancel() {
         )),
         "{out}"
     );
-    assert!(last.contains("hc read demox-t1"), "{out}");
-    assert!(last.contains("hc interrupt demox-t1"), "{out}");
+    assert!(last.contains("hc read bnt-demox-t1"), "{out}");
+    assert!(last.contains("hc interrupt bnt-demox-t1"), "{out}");
     assert!(
         last.contains(&format!("{} post rework {T}", names::BIN)),
         "{out}"
     );
     assert!(last.contains("post question"), "{out}");
     // when the permission wait clears, it is working again
-    s.set_status("demox-t1", "working");
+    s.set_status("bnt-demox-t1", "working");
     let (out, _) = next_last(&s);
     assert!(out.contains("- t1: the worker is working"), "{out}");
 }
@@ -4198,17 +4268,19 @@ fn next_for_blocked_reviewer_says_reviewer_again_not_rework() {
     let s = lab("repo");
     start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
     run(herd(&s).args(["reviewer", T]), None).ok();
-    s.set_status("demox-t1-reviewer", "blocked");
+    s.set_status("bnt-demox-t1-reviewer", "blocked");
     let (out, last) = next_last(&s);
     assert!(
         out.starts_with("Phase: blocked (waiting for permission: 1)"),
         "{out}"
     );
     assert!(
-        out.contains("- t1: the reviewer is waiting for permission (terminal demox-t1-reviewer)"),
+        out.contains(
+            "- t1: the reviewer is waiting for permission (terminal bnt-demox-t1-reviewer)"
+        ),
         "{out}"
     );
-    assert!(last.contains("hc interrupt demox-t1-reviewer"), "{out}");
+    assert!(last.contains("hc interrupt bnt-demox-t1-reviewer"), "{out}");
     assert!(
         last.contains(&format!("{} reviewer {T} --again", names::BIN)),
         "{out}"
@@ -4233,20 +4305,20 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     o.ok();
     assert!(
         o.stdout
-            .contains("Stopped and removed: reviewer demox-t1-reviewer (--again)"),
+            .contains("Stopped and removed: reviewer bnt-demox-t1-reviewer (--again)"),
         "{}",
         o.stdout
     );
     assert_eq!(s.hc_run_count(), n + 1);
     // a working reviewer is not touched, even with --again
-    s.set_status("demox-t1-reviewer", "working");
+    s.set_status("bnt-demox-t1-reviewer", "working");
     let o = run(herd(&s).args(["reviewer", T, "--again"]), None);
     o.ok();
     assert!(o.stdout.contains("working; nothing done"), "{}", o.stdout);
     assert_eq!(s.hc_run_count(), n + 1);
     // the worker's report came after the reviewer started (after a rework): the earlier reviewer is stopped and
     // started again, even while it is working
-    s.set_status("demox-t1-reviewer", "working");
+    s.set_status("bnt-demox-t1-reviewer", "working");
     // Order by time explicitly: the reviewer launches are earlier than the report below
     s.db()
         .execute(
@@ -4261,7 +4333,7 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     o.ok();
     assert!(
         o.stdout.contains(
-            "Stopped and removed: reviewer demox-t1-reviewer (reviewer of an earlier round"
+            "Stopped and removed: reviewer bnt-demox-t1-reviewer (reviewer of an earlier round"
         ),
         "{}",
         o.stdout
@@ -4271,7 +4343,7 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     assert!(
         fs::read_to_string(s.dir.join("hc-calls.log"))
             .unwrap()
-            .contains("kill --json demox-t1-reviewer")
+            .contains("kill --json bnt-demox-t1-reviewer")
     );
 }
 
@@ -4299,7 +4371,7 @@ fn strays_sandbox() -> Sandbox {
     )
     .ok();
     s.bind(DONE_JOB, "worker", Some("a1"), "bind-old-a1", None);
-    s.set_job_term("oldy-a1", DONE_JOB, "working");
+    s.set_job_term("bnt-oldy-a1", DONE_JOB, "working");
     s.bind(
         HELD_JOB,
         "reviewer",
@@ -4307,14 +4379,13 @@ fn strays_sandbox() -> Sandbox {
         "bind-held-b1-reviewer",
         None,
     );
-    // with dev bind the reviewer's terminal name is <short>-<task> (no -reviewer as in the real one)
-    s.set_job_term("heldz-b1", HELD_JOB, "idle");
+    s.set_job_term("bnt-heldz-b1-reviewer", HELD_JOB, "idle");
     // a worker of a done job that has already stopped (not counted)
     s.bind(DONE_JOB, "worker", Some("a2"), "bind-old-a2", None);
-    s.set_status("oldy-a2", "finished");
+    s.set_status("bnt-oldy-a2", "finished");
     // a worker of a running job (not counted, not removed)
     s.bind(JOB, "worker", Some(T), "bind-worker-t1", None);
-    s.set_status(&format!("{SHORT}-{T}"), "working");
+    s.set_status(&format!("{LEAD_TERM}-{T}"), "working");
     s
 }
 
@@ -4331,12 +4402,12 @@ fn status_warns_about_stray_workers_of_closed_jobs() {
     o.ok();
     assert!(o.stdout.contains("Stray workers: 2"), "{}", o.stdout);
     assert!(
-        o.stdout.contains("oldy-a1") && o.stdout.contains(DONE_JOB),
+        o.stdout.contains("bnt-oldy-a1") && o.stdout.contains(DONE_JOB),
         "{}",
         o.stdout
     );
     assert!(
-        o.stdout.contains("heldz-b1") && o.stdout.contains(HELD_JOB),
+        o.stdout.contains("bnt-heldz-b1-reviewer") && o.stdout.contains(HELD_JOB),
         "{}",
         o.stdout
     );
@@ -4346,8 +4417,12 @@ fn status_warns_about_stray_workers_of_closed_jobs() {
         o.stdout
     );
     assert!(o.stdout.contains("cleanup --stray"), "{}", o.stdout);
-    assert!(!o.stdout.contains("oldy-a2"), "{}", o.stdout);
-    assert!(!o.stdout.contains(&format!("{SHORT}-{T}")), "{}", o.stdout);
+    assert!(!o.stdout.contains("bnt-oldy-a2"), "{}", o.stdout);
+    assert!(
+        !o.stdout.contains(&format!("{LEAD_TERM}-{T}")),
+        "{}",
+        o.stdout
+    );
     let o = run(fore(&s).args(["status", "--brief"]), None);
     o.ok();
     assert!(o.stdout.contains("Stray workers: 2"), "{}", o.stdout);
@@ -4358,7 +4433,7 @@ fn status_warns_about_stray_workers_of_closed_jobs() {
         .as_array()
         .unwrap_or_else(|| panic!("{v}"));
     let names: Vec<&str> = a.iter().map(|x| x["term"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["heldz-b1", "oldy-a1"], "{v}");
+    assert_eq!(names, vec!["bnt-heldz-b1-reviewer", "bnt-oldy-a1"], "{v}");
     assert_eq!(a[1]["job"], DONE_JOB);
     assert_eq!(a[1]["task"], "a1");
 }
@@ -4380,7 +4455,7 @@ fn status_does_not_warn_when_hc_does_not_answer() {
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
     assert!(v["stray_workers"].is_null(), "{v}");
     // hc does not answer get (hangs)
-    s.set_status("oldy-a1", "hang");
+    s.set_status("bnt-oldy-a1", "hang");
     let o = run(fore(&s).args(["status"]), None);
     o.ok();
     assert!(!o.stdout.contains("Stray workers"), "{}", o.stdout);
@@ -4394,17 +4469,17 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
     let o = run(fore(&s).args(["cleanup", "--stray"]), None);
     o.ok();
     assert!(
-        o.stdout.contains("oldy-a1") && o.stdout.contains("heldz-b1"),
+        o.stdout.contains("bnt-oldy-a1") && o.stdout.contains("bnt-heldz-b1-reviewer"),
         "{}",
         o.stdout
     );
     let calls = s.hc_calls();
-    for t in ["oldy-a1", "heldz-b1"] {
+    for t in ["bnt-oldy-a1", "bnt-heldz-b1-reviewer"] {
         let k = calls.iter().position(|c| c == &format!("kill --json {t}"));
         let r = calls.iter().position(|c| c == &format!("rm --json {t}"));
         assert!(k.is_some() && r.is_some() && k < r, "{t} {calls:?}");
     }
-    let running = format!("{SHORT}-{T}");
+    let running = format!("{LEAD_TERM}-{T}");
     assert!(
         !calls
             .iter()
@@ -4412,7 +4487,7 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
         "{calls:?}"
     );
     assert!(
-        !calls.iter().any(|c| c == "kill --json oldy-a2"),
+        !calls.iter().any(|c| c == "kill --json bnt-oldy-a2"),
         "{calls:?}"
     );
     assert!(s.dir.join("hc-status").join(&running).exists());
@@ -4428,8 +4503,8 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
     assert_eq!(
         evs,
         vec![
-            (HELD_JOB.to_string(), "heldz-b1".to_string()),
-            (DONE_JOB.to_string(), "oldy-a1".to_string())
+            (HELD_JOB.to_string(), "bnt-heldz-b1-reviewer".to_string()),
+            (DONE_JOB.to_string(), "bnt-oldy-a1".to_string())
         ]
     );
     // no warning any more, and a second run has nothing to clean up (no new event, no new kill)
@@ -4460,13 +4535,16 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
 #[test]
 fn cleanup_stray_leaves_a_terminal_without_the_job_label() {
     let s = strays_sandbox();
-    s.set_labels("oldy-a1", &serde_json::json!({ "other.role": "worker" }));
+    s.set_labels(
+        "bnt-oldy-a1",
+        &serde_json::json!({ "other.role": "worker" }),
+    );
     let o = run(fore(&s).args(["status"]), None);
     o.ok();
-    assert!(!o.stdout.contains("oldy-a1"), "{}", o.stdout);
+    assert!(!o.stdout.contains("bnt-oldy-a1"), "{}", o.stdout);
     run(fore(&s).args(["cleanup", "--stray"]), None).ok();
     assert!(
-        !s.hc_calls().iter().any(|c| c == "kill --json oldy-a1"),
+        !s.hc_calls().iter().any(|c| c == "kill --json bnt-oldy-a1"),
         "{:?}",
         s.hc_calls()
     );
@@ -4475,7 +4553,7 @@ fn cleanup_stray_leaves_a_terminal_without_the_job_label() {
 #[test]
 fn cleanup_stray_refuses_when_hc_does_not_answer() {
     let s = strays_sandbox();
-    s.set_status("oldy-a1", "hang");
+    s.set_status("bnt-oldy-a1", "hang");
     let o = run(fore(&s).args(["cleanup", "--stray"]), None);
     o.fails(13);
     assert!(!s.hc_calls().iter().any(|c| c.starts_with("kill")));
@@ -5154,14 +5232,14 @@ fn worker_cmd(s: &Sandbox, role: &str, task: &str, bind: &str, sid: &str) -> Com
 fn report_from_worker_before_relaunch_is_refused_as_old_attempt() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    let old_bind = s.bind_of("demox-t1");
+    let old_bind = s.bind_of("bnt-demox-t1");
     report_done(&s, T);
     let sha0 = s.task_col::<Option<String>>(T, "report_sha");
     // rework → the worker went down and is started again (a new bind)
     run(herd(&s).args(["post", "rework", T]), Some("fix it")).ok();
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     run(herd(&s).args(["worker", T]), None).ok();
-    assert_ne!(s.bind_of("demox-t1"), old_bind);
+    assert_ne!(s.bind_of("bnt-demox-t1"), old_bind);
     // the worker of the earlier attempt (still running) reports late → refused; the ledger does not change
     fs::write(
         job_dir(&s).join("reports/t1.md"),
@@ -5225,7 +5303,7 @@ fn reviewer_report_after_newer_worker_report_is_refused_as_old_attempt() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let reviewer_bind = s.bind_of("demox-t1-reviewer");
+    let reviewer_bind = s.bind_of("bnt-demox-t1-reviewer");
     s.session_start("reviewer", JOB, Some(T), &reviewer_bind, "session-reviewer");
     // move the time the reviewer started back (no rows in the same millisecond; no fixed sleep)
     s.db()
@@ -5252,7 +5330,7 @@ fn reviewer_report_after_newer_worker_report_is_refused_as_old_attempt() {
     assert!(!reports(&s).iter().any(|r| r.0 == "reviewer:t1"));
     // the reviewer started again (the current attempt) can report
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let reviewer_bind2 = s.bind_of("demox-t1-reviewer");
+    let reviewer_bind2 = s.bind_of("bnt-demox-t1-reviewer");
     assert_ne!(reviewer_bind2, reviewer_bind);
     s.session_start(
         "reviewer",
@@ -5274,8 +5352,8 @@ fn worker_cannot_report_for_another_task() {
     let s = lab("scratch");
     start_worker(&s, T, &brief("true", "none", "no", None)).ok();
     start_worker(&s, "t2", &brief("true", "none", "no", None)).ok();
-    let b1 = s.bind_of("demox-t1");
-    let b2 = s.bind_of("demox-t2");
+    let b1 = s.bind_of("bnt-demox-t1");
+    let b2 = s.bind_of("bnt-demox-t2");
     s.session_start("worker", JOB, Some("t2"), &b2, "session-worker-t2");
     fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
     // the worker of t2 setting BANTO_TASK to t1 is refused: it differs from the bind's ledger row (worker:t2)
@@ -5493,7 +5571,7 @@ fn cleanup_task_stops_its_reviewer_too() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let bind = s.bind_of("demox-t1-reviewer");
+    let bind = s.bind_of("bnt-demox-t1-reviewer");
     s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     fs::write(job_dir(&s).join("reports/t1.reviewer.md"), "VERDICT: OK\n").unwrap();
     run(
@@ -5502,8 +5580,11 @@ fn cleanup_task_stops_its_reviewer_too() {
     )
     .ok();
     run(herd(&s).args(["cleanup", T]), None).ok();
-    assert_eq!(s.term_status("demox-t1").as_deref(), Some("gone"));
-    assert_eq!(s.term_status("demox-t1-reviewer").as_deref(), Some("gone"));
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    assert_eq!(
+        s.term_status("bnt-demox-t1-reviewer").as_deref(),
+        Some("gone")
+    );
 }
 
 // ---------------------------------------------------------------- the readers of the JSON version
@@ -6078,7 +6159,7 @@ fn nogit_machine_worker_copies_scope_files_to_backup_once() {
     // a restart after the worker changed things does not overwrite the copy (the original stays)
     fs::write(repo.join("config.toml"), "a = 2\n").unwrap();
     fs::write(repo.join("sub/c.txt"), "c\n").unwrap();
-    s.set_status("demox-t1", "finished");
+    s.set_status("bnt-demox-t1", "finished");
     let o = run(herd(&s).args(["worker", T]), None);
     o.ok();
     assert_eq!(

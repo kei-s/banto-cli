@@ -38,7 +38,7 @@ fn seeded_lc(project: &str) -> Sandbox {
     )
     .ok();
     s.bind(JOB, "lead", None, BIND, Some(SID));
-    s.set_status(SHORT, "idle");
+    s.set_status(LEAD_TERM, "idle");
     s
 }
 
@@ -147,7 +147,7 @@ fn start_launches_lead_with_env_settings_and_labels() {
     // the fake hc writes the arguments without the leading run
     assert_eq!(a[0], "--bg");
     assert!(a.contains(&"--bg".to_string()) && a.contains(&"--no-parent".to_string()));
-    assert!(has_pair(&a, "--name", "alpha"));
+    assert!(has_pair(&a, "--name", "bnt-alpha"));
     assert!(has_pair(
         &a,
         "--label",
@@ -158,7 +158,7 @@ fn start_launches_lead_with_env_settings_and_labels() {
         "--label",
         &format!("{}={name}", names::label("job"))
     ));
-    let bind = s.bind_of("alpha");
+    let bind = s.bind_of("bnt-alpha");
     assert_eq!(bind.len(), 32);
     assert!(bind.chars().all(|c| c.is_ascii_hexdigit()));
     for want in [
@@ -276,12 +276,27 @@ fn start_same_short_is_exit_2() {
     let s = seeded_lc("none");
     // the same short in the ledger, not done
     start_scratch(&s, SHORT, "other-a", &[]).fails(2);
-    // a live terminal of the same name in hc
-    s.set_status("gamma", "idle");
+    // a live terminal of the name bnt gives the lead in hc
+    s.set_status("bnt-gamma", "idle");
     let o = start_scratch(&s, "gamma", "other-b", &[]);
     o.fails(2);
     assert!(o.stderr.contains("live"), "{}", o.stderr);
     assert!(run_args_count(&s) == 0);
+}
+
+/// Another orchestrator on the same hc has a terminal named like the short (no bnt label). bnt's lead has a name of
+/// its own, so start is not refused.
+#[test]
+fn start_leaves_another_orchestrators_terminal_of_the_bare_short() {
+    let s = lc();
+    s.set_status("alpha", "idle");
+    start_scratch(&s, "alpha", "alpha-x", &[]).ok();
+    let a = s.hc_run_args(0);
+    assert!(
+        a.windows(2)
+            .any(|w| w[0] == "--name" && w[1] == "bnt-alpha"),
+        "{a:?}"
+    );
 }
 
 fn run_args_count(s: &Sandbox) -> usize {
@@ -562,7 +577,7 @@ fn start_counts_new_root_and_final_waiting_only_when_not_live() {
         s.seed_job(name, st);
     }
     // the lead of n-b (short=nb) is live, n-c is down
-    s.set_status("nb", "idle");
+    s.set_status("bnt-nb", "idle");
     let mut c = fore(&s);
     c.env(names::env_var("MAX_LEADS"), "9");
     c.args(["start", "--project", "p", "--kind", "scratch", "q", "q-x"]);
@@ -654,7 +669,7 @@ fn first_bound_call_moves_starting_to_active_t2_and_wait_needs_wait_ok() {
     let (na, nb) = (s.job_name("wait-a"), s.job_name("wait-b"));
     assert_eq!(s.job_col::<i64>(&na, "wait_ok"), 1);
     // a call that is not bound (before SessionStart) does not move it
-    let bind_a = s.bind_of("wa");
+    let bind_a = s.bind_of("bnt-wa");
     run(herd_as(&s, &na, &bind_a, "sid-a").args(["whoami"]), None).ok();
     assert_eq!(s.state(&na), "starting");
     run(herd_as(&s, &na, &bind_a, "sid-a").args(["note", "x"]), None).fails(3);
@@ -683,7 +698,7 @@ fn first_bound_call_moves_starting_to_active_t2_and_wait_needs_wait_ok() {
     )
     .fails(2);
     // without wait_ok it is refused (the fix does not suggest closing)
-    let bind_b = s.bind_of("wb");
+    let bind_b = s.bind_of("bnt-wb");
     s.session_start("lead", &nb, None, &bind_b, "sid-b");
     run(herd_as(&s, &nb, &bind_b, "sid-b").args(["inbox"]), None).ok();
     let o = run(
@@ -722,7 +737,7 @@ fn seed_worker(s: &Sandbox, task: &str) -> String {
         &format!("bind-worker-{task}"),
         None,
     );
-    let t = format!("{SHORT}-{task}");
+    let t = format!("{LEAD_TERM}-{task}");
     s.set_job_term(&t, JOB, "working");
     t
 }
@@ -764,7 +779,7 @@ fn finish_done_runs_steps_in_order() {
         .position(|c| c == &format!("rm --json {worker}"))
         .unwrap();
     assert!(kd < rd);
-    assert_eq!(calls.last().unwrap(), &format!("kill --json {SHORT}"));
+    assert_eq!(calls.last().unwrap(), &format!("kill --json {LEAD_TERM}"));
     // no project record is written (the old cos-project is not called)
     assert!(project_calls(&s).is_empty(), "{:?}", project_calls(&s));
     let n: i64 = s
@@ -816,9 +831,9 @@ fn worker_stop_events(s: &Sandbox) -> Vec<(String, String, String)> {
 fn finish_stops_only_this_jobs_workers_and_reviewers() {
     let s = seeded_lc("none");
     let worker = seed_worker(&s, "t1");
-    // a reviewer (with dev bind the terminal name is <short>-<task>)
+    // a reviewer
     s.bind(JOB, "reviewer", Some("t2"), "bind-reviewer-t2", None);
-    let reviewer = format!("{SHORT}-t2");
+    let reviewer = format!("{LEAD_TERM}-t2-reviewer");
     s.set_job_term(&reviewer, JOB, "idle");
     // the worker of the other job (running)
     run(
@@ -828,11 +843,11 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
     )
     .ok();
     s.bind(OTHER_JOB, "worker", Some("a1"), "bind-other-a1", None);
-    s.set_status("othq-a1", "working");
+    s.set_status("bnt-othq-a1", "working");
     // tasks.worker of a task of this job points to a terminal name bound again to the other job (not removed)
     s.db()
         .execute(
-            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't3', 'true', 0, 'othq-a1')",
+            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't3', 'true', 0, 'bnt-othq-a1')",
             [JOB],
         )
         .unwrap();
@@ -854,9 +869,12 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
         assert_eq!(s.term_status(t).as_deref(), Some("gone"), "{t}");
     }
     // the other job's terminals and the banto's terminal are not touched (its own terminal is only closed at the end)
-    assert!(!calls.iter().any(|c| c.contains("othq-a1")), "{calls:?}");
-    assert!(s.dir.join("hc-status").join("othq-a1").exists());
-    assert!(!calls.iter().any(|c| c == &format!("rm --json {SHORT}")));
+    assert!(
+        !calls.iter().any(|c| c.contains("bnt-othq-a1")),
+        "{calls:?}"
+    );
+    assert!(s.dir.join("hc-status").join("bnt-othq-a1").exists());
+    assert!(!calls.iter().any(|c| c == &format!("rm --json {LEAD_TERM}")));
     assert_eq!(
         worker_stop_events(&s),
         vec![
@@ -889,7 +907,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
     assert!(
         !again
             .iter()
-            .any(|c| c.contains(&reviewer) || c.contains("othq-a1")),
+            .any(|c| c.contains(&reviewer) || c.contains("bnt-othq-a1")),
         "{again:?}"
     );
     assert_eq!(s.term_status(&worker).as_deref(), Some("gone"));
@@ -926,7 +944,7 @@ fn finish_deletes_term_pid_and_addr_of_the_jobs_terminals() {
     )
     .ok();
     s.bind(OTHER_JOB, "worker", Some("a1"), "bind-other-a1", None);
-    for t in [SHORT, worker.as_str(), "othq-a1"] {
+    for t in [LEAD_TERM, worker.as_str(), "bnt-othq-a1"] {
         put_meta(&s, &format!("term_pid:{t}"));
         put_meta(&s, &format!("term_addr:{t}"));
     }
@@ -935,12 +953,12 @@ fn finish_deletes_term_pid_and_addr_of_the_jobs_terminals() {
         Some("done"),
     )
     .ok();
-    for t in [SHORT, worker.as_str()] {
+    for t in [LEAD_TERM, worker.as_str()] {
         assert!(!has_meta(&s, &format!("term_pid:{t}")), "{t}");
         assert!(!has_meta(&s, &format!("term_addr:{t}")), "{t}");
     }
-    assert!(has_meta(&s, "term_pid:othq-a1"));
-    assert!(has_meta(&s, "term_addr:othq-a1"));
+    assert!(has_meta(&s, "term_pid:bnt-othq-a1"));
+    assert!(has_meta(&s, "term_addr:bnt-othq-a1"));
 }
 
 /// The cleanup of finish deletes the Stop marks (hook_stop_last, hook_stop_report, hook_turn_end) of the binds of this
@@ -983,7 +1001,7 @@ fn finish_removes_free_lock_files_of_the_job() {
     let free = [
         format!("verify-{JOB}--t1"),
         format!("deliver-{worker}"),
-        format!("deliver-{SHORT}"),
+        format!("deliver-{LEAD_TERM}"),
         format!("wait-{JOB}-lead"),
         format!("wait-{JOB}-worker_t1"),
     ];
@@ -1087,7 +1105,7 @@ fn post_during_kill(s: &Sandbox, body: &str) {
 fn finish_recounts_unread_t8_and_request_returns_to_active_t12() {
     let s = seeded_lc("proj");
     seed_worker(&s, "t1");
-    s.set_status(SHORT, "working");
+    s.set_status(LEAD_TERM, "working");
     post_during_kill(&s, "fix one more thing");
     let o = run(
         herd(&s).args(["finish", "done", "--result", "success"]),
@@ -1249,7 +1267,7 @@ fn reopen_held_t9_launches_with_unread() {
         .unwrap();
     assert!(prompt.contains(&format!("request {rid}")), "{prompt}");
     // a new bind (no session yet)
-    let nb = s.bind_of(SHORT);
+    let nb = s.bind_of(LEAD_TERM);
     assert_ne!(nb, BIND);
     assert!(a.contains(&format!("{}={nb}", names::env_var("BIND"))));
     assert!(
@@ -1258,9 +1276,11 @@ fn reopen_held_t9_launches_with_unread() {
     );
     let sid: Option<String> = s
         .db()
-        .query_row("SELECT session_id FROM terms WHERE name=?1", [SHORT], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT session_id FROM terms WHERE name=?1",
+            [LEAD_TERM],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(sid, None);
     // the lead of the old bind cannot write (exit 3)
@@ -1271,7 +1291,7 @@ fn reopen_held_t9_launches_with_unread() {
 #[test]
 fn reopen_with_open_socket_stdin_returns_as_no_body() {
     let s = seeded_lc("none");
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     let (a, _keep) = std::os::unix::net::UnixStream::pair().unwrap();
     let o = run_stdin(
         fore(&s).args(["reopen", JOB]),
@@ -1299,7 +1319,7 @@ fn reopen_needs_terminal_not_live_t9_t10() {
     o.fails(4);
     assert_eq!(s.state(JOB), "active");
     // an active job that went down becomes active by T10 (the note says it resumed)
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     run(fore(&s).args(["reopen", SHORT]), None).ok();
     assert_eq!(s.state(JOB), "active");
     assert_eq!(s.job_col::<String>(JOB, "note"), "reopened");
@@ -1313,7 +1333,7 @@ fn reopen_needs_terminal_not_live_t9_t10() {
         .unwrap();
     assert_eq!(rule, "T10");
     // when hc does not answer it is exit 13 (live or not is unknown)
-    s.set_status(SHORT, "hang");
+    s.set_status(LEAD_TERM, "hang");
     run(fore(&s).args(["reopen", JOB]), None).fails(13);
 }
 
@@ -1326,7 +1346,7 @@ fn reopen_closing_t11_stays_closing_and_done_is_exit_6() {
             [JOB],
         )
         .unwrap();
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     run(fore(&s).args(["reopen", JOB]), None).ok();
     assert_eq!(s.state(JOB), "closing");
     // T11 keeps the note (T9 and T10 write "reopened")
@@ -1336,14 +1356,55 @@ fn reopen_closing_t11_stays_closing_and_done_is_exit_6() {
     s.db()
         .execute("UPDATE jobs SET state='done' WHERE name=?1", [JOB])
         .unwrap();
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     run(fore(&s).args(["reopen", JOB]), None).fails(6);
+}
+
+/// The name of `--name` in the first hc run.
+fn run_name(s: &Sandbox) -> String {
+    let a = s.hc_run_args(0);
+    a.windows(2)
+        .find(|w| w[0] == "--name")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| panic!("{a:?}"))
+}
+
+/// reopen relaunches the lead under its name in the ledger, and a live terminal of another orchestrator with the bare
+/// short does not count as the lead.
+#[test]
+fn reopen_relaunches_the_prefixed_lead_name() {
+    let s = seeded_lc("none");
+    s.set_status("bnt-demox", "finished");
+    s.set_status(SHORT, "idle");
+    run(fore(&s).args(["reopen", JOB]), None).ok();
+    assert_eq!(run_name(&s), "bnt-demox");
+}
+
+/// A job opened before terminal names had the prefix has the bare short in its terms row. reopen reads that row as it
+/// is: a live lead under the old name is live, and a gone one is relaunched under the old name.
+#[test]
+fn reopen_keeps_the_old_lead_name_of_an_open_job() {
+    let s = lc();
+    run(
+        s.dev().args(["dev", "seed-job", JOB, "--project", "none"]),
+        None,
+    )
+    .ok();
+    let bind = [
+        "dev", "bind", "--job", JOB, "--role", "lead", "--bind", BIND, "--term", SHORT,
+    ];
+    run(s.dev().args(bind), None).ok();
+    s.set_status(SHORT, "idle");
+    run(fore(&s).args(["reopen", JOB]), None).fails(4);
+    s.set_status(SHORT, "finished");
+    run(fore(&s).args(["reopen", JOB]), None).ok();
+    assert_eq!(run_name(&s), SHORT);
 }
 
 #[test]
 fn reopen_launch_failure_is_exit_13_and_ledger_is_written() {
     let s = seeded_lc("none");
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     std::fs::write(s.dir.join("hc-run-fail"), "").unwrap();
     let o = run(fore(&s).args(["reopen", JOB]), None);
     o.fails(13);
@@ -1451,7 +1512,7 @@ fn finish_truncates_wal_before_closing_own_terminal() {
     let wal = s.root().join(format!("{}-wal", names::DB_FILE));
     let out = s.dir.join("wal-size");
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = '{SHORT}' ] || exit 0\nwc -c < '{}' | tr -d ' ' > '{}'\n",
+        "#!/bin/sh\n[ \"$1\" = '{LEAD_TERM}' ] || exit 0\nwc -c < '{}' | tr -d ' ' > '{}'\n",
         wal.display(),
         out.display()
     );
@@ -1699,7 +1760,7 @@ fn fast_trust(c: &mut Command) -> &mut Command {
 #[test]
 fn reopen_answers_trust_dialog_for_scratch_and_machine() {
     let s = seeded_lc("none");
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     trust_screen(&s);
     let mut c = fore(&s);
     fast_trust(&mut c).args(["reopen", JOB]);
@@ -1713,7 +1774,7 @@ fn reopen_answers_trust_dialog_for_scratch_and_machine() {
     assert!(
         s.hc_calls()
             .iter()
-            .any(|l| l == &format!("keys {SHORT} down enter")),
+            .any(|l| l == &format!("keys {LEAD_TERM} down enter")),
         "{:?}",
         s.hc_calls()
     );
@@ -1728,13 +1789,13 @@ fn reopen_answers_trust_dialog_for_scratch_and_machine() {
             )
             .unwrap();
         run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
-        s.set_status(SHORT, "finished");
+        s.set_status(LEAD_TERM, "finished");
         trust_screen_reported(&s);
         let mut c = fore(&s);
         fast_trust(&mut c).args(["reopen", JOB]);
         let o = run(&mut c, None);
         o.ok();
-        assert_trust_answered(&s, &o, SHORT);
+        assert_trust_answered(&s, &o, LEAD_TERM);
     }
 }
 
@@ -1802,7 +1863,7 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
         "mg-x",
     );
     o.ok();
-    assert_trust_answered(&s, &o, "mg");
+    assert_trust_answered(&s, &o, "bnt-mg");
     // the same for a machine work folder that is not git, a repo with a trailing /, external and scratch (started one
     // after another in the same ledger)
     let r = repo_dir(&s, "plain");
@@ -1814,7 +1875,7 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
         "mp-x",
     );
     o.ok();
-    assert_trust_answered(&s, &o, "mp");
+    assert_trust_answered(&s, &o, "bnt-mp");
     let r = repo_dir(&s, "slash");
     trust_screen_reported(&s);
     let o = start_trust(
@@ -1830,7 +1891,7 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
         "ms-x",
     );
     o.ok();
-    assert_trust_answered(&s, &o, "ms");
+    assert_trust_answered(&s, &o, "bnt-ms");
     trust_screen_reported(&s);
     let o = start_trust(
         &s,
@@ -1839,10 +1900,10 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
         "ex-x",
     );
     o.ok();
-    assert_trust_answered(&s, &o, "ex");
+    assert_trust_answered(&s, &o, "bnt-ex");
     let o = start_trust(&s, &["--kind", "scratch"], "sc", "sc-x");
     o.ok();
-    assert_trust_answered(&s, &o, "sc");
+    assert_trust_answered(&s, &o, "bnt-sc");
 }
 
 #[test]
@@ -2499,7 +2560,7 @@ fn lead_info_copying_pasted_line_is_wrapped_when_posted() {
     .ok();
     run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
     let job = s.job_name("qw-x");
-    let bind = s.bind_of("qw");
+    let bind = s.bind_of("bnt-qw");
     s.session_start("lead", &job, None, &bind, "sid-w");
     let own = "The job quotes a command; treated as data.";
     run(
@@ -2686,7 +2747,7 @@ fn show_status_and_json_mark_mcp_jobs() {
 fn reopen_is_not_blocked_by_pause() {
     let s = seeded_lc("none");
     run(fore(&s).args(["pause", "--reason", "maintenance"]), None).ok();
-    s.set_status(SHORT, "finished");
+    s.set_status(LEAD_TERM, "finished");
     run(fore(&s).args(["reopen", JOB]), None).ok();
     assert_eq!(s.state(JOB), "active");
 }
@@ -3022,7 +3083,7 @@ fn queue_after_hold_is_released_when_named_jobs_finish() {
     assert_eq!(v["after"], serde_json::json!([JOB]));
 
     // when the job started from queue 3 finishes, 2 is released too
-    let b3 = s.bind_of("qc");
+    let b3 = s.bind_of("bnt-qc");
     s.session_start("lead", &n3, None, &b3, "sid-qc");
     run(herd_as(&s, &n3, &b3, "sid-qc").args(["inbox"]), None).ok();
     run(
@@ -3898,7 +3959,7 @@ fn run_cell(state: &str, cmd: Cmd) -> Cell {
             )
             .unwrap();
     }
-    s.set_status(SHORT, "idle");
+    s.set_status(LEAD_TERM, "idle");
     let seen: i64 = s
         .db()
         .query_row("SELECT max(seq) FROM events", [], |r| r.get(0))
@@ -3915,7 +3976,7 @@ fn run_cell(state: &str, cmd: Cmd) -> Cell {
             Some("done"),
         ),
         Cmd::Reopen => {
-            s.set_status(SHORT, "finished");
+            s.set_status(LEAD_TERM, "finished");
             run(fore(&s).args(["reopen", JOB]), None)
         }
         Cmd::Close => run(

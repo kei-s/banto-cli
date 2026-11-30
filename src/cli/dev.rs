@@ -92,13 +92,11 @@ pub(super) fn cmd_dev(rest: &[String], env: &Env) -> Res<()> {
                 .read(|tx| message::get_job(tx, job))?
                 .map(|r| r.short)
                 .ok_or_else(|| Fail::usage(format!("no job {job}"), usage.clone()))?;
-            let term = a
-                .val("term")
-                .map(str::to_string)
-                .unwrap_or_else(|| match role.task() {
-                    Some(t) => format!("{short}-{t}"),
-                    None => short.clone(),
-                });
+            let term = match (a.val("term"), role.job_term()) {
+                (Some(t), _) => t.to_string(),
+                (None, Some(t)) => t.name(&short),
+                (None, None) => return Err(Fail::usage("--term is required", usage.clone())),
+            };
             let outcome = l.write(|tx| {
                 context::register_term(tx, &term, job, &role, bind)?;
                 match a.val("session") {

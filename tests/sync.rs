@@ -523,7 +523,7 @@ fn sync_then_final_approval_enables_automerge_on_synced_head() {
     let fid = f.message_id();
     r.s.after_last_record();
     // the lead's terminal (fake hc) is running
-    r.s.set_status("demox", "idle");
+    r.s.set_status(LEAD_TERM, "idle");
     r.s.approve_button(JOB);
     let mut fc = r.s.banto();
     r.s.with_hc(&mut fc);

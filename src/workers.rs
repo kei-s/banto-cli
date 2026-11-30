@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use crate::brief::{self, Brief};
-use crate::context::{Ctx, Role, RoleKind};
+use crate::context::{Ctx, JobTerm, Role, RoleKind};
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::flow;
@@ -32,7 +32,7 @@ pub const TRUST_POLL_MS: u64 = 2_000;
 /// The mark of the added-folder prompt (when an `--add-dir` folder is not trusted; the next line shows the folder's
 /// absolute path).
 pub const ADD_DIR_MARK: &str = "Adding a new directory:";
-/// The limit of a terminal name (32 characters; a reviewer adds `-reviewer`).
+/// The limit of a terminal name without [`names::TERM_PREFIX`] (32 characters; a reviewer adds `-reviewer`).
 pub const TERM_MAX: usize = 32;
 /// The limit of reworks (the third is refused).
 pub const REWORK_MAX: i64 = 2;
@@ -67,14 +67,6 @@ pub fn wt_dir(root: &Path, job: &str) -> PathBuf {
 
 pub fn wt_path(root: &Path, job: &str, task: &str) -> PathBuf {
     wt_dir(root, job).join(task)
-}
-
-pub fn worker_term(short: &str, task: &str) -> String {
-    format!("{short}-{task}")
-}
-
-pub fn reviewer_term(short: &str, task: &str) -> String {
-    format!("{short}-{task}-reviewer")
 }
 
 /// The worker's branch (`banto/<theme>--<task>`).
@@ -764,12 +756,13 @@ pub fn worker_precheck(
             ),
         ));
     }
-    let term = if reviewer {
-        reviewer_term(&r.short, task)
+    let jt = if reviewer {
+        JobTerm::Reviewer(task)
     } else {
-        worker_term(&r.short, task)
+        JobTerm::Worker(task)
     };
-    let max = TERM_MAX + if reviewer { 4 } else { 0 };
+    let term = crate::context::job_term(conn, &r.name, &r.short, jt)?;
+    let max = TERM_MAX + names::TERM_PREFIX.len() + if reviewer { 4 } else { 0 };
     if term.chars().count() > max {
         return Err(Fail::usage(
             format!("terminal name {term} is longer than {max} characters"),

@@ -78,10 +78,10 @@ fn start_surface_sdk_launches_lead_host() {
         .unwrap_or_else(|| panic!("the host was not started: {a:?}"));
     let h = &a[host..];
     assert!(has_pair(h, "--role", "lead"), "{a:?}");
-    assert!(has_pair(h, "--term", "alpha"), "{a:?}");
+    assert!(has_pair(h, "--term", "bnt-alpha"), "{a:?}");
     let bind: String = s
         .db()
-        .query_row("SELECT bind FROM terms WHERE name='alpha'", [], |r| {
+        .query_row("SELECT bind FROM terms WHERE name='bnt-alpha'", [], |r| {
             r.get(0)
         })
         .unwrap();
@@ -100,7 +100,7 @@ fn start_surface_sdk_launches_lead_host() {
     let (sid, role, surface, job): (String, String, String, Option<String>) = s
         .db()
         .query_row(
-            "SELECT session_id, role, surface, job FROM convs WHERE term='alpha'",
+            "SELECT session_id, role, surface, job FROM convs WHERE term='bnt-alpha'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -148,7 +148,7 @@ fn worker_stays_terminal_in_sdk_job() {
     )
     .ok();
     s.bind(JOB, "lead", None, BIND, Some(SID));
-    s.set_status("demox", "idle");
+    s.set_status(LEAD_TERM, "idle");
     s.db()
         .execute("UPDATE jobs SET surface='sdk' WHERE name=?1", [JOB])
         .unwrap();
@@ -188,7 +188,7 @@ fn worker_stays_terminal_in_sdk_job() {
 // ---- delivery, cleanup and reopen ----------------------------------------------------------------------------------
 
 /// The lead's terminal name (the short of seed-job).
-const HTERM: &str = "demox";
+const HTERM: &str = LEAD_TERM;
 const HSID: &str = "sid-lead-sdk";
 
 /// A surface sdk job and its bound lead (terminal demox).
@@ -422,7 +422,7 @@ fn start_sdk_on_term_with_higher_closed_epoch_claims() {
     s.db()
         .execute(
             "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state, state_at)
-             VALUES ('sid-done', 'alpha', '20261101-alpha-old', 'lead', 'sdk', 2, '/work', 'closed', 1)",
+             VALUES ('sid-done', 'bnt-alpha', '20261101-alpha-old', 'lead', 'sdk', 2, '/work', 'closed', 1)",
             [],
         )
         .unwrap();
@@ -437,7 +437,7 @@ fn start_sdk_on_term_with_higher_closed_epoch_claims() {
         s.cmd().args([
             "sdk",
             "claim",
-            "alpha",
+            "bnt-alpha",
             "--epoch",
             &epoch,
             "--pid",
@@ -451,7 +451,7 @@ fn start_sdk_on_term_with_higher_closed_epoch_claims() {
     let job: Option<String> = s
         .db()
         .query_row(
-            "SELECT job FROM convs WHERE term='alpha' AND state='idle'",
+            "SELECT job FROM convs WHERE term='bnt-alpha' AND state='idle'",
             [],
             |r| r.get(0),
         )

@@ -16,7 +16,6 @@ use std::process::Command;
 use banto_cli::names;
 use common::*;
 
-const SHORT: &str = "demox";
 const T: &str = "t1";
 /// One job (kind) with a bound lead, a registered banto, fake hc and fake codex, and `[agent] kind = "codex"` plus
 /// `extra` in the config
@@ -27,7 +26,7 @@ fn lab(kind: &str, extra: &str) -> Sandbox {
     run(s.banto().args(["banto", "register"]), None).ok();
     run(s.dev().args(["dev", "seed-job", JOB, "--kind", kind]), None).ok();
     s.bind(JOB, "lead", None, BIND, Some(SID));
-    s.set_status(SHORT, "idle");
+    s.set_status(LEAD_TERM, "idle");
     s.write_config(&format!("[agent]\nkind = \"codex\"\n{extra}"));
     fs::create_dir_all(s.dir.join(".codex")).unwrap();
     fs::write(codex_config(&s), TRUSTED).unwrap();
@@ -158,7 +157,7 @@ fn worker_on_codex_without_the_start_mark_is_stopped() {
         .args(["worker", T]);
     run(&mut c, None).fails(13);
     assert!(codex_args(&s).is_some(), "codex did not start");
-    let term = format!("{SHORT}-{T}");
+    let term = format!("{LEAD_TERM}-{T}");
     assert!(
         s.hc_calls()
             .iter()
@@ -185,7 +184,7 @@ fn worker_on_codex_at_an_unknown_blocked_screen_without_the_mark_is_stopped() {
         .env(names::env_var("TRUST_WAIT_MS"), "300")
         .args(["worker", T]);
     run(&mut c, None).fails(13);
-    let term = format!("{SHORT}-{T}");
+    let term = format!("{LEAD_TERM}-{T}");
     assert!(
         s.hc_calls()
             .iter()
@@ -213,7 +212,7 @@ fn worker_on_codex_at_the_folder_trust_prompt_answers_it_with_enter() {
         .args(["worker", T]);
     // the fake screen stays: a start stopped at a prompt
     run(&mut c, None).fails(5);
-    let term = format!("{SHORT}-{T}");
+    let term = format!("{LEAD_TERM}-{T}");
     let keys: Vec<String> = s
         .hc_calls()
         .into_iter()

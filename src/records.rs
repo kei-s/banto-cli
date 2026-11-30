@@ -274,7 +274,7 @@ pub struct TaskPatch {
     pub allow: Option<String>,
 }
 
-/// The form of a task name (`^[a-z0-9-]{1,24}$`; it goes into the worker's terminal name `<short>-<task>`).
+/// The form of a task name (`^[a-z0-9-]{1,24}$`; it goes into the worker's terminal name, [`crate::context::JobTerm::name`]).
 pub fn valid_task_name(t: &str) -> bool {
     !t.is_empty()
         && t.len() <= 24
@@ -357,7 +357,7 @@ pub fn terms_of(conn: &Connection, job: &str) -> Res<Vec<TermInfo>> {
     Ok(rows)
 }
 
-/// The lead's terminal name (terms; else the lead's name).
+/// The lead's terminal name in terms (None when the job has none).
 pub fn lead_term(conn: &Connection, job: &str) -> Res<Option<String>> {
     Ok(crate::context::latest_term(conn, "lead", Some(job))?.map(|t| t.name))
 }

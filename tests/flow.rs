@@ -752,15 +752,20 @@ fn cleanup_merged_removes_worktree_branch_and_worker() {
     let o = r.bnt(&["cleanup", "--merged"]);
     o.ok();
     assert!(
-        o.stdout.contains("stopped and removed terminal demox-t1"),
+        o.stdout
+            .contains("stopped and removed terminal bnt-demox-t1"),
         "{}",
         o.stdout
     );
     assert!(!r.wt("t1").exists());
     assert!(!r.branch_exists("banto/demo-x--t1"));
     assert!(r.task_col("t1", "removed_at").is_some());
-    assert!(r.s.hc_calls().iter().any(|c| c == "kill --json demox-t1"));
-    assert!(r.s.hc_calls().iter().any(|c| c == "rm --json demox-t1"));
+    assert!(
+        r.s.hc_calls()
+            .iter()
+            .any(|c| c == "kill --json bnt-demox-t1")
+    );
+    assert!(r.s.hc_calls().iter().any(|c| c == "rm --json bnt-demox-t1"));
     // The integration worktree and the unmerged t2 stay
     assert!(r.int_wt().is_dir());
     assert!(r.wt("t2").is_dir() && r.branch_exists("banto/demo-x--t2"));
@@ -778,10 +783,10 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
     r.merged_task("t1");
     r.merged_task("t2");
     r.merged_task("t3");
-    // t1's worker (live) and reviewer (with a dev bind the terminal name is <short>-<task>, the same as tasks.worker, so another task is used)
-    r.s.set_job_term("demox-t1", JOB, "working");
+    // t1's worker (live) and t2's reviewer
+    r.s.set_job_term("bnt-demox-t1", JOB, "working");
     r.s.bind(JOB, "reviewer", Some("t2"), "bind-reviewer-t2", None);
-    r.s.set_job_term("demox-t2", JOB, "idle");
+    r.s.set_job_term("bnt-demox-t2-reviewer", JOB, "idle");
     // The terminal name in t3's tasks.worker is bound again to another job (that job's worker is not stopped)
     run(
         r.s.dev()
@@ -791,26 +796,26 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
     .ok();
     r.s.db()
         .execute(
-            "INSERT INTO terms(name, job, role, status, status_at) VALUES ('demox-t3', '20261116-other-q', 'worker:a1', 'working', 1)",
+            "INSERT INTO terms(name, job, role, status, status_at) VALUES ('bnt-demox-t3', '20261116-other-q', 'worker:a1', 'working', 1)",
             [],
         )
         .unwrap();
-    r.s.set_status("demox-t3", "working");
+    r.s.set_status("bnt-demox-t3", "working");
     // The worker of a task that is not a target
     r.task("t4", "d.txt", "d\n");
-    r.s.set_status("demox-t4", "working");
+    r.s.set_status("bnt-demox-t4", "working");
 
     let o = r.bnt(&["cleanup", "t1"]);
     o.ok();
     let calls = r.s.hc_calls();
     assert!(
-        calls.iter().any(|c| c == "kill --json demox-t1"),
+        calls.iter().any(|c| c == "kill --json bnt-demox-t1"),
         "{calls:?}"
     );
     assert!(
-        !calls
-            .iter()
-            .any(|c| c.contains("demox-t2") || c.contains("demox-t3") || c.contains("demox-t4")),
+        !calls.iter().any(|c| c.contains("bnt-demox-t2")
+            || c.contains("bnt-demox-t3")
+            || c.contains("bnt-demox-t4")),
         "{calls:?}"
     );
     let gone = |t: &str| -> Option<String> {
@@ -832,7 +837,7 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    assert_eq!(ev("demox-t1"), vec!["cleanup".to_string()]);
+    assert_eq!(ev("bnt-demox-t1"), vec!["cleanup".to_string()]);
 
     // --merged takes t2 and t3 (merged). t2's reviewer is stopped, t3's rebound terminal is not. t4 (unmerged) is not touched
     let before = r.s.hc_calls().len();
@@ -840,21 +845,26 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
     o.ok();
     let calls = r.s.hc_calls()[before..].to_vec();
     assert!(
-        calls.iter().any(|c| c == "kill --json demox-t2"),
+        calls
+            .iter()
+            .any(|c| c == "kill --json bnt-demox-t2-reviewer"),
         "{calls:?}"
     );
-    assert!(calls.iter().any(|c| c == "rm --json demox-t2"), "{calls:?}");
-    assert_eq!(gone("demox-t2").as_deref(), Some("gone"));
-    assert_eq!(ev("demox-t2"), vec!["cleanup".to_string()]);
+    assert!(
+        calls.iter().any(|c| c == "rm --json bnt-demox-t2-reviewer"),
+        "{calls:?}"
+    );
+    assert_eq!(gone("bnt-demox-t2-reviewer").as_deref(), Some("gone"));
+    assert_eq!(ev("bnt-demox-t2-reviewer"), vec!["cleanup".to_string()]);
     assert!(
         !calls
             .iter()
-            .any(|c| c.contains("demox-t3") || c.contains("demox-t4")),
+            .any(|c| c.contains("bnt-demox-t3") || c.contains("bnt-demox-t4")),
         "{calls:?}"
     );
-    assert_eq!(gone("demox-t3").as_deref(), Some("working"));
-    assert!(r.s.dir.join("hc-status").join("demox-t3").exists());
-    assert!(ev("demox-t3").is_empty());
+    assert_eq!(gone("bnt-demox-t3").as_deref(), Some("working"));
+    assert!(r.s.dir.join("hc-status").join("bnt-demox-t3").exists());
+    assert!(ev("bnt-demox-t3").is_empty());
     assert!(r.task_col("t3", "removed_at").is_some());
 }
 
@@ -944,7 +954,7 @@ impl Scratch {
         let (wt, worker) = if dir {
             std::fs::create_dir_all(self.wt(task)).unwrap();
             std::fs::write(self.wt(task).join("memo.txt"), "x\n").unwrap();
-            let term = format!("demox-{task}");
+            let term = format!("bnt-demox-{task}");
             self.s.set_job_term(&term, JOB, "idle");
             (Some(self.wt(task).display().to_string()), Some(term))
         } else {
@@ -1120,7 +1130,8 @@ fn cleanup_scratch_task_after_report_and_verify() {
     let o = x.bnt(&["cleanup", "t1", "t2"]);
     o.ok();
     assert!(
-        o.stdout.contains("stopped and removed terminal demox-t1"),
+        o.stdout
+            .contains("stopped and removed terminal bnt-demox-t1"),
         "{}",
         o.stdout
     );

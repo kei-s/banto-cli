@@ -1440,7 +1440,6 @@ mod flow {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    const SHORT: &str = "demox";
     const INT: &str = "banto/demo-x";
 
     fn herd(s: &Sandbox) -> Command {
@@ -1473,7 +1472,7 @@ mod flow {
         )
         .ok();
         s.bind(JOB, "lead", None, BIND, Some(SID));
-        s.set_status(SHORT, "idle");
+        s.set_status(LEAD_TERM, "idle");
         let repo = s.dir.join("repo");
         // set the local name and email too (the bnt merge commit needs them; CI's ubuntu cannot guess and refuses an empty ident)
         init_repo(&repo, TEST_PATH, &repo, "main");
@@ -1495,7 +1494,7 @@ mod flow {
             .db()
             .query_row(
                 "SELECT bind FROM terms WHERE name=?1",
-                [format!("{SHORT}-{task}")],
+                [format!("{LEAD_TERM}-{task}")],
                 |r| r.get(0),
             )
             .unwrap();

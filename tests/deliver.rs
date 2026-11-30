@@ -12,9 +12,6 @@ use std::time::Duration;
 use banto_cli::names;
 use common::*;
 
-/// The lead's terminal name in seeded (dev bind writes it from the lead's name).
-const LEAD_TERM: &str = "demox";
-
 fn request(s: &Sandbox, body: &str) -> Out {
     run(
         s.with_hc(s.banto().args(["post", "request", JOB])),
@@ -63,7 +60,7 @@ fn idle_is_sent_with_if_idle_and_recorded() {
     assert!(
         s.hc_calls()
             .iter()
-            .any(|c| c.starts_with("send --if idle --json demox")),
+            .any(|c| c.starts_with("send --if idle --json bnt-demox")),
         "{:?}",
         s.hc_calls()
     );
@@ -76,6 +73,19 @@ fn idle_is_sent_with_if_idle_and_recorded() {
         vec![(Some("idle".into()), "sent".into())]
     );
     assert_eq!(s.term_status(LEAD_TERM).as_deref(), Some("idle"));
+}
+
+/// Another orchestrator on the same hc has a live terminal with the bare short of the job (no bnt label); the request
+/// goes to bnt's lead only.
+#[test]
+fn request_goes_past_another_orchestrators_terminal_of_the_bare_short() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    s.set_status("demox", "idle");
+    request(&s, "one more point").ok();
+    let sent: Vec<String> = s.sent().into_iter().map(|(t, _)| t).collect();
+    assert_eq!(sent, vec![LEAD_TERM.to_string()]);
 }
 
 #[test]

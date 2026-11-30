@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
-use crate::context::{Ctx, Role};
+use crate::context::{Ctx, JobTerm, Role};
 use crate::error::{Code, Fail, Res};
 use crate::jobstate::{self, Columns, End, JobEvent, Refusal, Rule, Transition};
 use crate::message::{self, NewMessage, Posted};
@@ -73,11 +73,19 @@ pub struct LeadProbe {
 /// does not answer or the ledger cannot be read
 pub fn probe_leads(l: &mut crate::ledger::Ledger, hc_path: &std::path::Path) -> Res<LeadProbe> {
     let live = crate::hc::live_with_label(hc_path, &format!("{}=lead", names::label("role")))?;
-    let finals = l.read(|tx| records::jobs_in(tx, &[JobState::AwaitingFinal]))?;
+    let finals = l.read(|tx| {
+        records::jobs_in(tx, &[JobState::AwaitingFinal])?
+            .into_iter()
+            .map(|r| {
+                let term = crate::context::job_term(tx, &r.name, &r.short, JobTerm::Lead)?;
+                Ok((r.short, term))
+            })
+            .collect::<Res<Vec<_>>>()
+    })?;
     let mut final_live = HashMap::new();
-    for r in finals {
-        let up = crate::hc::is_live(hc_path, &r.short) == Some(true);
-        final_live.insert(r.short, up);
+    for (short, term) in finals {
+        let up = crate::hc::is_live(hc_path, &term) == Some(true);
+        final_live.insert(short, up);
     }
     Ok(LeadProbe {
         live_terms: crate::num::count_u32(live.len()),
@@ -374,7 +382,8 @@ pub fn start_tx(
         },
         now,
     )?;
-    crate::context::register_term(conn, &spec.short, name, &Role::Lead, bind)?;
+    let term = JobTerm::Lead.name(&spec.short);
+    crate::context::register_term(conn, &term, name, &Role::Lead, bind)?;
     Ok(StartOut {
         message: posted.id(),
         gate,
@@ -839,8 +848,7 @@ pub fn reopen_tx(
     let actor = role.addr();
     let r = message::resolve_job(conn, target)?;
     let job = records::must_job_full(conn, &r.name)?;
-    let term =
-        || records::lead_term(conn, &job.name).map(|t| t.unwrap_or_else(|| job.short.clone()));
+    let term = || crate::context::job_term(conn, &job.name, &job.short, JobTerm::Lead);
     let t = match jobstate::next(Some(job.state), JobEvent::Reopen { live }) {
         Ok(t) => t,
         Err(Refusal::Closed) => {

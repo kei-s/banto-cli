@@ -19,7 +19,7 @@ use common::*;
 use serde_json::{Value, json};
 
 /// The terminal name of worker t1 in seeded (dev bind writes `<lead name>-<task>`).
-const WORKER_TERM: &str = "demox-t1";
+const WORKER_TERM: &str = "bnt-demox-t1";
 const WORKER_BIND: &str = "bind-worker-1";
 const WORKER_SID: &str = "session-worker-1";
 
@@ -905,7 +905,7 @@ fn every_call_ends_by_sending_own_undelivered_once_but_not_to_banto_also_from_ba
         "nothing is sent to the banto"
     );
     // a banto call also ends by sending its own undelivered messages (a request to the lead)
-    s.set_status("demox", "blocked");
+    s.set_status(LEAD_TERM, "blocked");
     let o = run(
         s.with_hc(s.banto().args(["post", "request", JOB])),
         Some("to one waiting for permission"),
@@ -918,7 +918,7 @@ fn every_call_ends_by_sending_own_undelivered_once_but_not_to_banto_also_from_ba
             rusqlite::params![id],
         )
         .unwrap();
-    s.set_status("demox", "idle");
+    s.set_status(LEAD_TERM, "idle");
     run(s.with_hc(s.banto().arg("status")), None).ok();
     assert!(s.wait_until(
         Duration::from_secs(10),

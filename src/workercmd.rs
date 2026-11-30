@@ -11,8 +11,8 @@ use crate::basesha::{self, Via};
 use crate::brief;
 use crate::briefcheck;
 use crate::config::Config;
-use crate::context::Ctx;
 use crate::context::Role;
+use crate::context::{self, Ctx, JobTerm};
 use crate::ctx::{Args, no_args, open_ctx, read_body, read_body_opt};
 use crate::deliver::{self, Delivery};
 use crate::env::Env;
@@ -341,9 +341,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         basesha::record(tx, &r.name, task, Via::Worker, Some(&term), None, &base)
     })?;
     let home = env.home()?;
-    let lead_term = l
-        .read(|tx| records::lead_term(tx, &r.name))?
-        .unwrap_or_else(|| r.short.clone());
+    let lead_term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
     let la = Launch {
         agent,
         term: term.clone(),
@@ -366,7 +364,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
             }
             v
         },
-        herdr: launch::worker_herdr(&hc_path, &lead_term),
+        herdr: launch::worker_herdr(&hc_path, &lead_term, &r.short),
         mcp: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Mcp))?,
         web: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Web))?,
         // only the lead gets --artifact (not workers and reviewers)
@@ -483,9 +481,7 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     l.write(|tx| workers::reviewer_tx(tx, &ctx, task, &term, &bind, &model))?;
     let home = env.home()?;
     let cwd = PathBuf::from(t.wt.clone().unwrap_or_default());
-    let lead_term = l
-        .read(|tx| records::lead_term(tx, &r.name))?
-        .unwrap_or_else(|| r.short.clone());
+    let lead_term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
     let la = Launch {
         agent,
         term: term.clone(),
@@ -502,7 +498,7 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
             crate::launch::job_dir(&root, &r.name),
             home.join(names::DOCS_DIR_REL),
         ],
-        herdr: launch::worker_herdr(&hc_path, &lead_term),
+        herdr: launch::worker_herdr(&hc_path, &lead_term, &r.short),
         mcp: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Mcp))?,
         web: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Web))?,
         // only the lead gets --artifact (not workers and reviewers)

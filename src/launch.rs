@@ -20,7 +20,7 @@ use crate::names::{self, BIN};
 pub struct Launch {
     /// the agent that runs the role
     pub agent: AgentKind,
-    /// the terminal name (the lead's name, `<short>-<task>`)
+    /// the terminal name ([`crate::context::JobTerm::name`], or the name in terms for a job opened before it)
     pub term: String,
     pub role: Role,
     pub job: String,
@@ -139,16 +139,16 @@ pub fn rename_herdr_tab(env: &Env, h: &HerdrTab) {
     }
 }
 
-/// Where workers and reviewers go: the workers tab in the lead's space (`<lead's tab>-workers`, named `<lead
-/// name>-workers`; one per job; only when the lead has both space and tab). It is apart from the lead's tab because
+/// Where workers and reviewers go: the workers tab in the lead's space (`<lead's tab>-workers`, named
+/// `<short>-workers`; one per job; only when the lead's terminal has both space and tab). It is apart from the lead's tab because
 /// The Herdr app's tab.close ends every terminal in the tab whatever their parents, so closing the lead's tab would take the
 /// workers with it.
-pub fn worker_herdr(hc_path: &Path, lead_term: &str) -> Option<HerdrTab> {
+pub fn worker_herdr(hc_path: &Path, lead_term: &str, short: &str) -> Option<HerdrTab> {
     match herdr_labels_of(hc_path, lead_term) {
         (Some(space), Some(tab)) => Some(HerdrTab {
             space,
             tab: format!("{tab}{}", names::HERDR_WORKERS_TAB_SUFFIX),
-            rename: Some(format!("{lead_term}{}", names::HERDR_WORKERS_TAB_SUFFIX)),
+            rename: Some(format!("{short}{}", names::HERDR_WORKERS_TAB_SUFFIX)),
         }),
         _ => None,
     }

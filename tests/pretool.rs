@@ -49,7 +49,7 @@ fn session_start(s: &Sandbox, c: &mut Command, sid: &str, pid: u32) {
 }
 
 fn bind_with_pid(s: &Sandbox, role: &str, task: &str, bind: &str, pid: u32) {
-    // the default terminal name of dev bind is the same for the worker and the reviewer (<short>-<task>), so give each role its own
+    // a terminal name of its own for each role and task
     let term = format!("{role}-{task}");
     run(
         s.dev().args([

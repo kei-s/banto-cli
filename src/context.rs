@@ -227,6 +227,16 @@ impl Role {
         }
     }
 
+    /// The job terminal of the role (None for the banto and the ui).
+    pub fn job_term(&self) -> Option<JobTerm<'_>> {
+        match self {
+            Role::Lead => Some(JobTerm::Lead),
+            Role::Worker(t) => Some(JobTerm::Worker(t)),
+            Role::Reviewer(t) => Some(JobTerm::Reviewer(t)),
+            Role::Banto | Role::Ui => None,
+        }
+    }
+
     pub fn parse(kind: &str, task: Option<&str>) -> Option<Role> {
         match (kind, task) {
             ("lead", _) => Some(Role::Lead),
@@ -235,6 +245,44 @@ impl Role {
             _ => None,
         }
     }
+}
+
+/// A terminal bnt starts for a job. The banto's terminal is not named from a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobTerm<'a> {
+    Lead,
+    Worker(&'a str),
+    Reviewer(&'a str),
+}
+
+impl JobTerm<'_> {
+    /// The one place that builds a terminal name from the job's short ([`names::TERM_PREFIX`] first).
+    pub fn name(self, short: &str) -> String {
+        let p = names::TERM_PREFIX;
+        match self {
+            JobTerm::Lead => format!("{p}{short}"),
+            JobTerm::Worker(t) => format!("{p}{short}-{t}"),
+            JobTerm::Reviewer(t) => format!("{p}{short}-{t}-reviewer"),
+        }
+    }
+
+    pub fn role(self) -> Role {
+        match self {
+            JobTerm::Lead => Role::Lead,
+            JobTerm::Worker(t) => Role::Worker(t.into()),
+            JobTerm::Reviewer(t) => Role::Reviewer(t.into()),
+        }
+    }
+}
+
+/// The terminal name of a role of job `job`: the newest name in terms for the role, else a new name
+/// ([`JobTerm::name`]). A job opened before [`names::TERM_PREFIX`] keeps the bare name of its rows (the ledger is not
+/// rewritten), so a live terminal under that name is still found.
+pub fn job_term(conn: &Connection, job: &str, short: &str, t: JobTerm) -> Res<String> {
+    Ok(match latest_term(conn, &t.role().addr(), Some(job))? {
+        Some(row) => row.name,
+        None => t.name(short),
+    })
 }
 
 /// terms.role holds the address ([`Role::addr`]).

@@ -12,8 +12,6 @@ use banto_cli::names;
 use common::*;
 use serde_json::{Value, json};
 
-const LEAD_TERM: &str = "demox";
-
 fn input(v: &Value) -> String {
     v.to_string()
 }
@@ -268,7 +266,7 @@ fn worker_t1(role: &str) -> Sandbox {
     s.bind(JOB, role, Some("t1"), WORKER_BIND, Some(WORKER_SID));
     s.db()
         .execute(
-            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't1', 'true', 0, 'demox-t1')",
+            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't1', 'true', 0, 'bnt-demox-t1')",
             [JOB],
         )
         .unwrap();
@@ -406,7 +404,7 @@ fn stop_blocks_recalled_reviewer_once_even_after_previous_reviewer_report() {
             rusqlite::params![
                 now,
                 JOB,
-                json!({"op": "reviewer", "task": "t1", "term": "demox-t1-reviewer", "model": "opus"})
+                json!({"op": "reviewer", "task": "t1", "term": "bnt-demox-t1-reviewer", "model": "opus"})
                     .to_string()
             ],
         )
@@ -962,7 +960,7 @@ fn stop_does_not_resend_already_delivered_message() {
         "bind-worker-1",
         Some("session-worker-1"),
     );
-    s.set_status("demox-t1", "idle");
+    s.set_status("bnt-demox-t1", "idle");
     let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
     lead_stop(&s, false);
     // before the next Stop, wait until the child process has recorded result='sent' (hc-sent.log alone is not enough)

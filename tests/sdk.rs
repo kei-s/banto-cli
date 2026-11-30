@@ -1323,7 +1323,7 @@ fn sdk_lead_first_prompt_before_message_and_not_again_on_resume() {
     let (sid, job): (String, String) = s
         .db()
         .query_row(
-            "SELECT session_id, job FROM convs WHERE term='alpha'",
+            "SELECT session_id, job FROM convs WHERE term='bnt-alpha'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -1352,10 +1352,10 @@ fn sdk_lead_first_prompt_before_message_and_not_again_on_resume() {
         .unwrap();
     let text = |i: usize| h.inputs()[i]["text"].as_str().unwrap().to_string();
 
-    lead_host_idle(&s, "alpha", 1);
+    lead_host_idle(&s, "bnt-alpha", 1);
     assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
     assert_eq!(text(0), first);
-    run(s.cmd().args(["sdk", "state", "alpha", "idle"]), None).ok();
+    run(s.cmd().args(["sdk", "state", "bnt-alpha", "idle"]), None).ok();
     assert_eq!(h.inputs().len(), 2, "{:?}", h.inputs());
     assert!(
         text(1).contains(&format!("request {message}")),
@@ -1364,11 +1364,11 @@ fn sdk_lead_first_prompt_before_message_and_not_again_on_resume() {
     );
 
     // reopen after the host died is a resume of the same conversation (generation 2); the start text is not given again
-    run(s.cmd().args(["sdk", "state", "alpha", "lost"]), None).ok();
-    s.set_status("alpha", "finished");
+    run(s.cmd().args(["sdk", "state", "bnt-alpha", "lost"]), None).ok();
+    s.set_status("bnt-alpha", "finished");
     run(lead_host_cmd(&s).args(["reopen", &job]), None).ok();
-    lead_host_idle(&s, "alpha", 2);
-    run(s.cmd().args(["sdk", "state", "alpha", "idle"]), None).ok();
+    lead_host_idle(&s, "bnt-alpha", 2);
+    run(s.cmd().args(["sdk", "state", "bnt-alpha", "idle"]), None).ok();
     let inputs = h.inputs();
     assert_eq!(inputs.len(), 3, "{inputs:?}");
     assert!(!text(2).contains(&first), "{}", text(2));

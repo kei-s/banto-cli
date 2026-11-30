@@ -642,6 +642,12 @@ pub const SETTINGS_BACKUP_DIR: &str = "settings-backup";
 /// The head of the name of a settings.json copy (`<this>.<YYYYmmdd-HHMMSS>-<ms>-<pid>`).
 pub const SETTINGS_BACKUP_PREFIX: &str = "settings.json";
 
+/// The head of the name of every terminal bnt starts for a job (`<this><short>` for the lead, `<this><short>-<task>`
+/// for a worker, `<this><short>-<task>-reviewer` for a reviewer; `context::JobTerm::name` builds them). Another
+/// orchestrator on the same hc may name its terminals `<short>` or `<short>-<task>`; with this head, a name bnt looks
+/// up (delivery, "already awake", reopen) is never one of those.
+pub const TERM_PREFIX: &str = "bnt-";
+
 /// The head of the name of the terminal `bnt banto start --sdk` starts (`<this><epoch seconds>`). Each start gets a new
 /// name, so it does not mix with an earlier terminal (a shell left by `--keep`) or the rows of an earlier conversation.
 pub const BANTO_SDK_TERM_PREFIX: &str = "banto-sdk-";
