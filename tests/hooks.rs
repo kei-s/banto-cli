@@ -1882,27 +1882,33 @@ fn banto_session_start_does_not_warn_about_mode() {
     );
 }
 
-/// When the banto is not in auto, UserPromptSubmit tells too. In auto, or without the field, it stays silent as before
+/// When the banto is not in auto, UserPromptSubmit tells too. In auto, or without the field, it stays silent as before.
+/// Another session without a role (the user's own claude, or a session of another program on the same machine) is not
+/// the banto and is told nothing
 #[test]
 fn banto_user_prompt_warns_when_not_auto() {
-    let s = Sandbox::new();
-    let prompt = |mode: Option<&str>| {
+    let s = Sandbox::seeded();
+    let prompt = |sid: &str, mode: Option<&str>| {
         let mut v =
-            json!({"session_id": "S1", "hook_event_name": "UserPromptSubmit", "prompt": "go on"});
+            json!({"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "go on"});
         if let Some(m) = mode {
             v["permission_mode"] = json!(m);
         }
-        let o = run(s.banto().args(["hook", "user-prompt"]), Some(&input(&v)));
+        let mut c = s.cmd();
+        c.env("CLAUDE_CODE_SESSION_ID", sid)
+            .args(["hook", "user-prompt"]);
+        let o = run(&mut c, Some(&input(&v)));
         o.ok();
         o.stdout
     };
-    let v: Value = serde_json::from_str(prompt(Some("default")).trim()).unwrap();
+    let v: Value = serde_json::from_str(prompt(BANTO_SID, Some("default")).trim()).unwrap();
     assert!(
         v["hookSpecificOutput"]["additionalContext"].is_string(),
         "{v}"
     );
-    assert_eq!(prompt(Some("auto")), "");
-    assert_eq!(prompt(None), "");
+    assert_eq!(prompt(BANTO_SID, Some("auto")), "");
+    assert_eq!(prompt(BANTO_SID, None), "");
+    assert_eq!(prompt("another-session", Some("default")), "");
 }
 
 /// Waking again: with the handoff note's mark, the clear SessionStart gets the note and the unread count, and the

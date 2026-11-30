@@ -208,9 +208,11 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 
 // ---- session-start -------------------------------------------------------------------------
 
-/// UserPromptSubmit: keeps the banto's words in the approval records (`apprledger::user_prompt`) and, when the banto (no
-/// role) is not in auto mode, returns [`crate::agent::banto_mode_warning`] as additionalContext. The SessionStart input does not get
-/// `permission_mode` (measured with Claude Code 2.1.329) and UserPromptSubmit does, so the mode warning is only here.
+/// UserPromptSubmit: keeps the banto's words in the approval records (`apprledger::user_prompt`) and, when the registered
+/// banto ([`context::is_banto`] by the session ID) is not in auto mode, returns [`crate::agent::banto_mode_warning`] as
+/// additionalContext. Another session without a role (the user's own claude, or another program's on the same machine)
+/// is not told. The SessionStart input does not get `permission_mode` (measured with Claude Code 2.1.329) and
+/// UserPromptSubmit does, so the mode warning is only here.
 fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
     // A lead's, worker's or reviewer's agent that does not report its status to hc: write working
     hcstatus::turn_on(env);
@@ -220,10 +222,11 @@ fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
     }
     let texts: Vec<String> = taken_notice(env, input)
         .into_iter()
-        .chain(crate::agent::banto_mode_warning(
-            crate::agent::running(env),
-            input,
-        ))
+        .chain(
+            session_is_banto(env, input)
+                .then(|| crate::agent::banto_mode_warning(crate::agent::running(env), input))
+                .flatten(),
+        )
         .collect();
     Ok(match (!texts.is_empty()).then(|| texts.join("\n\n")) {
         None => HookOut::silent(),
@@ -759,6 +762,21 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
 
 /// Is this Stop the banto's ([`context::is_banto_stop`] on the ledger)? No session ID or no ledger: no
 fn stop_is_banto(env: &Env, input: &Value) -> bool {
+    banto_ledger_says(env, input, context::is_banto_stop)
+}
+
+/// Is this hook's session the registered banto ([`context::is_banto`] by the session ID)? No session ID or no ledger: no
+fn session_is_banto(env: &Env, input: &Value) -> bool {
+    banto_ledger_says(env, input, |tx, sid| context::is_banto(tx, Some(sid), None))
+}
+
+/// `is` on the ledger with the hook input's session ID, within the short lock wait of Stop (false without a session
+/// ID, a ledger or an answer).
+fn banto_ledger_says(
+    env: &Env,
+    input: &Value,
+    is: impl Fn(&rusqlite::Connection, &str) -> Res<bool>,
+) -> bool {
     let Some(sid) = input_str(input, "session_id").filter(|s| !s.is_empty()) else {
         return false;
     };
@@ -775,8 +793,7 @@ fn stop_is_banto(env: &Env, input: &Value) -> bool {
     {
         return false;
     }
-    l.read(|tx| context::is_banto_stop(tx, sid))
-        .unwrap_or(false)
+    l.read(|tx| is(tx, sid)).unwrap_or(false)
 }
 
 /// The banto's Stop: the context break (handoff), the approval notice (apprnotice) and asks whose answer was not passed on
