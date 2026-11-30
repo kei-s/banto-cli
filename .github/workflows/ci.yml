@@ -1,0 +1,44 @@
+# The checks of every commit (AGENTS.md): mise run ci, which runs lint, test, sdk-test, spec, scan and deny, then the
+# scenario tests (test-e2e). On pull requests and pushes to main, on the self-hosted Mac mini, like the release. The job
+# name ci is the check that the protection of main requires. spec-verify runs in spec.yml.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    env:
+      # scripts/scan checks that the configured user.email is a GitHub noreply address; the runner has none, so the job
+      # gives the one of the account that started the run
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: user.email
+      GIT_CONFIG_VALUE_0: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
+    steps:
+      # QUINT_HOME (mise.toml [env]) and the node_modules of scripts/sdk-deps go under it
+      - name: the cache folder of the job
+        run: echo "XDG_CACHE_HOME=${RUNNER_TEMP}/cache" >>"${GITHUB_ENV}"
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          # the commit of the pull request, not the merge commit GitHub makes (scripts/scan reads every author)
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # the guide changes check and the spec map check compare with the merge base of the base branch, and
+          # scripts/scan reads the whole history
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5.2.8
+        with:
+          cache: false
+      # lint, test, sdk-test, spec, scan and deny, then test-e2e (mise.toml [tasks.ci])
+      - run: mise run ci

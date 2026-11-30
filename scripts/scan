@@ -81,11 +81,13 @@ if hits=$(git grep -n -I -E --untracked -e "$owner" -- ':!LICENSE' |
 	fail "account name outside LICENSE and GitHub URLs"
 fi
 
-# 4. author, committer and configured emails
+# 4. author, committer and configured emails. A commit that GitHub makes (a squash merge of a pull request) has its own
+# committer address, which is no one's personal address
+github_committer='noreply@github[.]com'
 if bad=$({
 	git log --format='%ae%n%ce'
 	git config user.email || echo '(user.email not set)'
-} | sort -u | grep -v -E "^$noreply\$"); then
+} | sort -u | grep -v -E "^($noreply|$github_committer)\$"); then
 	printf '%s\n' "$bad" >&2
 	fail "author, committer or user.email that is not a GitHub noreply address"
 fi
