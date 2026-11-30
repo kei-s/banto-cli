@@ -39,7 +39,10 @@ change, so the trust stayed); it was put back to the plain link after.
   - the `apply_patch` was denied ("In a scratch job the worker may write only under the job's reports/ ...");
     `$S/outside-sub.txt` does not exist. This deny is decided from the worker found in the ledger, so the pid match
     of the sub-agent's hook is what decided it, not only `BANTO_ROLE`.
-  - The sub-agent's rollout has both denies as "Tool call blocked by PreToolUse hook: ...", and it replied with them.
+  - The sub-agent's rollout has both denies as errors of the code mode tool `exec`: "Script error:" and then
+    "Command blocked by PreToolUse hook: ..." (for the Bash call and for the `apply_patch` call alike), and it replied
+    with them. The lead's MCP deny below is worded differently in its rollout: "Script error:" and then "Tool call
+    blocked by PreToolUse hook: ...".
 - A lead's own tool list has these account-changing tools of `codex_apps` (the lead named them from its list):
   `pets_adopt`, `pets_create_pet`, `pets_delete_pet`, `pets_select_pet`, `pets_share_pet`, `pets_unshare_pet`,
   `pets_update_pet`, `plugin_management_uninstall_app`, `plugin_management_update_app_permissions`,
