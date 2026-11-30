@@ -353,35 +353,27 @@ fn docs_reads_the_subfolders_of_docs_but_not_the_decisions() {
 
 // ---------------------------------------------------------------- relative links
 
-/// The `*.md` files whose relative links are checked: those of the top of the repository and of `.github/`, and every
-/// `*.md` under `docs/` (decision records too) and `share/docs/`.
-fn linked_docs() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for d in ["", ".github"] {
-        for e in std::fs::read_dir(root().join(d)).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_file() && p.extension().is_some_and(|x| x == "md") {
-                out.push(p);
-            }
-        }
-    }
-    for d in ["docs", "share/docs"] {
-        markdown_all(&root().join(d), &mut out);
-    }
-    out.sort();
-    out
-}
-
-/// Every `*.md` under `dir` and its subfolders.
-fn markdown_all(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
-        if p.is_dir() {
-            markdown_all(&p, out);
-        } else if p.extension().is_some_and(|x| x == "md") {
-            out.push(p);
-        }
-    }
+/// The `*.md` files whose relative links are checked: every `*.md` that git tracks in the repository at `top`, in any
+/// folder (decision records too), as absolute paths.
+fn linked_docs(top: &Path) -> Vec<PathBuf> {
+    let out = std::process::Command::new("git")
+        .env_clear()
+        .env("PATH", path_with_git())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("-C")
+        .arg(top)
+        .args(["ls-files", "-z", "--", "*.md"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git ls-files: {out:?}");
+    let mut files: Vec<PathBuf> = String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(|f| top.join(f))
+        .collect();
+    files.sort();
+    files
 }
 
 /// The lines of prose (outside fenced code blocks) with their line numbers.
@@ -490,7 +482,7 @@ fn link_problems(file: &Path, text: &str) -> Vec<String> {
 
 #[test]
 fn relative_links_and_anchors_of_the_docs_exist() {
-    let files = linked_docs();
+    let files = linked_docs(root());
     for f in ["README.md", "docs/README.md", "docs/decisions"] {
         assert!(
             files.iter().any(|p| p.starts_with(root().join(f))),
@@ -502,6 +494,41 @@ fn relative_links_and_anchors_of_the_docs_exist() {
         .flat_map(|f| link_problems(f, &std::fs::read_to_string(f).unwrap()))
         .collect();
     assert!(bad.is_empty(), "broken links:\n{}", bad.join("\n"));
+}
+
+/// The links of every tracked `*.md` are read, in any folder (not a list of folders); an untracked one is not
+#[test]
+fn every_tracked_markdown_file_is_read() {
+    let sb = Sandbox::new();
+    let top = sb.dir.join("repo");
+    for f in ["README.md", "x/y/notes.md", "x/code.rs", "scratch.md"] {
+        let p = top.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "[gone](gone.md)\n").unwrap();
+    }
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", path_with_git())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(&top)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "README.md", "x"]);
+    assert_eq!(
+        linked_docs(&top),
+        vec![top.join("README.md"), top.join("x/y/notes.md")]
+    );
+    let bad: Vec<String> = linked_docs(&top)
+        .iter()
+        .flat_map(|f| link_problems(f, &std::fs::read_to_string(f).unwrap()))
+        .collect();
+    assert_eq!(bad.len(), 2, "{bad:?}");
 }
 
 /// The check itself: a link to a missing file or heading fails; a link to a heading that is there (also one that
