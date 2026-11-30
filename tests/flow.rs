@@ -1498,6 +1498,37 @@ fn automerge_does_not_count_withdrawn_merge_approval() {
     assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
 }
 
+/// The banto's `bnt withdraw` of the merge approval turns off the auto-merge that rests on it (gh pr merge
+/// --disable-auto, pr_head cleared), so GitHub merges nothing the banto no longer approves. Withdrawing an answer that
+/// does not approve merge leaves it on
+#[test]
+fn withdrawing_the_merge_approval_turns_auto_merge_off() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    let merge = r.approve("merge");
+    let other = r.approve("install");
+    r.bnt(&["automerge", "enable"]).ok();
+    let head = r.job_col("pr_head").expect("auto-merge is on");
+    let withdraw = |id: i64| {
+        let mut c = r.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+            .args(["withdraw", &id.to_string()]);
+        run(&mut c, None)
+    };
+    let off = "pr merge 7 --disable-auto".to_string();
+    withdraw(other).ok();
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    assert!(!r.gh_calls().contains(&off));
+    let o = withdraw(merge);
+    o.ok();
+    assert!(r.gh_calls().contains(&off), "{:?}", r.gh_calls());
+    assert_eq!(r.job_col("pr_head"), None);
+    // nothing is left to merge on: enable needs a new approval
+    r.bnt(&["automerge", "enable"]).fails(5);
+}
+
 #[test]
 fn automerge_prechecks_block_enable() {
     let r = Repo::new();

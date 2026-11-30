@@ -317,6 +317,12 @@ pub(super) fn cmd_withdraw(rest: &[String], env: &Env) -> Res<()> {
         ),
         message::Withdrawn::Already => println!("{id}: already withdrawn (nothing done)"),
     }
+    // a withdrawn merge approval turns off the auto-merge that rests on it
+    if let Some(m) = l.read(|tx| message::get_message(tx, id))?
+        && let Some(n) = crate::flow::off_after_withdraw(&mut l, env, &m)?
+    {
+        println!("PR #{n}: auto-merge turned off (its merge approval is withdrawn)");
+    }
     println!("{}nothing to do", names::NEXT_MARK);
     Ok(())
 }

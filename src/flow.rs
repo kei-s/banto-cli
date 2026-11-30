@@ -3149,23 +3149,64 @@ pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
-    let iwt = integration_wt(&l.root, &r, false)?;
+    turn_off(l, env, &r, n, "disable", &json!({"op": "disable", "pr": n}))?;
+    Ok(n)
+}
+
+/// Turns off the auto-merge of PR `n` of job `r` and clears its record (pr_head) with the automerge event `data`. A
+/// serial wait put nothing on GitHub (only pr_head is cleared); on a closed PR it only drops the stale record (op=stale
+/// with `via`).
+fn turn_off(
+    l: &mut Ledger,
+    env: &Env,
+    r: &JobFull,
+    n: u64,
+    via: &str,
+    data: &serde_json::Value,
+) -> Res<()> {
+    let iwt = integration_wt(&l.root, r, false)?;
     let gh = gh_bin(env)?;
-    // a serial wait put nothing on GitHub (only pr_head in the ledger is cleared)
-    let serial = matches!(l.read(|tx| watch_of(tx, &job))?, Watch::Serial(..));
+    let serial = matches!(l.read(|tx| watch_of(tx, &r.name))?, Watch::Serial(..));
     if !serial {
         // nothing is turned off on a closed PR (MERGED, CLOSED; gh refuses with a GraphQL error); clear the stale record and end
         let state = pr_view(&gh, &iwt, n)?.state;
-        if forget_stale(l, &job, n, &state, "disable")? {
-            return Ok(n);
+        if forget_stale(l, &r.name, n, &state, via)? {
+            return Ok(());
         }
         disable_auto(&gh, &iwt, n)?;
     }
     l.write(|tx| {
-        put_pr_head(tx, &job, None, &json!({"op": "disable", "pr": n}))?;
+        put_pr_head(tx, &r.name, None, data)?;
         Ok(())
-    })?;
-    Ok(n)
+    })
+}
+
+/// After `bnt withdraw` of answer `m`: when it approved merge and the job's auto-merge (or serial wait) is on, turns it
+/// off, so that GitHub merges nothing on an approval that is withdrawn. Returns the PR number when it turned it off. It
+/// runs for an answer withdrawn earlier too, so running `bnt withdraw` again finishes a turn-off whose gh failed.
+pub fn off_after_withdraw(
+    l: &mut Ledger,
+    env: &Env,
+    m: &crate::message::MessageRow,
+) -> Res<Option<u64>> {
+    let merge = m.kind == crate::message::MessageKind::Answer
+        && crate::approval::kinds(m.approve.as_deref().unwrap_or_default())
+            .iter()
+            .any(|k| k == "merge");
+    if !merge || l.read(|tx| pr_head(tx, &m.job))?.is_none() {
+        return Ok(None);
+    }
+    let r = l.read(|tx| records::must_job_full(tx, &m.job))?;
+    let (_, n) = pr_of(&r)?;
+    turn_off(
+        l,
+        env,
+        &r,
+        n,
+        "withdraw",
+        &json!({"op": "disable", "pr": n, "via": "withdraw", "message": m.id}),
+    )?;
+    Ok(Some(n))
 }
 
 #[cfg(test)]
