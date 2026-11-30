@@ -27,7 +27,8 @@
 //! - For a lead and the banto (the banto's agent pid in the ledger, matched the same way; the nearer role wins), merges
 //!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a force push,
 //!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
-//!   Other commands of the lead and the banto pass
+//!   While the lead's job has auto-merge on (jobs.pr_head), its plain `git push` that may send the integration branch
+//!   is denied too ([`check_auto_merge_push`]). Other commands of the lead and the banto pass
 //! - The banto's tools are an allowlist ([`crate::agent::banto_may_use`]). Tools not in it (Artifact, Skill, Workflow,
 //!   Claude Docs writes, run_script of AWS MCP, unknown MCP, …) and Edit or Write outside the roots it may write
 //!   ([`banto_may_write`]) are denied
@@ -264,10 +265,19 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     {
         let mut guarded: Vec<String> = MAIN_BRANCHES.iter().map(|s| (*s).to_string()).collect();
         match &leader {
-            Leader::Lead(base) => guarded.extend(base.clone()),
+            Leader::Lead(job) => guarded.extend(job.base.clone()),
             Leader::Banto(bases) => guarded.extend(bases.iter().cloned()),
         }
         if let Some(h) = check_publish(cmd, &guarded) {
+            return Ok(Some(leader_json(env, &leader, &h)));
+        }
+        // while auto-merge is on, a plain push of the integration branch would change the head GitHub merges
+        if let Leader::Lead(LeadJob {
+            auto_merge_branch: Some(int),
+            ..
+        }) = &leader
+            && let Some(h) = check_auto_merge_push(cmd, int)
+        {
             return Ok(Some(leader_json(env, &leader, &h)));
         }
     }
@@ -1007,10 +1017,19 @@ const MAIN_BRANCHES: &[&str] = &["main", "master"];
 /// A lead or the banto found in the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Leader {
-    /// a lead (the base of its own job)
-    Lead(Option<String>),
+    /// a lead
+    Lead(LeadJob),
     /// the banto (the bases of all jobs not closed)
     Banto(Vec<String>),
+}
+
+/// What the pre-tool hook reads of a lead's own job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadJob {
+    /// the base of the job
+    pub base: Option<String>,
+    /// the integration branch while auto-merge is on (jobs.pr_head is set): a plain push of it is stopped
+    pub auto_merge_branch: Option<String>,
 }
 
 /// A row of the pid table (workers and reviewers are left to [`find_worker`]).
@@ -1060,15 +1079,27 @@ pub fn find_leader(env: &Env) -> Res<Option<Leader>> {
     Ok(match match_pid(env, &pids) {
         None | Some(Who::Worker) => None,
         Some(Who::Lead(job)) => {
-            let base: Option<String> = l.read(|tx| {
-                Ok(tx
-                    .query_row("SELECT base FROM jobs WHERE name=?1", params![job], |r| {
-                        r.get(0)
-                    })
-                    .optional()?
-                    .flatten())
-            })?;
-            Some(Leader::Lead(base.filter(|b| !b.is_empty())))
+            let (base, branch, pr_head) = l
+                .read(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT base, branch, pr_head FROM jobs WHERE name=?1",
+                            params![job],
+                            |r| {
+                                Ok((
+                                    r.get::<_, Option<String>>(0)?,
+                                    r.get::<_, Option<String>>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
+                            },
+                        )
+                        .optional()?)
+                })?
+                .unwrap_or_default();
+            Some(Leader::Lead(LeadJob {
+                base: base.filter(|b| !b.is_empty()),
+                auto_merge_branch: branch.filter(|b| !b.is_empty() && pr_head.is_some()),
+            }))
         }
         Some(Who::Banto) => {
             let bases = l.read(|tx| {
@@ -1151,9 +1182,8 @@ fn short_ref(r: &str) -> &str {
         .unwrap_or(r)
 }
 
-/// A force push of `git … push …` (`-f`, `--force`, `--force-with-lease`, `+<refspec>`), the forms that send everything
-/// (`--all`, `--mirror`), and a push or deletion to a guarded branch (`HEAD:main`, `+main`, `:main`, `main`).
-fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
+/// The arguments after `push` of `git … push …` (None for another git command).
+fn push_args(args: &[String]) -> Option<&[String]> {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         match a.as_str() {
@@ -1163,10 +1193,16 @@ fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
             _ => break,
         }
     }
-    if args.get(i).map(String::as_str) != Some("push") {
-        return None;
-    }
-    let rest = &args[i + 1..];
+    (args.get(i).map(String::as_str) == Some("push")).then(|| &args[i + 1..])
+}
+
+/// The options of `git push` that take the next word as their value.
+const PUSH_VFLAGS: &[&str] = &["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
+
+/// A force push of `git … push …` (`-f`, `--force`, `--force-with-lease`, `+<refspec>`), the forms that send everything
+/// (`--all`, `--mirror`), and a push or deletion to a guarded branch (`HEAD:main`, `+main`, `:main`, `main`).
+fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
+    let rest = push_args(args)?;
     let force = rest.iter().any(|a| {
         a == "--force"
             || a.starts_with("--force-with-lease")
@@ -1178,8 +1214,7 @@ fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
     if let Some(a) = rest.iter().find(|a| *a == "--all" || *a == "--mirror") {
         return Some(lead_hit(format!("git push {a}"), fix_push()));
     }
-    const VFLAGS: &[&str] = &["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
-    for spec in positionals(rest, VFLAGS).into_iter().skip(1) {
+    for spec in positionals(rest, PUSH_VFLAGS).into_iter().skip(1) {
         if spec.starts_with('+') {
             return Some(lead_hit(format!("git push {spec}"), fix_push()));
         }
@@ -1189,6 +1224,41 @@ fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
         }
     }
     None
+}
+
+/// A plain `git push` that may send the integration branch `int` while auto-merge is on: one whose refspecs name it as
+/// the destination, or that names no destination branch (no refspec pushes the current branch; `HEAD` and `@` are the
+/// current branch). Pushes that name only other branches or tags pass. `bnt sync` and `bnt pr create` push it
+/// themselves (they turn auto-merge off and on again, or refuse).
+pub fn check_auto_merge_push(cmd: &str, int: &str) -> Option<Hit> {
+    walk_heads(cmd, 0, &mut |words| {
+        if basename(&words[0]) != "git" {
+            return None;
+        }
+        let rest = push_args(&words[1..])?;
+        let specs: Vec<&str> = positionals(rest, PUSH_VFLAGS).into_iter().skip(1).collect();
+        // --tags with no refspec sends only tags
+        let tags_only = specs.is_empty() && rest.iter().any(|a| a == "--tags");
+        let sends = (specs.is_empty() && !tags_only)
+            || specs.iter().any(|spec| {
+                let dst = short_ref(
+                    spec.trim_start_matches('+')
+                        .rsplit(':')
+                        .next()
+                        .unwrap_or(spec),
+                );
+                matches!(dst, "HEAD" | "@" | "") || dst == int
+            });
+        sends.then(|| Hit {
+            what: format!("git push of {int}"),
+            why: "auto-merge is on: a pushed head is merged by GitHub without the banto's approval of it".into(),
+            fix: Some(format!(
+                "Fix: {BIN} sync takes in the base and keeps auto-merge on the approved changes. To push other changes, \
+                 {BIN} automerge disable first, then ask the banto again for merge approval (--approve merge)",
+                BIN = names::BIN
+            )),
+        })
+    })
 }
 
 /// The gh `pr merge`, `repo edit`, `secret` (writes), `release create`, and `gh api` writes (`-X` other than GET, or

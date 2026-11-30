@@ -1111,6 +1111,59 @@ fn lead_is_denied_and_banto_is_asked_for_merge_and_push_to_main() {
     );
 }
 
+/// While auto-merge is on (jobs.pr_head is set), the lead's plain git push that may send the integration branch is
+/// denied: GitHub would merge the pushed head, which the merge approval did not see. Without auto-merge it passes, and a
+/// push of another branch or of tags passes either way. bnt sync and bnt pr create are not stopped
+#[test]
+fn lead_plain_push_of_the_integration_branch_is_denied_while_auto_merge_is_on() {
+    let f = farm();
+    let int = "banto/demo-x";
+    let set = |sql: &str| {
+        f.s.db().execute(sql, rusqlite::params![JOB, int]).unwrap();
+    };
+    set("UPDATE jobs SET branch=?2 WHERE name=?1");
+    let at = |cmd: &str| {
+        decision(&pre_tool(&f.s, Some(LEAD_PID), &bash_input(cmd, &f.main))).map(|d| d.0)
+    };
+    let sends = [
+        format!("git push origin {int}"),
+        format!("git push -u origin HEAD:{int}"),
+        format!("git -C wt push origin refs/heads/{int}"),
+        format!("git push origin banto/demo-x--t1:{int}"),
+        "git push".to_string(),
+        "git push origin".to_string(),
+        "git push origin HEAD".to_string(),
+    ];
+    let others = [
+        "git push origin banto/demo-x--t1",
+        "git push --tags",
+        "bnt sync",
+        "bnt pr create --title t --file b.md",
+    ];
+    for cmd in sends.iter().map(String::as_str).chain(others) {
+        assert_eq!(at(cmd), None, "auto-merge off: {cmd}");
+    }
+    set(
+        "UPDATE jobs SET pr_head='1111111111111111111111111111111111111111' WHERE name=?1 AND ?2 <> ''",
+    );
+    for cmd in &sends {
+        assert_eq!(at(cmd), Some("deny".to_string()), "auto-merge on: {cmd}");
+    }
+    for cmd in others {
+        assert_eq!(at(cmd), None, "auto-merge on: {cmd}");
+    }
+    // the worker's deny of a push does not change
+    assert_eq!(
+        decision(&pre_tool(
+            &f.s,
+            Some(WORKER_PID),
+            &bash_input("git push origin banto/demo-x--t1", &f.wt)
+        ))
+        .map(|d| d.0),
+        Some("deny".to_string())
+    );
+}
+
 /// Every way of writing a `gh api` write is a write: fields only (-f), --input, --method=VERB and -XVERB. The worker is
 /// denied any write; the lead only a write that merges or moves a guarded branch. An explicit GET with a field is a read
 /// for the lead and still a write for the worker
