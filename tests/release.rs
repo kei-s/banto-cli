@@ -2002,6 +2002,59 @@ fn build_failure_records_ng_build() {
     assert_eq!(wts.lines().count(), 1, "{wts}");
 }
 
+/// A failed build in a HOME without history (no install yet) writes the history with its header and one ng-build line,
+/// with no seed line and no previous version, exits 1 and makes no link
+#[test]
+fn build_failure_without_history_records_ng_build() {
+    let sb = Sandbox::new();
+    let h = sb.head_short();
+    let full = full_sha(&sb, "HEAD");
+    let fake = sb.root.join("fake-cargo");
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(
+        fake.join("cargo"),
+        "#!/bin/sh\necho 'error: could not compile' >&2\nexit 101\n",
+    )
+    .unwrap();
+    common::make_executable(&fake.join("cargo"));
+    assert!(!sb.rel().join("history").exists());
+    let out = sb
+        .cmd("sh")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                fake.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .arg(sb.repo().join("scripts/install.sh"))
+        .output()
+        .unwrap();
+    let (code, err) = code_and_err(&out);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(fs::symlink_metadata(sb.link()).is_err());
+    let text = fs::read_to_string(sb.rel().join("history")).unwrap();
+    assert!(text.starts_with('#'), "{text}");
+    let rows: Vec<(String, String, String, String, String)> = sb
+        .history()
+        .into_iter()
+        .map(|l| (l.kind, l.ver, l.prev, l.result, l.sha))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(
+            "install".to_string(),
+            h,
+            "-".to_string(),
+            "ng-build".to_string(),
+            full.clone()
+        )]
+    );
+    let hist = banto_cli::guide::install_history(&text, &full).unwrap();
+    assert_eq!(hist.last_ng.map(|(_, r)| r), Some("ng-build".to_string()));
+}
+
 /// A commit whose bnt has no `self install --repo` (from before install.sh ran it) is refused after the build with
 /// exit 1 and the way back (bnt-rollback); nothing is switched or written
 #[test]
