@@ -1715,11 +1715,12 @@ pub fn stray_candidates(conn: &Connection) -> Res<Vec<Stray>> {
 /// A candidate terminal as hc sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
-    /// live, and its banto.job label is the candidate's job (or it has none)
+    /// live, and its banto.job label is the candidate's job
     Ours,
     /// missing or ended
     Ended,
-    /// live, but its banto.job label is another job (do not touch)
+    /// live, but its banto.job label is another job, or it has none (another program on the same hc took the name; do
+    /// not touch)
     Other,
 }
 
@@ -1737,17 +1738,17 @@ fn term_owner(hc_path: &Path, s: &Stray) -> Option<Owner> {
     if hc::peer_of_terminal(&t) == hc::Peer::Gone {
         return Some(Owner::Ended);
     }
-    let other = t
+    let ours = t
         .get("labels")
         .and_then(|l| l.get(names::label("job")))
         .and_then(|r| r.as_str())
-        .is_some_and(|r| r != s.job);
-    Some(if other { Owner::Other } else { Owner::Ours })
+        .is_some_and(|r| r == s.job);
+    Some(if ours { Owner::Ours } else { Owner::Other })
 }
 
 /// The candidates that hc says are live. None when hc does not answer (ls fails, get hangs, cannot be read), to avoid
 /// false alarms. It takes the live names in one `hc ls --json` and checks only the overlapping ones with `hc get`; one
-/// whose banto.job label from get is another job is left out.
+/// whose banto.job label from get is another job, or missing, is left out.
 pub fn live_strays(hc_path: &Path, cands: Vec<Stray>) -> Option<Vec<Stray>> {
     if cands.is_empty() {
         return Some(cands);
@@ -1848,8 +1849,8 @@ pub fn cleanup_stray(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<Vec<Stray>> {
 }
 
 /// finish and cleanup (lead) stop and remove the worker and reviewer terminals in the range ([`Scope::Job`],
-/// [`Scope::Tasks`]). The candidates are picked as for cleanup --stray ([`stray_candidates_in`]). Terminals whose label
-/// from hc get is another job are left out; live ones and ended or missing ones (finished terminals are removed from
+/// [`Scope::Tasks`]). The candidates are picked as for cleanup --stray ([`stray_candidates_in`]). Live terminals whose
+/// label from hc get is another job, or missing, are left out; live ones and ended or missing ones (finished terminals are removed from
 /// hc) get hc kill → rm, terms.status gone and an events note (op [`names::OP_WORKER_STOP`], `by`). Everything is
 /// checked first; when hc cannot be used or does not answer, nothing is stopped and the exit is 13. Returns what was
 /// stopped (ledger-only candidates too).

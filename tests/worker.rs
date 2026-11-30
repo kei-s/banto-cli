@@ -4299,7 +4299,7 @@ fn strays_sandbox() -> Sandbox {
     )
     .ok();
     s.bind(DONE_JOB, "worker", Some("a1"), "bind-old-a1", None);
-    s.set_status("oldy-a1", "working");
+    s.set_job_term("oldy-a1", DONE_JOB, "working");
     s.bind(
         HELD_JOB,
         "reviewer",
@@ -4308,7 +4308,7 @@ fn strays_sandbox() -> Sandbox {
         None,
     );
     // with dev bind the reviewer's terminal name is <short>-<task> (no -reviewer as in the real one)
-    s.set_status("heldz-b1", "idle");
+    s.set_job_term("heldz-b1", HELD_JOB, "idle");
     // a worker of a done job that has already stopped (not counted)
     s.bind(DONE_JOB, "worker", Some("a2"), "bind-old-a2", None);
     s.set_status("oldy-a2", "finished");
@@ -4453,6 +4453,23 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
         .unwrap();
     assert_eq!(n, 2);
     assert_eq!(kills(&s), before);
+}
+
+/// A live terminal with the name of a closed job's worker but without that job's label is not bnt's (another program
+/// on the same hc took the name): status does not count it and cleanup --stray does not stop it
+#[test]
+fn cleanup_stray_leaves_a_terminal_without_the_job_label() {
+    let s = strays_sandbox();
+    s.set_labels("oldy-a1", &serde_json::json!({ "other.role": "worker" }));
+    let o = run(fore(&s).args(["status"]), None);
+    o.ok();
+    assert!(!o.stdout.contains("oldy-a1"), "{}", o.stdout);
+    run(fore(&s).args(["cleanup", "--stray"]), None).ok();
+    assert!(
+        !s.hc_calls().iter().any(|c| c == "kill --json oldy-a1"),
+        "{:?}",
+        s.hc_calls()
+    );
 }
 
 #[test]

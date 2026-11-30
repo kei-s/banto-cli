@@ -6,8 +6,8 @@
 # racy (get says idle, send gets status_mismatch), hang (get never returns), slow (get says idle, send is accepted
 # after 1 s), idledone (get says idle, send finds the turn already done: exit 10), trustblocked (blocked on the
 # trust screen), nostatus and starting (live with a null status), unreported (reported false), reportedidle
-# (reported true, idle). get's labels come from hc-labels/<terminal> (JSON, default {}). Every call goes to
-# hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
+# (reported true, idle). get's labels come from hc-labels/<terminal> (JSON, default {}; run writes its --label
+# values there). Every call goes to hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
 D=${p%/*}
@@ -99,12 +99,13 @@ case $cmd in
     n=0
     for f in "$D"/hc-run.*.args; do [ -f "$f" ] && n=$((n + 1)); done
     for a in "$@"; do printf '%s\n' "$a"; done > "$D/hc-run.$n.args"
-    name=; htab=; hspace=
+    name=; htab=; hspace=; labels=
     while [ $# -gt 0 ]; do
       case $1 in
         --name) name=$2; shift 2 ;;
         --label)
           case $2 in __HERDR_TAB__=*) htab=${2#*=} ;; __HERDR_SPACE__=*) hspace=${2#*=} ;; esac
+          labels="$labels${labels:+,}\"${2%%=*}\":\"${2#*=}\""
           shift 2 ;;
         --) break ;;
         *) shift ;;
@@ -115,6 +116,8 @@ case $cmd in
     [ -f "$D/hc-run-fail" ] && { echo '{"error":{"kind":"spawn_failed"}}' >&2; exit 5; }
     rs=$(cat "$D/hc-run-status" 2>/dev/null || echo idle)
     [ -n "$name" ] && put "$D/hc-status/$name" "$rs"
+    # like the real hc, get shows the labels the terminal was started with
+    [ -n "$name" ] && { mkdir -p "$D/hc-labels"; put "$D/hc-labels/$name" "{$labels}"; }
     [ -n "$name" ] && [ -f "$D/hc-run-screen" ] && { mkdir -p "$D/hc-screen"; cp "$D/hc-run-screen" "$D/hc-screen/$name"; }
     # the next screen after answering one (the trust screen, then the added-folder screen)
     [ -n "$name" ] && [ -f "$D/hc-run-screen2" ] && { mkdir -p "$D/hc-screen2"; cp "$D/hc-run-screen2" "$D/hc-screen2/$name"; }

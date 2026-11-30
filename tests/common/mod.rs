@@ -673,6 +673,13 @@ impl Sandbox {
         swap_in(&self.dir.join("hc-status"), term, word);
     }
 
+    /// A terminal of job `job` as bnt starts it: the status `word` and the job's label (cleanup and finish stop only
+    /// a terminal with that label).
+    pub fn set_job_term(&self, term: &str, job: &str, word: &str) {
+        self.set_status(term, word);
+        self.set_labels(term, &serde_json::json!({ (names::label("job")): job }));
+    }
+
     /// The accepted sends (terminal, text).
     pub fn sent(&self) -> Vec<(String, String)> {
         std::fs::read_to_string(self.dir.join("hc-sent.log"))

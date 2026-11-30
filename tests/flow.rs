@@ -779,9 +779,9 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
     r.merged_task("t2");
     r.merged_task("t3");
     // t1's worker (live) and reviewer (with a dev bind the terminal name is <short>-<task>, the same as tasks.worker, so another task is used)
-    r.s.set_status("demox-t1", "working");
+    r.s.set_job_term("demox-t1", JOB, "working");
     r.s.bind(JOB, "reviewer", Some("t2"), "bind-reviewer-t2", None);
-    r.s.set_status("demox-t2", "idle");
+    r.s.set_job_term("demox-t2", JOB, "idle");
     // The terminal name in t3's tasks.worker is bound again to another job (that job's worker is not stopped)
     run(
         r.s.dev()
@@ -945,7 +945,7 @@ impl Scratch {
             std::fs::create_dir_all(self.wt(task)).unwrap();
             std::fs::write(self.wt(task).join("memo.txt"), "x\n").unwrap();
             let term = format!("demox-{task}");
-            self.s.set_status(&term, "idle");
+            self.s.set_job_term(&term, JOB, "idle");
             (Some(self.wt(task).display().to_string()), Some(term))
         } else {
             (None, None)

@@ -164,7 +164,7 @@ impl Repo {
                 rusqlite::params![JOB, task, term, wt.display().to_string(), b],
             )
             .unwrap();
-        self.s.set_status(&term, "idle");
+        self.s.set_job_term(&term, JOB, "idle");
         head
     }
 

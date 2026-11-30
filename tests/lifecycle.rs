@@ -723,7 +723,7 @@ fn seed_worker(s: &Sandbox, task: &str) -> String {
         None,
     );
     let t = format!("{SHORT}-{task}");
-    s.set_status(&t, "working");
+    s.set_job_term(&t, JOB, "working");
     t
 }
 
@@ -819,7 +819,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
     // a reviewer (with dev bind the terminal name is <short>-<task>)
     s.bind(JOB, "reviewer", Some("t2"), "bind-reviewer-t2", None);
     let reviewer = format!("{SHORT}-t2");
-    s.set_status(&reviewer, "idle");
+    s.set_job_term(&reviewer, JOB, "idle");
     // the worker of the other job (running)
     run(
         s.dev()
