@@ -2459,7 +2459,8 @@ pub enum Withdrawn {
 
 /// `bnt withdraw <ID> [--reason R]` (lead, banto). A lead withdraws messages it (lead) sent in its own job; the banto
 /// withdraws messages it (banto) sent and unread messages to workers and reviewers of any job. Already withdrawn does
-/// nothing (exit 0); a done message is exit 7.
+/// nothing (exit 0); a done message is exit 7, except an answer that approves (the lead's `bnt done` does not end an
+/// approval).
 pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> Res<Withdrawn> {
     let role = ctx.require_role(
         &[
@@ -2504,7 +2505,10 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
     if m.state == MessageState::Withdrawn {
         return Ok(Withdrawn::Already);
     }
-    if m.state == MessageState::Done {
+    // an approval passes until it is withdrawn, also after the lead closed the answer that carries it
+    let approves = m.kind == MessageKind::Answer
+        && !crate::approval::kinds(m.approve.as_deref().unwrap_or_default()).is_empty();
+    if m.state == MessageState::Done && !approves {
         return Err(Fail::new(
             Code::Already,
             format!("message {id} is already closed ({}. Nothing done)", m.kind),

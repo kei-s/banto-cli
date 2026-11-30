@@ -45,6 +45,7 @@ Approval ApprovalWithdrawKeepsAuto invariant:NoOutsideOpWithoutApproval
 Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
 Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate
 Approval ApprovalUiApproves invariant:UiCannotApprove
+Approval ApprovalDoneNotWithdrawn invariant:ApprovalCanBeWithdrawn
 
 # Handoff: an SDK banto handing off to a new conversation
 Handoff HandoffBase pass

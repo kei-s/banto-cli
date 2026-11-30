@@ -148,7 +148,8 @@ Commands:
   done --digest                       mark the info bundled in the inbox as processed (banto)
   withdraw <ID> [--reason R]          withdraw a message that is not closed (a lead: messages it sent in its own job.
                                       The banto: messages it sent and unread messages to workers and reviewers. Already withdrawn is a no-op.
-                                      A withdrawn merge approval turns off the job's auto-merge)
+                                      An answer that approves can be withdrawn even when closed. A withdrawn merge approval turns off the
+                                      job's auto-merge)
   show [<job>|<message ID>] [--full] [--all] [--page N] [--json] [--no-hc]
                                       one item in detail (a job shows a summary by default: state, tasks, messages that are not done. --full also shows
                                       declarations, terminals, all messages and events; --all shows all events. --json is read-only JSON. Message shows

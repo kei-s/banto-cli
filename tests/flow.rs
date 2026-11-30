@@ -1529,6 +1529,32 @@ fn withdrawing_the_merge_approval_turns_auto_merge_off() {
     r.bnt(&["automerge", "enable"]).fails(5);
 }
 
+/// The lead closing the merge approval with `bnt done` does not keep it from the banto: the approval passes until it
+/// is withdrawn, so the banto's `bnt withdraw` of the done answer still withdraws it and turns auto-merge off
+#[test]
+fn withdrawing_a_done_merge_approval_turns_auto_merge_off() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    let merge = r.approve("merge");
+    r.bnt(&["automerge", "enable"]).ok();
+    r.bnt(&["inbox"]).ok();
+    r.bnt(&["done", &merge.to_string()]).ok();
+    let mut c = r.s.banto();
+    c.env("PATH", path_with_git())
+        .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+        .args(["withdraw", &merge.to_string()]);
+    run(&mut c, None).ok();
+    assert!(
+        r.gh_calls()
+            .contains(&"pr merge 7 --disable-auto".to_string()),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head"), None);
+    r.bnt(&["automerge", "enable"]).fails(5);
+}
+
 #[test]
 fn automerge_prechecks_block_enable() {
     let r = Repo::new();
