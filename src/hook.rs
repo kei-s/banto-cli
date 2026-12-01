@@ -96,20 +96,70 @@ impl HookOut {
     }
 }
 
-/// The end of the ledger lock waits of one hook run, [`STOP_BUSY_MS`] from now. One run makes it once and passes it to
-/// every ledger it opens ([`Ledger::wait_until`]), so that all its lock waits together stay within the limit.
+/// The end of short ledger lock waits, [`STOP_BUSY_MS`] from now. A synchronous hook ([`Hook::shares_deadline`]) makes
+/// it once at its start and passes it to every ledger it opens ([`Ledger::wait_until`]), so that all its lock waits
+/// together stay within the limit.
 fn lock_deadline() -> Instant {
     Instant::now() + Duration::from_millis(STOP_BUSY_MS)
+}
+
+/// The hooks of `bnt hook <name>`.
+#[derive(Clone, Copy)]
+enum Hook {
+    SessionStart,
+    Stop,
+    Watch,
+    PreTool,
+    AskAnswer,
+    UserPrompt,
+    Redeliver,
+    HeldPr,
+}
+
+impl Hook {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "session-start" => Self::SessionStart,
+            "stop" => Self::Stop,
+            "watch" => Self::Watch,
+            names::HOOK_PRE_TOOL => Self::PreTool,
+            names::HOOK_ASK_ANSWER => Self::AskAnswer,
+            names::HOOK_USER_PROMPT => Self::UserPrompt,
+            "redeliver" => Self::Redeliver,
+            names::HOOK_HELD_PR => Self::HeldPr,
+            _ => return None,
+        })
+    }
+
+    /// Does one deadline made at the start bound all the lock waits of the run, its failure's incident line too? Yes for
+    /// the hooks Claude Code waits for (within 100 ms). The others run longer (the watcher, a redelivery, a held PR, the
+    /// ask answer record), so the incident line of their failure waits [`STOP_BUSY_MS`] from the failure.
+    fn shares_deadline(self) -> bool {
+        match self {
+            Self::Stop | Self::PreTool | Self::UserPrompt => true,
+            Self::SessionStart | Self::Watch | Self::AskAnswer | Self::Redeliver | Self::HeldPr => {
+                false
+            }
+        }
+    }
 }
 
 /// The entry of `bnt hook …`. Returns the exit code (panics and failures are exit 0).
 pub fn main(args: &[String], env: &Env) -> u8 {
     let deadline = lock_deadline();
     let name = args.first().cloned().unwrap_or_default();
+    let hook = Hook::parse(&name);
     let rest = args.get(1..).unwrap_or(&[]).to_vec();
+    // the deadline of the failure's incident line, taken when it failed
+    let incident_deadline = || match hook {
+        Some(h) if h.shares_deadline() => deadline,
+        _ => lock_deadline(),
+    };
     // no default panic message on stderr: with asyncRewake, stderr becomes the wake text
     panic::set_hook(Box::new(|_| {}));
-    let r = panic::catch_unwind(AssertUnwindSafe(|| dispatch(&name, &rest, env, deadline)));
+    let r = panic::catch_unwind(AssertUnwindSafe(|| {
+        dispatch(hook, &name, &rest, env, deadline)
+    }));
     let out = match r {
         Ok(Ok(out)) => out,
         Ok(Err(f)) => {
@@ -117,7 +167,7 @@ pub fn main(args: &[String], env: &Env) -> u8 {
                 env,
                 &name,
                 &format!("{} (exit {})", f.msg, f.code.exit()),
-                deadline,
+                incident_deadline(),
             );
             HookOut::silent()
         }
@@ -127,7 +177,7 @@ pub fn main(args: &[String], env: &Env) -> u8 {
                 .map(|s| s.to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "panic".into());
-            incident(env, &name, &format!("panic: {msg}"), deadline);
+            incident(env, &name, &format!("panic: {msg}"), incident_deadline());
             HookOut::silent()
         }
     };
@@ -145,23 +195,29 @@ pub fn main(args: &[String], env: &Env) -> u8 {
     clippy::panic,
     reason = "the development switch DEV_PANIC tests that a panic in a hook ends with exit 0"
 )]
-fn dispatch(name: &str, rest: &[String], env: &Env, deadline: Instant) -> Res<HookOut> {
+fn dispatch(
+    hook: Option<Hook>,
+    name: &str,
+    rest: &[String],
+    env: &Env,
+    deadline: Instant,
+) -> Res<HookOut> {
     if env.dev_enabled() && env.banto("DEV_PANIC") == Some(name) {
         panic!("test panic by {}", names::env_var("DEV_PANIC"));
     }
-    match name {
-        "session-start" => Ok(session_start(env, &read_input())),
-        "stop" => stop(env, &read_input(), deadline),
-        "watch" => watch(env, &read_input()),
-        names::HOOK_PRE_TOOL => pre_tool(env, &read_input(), deadline),
-        names::HOOK_ASK_ANSWER => {
+    match hook {
+        Some(Hook::SessionStart) => Ok(session_start(env, &read_input())),
+        Some(Hook::Stop) => stop(env, &read_input(), deadline),
+        Some(Hook::Watch) => watch(env, &read_input()),
+        Some(Hook::PreTool) => pre_tool(env, &read_input(), deadline),
+        Some(Hook::AskAnswer) => {
             crate::apprledger::ask_answer(env, &read_input()).map(|()| HookOut::silent())
         }
-        names::HOOK_USER_PROMPT => user_prompt(env, &read_input(), deadline),
-        "redeliver" => redeliver(env, rest),
-        names::HOOK_HELD_PR => held_pr(env),
-        other => Err(Fail::usage(
-            format!("unknown hook: {other}"),
+        Some(Hook::UserPrompt) => user_prompt(env, &read_input(), deadline),
+        Some(Hook::Redeliver) => redeliver(env, rest),
+        Some(Hook::HeldPr) => held_pr(env),
+        None => Err(Fail::usage(
+            format!("unknown hook: {name}"),
             format!(
                 "{BIN} hook session-start|stop|watch|pre-tool|{}|{}",
                 names::HOOK_ASK_ANSWER,
