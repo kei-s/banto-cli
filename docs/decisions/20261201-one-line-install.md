@@ -1,6 +1,6 @@
 # One-line install with install.sh on each release
 
-Date: 2026-12-01. PR: #<n>
+Date: 2026-12-01. PR: #3
 
 ## Context
 
