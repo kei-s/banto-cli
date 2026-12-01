@@ -517,6 +517,55 @@ pub fn locate_transcript(
     }
 }
 
+/// How long a cache write of a turn lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheTtl {
+    FiveMinutes,
+    OneHour,
+}
+
+/// One assistant turn of a conversation record with its token usage (epoch ms times).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageTurn {
+    /// when the request of this turn was made (the last input before it)
+    pub request_at: i64,
+    /// when the answer was written
+    pub at: i64,
+    pub input: i64,
+    pub cache_write: i64,
+    pub cache_read: i64,
+    pub write_ttl: CacheTtl,
+    /// the last tool call of this turn (Bash with the first two words of its command)
+    pub last_tool: Option<String>,
+}
+
+/// The conversation record of session `sid` under `root` ([`projects_dir`]): in the folder of `cwd` when it is known,
+/// else in any folder.
+pub fn transcript_of_session(
+    kind: AgentKind,
+    root: &Path,
+    cwd: Option<&Path>,
+    sid: &str,
+) -> Option<PathBuf> {
+    match (kind, cwd) {
+        (AgentKind::Claude, Some(c)) => claude::transcript::locate(root, c, Some(sid), 0)
+            .or_else(|| claude::transcript::locate_session(root, sid)),
+        (AgentKind::Claude, None) => claude::transcript::locate_session(root, sid),
+        (AgentKind::Codex, c) => {
+            codex::locate_transcript(root, c.unwrap_or(Path::new("")), Some(sid), 0)
+        }
+    }
+}
+
+/// The assistant turns with token usage in the text of a conversation record, in order (None when bnt cannot read the
+/// usage of this kind).
+pub fn usage_turns(kind: AgentKind, text: &str) -> Option<Vec<UsageTurn>> {
+    match kind {
+        AgentKind::Claude => Some(claude::transcript::usage_turns(text)),
+        AgentKind::Codex => None,
+    }
+}
+
 /// The last MCP state per server from the text of a conversation record (None when it has no MCP lines). `required`
 /// are the server names the config asks for (they name the tools of a server).
 pub fn mcp_states(

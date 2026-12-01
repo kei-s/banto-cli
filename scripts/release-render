@@ -1,0 +1,31 @@
+#!/bin/sh
+# Render install.sh of one release from the template scripts/release-install.sh: the URL of the tag's dist installer
+# (https://github.com/<owner>/<repo>/releases/download/<tag>/banto-cli-installer.sh, the repository of Cargo.toml) and
+# the sha256 of <dist folder>/banto-cli-installer.sh go into it, and it is written as <dist folder>/install.sh. The
+# release workflow and mise run release-check run it after dist build.
+# Usage: sh scripts/release-render <dist folder (target/distrib)> [<tag> (default: v<the version in Cargo.toml>)]
+set -eu
+
+die() { echo "release-render: $*" >&2; exit 1; }
+
+[ $# = 1 ] || [ $# = 2 ] || { echo "Usage: sh scripts/release-render <dist folder> [<tag>]" >&2; exit 2; }
+dist=$1
+repo=$(cd "$(dirname "$0")/.." && pwd)
+installer="${dist}/banto-cli-installer.sh"
+[ -f "${installer}" ] || die "no ${installer} (run dist build --artifacts=all)"
+# the first version and repository lines of Cargo.toml are those of [package]
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "${repo}/Cargo.toml" | head -n 1)
+repository=$(sed -n 's/^repository = "\(.*\)"$/\1/p' "${repo}/Cargo.toml" | head -n 1)
+[ -n "${repository}" ] || die "no repository in Cargo.toml"
+tag=${2:-v${version}}
+case ${tag} in
+  '' | */* | *[!A-Za-z0-9._+-]*) die "not a tag: ${tag}" ;;
+esac
+sum=$(shasum -a 256 "${installer}")
+sum=${sum%% *}
+url="${repository}/releases/download/${tag}/banto-cli-installer.sh"
+sed -e "s|@INSTALLER_URL@|${url}|" -e "s|@INSTALLER_SHA256@|${sum}|" "${repo}/scripts/release-install.sh" \
+  >"${dist}/install.sh.tmp"
+! grep -q '@INSTALLER_' "${dist}/install.sh.tmp" || die "a mark is left in ${dist}/install.sh.tmp"
+mv -f "${dist}/install.sh.tmp" "${dist}/install.sh"
+echo "release-render: ${dist}/install.sh (${tag}, sha256 ${sum})"

@@ -3391,3 +3391,117 @@ fn sdk_host_node_falls_back_to_path_without_mise() {
         ]
     );
 }
+
+/// The install.sh of a release (scripts/release-render of the template scripts/release-install.sh) next to a fake dist
+/// installer: the installer marks that it ran and puts a fake bnt in BANTO_CLI_UNMANAGED_INSTALL that records its
+/// arguments, one per line. Both marks are in the throwaway HOME.
+struct OneLine {
+    b: install::InstallRoot,
+}
+
+impl OneLine {
+    const INSTALLER_RAN: &str = "installer-ran";
+    const BNT_ARGS: &str = "bnt-args";
+
+    fn new() -> OneLine {
+        let b = install::InstallRoot::new("one-line");
+        fs::create_dir_all(b.home()).unwrap();
+        let dist = b.root.join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(
+            dist.join("banto-cli-installer.sh"),
+            format!(
+                "#!/bin/sh\n: >\"$HOME/{ran}\"\nmkdir -p \"$BANTO_CLI_UNMANAGED_INSTALL\"\n\
+                 printf '#!/bin/sh\\nprintf \"%%s\\\\n\" \"$@\" >\"$HOME/{args}\"\\n' >\"$BANTO_CLI_UNMANAGED_INSTALL/{BIN}\"\n\
+                 chmod 755 \"$BANTO_CLI_UNMANAGED_INSTALL/{BIN}\"\n",
+                ran = Self::INSTALLER_RAN,
+                args = Self::BNT_ARGS,
+            ),
+        )
+        .unwrap();
+        let out = Command::new("/bin/sh")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .arg(src_dir().join("scripts/release-render"))
+            .arg(&dist)
+            .arg("v9.9.9")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        OneLine { b }
+    }
+
+    fn dist(&self) -> PathBuf {
+        self.b.root.join("dist")
+    }
+
+    /// The rendered install.sh on the stdin of sh, as `curl ... | sh`, with the download base at the dist folder
+    fn run(&self) -> Output {
+        Command::new("/bin/sh")
+            .env_clear()
+            .env("HOME", self.b.home())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", self.b.root.join("tmp"))
+            .env(
+                env_var("INSTALL_BASE"),
+                format!("file://{}", self.dist().display()),
+            )
+            .stdin(fs::File::open(self.dist().join("install.sh")).unwrap())
+            .output()
+            .unwrap()
+    }
+
+    fn installer_ran(&self) -> bool {
+        self.b.home().join(Self::INSTALLER_RAN).exists()
+    }
+
+    fn bnt_args(&self) -> Option<String> {
+        fs::read_to_string(self.b.home().join(Self::BNT_ARGS)).ok()
+    }
+}
+
+/// An installer whose bytes differ from the sha256 in install.sh is not run
+#[test]
+fn one_line_install_refuses_an_installer_with_another_sha256() {
+    let o = OneLine::new();
+    let installer = o.dist().join("banto-cli-installer.sh");
+    let mut bytes = fs::read(&installer).unwrap();
+    bytes.extend_from_slice(b"# changed\n");
+    fs::write(&installer, bytes).unwrap();
+    let out = o.run();
+    assert!(!out.status.success());
+    assert!(!o.installer_ran());
+    assert_eq!(o.bnt_args(), None);
+}
+
+/// A HOME with a ledger and no approval variables stops with exit 2 before bnt runs
+#[test]
+fn one_line_install_with_a_ledger_needs_the_approval() {
+    let o = OneLine::new();
+    let state = o.b.state();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join(DB_FILE), "").unwrap();
+    let out = o.run();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(o.bnt_args(), None);
+}
+
+/// An empty HOME is a first install
+#[test]
+fn one_line_install_in_an_empty_home_is_a_first_install() {
+    let o = OneLine::new();
+    let out = o.run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        o.bnt_args().as_deref(),
+        Some("self\ninstall\n--first-install\n")
+    );
+}

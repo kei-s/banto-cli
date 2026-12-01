@@ -25,7 +25,7 @@ functions for the decisions.
 | banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff`, `bnt banto home` | banto (home: anyone; `bnt self install` runs it) | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs`, `src/handoff/home.rs` |
 | Agent SDK host | `bnt sdk` | the host | `src/sdk.rs` (`sdk::cmd_sdk`) |
 | hooks | `bnt hook` | the agent (Claude Code) | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
-| numbers | `bnt-stats` (a second, read-only binary) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
+| numbers | `bnt-stats` (a second, read-only binary; `--cache`: prompt cache misses per role from the conversation logs) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
 

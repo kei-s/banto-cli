@@ -1,6 +1,7 @@
 //! What bnt reads from Claude Code's conversation log (`~/.claude/projects/<cwd with every character other than letters
 //! and digits turned into ->/<sessionId>.jsonl`) and its MCP logs: the MCP state of a session (`bnt mcp check`) and the
-//! button answers of AskUserQuestion (the approval ledger). Only [`crate::agent`] calls into here.
+//! button answers of AskUserQuestion (the approval ledger), and the token usage of each turn (`bnt-stats --cache`). Only
+//! [`crate::agent`] calls into here.
 //!
 //! The MCP state comes only from the lines `attachment.type == "deferred_tools_delta"`. `Successfully connected` and
 //! `"hasTools":true` also show up on failed attempts, so they are not used.
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::agent::McpState;
+use crate::agent::{CacheTtl, McpState, UsageTurn};
 use crate::records;
 
 /// The limit of the reason line, in characters.
@@ -204,6 +205,161 @@ pub fn ask_answers(path: &Path, id: &str) -> Option<Value> {
         }
         v.get("toolUseResult")?.get("answers").cloned()
     })
+}
+
+/// One line of the conversation log, with only what [`usage_turns`] reads.
+#[derive(serde::Deserialize)]
+struct LogLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    timestamp: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    sidechain: bool,
+    message: Option<LogMessage>,
+}
+
+#[derive(serde::Deserialize)]
+struct LogMessage {
+    id: Option<String>,
+    usage: Option<LogUsage>,
+    #[serde(default)]
+    content: Value,
+}
+
+#[derive(serde::Deserialize)]
+struct LogUsage {
+    #[serde(default)]
+    input_tokens: i64,
+    #[serde(default)]
+    cache_creation_input_tokens: i64,
+    #[serde(default)]
+    cache_read_input_tokens: i64,
+    cache_creation: Option<LogCacheCreation>,
+}
+
+#[derive(serde::Deserialize)]
+struct LogCacheCreation {
+    #[serde(default)]
+    ephemeral_1h_input_tokens: i64,
+}
+
+/// `2026-11-16T05:30:00.123Z` (UTC, as Claude Code writes it) to epoch ms. None for any other form.
+fn parse_utc_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = s.get(r)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let rest = s.get(19..)?.strip_suffix('Z')?;
+    let ms = match rest.strip_prefix('.') {
+        None if rest.is_empty() => 0,
+        Some(f) if !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()) => f
+            .bytes()
+            .chain(std::iter::repeat(b'0'))
+            .take(3)
+            .fold(0, |a, c| a * 10 + i64::from(c - b'0')),
+        _ => return None,
+    };
+    let days = crate::stats::days_from_civil(num(0..4)?, num(5..7)?, num(8..10)?);
+    Some(((days * 24 + num(11..13)?) * 60 + num(14..16)?) * 60_000 + num(17..19)? * 1000 + ms)
+}
+
+/// The label of the last tool call in a message's content: the tool name, and for Bash the first two words of the
+/// command (`Bash: bnt wait`).
+fn last_tool(content: &Value) -> Option<String> {
+    let b = content
+        .as_array()?
+        .iter()
+        .rfind(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))?;
+    let name = b.get("name").and_then(Value::as_str)?;
+    match b
+        .get("input")
+        .and_then(|i| i.get("command"))
+        .and_then(Value::as_str)
+    {
+        Some(cmd) if name == "Bash" => {
+            let head: Vec<&str> = cmd.split_whitespace().take(2).collect();
+            Some(format!("{name}: {}", head.join(" ")))
+        }
+        _ => Some(name.to_string()),
+    }
+}
+
+/// The assistant turns of the main conversation (not subagents) in file order, one per message id (Claude Code writes
+/// one line per content block, each with the same usage). A turn's request is the last user line before it.
+pub fn usage_turns(text: &str) -> Vec<UsageTurn> {
+    let mut out: Vec<UsageTurn> = Vec::new();
+    let mut last_id: Option<String> = None;
+    let mut request_at: Option<i64> = None;
+    for line in text.lines() {
+        let Ok(l) = serde_json::from_str::<LogLine>(line) else {
+            continue;
+        };
+        if l.sidechain {
+            continue;
+        }
+        let at = l.timestamp.as_deref().and_then(parse_utc_ms);
+        match l.kind.as_deref() {
+            Some("user") => {
+                request_at = at.or(request_at);
+                continue;
+            }
+            Some("assistant") => {}
+            _ => continue,
+        }
+        let (Some(m), Some(at)) = (l.message, at) else {
+            continue;
+        };
+        if m.id.is_some() && m.id == last_id {
+            if let (Some(t), Some(tool)) = (out.last_mut(), last_tool(&m.content)) {
+                t.last_tool = Some(tool);
+            }
+            continue;
+        }
+        let Some(u) = m.usage else {
+            continue;
+        };
+        last_id = m.id;
+        let ttl = if u
+            .cache_creation
+            .is_some_and(|c| c.ephemeral_1h_input_tokens > 0)
+        {
+            CacheTtl::OneHour
+        } else {
+            CacheTtl::FiveMinutes
+        };
+        out.push(UsageTurn {
+            request_at: request_at.take().unwrap_or(at),
+            at,
+            input: u.input_tokens,
+            cache_write: u.cache_creation_input_tokens,
+            cache_read: u.cache_read_input_tokens,
+            write_ttl: ttl,
+            last_tool: last_tool(&m.content),
+        });
+    }
+    out
+}
+
+/// Every `<sid>.jsonl` directly under a project folder of `root` (when the work folder is not known).
+pub fn locate_session(root: &Path, sid: &str) -> Option<PathBuf> {
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(format!("{sid}.jsonl")))
+        .find(|p| p.is_file())
 }
 
 #[cfg(test)]

@@ -5,8 +5,17 @@ How to install a newer version after the first install, and how to go back. The 
 
 ## Install a newer release
 
-Make the update one job. When the banto has answered its question with `--approve install`, run the same lines as the
-first install, but end with the approved message and the job:
+Make the update one job. When the banto has answered its question with `--approve install`, run the same line as the
+first install, with the approved message and the job before `sh`:
+
+```sh
+curl -fsSL https://github.com/kei-s/banto-cli/releases/latest/download/install.sh | BANTO_INSTALL_APPROVED=<message ID> BANTO_INSTALL_JOB=<job> sh
+```
+
+`install.sh` then runs `bnt self install --approved <message ID> --job <job>`. Give both variables or neither: one
+without the other stops before the download (exit 2).
+
+The same steps by hand:
 
 ```sh
 d=$(mktemp -d)
