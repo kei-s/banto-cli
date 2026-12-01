@@ -29,7 +29,7 @@ Supported agents: Claude Code, and Codex CLI for leads, workers and reviewers in
 
 1. Check that you have `hc` (herdr-core), a supported coding agent (Claude Code), `gh` and `node`
    ([what you need first](docs/how-to/install.md#what-you-need-first)).
-2. Install the latest release with three lines of `sh` ([install](docs/how-to/install.md#install-the-first-time)).
+2. Install the latest release with one line of `sh` ([install](docs/how-to/install.md#install-the-first-time)).
 3. Run `~/.local/share/banto/bin/bnt doctor` and follow the fix on any `NG:` line.
 4. In an `hc` terminal, start your agent (Claude Code: `claude --permission-mode auto`), have it run
    `~/.local/share/banto/bin/bnt banto register` to become the banto, and give it a job
