@@ -17,7 +17,8 @@ The rules are in the Tests section of `AGENTS.md`. This file says how the integr
 
 ## The sandbox
 
-`common::Sandbox` is one throwaway HOME under `CARGO_TARGET_TMPDIR`, removed on drop. `Sandbox::cmd()` starts from
+`common::Sandbox` is one throwaway HOME under `common::test_tmp()` (a folder in the system temp folder, outside the
+repository, so git in a test never finds the outer clone), removed on drop. `Sandbox::cmd()` starts from
 `Command::env_clear()` and sets only:
 
 - `HOME` (the sandbox) and the state root (`<sandbox>/root`), so a test never opens the real ledger or config
