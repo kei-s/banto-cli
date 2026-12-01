@@ -133,6 +133,9 @@ tests/e2e/* e2e
 
 # Shipped scripts, guides and hooks
 scripts/install.sh release
+# install.sh of a release (the one-line install): the template and its render (tests/release.rs)
+scripts/release-install.sh release
+scripts/release-render release
 scripts/bnt-rollback release self_install
 # the release check (mise run release-check and the release workflow run it; it needs dist and the network)
 scripts/release-smoke none
