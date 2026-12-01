@@ -5,7 +5,7 @@
 #   GH_TOKEN=<token> scripts/quint-evaluator
 #
 # quint test and quint run use the Rust evaluator by default. When QUINT_HOME has none, quint fetches it itself from
-# the GitHub API, without a token, once for each test of a file at the same time. On a GitHub-hosted runner the API
+# the GitHub API, without a token, once for each test of a file, one after another. On a GitHub-hosted runner the API
 # limit for requests without a token is per address and shared with other jobs, so the fetch can fail with
 # "[QNT516] Release <version> not found: Error: Failed to fetch from GitHub". With the evaluator in place quint does
 # not fetch. (docs/decisions/20261201-stage-29-ci-quint-evaluator.md)
