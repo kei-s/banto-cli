@@ -1,6 +1,7 @@
 # The checks of every commit (AGENTS.md): mise run ci, which runs lint, test, sdk-test, spec, scan and deny, then the
-# scenario tests (test-e2e). On pull requests and pushes to main, on the self-hosted Mac mini, like the release. The job
-# name ci is the check that the protection of main requires. spec-verify runs in spec.yml.
+# scenario tests (test-e2e). On pull requests and pushes to main, on a GitHub-hosted macOS runner (bnt is built and
+# tested only for macOS). The job name ci is the check that the protection of main requires. spec-verify runs in
+# spec.yml. Runners: docs/decisions/20261201-stage-26-hosted-runners.md
 name: ci
 
 on:
@@ -18,7 +19,10 @@ concurrency:
 
 jobs:
   ci:
-    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    # only while the repository is public: GitHub-hosted runners are free for public repositories and billed for
+    # private ones. In a private repository the job is skipped and takes no runner
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
     env:
       # scripts/scan checks that the configured user.email is a GitHub noreply address; the runner has none, so the job
       # gives the one of the account that started the run
@@ -26,9 +30,6 @@ jobs:
       GIT_CONFIG_KEY_0: user.email
       GIT_CONFIG_VALUE_0: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
     steps:
-      # QUINT_HOME (mise.toml [env]) and the node_modules of scripts/sdk-deps go under it
-      - name: the cache folder of the job
-        run: echo "XDG_CACHE_HOME=${RUNNER_TEMP}/cache" >>"${GITHUB_ENV}"
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -37,8 +38,9 @@ jobs:
           # the guide changes check and the spec map check compare with the merge base of the base branch, and
           # scripts/scan reads the whole history
           fetch-depth: 0
+      # the tools of mise.toml, kept in the Actions cache (keyed by mise.toml) so that a run does not download them all
       - uses: jdx/mise-action@v5.2.8
         with:
-          cache: false
+          cache: true
       # lint, test, sdk-test, spec, scan and deny, then test-e2e (mise.toml [tasks.ci])
       - run: mise run ci

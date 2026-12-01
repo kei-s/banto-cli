@@ -41,19 +41,13 @@ patterns=(
 	'macOS home directory path|/Users/[A-Za-z]'
 	'machine name|mac[-]mini|Mac[ ]mini'
 	'tailnet host|ts[.]net'
-	'CI runner setting|self[-]hosted|runs[-]on'
 	'launchd job|Launch[A]gent'
 	'token prefix|(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}'
 )
-# The runner labels and settings may appear only under .github/ (the release workflow runs on the owner's runner;
-# docs/decisions/20261125-release-with-dist.md). Everywhere else they are still personal data
-github_only='|machine name|CI runner setting|'
 for entry in "${patterns[@]}"; do
 	name=${entry%%|*}
 	re=${entry#*|}
-	place=.
-	case $github_only in *"|$name|"*) place=':(exclude).github/' ;; esac
-	if hits=$(git grep -n -I -E --untracked -e "$re" -- "$place"); then
+	if hits=$(git grep -n -I -E --untracked -e "$re"); then
 		printf '%s\n' "$hits" >&2
 		fail "$name"
 	fi

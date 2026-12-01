@@ -1,6 +1,7 @@
-# Build the release of bnt with dist on the self-hosted Mac mini and put it on a GitHub Release, when a tag v* is
-# pushed. Written by hand: dist-workspace.toml has no ci key, so dist never writes or checks this file.
-# Decision record: docs/decisions/20261125-release-with-dist.md
+# Build the release of bnt with dist on a GitHub-hosted macOS runner on Apple silicon (the archive is
+# aarch64-apple-darwin) and put it on a GitHub Release, when a tag v* is pushed. Written by hand: dist-workspace.toml has
+# no ci key, so dist never writes or checks this file.
+# Decision records: docs/decisions/20261125-release-with-dist.md, docs/decisions/20261201-stage-26-hosted-runners.md
 name: release
 
 on:
@@ -16,7 +17,9 @@ concurrency:
 
 jobs:
   release:
-    runs-on: [self-hosted, macOS, ARM64, mac-mini]
+    # only while the repository is public (GitHub-hosted runners are billed for private repositories); skipped otherwise
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
@@ -24,6 +27,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      # no Actions cache: the release takes its tools from their sources, not from a cache that other runs wrote
       - uses: jdx/mise-action@v5.2.8
         with:
           cache: false

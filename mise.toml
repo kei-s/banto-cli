@@ -70,7 +70,7 @@ description = "All lints: lint-rust, lint-sh, lint-guide, the spelling check (ty
 depends = ["lint-rust", "lint-sh", "lint-guide"]
 run = [
   "typos",
-  # the workflows under .github/workflows (the runner label is in .github/actionlint.yaml; run: blocks go to shellcheck)
+  # the workflows under .github/workflows (run: blocks go to shellcheck)
   "actionlint",
   # the tracked files and their paths hold none of the words that must not appear in the repository, in any case
   "sh scripts/check-banned-words.sh",
