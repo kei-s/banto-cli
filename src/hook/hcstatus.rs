@@ -156,7 +156,7 @@ fn turn_on_res(env: &Env) -> Res<()> {
         return Ok(());
     };
     l.space_guard = false;
-    l.conn.busy_timeout(Duration::from_millis(STOP_BUSY_MS))?;
+    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS))?;
     let key = meta_key(bind);
     let stored = l
         .read(|tx| ledger::meta_get(tx, &key))?

@@ -206,8 +206,7 @@ pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(None);
     };
-    l.conn
-        .busy_timeout(Duration::from_millis(busy_ms))
+    l.wait_at_most(Duration::from_millis(busy_ms))
         .map_err(Fail::from)?;
     if !l.read(|tx| is_banto_session(tx, sid))? {
         return Ok(None);

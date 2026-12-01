@@ -166,8 +166,7 @@ pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
         return Ok(None);
     };
     l.space_guard = false;
-    l.conn
-        .busy_timeout(Duration::from_millis(busy_ms))
+    l.wait_at_most(Duration::from_millis(busy_ms))
         .map_err(Fail::from)?;
     let since = timefmt::now_ms() - APPROVE_NOTICE_WINDOW_MS;
     let Ok(Some(todo)) = l.read(|tx| {

@@ -687,3 +687,15 @@ fn newer_minor_ledger_with_pause_row_is_read() {
     assert!(banto_cli::ledger::check_version("1.99").is_ok());
     assert!(banto_cli::ledger::check_version("2.0").is_err());
 }
+
+/// A short lock wait counts the time that passed, not the sleeps it planned: its last sleep ends at the limit, and after
+/// a wake that came late past the limit it gives up instead of sleeping again
+#[test]
+fn short_lock_wait_gives_up_by_the_clock_after_a_late_wake() {
+    use banto_cli::ledger::short_wait_sleep;
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    assert_eq!(short_wait_sleep(ms(48), ms(50)), Some(ms(2)));
+    assert_eq!(short_wait_sleep(ms(50), ms(50)), None);
+    assert_eq!(short_wait_sleep(ms(120), ms(50)), None);
+}

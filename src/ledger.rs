@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -27,6 +27,8 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_millis(10_000);
 pub const TRY_WRITE_WAIT: Duration = Duration::from_millis(100);
 /// The backup interval (after a state change, no backup more often than this).
 pub const BACKUP_INTERVAL_MS: i64 = 10 * 60 * 1000;
+/// The longest sleep between two tries of a short lock wait ([`Ledger::wait_at_most`]).
+pub const SHORT_WAIT_STEP: Duration = Duration::from_millis(5);
 /// How many recent backups are kept (at most one every 10 minutes, so 2 hours).
 pub const BACKUP_KEEP_RECENT: usize = 12;
 /// How many days keep one backup each.
@@ -501,6 +503,27 @@ impl Ledger {
         Ok(out)
     }
 
+    /// Waits for the ledger lock at most `limit` of real time, then gives up (SQLITE_BUSY). `busy_timeout` adds up the
+    /// sleeps it planned, not the time that passed: on a busy machine each sleep wakes late, and a 50 ms wait added
+    /// 100 to 150 ms to the Stop hook on a CI runner. This one reads the clock before each sleep ([`short_wait_sleep`]).
+    pub fn wait_at_most(&mut self, limit: Duration) -> rusqlite::Result<()> {
+        let mut start = Instant::now();
+        self.conn.busy_handler(Some(move |count: i32| {
+            let now = Instant::now();
+            // count is 0 at the first busy answer of each lock attempt
+            if count == 0 {
+                start = now;
+            }
+            match short_wait_sleep(now.duration_since(start), limit) {
+                Some(d) => {
+                    std::thread::sleep(d);
+                    true
+                }
+                None => false,
+            }
+        }))
+    }
+
     /// A read. The transaction is closed before it returns.
     pub fn read<T>(&mut self, f: impl FnOnce(&Transaction) -> Res<T>) -> Res<T> {
         let tx = self
@@ -650,6 +673,13 @@ pub fn meta_del_if(conn: &Connection, key: &str, value: &str) -> Res<bool> {
         "DELETE FROM meta WHERE key=?1 AND value=?2",
         params![key, value],
     )? > 0)
+}
+
+/// What a short lock wait does after `waited` of real time: sleep this long and try again, or None (give up). The
+/// last sleep ends at `limit`, so a wake that comes late is not followed by more sleeps.
+pub fn short_wait_sleep(waited: Duration, limit: Duration) -> Option<Duration> {
+    let left = limit.checked_sub(waited).filter(|d| !d.is_zero())?;
+    Some(left.min(SHORT_WAIT_STEP))
 }
 
 /// The body of [`Ledger::try_write`]: None when the lock cannot be taken; when taken, restores busy_timeout and writes.

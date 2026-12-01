@@ -181,10 +181,7 @@ fn incident(env: &Env, hook: &str, msg: &str) {
     let Ok(Some(mut l)) = Ledger::open_existing(&root) else {
         return;
     };
-    if l.conn
-        .busy_timeout(Duration::from_millis(STOP_BUSY_MS))
-        .is_err()
-    {
+    if l.wait_at_most(Duration::from_millis(STOP_BUSY_MS)).is_err() {
         return;
     }
     let _ = l.write_quiet(|tx| {
@@ -246,9 +243,7 @@ fn taken_notice(env: &Env, input: &Value) -> Option<String> {
     let sid = input_str(input, "session_id").filter(|s| !s.is_empty())?;
     let mut l = Ledger::open_existing(&env.state_root().ok()?).ok()??;
     l.space_guard = false;
-    l.conn
-        .busy_timeout(Duration::from_millis(STOP_BUSY_MS))
-        .ok()?;
+    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS)).ok()?;
     let to = l
         .write_quiet(|tx| context::take_taken_notice(tx, sid))
         .ok()??;
@@ -619,8 +614,7 @@ fn turn_goes_on(env: &Env, bind: &str) -> Res<()> {
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(());
     };
-    l.conn
-        .busy_timeout(Duration::from_millis(STOP_BUSY_MS))
+    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS))
         .map_err(Fail::from)?;
     let key = turn_end_key(bind);
     let marked = l.read(|tx| ledger::meta_get(tx, &key))?.is_some();
@@ -676,8 +670,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(HookOut::silent());
     };
-    l.conn
-        .busy_timeout(Duration::from_millis(STOP_BUSY_MS))
+    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS))
         .map_err(Fail::from)?;
     // nothing when the context is not decided or not bound (a child agent)
     let Ok(ctx) = l.read(|tx| context::resolve(tx, &env)) else {
@@ -787,10 +780,7 @@ fn banto_ledger_says(
         return false;
     };
     l.space_guard = false;
-    if l.conn
-        .busy_timeout(Duration::from_millis(STOP_BUSY_MS))
-        .is_err()
-    {
+    if l.wait_at_most(Duration::from_millis(STOP_BUSY_MS)).is_err() {
         return false;
     }
     l.read(|tx| is(tx, sid)).unwrap_or(false)
