@@ -27,8 +27,8 @@ pub fn git_ok(dir: &Path, args: &[&str], what: &str) -> Res<Ran> {
     Ok(r)
 }
 
-/// Whether `dir` is the top of a git repository or worktree. A folder inside an outer repository (for example a test box
-/// under target/tmp) is not taken as git.
+/// Whether `dir` is the top of a git repository or worktree. A plain folder inside an outer repository is not taken as
+/// git.
 pub fn is_git(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--show-toplevel"]).is_ok_and(|r| {
         r.ok() && std::fs::canonicalize(r.stdout.trim()).ok() == std::fs::canonicalize(dir).ok()

@@ -11,6 +11,25 @@ use banto_cli::ledger::Ledger;
 use banto_cli::names::{self, BIN};
 use common::*;
 
+/// git run in a test (by bnt or by the test) must not find the outer clone and its refs, so a sandbox is in no repository
+#[test]
+fn sandbox_is_not_inside_a_git_repository() {
+    let s = Sandbox::new();
+    let o = std::process::Command::new("git")
+        .env_clear()
+        .env("HOME", &s.dir)
+        .env("PATH", path_with_git())
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(&s.dir)
+        .output()
+        .unwrap();
+    // the git dir it found is not printed: it is a path of the machine that runs the test
+    assert!(
+        !o.status.success(),
+        "the sandbox is inside a git repository"
+    );
+}
+
 #[test]
 fn version_includes_git_short_hash() {
     let s = Sandbox::new();
