@@ -7,6 +7,7 @@
 #   2. trufflehog on the directory (.git/, target/ and node_modules/ are skipped)
 #   3. grep for personal data in the tracked and untracked (not ignored) files
 #   4. every author and committer email in the history, and the configured user.email, is a GitHub noreply address
+#      (except the author of a commit that GitHub made)
 #
 # The patterns below are written so that they do not match their own text (for example `kei[-]s`),
 # so this file is scanned like any other.
@@ -104,19 +105,34 @@ if hits=$(git grep -n -I -E --untracked -e "$owner" -- ':!LICENSE' |
 	fail "account name outside LICENSE and GitHub URLs"
 fi
 
-# 4. author, committer and configured emails. A commit that GitHub makes (a squash merge of a pull request) has its own
-# committer address, which is no one's personal address. Each line is "<short SHA> author|committer <email>", or
-# "user.email <email>" (empty when not set); the output drops the email unless show is on
+# 4. author, committer and configured emails. A commit that GitHub makes (a merge or squash merge of a pull request on
+# the web or by the API) has GitHub's own committer address, which is no one's personal address, and its author address
+# comes from the settings of the GitHub account, not from the repository; so the author of such a commit is not
+# checked. Each whole email is matched against the allowed addresses. The output names the short SHA and the field, or
+# user.email, and drops the email unless show is on
 github_committer='noreply@github[.]com'
-if bad=$({
-	git log --format='%h author %ae%n%h committer %ce'
-	echo "user.email $(git config user.email || true)"
-} | grep -v -E " ($noreply|$github_committer)\$"); then
-	if [ "$show" -eq 1 ]; then
-		printf '%s\n' "$bad" >&2
-	else
-		printf '%s\n' "$bad" | sed -E -n 's/^(user[.]email|[0-9a-f]+ (author|committer)) .*$/\1/p' >&2
+allowed="^($noreply|$github_committer)\$"
+by_github="^$github_committer\$"
+bad=()
+not_allowed() {
+	if ! [[ $2 =~ $allowed ]]; then
+		if [ "$show" -eq 1 ]; then
+			bad+=("$1 $2")
+		else
+			bad+=("$1")
+		fi
 	fi
+}
+sep=$'\037'
+while IFS=$sep read -r sha author committer; do
+	if ! [[ $committer =~ $by_github ]]; then
+		not_allowed "$sha author" "$author"
+	fi
+	not_allowed "$sha committer" "$committer"
+done < <(git log --format="%h$sep%ae$sep%ce")
+not_allowed user.email "$(git config user.email || true)"
+if [ "${#bad[@]}" -ne 0 ]; then
+	printf '%s\n' "${bad[@]}" >&2
 	fail "author, committer or user.email that is not a GitHub noreply address"
 fi
 

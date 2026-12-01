@@ -12,7 +12,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::{Sandbox, git_in, init_repo, make_executable, path_with_git};
+use common::{Sandbox, git_cmd, git_in, init_repo, make_executable, path_with_git};
 
 /// The values the scan must find: (file, its text, the place the output names, the value it must not print)
 fn hits() -> Vec<(&'static str, String, &'static str, String)> {
@@ -34,15 +34,25 @@ fn personal_email() -> String {
     format!("pat.doe{}mail.home.arpa", "@")
 }
 
+/// A GitHub noreply address, which the scan lets through
+fn noreply_email() -> String {
+    format!("1+test{}users.noreply.github.com", "@")
+}
+
+/// The address GitHub commits as when it merges a pull request on the web or by the API
+fn github_committer() -> String {
+    format!("noreply{}github.com", "@")
+}
+
 struct Scan {
     s: Sandbox,
     path: String,
 }
 
 impl Scan {
-    /// The repository `repo/` with the files of [`hits`] in one commit, whose author, committer and user.email are
-    /// [`personal_email`], and the fakes of gitleaks and trufflehog in `bin/`
-    fn new() -> Scan {
+    /// The repository `repo/` with no commit and a GitHub noreply address as user.email, and the fakes of gitleaks and
+    /// trufflehog in `bin/`
+    fn empty() -> Scan {
         let s = Sandbox::new();
         let bin = s.dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -52,20 +62,40 @@ impl Scan {
         }
         let path = format!("{}:{}", bin.display(), path_with_git());
         let sc = Scan { s, path };
-        let repo = sc.repo();
-        init_repo(&sc.s.dir, &sc.path, &repo, "main");
-        git_in(
-            &sc.s.dir,
-            &sc.path,
-            &repo,
-            &["config", "user.email", &personal_email()],
-        );
-        for (file, text, _, _) in hits() {
-            std::fs::write(repo.join(file), text).unwrap();
-        }
-        git_in(&sc.s.dir, &sc.path, &repo, &["add", "."]);
-        git_in(&sc.s.dir, &sc.path, &repo, &["commit", "-q", "-m", "one"]);
+        init_repo(&sc.s.dir, &sc.path, &sc.repo(), "main");
+        sc.git(&["config", "user.email", &noreply_email()]);
         sc
+    }
+
+    /// [`Scan::empty`] with the files of [`hits`] in one commit, whose author, committer and user.email are
+    /// [`personal_email`]
+    fn new() -> Scan {
+        let sc = Scan::empty();
+        sc.git(&["config", "user.email", &personal_email()]);
+        for (file, text, _, _) in hits() {
+            std::fs::write(sc.repo().join(file), text).unwrap();
+        }
+        sc.git(&["add", "."]);
+        sc.git(&["commit", "-q", "-m", "one"]);
+        sc
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git_in(&self.s.dir, &self.path, &self.repo(), args)
+    }
+
+    /// An empty commit with the author and committer emails given; returns its short SHA
+    fn commit(&self, author: &str, committer: &str) -> String {
+        let o = git_cmd(&self.s.dir, &self.path)
+            .arg("-C")
+            .arg(self.repo())
+            .args(["commit", "-q", "--allow-empty", "-m", "c"])
+            .env("GIT_AUTHOR_EMAIL", author)
+            .env("GIT_COMMITTER_EMAIL", committer)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        self.short_sha()
     }
 
     fn repo(&self) -> PathBuf {
@@ -73,12 +103,7 @@ impl Scan {
     }
 
     fn short_sha(&self) -> String {
-        git_in(
-            &self.s.dir,
-            &self.path,
-            &self.repo(),
-            &["rev-parse", "--short", "HEAD"],
-        )
+        self.git(&["rev-parse", "--short", "HEAD"])
     }
 
     /// scripts/scan of this source tree, run in the repository with `env` added
@@ -144,5 +169,47 @@ fn scan_shows_the_values_only_when_asked_off_ci() {
     assert_eq!(o.status.code(), Some(1), "{out}");
     for (_, _, _, value) in hits() {
         assert!(out.contains(&value), "no {value} in: {out}");
+    }
+}
+
+/// The author of a commit whose committer is GitHub is not checked; the same author with another committer fails the
+/// scan, named by that commit's SHA
+#[test]
+fn scan_skips_only_the_author_of_a_commit_github_made() {
+    let sc = Scan::empty();
+    let by_github = sc.commit(&personal_email(), &github_committer());
+    let o = sc.run(&[]);
+    assert_eq!(o.status.code(), Some(0), "{}", output_text(&o));
+
+    let by_hand = sc.commit(&personal_email(), &noreply_email());
+    let o = sc.run(&[]);
+    let out = output_text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines.contains(&format!("{by_hand} author").as_str()),
+        "{out}"
+    );
+    assert!(!out.contains(&format!("{by_github} author")), "{out}");
+}
+
+/// The whole email is matched: an address with a space that ends in a GitHub noreply address fails the scan in every
+/// field
+#[test]
+fn scan_matches_the_whole_email() {
+    let sc = Scan::empty();
+    let spaced = format!("{} {}", personal_email(), noreply_email());
+    let sha = sc.commit(&spaced, &spaced);
+    sc.git(&["config", "user.email", &spaced]);
+    let o = sc.run(&[]);
+    let out = output_text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    for place in [
+        format!("{sha} author"),
+        format!("{sha} committer"),
+        "user.email".to_string(),
+    ] {
+        assert!(lines.contains(&place.as_str()), "no {place} in: {out}");
     }
 }

@@ -23,7 +23,14 @@ gitleaks already runs with `--redact` and without `--verbose`, so it prints only
   - the greps print `file:line` (one line per place, even when one line has several hits)
   - the commit email check prints `<short SHA> author` or `<short SHA> committer`, and `user.email`
   - trufflehog runs with `--github-actions`, whose lines have the file and the line but not the secret
-- Exit codes and what each check reads are unchanged.
+- Exit codes and what each check reads are unchanged, with one exception below. The commit email check matches each
+  whole email against the allowed addresses, as before; the SHA and the field are kept apart from the email.
+- The author of a commit whose committer is GitHub (`github_committer` in the scan) is not checked. GitHub makes such a
+  commit when it merges a pull request on the web or by the API, and takes its author address from the settings of the
+  GitHub account, not from the repository, so the person who writes the repository cannot set it there. The merge commit on
+  `main` that the scan found is such a commit; its owner agreed that its address may be public. Allowing it by its
+  value would write the address into the repository, which is what the scan keeps out. The committer of every commit,
+  and the author of every commit that GitHub did not make, are checked as before.
 - To see the values on one's own machine, `BANTO_SCAN_SHOW=1 mise run scan` prints the old output. When `CI` is set
   (GitHub Actions sets `CI=true`), the variable is ignored with a note, so a workflow edit cannot turn it on by
   mistake.
@@ -40,6 +47,9 @@ gitleaks already runs with `--redact` and without `--verbose`, so it prints only
   the exclusions; repeating them by hand is where mistakes come in.
 - Turn on the local output by a flag argument instead of a variable. `mise run scan` passes arguments on, but `mise run
   ci` does not; a variable works for both.
+- Allow the found address by its value, in the scan or a config file. It puts a personal address into a public
+  repository.
+- Rewrite the history to replace the merge commit. It changes published commits.
 
 ## Unverified
 
