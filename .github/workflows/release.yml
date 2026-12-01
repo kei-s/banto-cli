@@ -35,10 +35,13 @@ jobs:
       - run: dist plan --tag="${TAG}"
       # the archive, its .sha256, sha256.sum and banto-cli-installer.sh in target/distrib
       - run: dist build --tag="${TAG}" --artifacts=all
-      # the installer and the archive just built, in a throwaway HOME, up to bnt self install (first and update)
+      # install.sh (the one-line install): the tag's installer URL and its sha256 in the template scripts/release-install.sh
+      - run: sh scripts/release-render target/distrib "${TAG}"
+      # install.sh, the installer and the archive just built, in a throwaway HOME, up to bnt self install (first and update)
       - run: sh scripts/release-smoke target/distrib
       - run: >-
           gh release create "${TAG}" --verify-tag --title "${TAG}" --generate-notes
+          target/distrib/install.sh
           target/distrib/banto-cli-installer.sh
           target/distrib/banto-cli-aarch64-apple-darwin.tar.xz
           target/distrib/banto-cli-aarch64-apple-darwin.tar.xz.sha256

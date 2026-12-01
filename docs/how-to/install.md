@@ -29,8 +29,20 @@ If your login shell is fish, set `shell = "/bin/zsh"` (or bash) in the personal 
 Do this only when there is no ledger yet. The release is for macOS on Apple silicon (aarch64-apple-darwin). Linux is
 not checked yet.
 
-The installer only downloads the archive, checks its sha256 and puts `bnt` in a throwaway folder (it does not change
-`PATH` or your shell files); `bnt self install` then installs it into `$HOME`:
+Run one line:
+
+```sh
+curl -fsSL https://github.com/kei-s/banto-cli/releases/latest/download/install.sh | sh
+```
+
+`install.sh` belongs to one release. It downloads the shell installer of that release, checks it against the sha256
+written in `install.sh`, and runs it. The installer downloads the archive, checks its sha256 and puts `bnt` in a
+throwaway folder (it does not change `PATH` or your shell files). Then `install.sh` runs
+`bnt self install --first-install`, which installs it into `$HOME`, and removes the throwaway folder. If there is a
+ledger (`~/.local/state/banto/banto.db`) or an installed `bnt` already, it stops before it downloads anything (exit 2)
+and prints the line for an update ([update](update-and-rollback.md#install-a-newer-release)).
+
+The same steps by hand:
 
 ```sh
 d=$(mktemp -d)

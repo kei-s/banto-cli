@@ -119,8 +119,8 @@ depends = ["lint", "test", "sdk-test", "spec", "scan", "deny"]
 run = "mise run test-e2e"
 
 [tasks.release-check]
-description = "Build the release as the release workflow does (dist build: the archive, its sha256 and the shell installer in target/distrib), then scripts/release-smoke: the installer and bnt self install in a throwaway HOME. npm install of sdk-host needs the network. Pushes and publishes nothing"
-run = ["dist build --artifacts=all", "sh scripts/release-smoke target/distrib"]
+description = "Build the release as the release workflow does (dist build: the archive, its sha256 and the shell installer in target/distrib; scripts/release-render: install.sh), then scripts/release-smoke: install.sh, the installer and bnt self install in a throwaway HOME. npm install of sdk-host needs the network. Pushes and publishes nothing"
+run = ["dist build --artifacts=all", "sh scripts/release-render target/distrib", "sh scripts/release-smoke target/distrib"]
 
 [tasks.install]
 description = "Install bnt into $HOME (scripts/install.sh: builds HEAD in a throwaway worktree, then bnt self install of the built bnt switches only after the smoke test and the ledger copy check). Not part of development; tests never run it"

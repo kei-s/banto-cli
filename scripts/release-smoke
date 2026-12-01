@@ -1,18 +1,22 @@
 #!/bin/sh
-# The smoke test of a release before it is published (the release workflow and mise run release-check run it). In a
-# throwaway HOME, the shell installer that dist built takes the archive from the folder (file://, so nothing is
-# downloaded from GitHub) into a throwaway folder without touching PATH, then the installed bnt runs
-# `bnt self install --first-install`. Then a job with an --approve install answer is put in the new ledger and
-# `bnt self install --approved <ID> --job <job>` runs again (the update path through the approval gate).
+# The smoke test of a release before it is published (the release workflow and mise run release-check run it, after
+# scripts/release-render). In a throwaway HOME, the rendered install.sh runs as `curl ... | sh` does (the script on
+# stdin) with BANTO_INSTALL_BASE=file://<folder>, so the dist installer and the archive come from the folder and nothing
+# is downloaded from GitHub; the installer's sha256 embedded in install.sh is still checked. It runs:
+#   1. the first install (no ledger): the installer into a throwaway folder without touching PATH, then
+#      `bnt self install --first-install`
+#   2. again with the new ledger and no approval variables: it must stop with exit 2
+#   3. a job with an --approve install answer is put in the ledger, and install.sh runs with BANTO_INSTALL_APPROVED and
+#      BANTO_INSTALL_JOB: `bnt self install --approved <ID> --job <job>` (the update path through the approval gate)
 # The agent is the fake claude of tests/common; node is the node on PATH (mise). npm install of sdk-host needs the
 # network (its cache is in the throwaway folder too). Nothing outside the throwaway folder is written.
-# Usage: sh scripts/release-smoke <folder with banto-cli-installer.sh and the archive (target/distrib)>
+# Usage: sh scripts/release-smoke <folder with install.sh, banto-cli-installer.sh and the archive (target/distrib)>
 set -eu
 
 [ $# = 1 ] || { echo "Usage: sh scripts/release-smoke <folder of the dist artifacts>" >&2; exit 2; }
 dist=$(cd "$1" && pwd) || exit 2
 repo=$(cd "$(dirname "$0")/.." && pwd)
-[ -f "${dist}/banto-cli-installer.sh" ] || { echo "release-smoke: no ${dist}/banto-cli-installer.sh (run dist build --artifacts=all)" >&2; exit 1; }
+[ -f "${dist}/install.sh" ] || { echo "release-smoke: no ${dist}/install.sh (run scripts/release-render after dist build)" >&2; exit 1; }
 node=$(command -v node) || { echo "release-smoke: no node on PATH (mise install)" >&2; exit 1; }
 sqlite=$(command -v sqlite3) || { echo "release-smoke: no sqlite3 on PATH" >&2; exit 1; }
 
@@ -30,24 +34,32 @@ install_env() { # command...
   base_env BANTO_CLAUDE_BIN="${t}/claude" BANTO_CODEX_BIN="${t}/no-codex" BANTO_NODE_BIN="${node}" npm_config_cache="${t}/npm-cache" "$@"
 }
 
-echo "== installer (file://${dist}, unmanaged into ${t}/x)"
-base_env INSTALLER_DOWNLOAD_URL="file://${dist}" BANTO_CLI_UNMANAGED_INSTALL="${t}/x" sh "${dist}/banto-cli-installer.sh"
-[ -x "${t}/x/bnt" ] || { echo "release-smoke: the installer did not put bnt in ${t}/x" >&2; exit 1; }
+install_sh() { # env assignments...
+  install_env BANTO_INSTALL_BASE="file://${dist}" "$@" sh <"${dist}/install.sh"
+}
+
+echo "== install.sh (file://${dist}): the installer, then bnt self install --first-install"
+install_sh
 for f in .profile .zshrc .bashrc; do
   [ ! -s "${t}/home/${f}" ] || { echo "release-smoke: the installer wrote ${f}" >&2; exit 1; }
 done
-
-echo "== bnt self install --first-install"
-install_env "${t}/x/bnt" self install --first-install
 link="${t}/home/.local/share/banto/bin/bnt"
 [ -L "${link}" ] || { echo "release-smoke: no ${link}" >&2; exit 1; }
+if ls -d "${t}"/tmp/banto-install.* >/dev/null 2>&1; then
+  echo "release-smoke: install.sh left its throwaway folder in ${t}/tmp" >&2; exit 1
+fi
 
-echo "== bnt self install --approved <ID> --job <job> (an update with a ledger)"
+echo "== install.sh with a ledger and no approval variables (must stop with exit 2)"
 job=20261125-release-smoke
 base_env BANTO_DEV=1 BANTO_CONFIG=none "${link}" dev seed-job "${job}" >/dev/null
+rc=0
+install_sh || rc=$?
+[ "${rc}" = 2 ] || { echo "release-smoke: install.sh with a ledger and no approval exited ${rc}, not 2" >&2; exit 1; }
+
+echo "== install.sh with BANTO_INSTALL_APPROVED and BANTO_INSTALL_JOB (an update with a ledger)"
 db="${t}/home/.local/state/banto/banto.db"
 id=$("${sqlite}" -batch -noheader "${db}" "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at)
   VALUES ('${job}', 'answer', 'banto', 'lead', 'update', 'install', 0); SELECT last_insert_rowid();")
-install_env "${t}/x/bnt" self install --approved "${id}" --job "${job}"
+install_sh BANTO_INSTALL_APPROVED="${id}" BANTO_INSTALL_JOB="${job}"
 tail -n 2 "${t}/home/.local/share/banto/releases/history"
 echo "release-smoke: OK"
