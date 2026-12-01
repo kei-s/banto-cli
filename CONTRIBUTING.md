@@ -6,9 +6,9 @@ how to report problems, propose changes and send pull requests.
 ## Before you start
 
 - banto is a young project with one maintainer. Replies can take a few days.
-  <!-- TODO: state a reply target if you want one (e.g. "within a week"). -->
 - **Security problems:** do not open a public issue. Follow [SECURITY.md](SECURITY.md).
-- **Questions and ideas:** <!-- TODO: choose one: GitHub Discussions (needs to be enabled) or a "Question" issue. --> 
+- **Questions and ideas:** open an issue with the **Question** form. For a concrete feature proposal, use the
+  **Feature request** form.
 - **Large changes** (new subcommands, changes to stored data or to the JSON output):
   open an issue first so we can agree on the direction before you write code.
   Small fixes (typos, clear bugs with a test) can go straight to a pull request.

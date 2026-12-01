@@ -33,7 +33,7 @@ private contact. Do not put any details of the vulnerability in that issue.
 
 banto is maintained by one person in their spare time, so these are targets, not guarantees:
 
-- We aim to acknowledge your report within **7 days**. <!-- TODO: confirm the number -->
+- We aim to acknowledge your report within **7 days**.
 - We will keep you updated while we work on a fix, and tell you when a fix is released.
 - We publish a GitHub security advisory after the fix is released, and credit you
   unless you ask us not to.
@@ -46,5 +46,4 @@ banto runs commands and agents on your own machine. Reports are welcome for, for
 - secrets (tokens, credentials) written to logs, the ledger or reports
 - a malicious repository or input that makes `bnt` act against the user
 
-<!-- TODO: adjust the examples to the features of the first public release.
-Problems in Claude Code itself or in other tools should be reported to those projects. -->
+Problems in Claude Code itself or in other tools should be reported to those projects.
