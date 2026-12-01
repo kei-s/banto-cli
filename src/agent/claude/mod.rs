@@ -2,9 +2,9 @@
 //! puts in the environment of its hooks and Bash, the names of its files and tools, and how its screen is read. Only
 //! [`crate::agent`] calls into here; the rest of the crate goes through it.
 //!
-//! The start command gets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` (workers and reviewers also
-//! `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`), `--plugin-dir <the root of bnt's plugin>` and the `--tools=…` of the role. claude
-//! is called by its absolute path.
+//! The start command gets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` (workers also `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`,
+//! reviewers `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`), `--plugin-dir <the root of bnt's plugin>` and the `--tools=…` of the
+//! role. claude is called by its absolute path.
 
 pub mod settings;
 pub mod tools;
@@ -53,8 +53,13 @@ pub const PERMISSION_MODE_AUTO: &str = "auto";
 /// Claude Code reads it before the setting `promptSuggestionEnabled`.
 pub const NO_PROMPT_SUGGESTION: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false";
 
-/// The env (`K=V`) that makes the prompt cache writes of the worker's and reviewer's claude last 5 minutes. The
-/// default of 1 hour costs twice as much per write, and these short conversations do not need it.
+/// The env (`K=V`) that makes the prompt cache writes of the worker's claude last 1 hour. A worker waits for VERIFY and
+/// for messages without API calls, often for 5 to 15 minutes; a 5-minute cache would be gone by then
+/// (`docs/decisions/20261201-worker-cache-ttl.md`).
+pub const PROMPT_CACHE_TTL_1H: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=1h";
+
+/// The env (`K=V`) that makes the prompt cache writes of the reviewer's claude last 5 minutes. A 1-hour write costs
+/// more, and a reviewer is taken to work without pauses (not measured yet).
 pub const PROMPT_CACHE_TTL_5M: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m";
 
 /// The env that turns off the Claude Code nudge after silent turns ("The user hasn't heard from you…"), and the value
@@ -149,10 +154,22 @@ pub fn bin(env: &Env) -> Res<PathBuf> {
     super::find_bin(env, BIN_VAR, EXE, BIN_REL)
 }
 
-/// Whether the role has short conversations (workers, reviewers): the cache is written for 5 minutes and the dynamic
-/// sections are left out (a lead has long conversations, so it stays at 1 hour).
-fn short_lived(role: &Role) -> bool {
-    matches!(role, Role::Worker(_) | Role::Reviewer(_))
+/// The prompt cache TTL env (`K=V`) of the role, or none to keep Claude Code's default (a lead and a banto).
+fn prompt_cache_ttl(role: &Role) -> Option<&'static str> {
+    match role {
+        Role::Worker(_) => Some(PROMPT_CACHE_TTL_1H),
+        Role::Reviewer(_) => Some(PROMPT_CACHE_TTL_5M),
+        Role::Banto | Role::Lead | Role::Ui => None,
+    }
+}
+
+/// Whether the role's claude moves the dynamic sections out of the system prompt ([`tools::EXCLUDE_DYNAMIC_OPT`]):
+/// workers and reviewers, which each run in their own worktree, so they share the cached prefix.
+fn excludes_dynamic_sections(role: &Role) -> bool {
+    match role {
+        Role::Worker(_) | Role::Reviewer(_) => true,
+        Role::Banto | Role::Lead | Role::Ui => false,
+    }
 }
 
 /// The `K=V` items for the `env` of a role terminal's claude, after the role's variables.
@@ -163,9 +180,8 @@ pub fn role_env(env: &Env, role: &Role) -> Vec<String> {
     let mut a = vec![NO_PROMPT_SUGGESTION.to_string()];
     // stop the built-in nudge (silent_turn_reminder): it conflicts with the [output] rule of not writing narration
     a.push(silent_turn_reminder_env(env));
-    // roles with short conversations write the cache for 5 minutes (a 1-hour write costs twice as much)
-    if short_lived(role) {
-        a.push(PROMPT_CACHE_TTL_5M.into());
+    if let Some(ttl) = prompt_cache_ttl(role) {
+        a.push(ttl.into());
     }
     a
 }
@@ -208,7 +224,7 @@ pub fn role_args(env: &Env, l: &Launch) -> Res<Vec<String>> {
         a.push(format!("{}={}", tools::TOOLS_OPT, t.join(",")));
     }
     a.push(tools::disallowed_tools_arg(l.mcp, artifact));
-    if short_lived(&l.role) {
+    if excludes_dynamic_sections(&l.role) {
         a.push(tools::EXCLUDE_DYNAMIC_OPT.into());
     }
     // remove MCP unless the job allows it (only a `start --mcp` job keeps the user's MCP config)
@@ -354,6 +370,27 @@ mod tests {
 
     /// The screen of a real Claude Code 2.1.325 (`hc read` of hc 0.1.21).
     const SCREEN_EMPTY: &str = "\n ▐▛███▛█   Claude Code v2.1.325\n❯ <hc from=\"t1b9 x\">reply with just: ok1</hc>\n\n⏺ ok1\n\n✻ Churned for 2s · done 15:04\n\n────────────────────\n❯ \n────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
+
+    #[test]
+    fn role_env_gives_workers_a_1_hour_cache_and_reviewers_5_minutes() {
+        let env = Env::from_pairs([("HOME", "/home/user")]);
+        let ttl = |role: Role| -> Vec<String> {
+            role_env(&env, &role)
+                .into_iter()
+                .filter(|kv| kv.starts_with("CLAUDE_CODE_PROMPT_CACHE_TTL="))
+                .collect()
+        };
+        assert_eq!(
+            ttl(Role::Worker("w1".into())),
+            ["CLAUDE_CODE_PROMPT_CACHE_TTL=1h"]
+        );
+        assert_eq!(
+            ttl(Role::Reviewer("r1".into())),
+            ["CLAUDE_CODE_PROMPT_CACHE_TTL=5m"]
+        );
+        assert!(ttl(Role::Lead).is_empty());
+        assert!(ttl(Role::Banto).is_empty());
+    }
 
     #[test]
     fn input_box_reads_between_the_last_two_rules() {
