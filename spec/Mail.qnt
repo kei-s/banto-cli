@@ -74,7 +74,7 @@ module Mail {
   const K_WAIT: int
   // The parties a lead's wait watches ("worker", "reviewer"; empty leaves them out) and how many events they may have
   const P: Set[str]
-  const PEVENTS: int
+  const PARTY_EVENTS: int
   // How many times an agent may be blocked or limited in one run
   const STALLS: int
 
@@ -169,7 +169,7 @@ module Mail {
   // lead's wait has not returned for yet; how many party events so far
   var pst: str -> str
   var pnew: str -> bool
-  var pev: int
+  var partyEvents: int
   // history: a lead's wait ended at its limit while a stop was new; a lead's wait returned for no new stop; a wait
   // returned while it left out a message that was unread
   var missedStop: bool
@@ -220,7 +220,7 @@ module Mail {
     pushedWithdrawn' = pushedWithdrawn, sdkInWait' = sdkInWait, gap' = gap,
   }
   action keepCounts = all { deaths' = deaths, turns' = turns }
-  action keepParty = all { pst' = pst, pnew' = pnew, pev' = pev, missedStop' = missedStop, oldReturn' = oldReturn }
+  action keepParty = all { pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn }
   action keepOther = all { told' = told, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped }
 
   // ---- delivery: deliver_inner for recipient r and the given messages, in one step ----
@@ -339,7 +339,7 @@ module Mail {
     waits' = waits, pend' = pend, keepCounts,
     told' = told, alarmed' = alarmed, stalls' = stalls,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
-    pst' = pst, pev' = pev,
+    pst' = pst, partyEvents' = partyEvents,
     if (how != "msg" and watches(r)) all {
       pnew' = P.mapBy(p => pnew.get(p) and not(sees(p))),
       missedStop' = (missedStop or P.exists(p => pnew.get(p) and not(sees(p)))),
@@ -531,7 +531,7 @@ module Mail {
   action AgentLimit(r: str): bool = stall(r, "limited")
 
   // the agent moves on: from "from" to "goal"; when it works again, the alarm is over
-  action unstall(r: str, from: str, goal: str): bool = all {
+  action moveOn(r: str, from: str, goal: str): bool = all {
     agent.get(r) == from,
     agent' = agent.set(r, goal),
     alarmed' = if (goal == "working") alarmed.set(r, false) else alarmed,
@@ -539,11 +539,11 @@ module Mail {
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
   // a person answers the permission (the environment)
-  action Unblock(r: str): bool = unstall(r, "blocked", "working")
+  action Unblock(r: str): bool = moveOn(r, "blocked", "working")
   // the usage limit ends (the environment)
-  action LimitLift(r: str): bool = unstall(r, "limited", "lifted")
+  action LimitLift(r: str): bool = moveOn(r, "limited", "lifted")
   // the agent is started again after its limit ended (no code yet)
-  action Resume(r: str): bool = all { not(NO_LIMIT_RESUME), unstall(r, "lifted", "working") }
+  action Resume(r: str): bool = all { not(NO_LIMIT_RESUME), moveOn(r, "lifted", "working") }
 
   // the banto is told that the agent is blocked or limited (no code yet)
   action Alarm(r: str): bool = all {
@@ -557,11 +557,11 @@ module Mail {
 
   // ---- the parties a lead's wait watches (the environment) ----
   action partyStep(p: str, from: Set[str], goal: str, isNew: bool): bool = all {
-    pev < PEVENTS,
+    partyEvents < PARTY_EVENTS,
     from.contains(pst.get(p)),
     pst' = pst.set(p, goal),
     pnew' = if (isNew) pnew.set(p, true) else pnew,
-    pev' = pev + 1,
+    partyEvents' = partyEvents + 1,
     missedStop' = missedStop, oldReturn' = oldReturn,
     keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
   }
@@ -634,7 +634,7 @@ module Mail {
     stalls' = 0,
     pst' = P.mapBy(p => "run"),
     pnew' = P.mapBy(p => false),
-    pev' = 0,
+    partyEvents' = 0,
     missedStop' = false, oldReturn' = false, waitSkipped' = false,
     age' = 0,
     wage' = R.mapBy(r => 0),
@@ -752,7 +752,7 @@ module Mail {
     stalls.in(0.to(STALLS)),
     pst.in(setOfMaps(P, PartyStates)),
     pnew.in(setOfMaps(P, Set(false, true))),
-    pev.in(0.to(PEVENTS)),
+    partyEvents.in(0.to(PARTY_EVENTS)),
     missedStop.in(Set(false, true)),
     oldReturn.in(Set(false, true)),
     waitSkipped.in(Set(false, true)),
@@ -803,7 +803,7 @@ module Mail {
 // the safety properties with both recipients (the inductive invariant Ind)
 module MailBase {
   import Mail(R = Set("lead", "worker"), M = 1.to(3), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PEVENTS = 2, STALLS = 1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -910,7 +910,7 @@ module MailBase {
 // every state with one recipient and one clock: the bounded properties
 module MailLeadRead {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -934,7 +934,7 @@ module MailLeadRead {
 
 module MailLeadWait {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -958,7 +958,7 @@ module MailLeadWait {
 
 module MailWorkerRead {
   import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -982,7 +982,7 @@ module MailWorkerRead {
 
 module MailWorkerWait {
   import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1007,7 +1007,7 @@ module MailWorkerWait {
 // broken variants: each must break its property
 module MailReadBeforePrint {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = true,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1031,7 +1031,7 @@ module MailReadBeforePrint {
 
 module MailUnlockBeforeReread {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = true,
     BG_WAIT_DIES = false,
@@ -1055,7 +1055,7 @@ module MailUnlockBeforeReread {
 
 module MailBgWaitDies {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = true,
@@ -1079,7 +1079,7 @@ module MailBgWaitDies {
 
 module MailDeliverNoReread {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1103,7 +1103,7 @@ module MailDeliverNoReread {
 
 module MailKeptDeferred {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1127,7 +1127,7 @@ module MailKeptDeferred {
 
 module MailNoHandBack {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1151,7 +1151,7 @@ module MailNoHandBack {
 
 module MailLateSend {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1175,7 +1175,7 @@ module MailLateSend {
 
 module MailSlowWait {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1200,7 +1200,7 @@ module MailSlowWait {
 // a wait skips a message that was sent and is unread
 module MailWaitSkipsSent {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1224,7 +1224,7 @@ module MailWaitSkipsSent {
 // a lead's wait returns for an event that needs no hand
 module MailIdleInCall {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PEVENTS = 2, STALLS = 0,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1248,7 +1248,7 @@ module MailIdleInCall {
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
 module MailBgWaitFound {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = true,
@@ -1272,7 +1272,7 @@ module MailBgWaitFound {
 // every state with a blocked or limited agent: the bounded properties
 module MailStalls {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1298,7 +1298,7 @@ module MailStalls {
 // deliver_inner sends after its look at the wait lock, in a step of its own
 module MailTodaySendGap {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1322,7 +1322,7 @@ module MailTodaySendGap {
 // delivery to an SDK host does not look at the wait lock
 module MailTodaySdkIgnoresWait {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1346,7 +1346,7 @@ module MailTodaySdkIgnoresWait {
 // the banto is told only of unread messages that were not sent
 module MailTodayDeadSentSilent {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1370,7 +1370,7 @@ module MailTodayDeadSentSilent {
 // a background wait may be killed, and nothing finds it
 module MailTodayBgWaitLost {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = true,
@@ -1394,7 +1394,7 @@ module MailTodayBgWaitLost {
 // nothing tells the banto of a blocked or limited agent
 module MailTodayNoBlockedAlarm {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1418,7 +1418,7 @@ module MailTodayNoBlockedAlarm {
 // nothing starts an agent again after its limit ended
 module MailTodayNoLimitResume {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PEVENTS = 0, STALLS = 1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1442,7 +1442,7 @@ module MailTodayNoLimitResume {
 // a lead's wait returns for a stopped worker only
 module MailTodayWaitWorkerOnly {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PEVENTS = 2, STALLS = 0,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1466,7 +1466,7 @@ module MailTodayWaitWorkerOnly {
 // a lead's wait returns for an ended worker each time
 module MailTodayStaleGone {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PEVENTS = 2, STALLS = 0,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
