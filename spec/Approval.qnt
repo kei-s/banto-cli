@@ -15,6 +15,7 @@
 //
 // | action | Rust |
 // |---|---|
+// | Question | the lead posts a question or a final (message::insert_message): it shows the PR head and asks for kinds (its "- Approval:") |
 // | Answer | message::post_answer: message::answerer (ui cannot give --approve: Ctx::refuse_ui_grants), decide_via (a record of the user's words, apprledger::since and answered_asks) or delegate::check_answer (refused_after_approval), insert_message, the approve event with the head |
 // | UserSays | apprledger: a button answer (bnt hook ask-answer) or the user's words (bnt hook user-prompt) that name the job |
 // | Close(a) | message::done by the lead (done_at; superseded stays 0, so the approval still counts) |
@@ -25,12 +26,13 @@
 // | PrCreate | flow::pr_create: approval(pr), the refusal while auto-merge is on at another head, git push, flow::pr_event |
 // | LeadPush | a plain git push of the integration branch by the lead: pretool::auto_merge_push stops it while jobs.pr_head is set (auto-merge on) |
 // | Sync | sync::sync: a take-in of the base (the same changed lines), VERIFY, git push, pr_event; with auto-merge on, auto_off and reenable (approval(merge), Approval::head, carry_approval) |
-// | AutomergeEnable | flow::automerge_enable: approval(merge), Approval::head, carry_approval, gh pr merge --auto --match-head-commit, or the refusal (put_pr_head with op refuse, Approval::refused) |
+// | AutomergeEnable | flow::automerge_enable: approval(merge), Approval::head, carry_approval (delegate::recheck_carried for a delegated approval), gh pr merge --auto --match-head-commit (enable_auto, which may fail after GitHub turned auto-merge on), or the refusal (put_pr_head with op refuse, Approval::refused) |
+// | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | GhMerge | GitHub merges the PR with auto-merge on, at whatever head the PR has then (--match-head-commit is checked when auto-merge is turned on) |
 // | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), approval::given_at (the head the approval was given at; the fix of stage 20c2), delegate::bound_head, the approval newer than the verify |
 // | Discard | flow::cleanup --discard: approval(discard) |
-// | Install(a) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after |
-// | GuardedTool | pretool.rs approved(): an always-ask category of the config |
+// | Install(a, s) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after; s is the head it installs |
+// | GuardedTool(child) | pretool.rs approved(): an always-ask category of the config, run by the agent or by a child process it started (another claude) |
 //
 // guide.rs (bnt next) gives the install command by the same rule as gate_check (approval(install) and merge_after):
 // nextSays below.
@@ -42,6 +44,11 @@
 //   and carry is "the same value" (sync::chain and same_pr_lines are both ways to find it with git).
 // - The config asks for every kind (asks_id); a kind it does not ask for has no gate.
 // - refused_after_approval is "the newest approval was refused for a changed head".
+// - An answer answers the last question (Question): what it showed is the PR head on GitHub when it was posted, and
+//   what it asks for is its "- Approval:" kinds. Without questions (QUESTIONS false), every kind is asked and no head
+//   is shown.
+// - The delegation's cover of the job is one value (inScope): the range, the expiry and the approval core of
+//   delegate::recheck_carried together.
 module Approval {
   // the answers (IDs 1 to NANS, posted in that order)
   const NANS: int
@@ -77,6 +84,37 @@ module Approval {
   const UI_APPROVES: bool
   // a closed answer cannot be withdrawn, even one that approves (exit 7; the code before stage 22)
   const DONE_NOT_WITHDRAWN: bool
+  // a take-in of the base changes the PR's own lines (a conflict resolved in the merge), and sync still carries the
+  // approval to the new head
+  const SYNC_CHANGES_LINES: bool
+  // an answer by the user's route is posted without a record of the user's words (decide_via does not read --said)
+  const TEXT_NO_RECORD: bool
+  // a delegated merge approval carried to another head is not checked against the delegation again
+  // (no delegate::recheck_carried in sync::carry_approval)
+  const DELEG_NO_RECHECK: bool
+
+  // Today: what the code does now (each breaks its property; the fix moves its line to the broken variants)
+  // the merge approval is bound to the head of the last pr event at answer time, and post answer does not compare it
+  // with the head the question showed (src/approval.rs Approval::head, src/message.rs post_answer)
+  const HEAD_BY_ANSWER_TIME: bool
+  // an answer by the user's route may carry kinds the question did not ask for: check_answer_approvals refuses only
+  // missing kinds (src/message.rs; delegate::check_answer already refuses extra ones)
+  const EXTRA_KINDS: bool
+  // the install gate does not look at which head it installs (src/cli/selfinstall.rs gate_check)
+  const INSTALL_ANY_SHA: bool
+  // when gh pr merge --auto fails after GitHub turned auto-merge on, the ledger keeps auto-merge off
+  // (src/flow.rs automerge_enable: enable_auto returns the error before put_pr_head)
+  const ENABLE_ERROR_LOST: bool
+  // a child process of the agent (another claude it starts) runs an always-ask tool without the pre-tool gate (no code
+  // yet)
+  const CHILD_UNGATED: bool
+
+  // Bounds of the new actions (off in the big search, which stays as it was)
+  // the lead posts questions that show a head and ask for kinds; false: every answer answers a question that asks for
+  // every kind and shows no head
+  const QUESTIONS: bool
+  // the delegation of the config can stop covering the job
+  const SCOPE_CAN_END: bool
 
   pure val Kinds = Set("pr", "merge", "discard", "install", "ask")
   pure val ANS = 1.to(NANS)
@@ -98,6 +136,14 @@ module Approval {
   var closed: int -> bool
   // a record of the user's words that names the job
   var said: bool
+  // the last question: the head it showed (the PR head on GitHub then; 0 none) and the kinds it asks for; per answer,
+  // the same of the question it answered
+  var qShown: int
+  var qAsk: Set[str]
+  var shownOf: int -> int
+  var askedOf: int -> Set[str]
+  // the delegation of the config covers the job
+  var inScope: bool
   // the integration head (ihead), the heads made, the changed lines of each head
   var ihead: int
   var nh: int
@@ -114,6 +160,8 @@ module Approval {
   // jobs.pr_head (auto-merge on at that head; 0 off), and the approval it was enabled with
   var prHead: int
   var enAp: int
+  // auto-merge on GitHub (the head it was turned on at; 0 off): the same as prHead unless the ledger missed it
+  var ghAuto: int
   // what was merged (0 nothing): by GitHub, by merge --to-base
   var ghMerged: int
   var baseMerged: int
@@ -123,6 +171,11 @@ module Approval {
   var badOp: bool
   var badHead: bool
   var badInstall: bool
+  // history: an install of a head that is not the merged head; GitHub merged while the ledger had auto-merge off; a
+  // delegated approval carried to another head while the delegation did not cover the job
+  var badSha: bool
+  var badLedger: bool
+  var badDeleg: bool
 
   def posted(a: int): bool = a <= n
 
@@ -166,14 +219,17 @@ module Approval {
     used' = if (USE_UP) used.set(apprOf(k), true) else used,
   }
 
+  // the questions and the delegation's cover
+  action keepAsk = all { qShown' = qShown, qAsk' = qAsk, inScope' = inScope }
   action keepAnswers = all {
     n' = n, kinds' = kinds, live' = live, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt,
-    said' = said, closed' = closed,
+    said' = said, closed' = closed, shownOf' = shownOf, askedOf' = askedOf, keepAsk,
   }
   action keepHeads = all { ihead' = ihead, nh' = nh, lines' = lines, verAt' = verAt, par' = par }
-  action keepPr = all { prEv' = prEv, gh' = gh, prHead' = prHead, enAp' = enAp }
+  action keepPr = all { prEv' = prEv, gh' = gh, prHead' = prHead, enAp' = enAp, ghAuto' = ghAuto }
   action keepEnd = all { ghMerged' = ghMerged, baseMerged' = baseMerged, pushes' = pushes, rewinds' = rewinds }
-  action keepBad = all { badOp' = badOp, badHead' = badHead, badInstall' = badInstall, used' = used }
+  action keepLater = all { badSha' = badSha, badLedger' = badLedger, badDeleg' = badDeleg }
+  action keepBad = all { badOp' = badOp, badHead' = badHead, badInstall' = badInstall, used' = used, keepLater }
 
   // an answer of ui or the banto with the --approve values g, by the route v
   action AnswerWith(ui: bool, g: Set[str], v: str): bool = {
@@ -186,8 +242,14 @@ module Approval {
       a <= NANS,
       // ui cannot give --approve (answerer -> refuse_ui_grants)
       not(ui) or g == Set() or UI_APPROVES,
-      // the route: a record of the user's words (decide_via), or a delegation (delegate::check_answer)
-      not(grant) or (v == "user" and said) or (v == "delegated" and not(wasRefused)),
+      // the route: a record of the user's words (decide_via), or a delegation the config covers (delegate::check_answer)
+      not(grant) or (v == "user" and (said or TEXT_NO_RECORD)) or (v == "delegated" and not(wasRefused) and inScope),
+      // only the kinds the question asks for (a delegation checks it also today)
+      g.subseteq(qAsk) or (EXTRA_KINDS and v == "user"),
+      // a merge approval by the user approves the head the question showed: the head it is bound to has the same
+      // changed lines, else the answer is refused (ask again)
+      not(grant and v == "user" and g.contains("merge")) or HEAD_BY_ANSWER_TIME or qShown == 0
+        or (qShown != 0 and prEv != 0 and lines.get(prEv) == lines.get(qShown)),
       n' = a,
       kinds' = kinds.set(a, g),
       live' = live.set(a, true),
@@ -198,9 +260,38 @@ module Approval {
       bound' = bound.set(a, if (grant and v == "delegated") ihead else prEv),
       headAt' = headAt.set(a, ihead),
       ghAt' = ghAt.set(a, gh),
-      said' = said, closed' = closed,
+      shownOf' = shownOf.set(a, qShown),
+      askedOf' = askedOf.set(a, qAsk),
+      said' = said, closed' = closed, keepAsk,
       keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
     }
+  }
+
+  // the lead posts a question (or a final): it shows the PR head on GitHub and asks for the kinds k
+  action QuestionWith(k: Set[str]): bool = all {
+    QUESTIONS,
+    qShown' = gh,
+    qAsk' = k,
+    inScope' = inScope,
+    n' = n, kinds' = kinds, live' = live, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt,
+    said' = said, closed' = closed, shownOf' = shownOf, askedOf' = askedOf,
+    keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
+  }
+
+  action Question = {
+    nondet k = GRANTS.oneOf()
+    QuestionWith(k)
+  }
+
+  // the delegation of the config stops covering the job
+  action ScopeEnds = all {
+    SCOPE_CAN_END,
+    inScope,
+    inScope' = false,
+    qShown' = qShown, qAsk' = qAsk,
+    n' = n, kinds' = kinds, live' = live, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt,
+    said' = said, closed' = closed, shownOf' = shownOf, askedOf' = askedOf,
+    keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
   }
 
   action Answer = {
@@ -214,7 +305,8 @@ module Approval {
     not(said),
     said' = true,
     n' = n, kinds' = kinds, live' = live, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt,
-    closed' = closed, keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
+    closed' = closed, shownOf' = shownOf, askedOf' = askedOf, keepAsk,
+    keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
   }
 
   // the lead closes an answer (bnt done): the approval it carries still counts
@@ -224,18 +316,25 @@ module Approval {
     not(closed.get(a)),
     closed' = closed.set(a, true),
     n' = n, kinds' = kinds, live' = live, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt,
-    said' = said, keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
+    said' = said, shownOf' = shownOf, askedOf' = askedOf, keepAsk,
+    keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
   }
 
   // bnt withdraw; a merge approval withdrawn turns auto-merge off (flow::off_after_withdraw)
-  action Withdraw(a: int): bool = all {
+  action Withdraw(a: int): bool = {
+   val off = kinds.get(a).contains("merge") and not(WITHDRAW_KEEPS_AUTO)
+   all {
     canWithdraw(a),
     live' = live.set(a, false),
     closed' = closed,
-    prHead' = if (kinds.get(a).contains("merge") and not(WITHDRAW_KEEPS_AUTO)) 0 else prHead,
+    prHead' = if (off) 0 else prHead,
+    // gh pr merge --disable-auto runs only when the ledger has auto-merge on
+    ghAuto' = if (off and prHead != 0) 0 else ghAuto,
     prEv' = prEv, gh' = gh, enAp' = enAp,
     n' = n, kinds' = kinds, byUi' = byUi, via' = via, bound' = bound, headAt' = headAt, ghAt' = ghAt, said' = said,
+    shownOf' = shownOf, askedOf' = askedOf, keepAsk,
     keepHeads, keepEnd, keepBad, refused' = refused,
+   }
   }
 
   action Commit = all {
@@ -281,8 +380,8 @@ module Approval {
     op("pr"),
     prEv' = ihead,
     gh' = ihead,
-    prHead' = prHead, enAp' = enAp,
-    badHead' = badHead, badInstall' = badInstall,
+    prHead' = prHead, enAp' = enAp, ghAuto' = ghAuto,
+    badHead' = badHead, badInstall' = badInstall, keepLater,
     keepAnswers, keepHeads, keepEnd, refused' = refused,
   }
 
@@ -294,7 +393,7 @@ module Approval {
     anc(gh, ihead),
     pushes' = pushes + 1,
     gh' = ihead,
-    prEv' = prEv, prHead' = prHead, enAp' = enAp,
+    prEv' = prEv, prHead' = prHead, enAp' = enAp, ghAuto' = ghAuto,
     ghMerged' = ghMerged, baseMerged' = baseMerged, rewinds' = rewinds,
     keepAnswers, keepHeads, keepBad, refused' = refused,
   }
@@ -305,7 +404,10 @@ module Approval {
     val h = nh + 1
     val ap = apprOf("merge")
     val b = bound.get(ap)
-    val carries = ap != 0 and b != 0 and (b == h or lines.get(b) == lines.get(ihead) or NO_CARRY_CHECK)
+    val dlg = ap != 0 and via.get(ap) == "delegated"
+    // delegate::recheck_carried: a delegated approval carries only while the delegation covers the job
+    val carries = ap != 0 and b != 0 and (b == h or NO_CARRY_CHECK
+      or (lines.get(b) == lines.get(ihead) and (not(dlg) or inScope or DELEG_NO_RECHECK)))
     all {
       nh < HEADS,
       gh != 0, ghMerged == 0, baseMerged == 0,
@@ -313,18 +415,20 @@ module Approval {
       anc(gh, ihead),
       nh' = h,
       ihead' = h,
-      lines' = lines.set(h, lines.get(ihead)),
+      lines' = lines.set(h, if (SYNC_CHANGES_LINES) h else lines.get(ihead)),
       par' = par.set(h, ihead),
       verAt' = verAt.set(h, n),
       prEv' = h,
       gh' = h,
+      // auto-merge on GitHub that the ledger does not know of stays on through the push
       if (prHead == 0) all {
-        prHead' = 0, enAp' = enAp, refused' = refused, keepBad,
+        prHead' = 0, enAp' = enAp, ghAuto' = ghAuto, refused' = refused, keepBad,
       } else if (carries) all {
-        prHead' = h, enAp' = ap, refused' = refused, op("merge"),
-        badHead' = badHead, badInstall' = badInstall,
+        prHead' = h, enAp' = ap, ghAuto' = h, refused' = refused, op("merge"),
+        badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger,
+        badDeleg' = (badDeleg or (dlg and not(inScope))),
       } else all {
-        prHead' = 0, enAp' = enAp, refused' = if (ap != 0) refused.set(ap, true) else refused, keepBad,
+        prHead' = 0, enAp' = enAp, ghAuto' = 0, refused' = if (ap != 0) refused.set(ap, true) else refused, keepBad,
       },
       keepAnswers, keepEnd,
     }
@@ -333,15 +437,22 @@ module Approval {
   action AutomergeEnable = {
     val ap = apprOf("merge")
     val b = bound.get(ap)
-    val carries = b != 0 and (b == gh or lines.get(b) == lines.get(gh) or NO_CARRY_CHECK)
+    val dlg = ap != 0 and via.get(ap) == "delegated"
+    // a carry to another head; delegate::recheck_carried for a delegated approval
+    val moved = b != gh
+    val carries = b != 0 and (b == gh or NO_CARRY_CHECK
+      or (lines.get(b) == lines.get(gh) and (not(dlg) or inScope or DELEG_NO_RECHECK)))
+    // gh pr merge --auto failed after GitHub turned auto-merge on (only ENABLE_ERROR_LOST tells it apart)
+    nondet err = Set(false, ENABLE_ERROR_LOST).oneOf()
     all {
       gh != 0, ghMerged == 0, baseMerged == 0,
       ap != 0,
       if (carries) all {
-        prHead' = gh, enAp' = ap, refused' = refused, op("merge"),
-        badHead' = badHead, badInstall' = badInstall,
+        prHead' = if (err) 0 else gh, enAp' = ap, ghAuto' = gh, refused' = refused, op("merge"),
+        badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger,
+        badDeleg' = (badDeleg or (dlg and moved and not(inScope))),
       } else all {
-        prHead' = 0, enAp' = enAp, refused' = refused.set(ap, true), keepBad,
+        prHead' = 0, enAp' = enAp, ghAuto' = 0, refused' = refused.set(ap, true), keepBad,
       },
       prEv' = prEv, gh' = gh,
       keepAnswers, keepHeads, keepEnd,
@@ -350,10 +461,11 @@ module Approval {
 
   // GitHub merges the head the PR has now: an operation of kind merge (property 15)
   action GhMerge = all {
-    prHead != 0, ghMerged == 0, baseMerged == 0,
+    ghAuto != 0, ghMerged == 0, baseMerged == 0,
     ghMerged' = gh,
     badHead' = (badHead or lines.get(gh) != boundLines(enAp)),
     badOp' = (badOp or not(liveAppr("merge"))), badInstall' = badInstall, used' = used,
+    badLedger' = (badLedger or prHead == 0), badSha' = badSha, badDeleg' = badDeleg,
     baseMerged' = baseMerged, pushes' = pushes, rewinds' = rewinds,
     keepAnswers, keepHeads, keepPr, refused' = refused,
   }
@@ -372,7 +484,7 @@ module Approval {
       op("merge"),
       baseMerged' = ihead,
       badHead' = (badHead or ihead != headAt.get(ap)),
-      badInstall' = badInstall,
+      badInstall' = badInstall, keepLater,
       ghMerged' = ghMerged, pushes' = pushes, rewinds' = rewinds,
       keepAnswers, keepHeads, keepPr, refused' = refused,
     }
@@ -381,23 +493,32 @@ module Approval {
   action Discard = all {
     apprOf("discard") != 0,
     op("discard"),
-    badHead' = badHead, badInstall' = badInstall,
+    badHead' = badHead, badInstall' = badInstall, keepLater,
     keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
   }
 
-  action GuardedTool = all {
-    apprOf("ask") != 0,
+  // child: a child process of the agent (another claude it started) runs the tool
+  action GuardedTool(child: bool): bool = all {
+    apprOf("ask") != 0 or (child and CHILD_UNGATED),
     op("ask"),
-    badHead' = badHead, badInstall' = badInstall,
+    badHead' = badHead, badInstall' = badInstall, keepLater,
     keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
   }
 
-  action Install(a: int): bool = all {
+  // the head that was merged (0 none)
+  def merged: int = if (ghMerged != 0) ghMerged else baseMerged
+
+  // s: the head the install builds
+  action Install(a: int, s: int): bool = all {
     gatePasses(a),
+    s >= 1, s <= nh,
+    // the gate installs only the merged head
+    INSTALL_ANY_SHA or (merged != 0 and s == merged),
     badOp' = (badOp or not(liveAppr("install"))),
     used' = if (USE_UP) used.set(a, true) else used,
     badInstall' = (badInstall or not(posted(a) and live.get(a) and kinds.get(a).contains("install")
       and not(ANS.exists(m => posted(m) and live.get(m) and kinds.get(m).contains("merge") and m > a)))),
+    badSha' = (badSha or merged == 0 or s != merged), badLedger' = badLedger, badDeleg' = badDeleg,
     badHead' = badHead,
     keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
   }
@@ -415,6 +536,11 @@ module Approval {
     refused' = ANS.mapBy(a => false),
     closed' = ANS.mapBy(a => false),
     said' = false,
+    qShown' = 0,
+    qAsk' = Kinds,
+    shownOf' = ANS.mapBy(a => 0),
+    askedOf' = ANS.mapBy(a => Set()),
+    inScope' = true,
     ihead' = 1,
     nh' = 1,
     lines' = 1.to(HEADS).mapBy(h => if (h == 1) 1 else 0),
@@ -425,19 +551,33 @@ module Approval {
     rewinds' = 0,
     prHead' = 0,
     enAp' = 0,
+    ghAuto' = 0,
     ghMerged' = 0,
     baseMerged' = 0,
     pushes' = 0,
     badOp' = false,
     badHead' = false,
     badInstall' = false,
+    badSha' = false,
+    badLedger' = false,
+    badDeleg' = false,
+  }
+
+  // the choices of these two stay inside them, so the other actions are not tried once per choice
+  action AnyGuardedTool = {
+    nondet child = Set(false, true).oneOf()
+    GuardedTool(child)
+  }
+  action AnyInstall(a: int): bool = {
+    nondet s = 1.to(HEADS).oneOf()
+    Install(a, s)
   }
 
   action step = {
     nondet a = ANS.oneOf()
     any {
-      Answer, UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync, AutomergeEnable, GhMerge,
-      MergeToBase, Discard, GuardedTool, Install(a),
+      Question, Answer, UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync,
+      AutomergeEnable, GhMerge, MergeToBase, Discard, AnyGuardedTool, AnyInstall(a), ScopeEnds,
     }
   }
 
@@ -459,15 +599,31 @@ module Approval {
   val NextAgreesWithGate = { val a = apprOf("install"); a != 0 implies (gatePasses(a) == nextSays(a)) }
   // 18. ui's answer carries no approval
   val UiCannotApprove = ANS.forall(a => (posted(a) and byUi.get(a)) implies kinds.get(a) == Set())
+  // 18a. an approval by the user's route has a record of the user's words (a button answer or words that name the job)
+  val UserApprovalHasRecord = ANS.forall(a => (posted(a) and via.get(a) == "user" and kinds.get(a) != Set()) implies said)
+  // 18b. an answer approves only kinds that its question asked for
+  val GrantsWereAsked = ANS.forall(a => posted(a) implies kinds.get(a).subseteq(askedOf.get(a)))
+  // 17b. an install builds the head that was merged
+  val InstallIsMergedHead = not(badSha)
+  // 16a. GitHub merges only while the ledger has auto-merge on (so the ledger knows of the merge, a withdraw turns it
+  // off and the lead's push is stopped)
+  val LedgerKnowsMerge = not(badLedger)
+  // 16b. a delegated approval is carried to another head only while the delegation of the config covers the job
+  val DelegatedCarryInScope = not(badDeleg)
 
   val Safety = NoOutsideOpWithoutApproval and ApprovalPassesUntilWithdrawn and ApprovalCanBeWithdrawn and MergeBoundToHead
-    and InstallAfterMerge and NextAgreesWithGate and UiCannotApprove
+    and InstallAfterMerge and NextAgreesWithGate and UiCannotApprove and UserApprovalHasRecord and GrantsWereAsked
+    and InstallIsMergedHead and LedgerKnowsMerge and DelegatedCarryInScope
 
   // 16, checked in every reachable state (not inductive): the lines GitHub merged are the lines the user saw when it
   // approved (the PR head on GitHub then, or the integration head for a delegation)
   val MergeIsWhatWasSeen = ghMerged == 0 or lines.get(ghMerged) == sawLines(enAp)
-  // the explicit search checks the safety properties again in every reachable state, with the form above
-  val Bounded = Safety and MergeIsWhatWasSeen
+  // 16c, the same way: the lines GitHub merged are those of the head the question showed when the user approved
+  // (a delegation approves the integration head: 16 above)
+  val MergeIsWhatFinalShowed = ghMerged == 0 or via.get(enAp) == "delegated" or shownOf.get(enAp) == 0
+    or lines.get(ghMerged) == lines.get(shownOf.get(enAp))
+  // the explicit search checks the safety properties again in every reachable state, with the forms above
+  val Bounded = Safety and MergeIsWhatWasSeen and MergeIsWhatFinalShowed
 
   val TypeOK = all {
     n.in(0.to(NANS)),
@@ -482,6 +638,11 @@ module Approval {
     refused.in(setOfMaps(ANS, Set(false, true))),
     closed.in(setOfMaps(ANS, Set(false, true))),
     said.in(Set(false, true)),
+    qShown.in(0.to(HEADS)),
+    qAsk.in(GRANTS.union(Set(Kinds))),
+    shownOf.in(setOfMaps(ANS, 0.to(HEADS))),
+    askedOf.in(setOfMaps(ANS, GRANTS.union(Set(Kinds, Set())))),
+    inScope.in(Set(false, true)),
     ihead.in(1.to(HEADS)),
     nh.in(1.to(HEADS)),
     lines.in(setOfMaps(1.to(HEADS), 0.to(HEADS))),
@@ -492,19 +653,23 @@ module Approval {
     rewinds.in(0.to(REWINDS)),
     prHead.in(0.to(HEADS)),
     enAp.in(0.to(NANS)),
+    ghAuto.in(0.to(HEADS)),
     ghMerged.in(0.to(HEADS)),
     baseMerged.in(0.to(HEADS)),
     pushes.in(0.to(PUSHES)),
     badOp.in(Set(false, true)),
     badHead.in(Set(false, true)),
     badInstall.in(Set(false, true)),
+    badSha.in(Set(false, true)),
+    badLedger.in(Set(false, true)),
+    badDeleg.in(Set(false, true)),
   }
 
   val Lemmas = all {
     // an answer not posted yet has nothing
     ANS.forall(a => not(posted(a)) implies (kinds.get(a) == Set() and not(live.get(a)) and not(byUi.get(a))
       and via.get(a) == "none" and bound.get(a) == 0 and headAt.get(a) == 0 and not(used.get(a)) and not(refused.get(a))
-      and not(closed.get(a)))),
+      and not(closed.get(a)) and shownOf.get(a) == 0 and askedOf.get(a) == Set())),
     // only an answer with kinds has a route
     ANS.forall(a => (via.get(a) == "none") == (kinds.get(a) == Set())),
     // the heads: the integration head is the newest; only made heads have lines, at most their own number
@@ -512,8 +677,13 @@ module Approval {
     1.to(HEADS).forall(h => ((h == 1 or h > nh) == (par.get(h) == 0)) and par.get(h) < h),
     lines.get(1) == 1,
     1.to(HEADS).forall(h => ((h <= nh) == (lines.get(h) >= 1)) and lines.get(h) <= h),
-    prEv <= nh, gh <= nh, prHead <= nh, ghMerged <= nh, baseMerged <= nh,
-    ANS.forall(a => bound.get(a) <= nh and headAt.get(a) <= nh and (posted(a) implies headAt.get(a) >= 1)),
+    prEv <= nh, gh <= nh, prHead <= nh, ghMerged <= nh, baseMerged <= nh, qShown <= nh,
+    ANS.forall(a => bound.get(a) <= nh and headAt.get(a) <= nh and shownOf.get(a) <= nh
+      and (posted(a) implies headAt.get(a) >= 1)),
+    // the ledger knows the state of auto-merge on GitHub
+    ghAuto == prHead,
+    // only one way merges
+    ghMerged == 0 or baseMerged == 0,
     gh == 0 implies (prEv == 0 and prHead == 0),
     // a verify at the current head: every answer posted after it was posted at this head
     1.to(HEADS).forall(h => verAt.get(h) <= n and (h > nh implies verAt.get(h) == -1)),
@@ -537,32 +707,67 @@ module ApprovalBase {
     GRANTS = Set(Set(), Set("pr"), Set("merge"), Set("install"), Set("merge", "install"), Set("discard"), Set("ask")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = true, SCOPE_CAN_END = true).*
 
   // one merge approval lets the always-ask gate through twice; withdrawn, it lets nothing through
   run approvalPassesTwiceTest =
     init
       .then(UserSays)
       .then(AnswerWith(false, Set("ask"), "user"))
-      .then(GuardedTool)
-      .then(GuardedTool)
+      .then(GuardedTool(false))
+      .then(GuardedTool(false))
       .expect(apprOf("ask") == 1 and Safety)
       .then(Withdraw(1))
       .expect(apprOf("ask") == 0 and Safety)
-      .then(GuardedTool)
+      .then(GuardedTool(false))
       .fail()
 
   // a merge approval newer than the install approval stops the install; withdrawn, the install goes
+  // the merged head goes; another head does not
   run installAfterWithdrawnMergeTest =
     init
+      .then(Verify)
       .then(UserSays)
       .then(AnswerWith(false, Set("install"), "user"))
       .then(AnswerWith(false, Set("merge"), "user"))
       .expect(not(gatePasses(1)) and not(nextSays(1)))
+      .then(MergeToBase)
       .then(Withdraw(2))
-      .expect(gatePasses(1) and nextSays(1))
-      .then(Install(1))
+      .expect(gatePasses(1) and nextSays(1) and baseMerged == 1)
+      .then(Install(1, 1))
       .expect(Safety)
+
+  // nothing merged: no install
+  run installNeedsMergeTest =
+    init
+      .then(UserSays)
+      .then(AnswerWith(false, Set("install"), "user"))
+      .then(Install(1, 1))
+      .fail()
+
+  // an answer may not approve a kind its question did not ask for
+  run grantNotAskedTest =
+    init
+      .then(UserSays)
+      .then(QuestionWith(Set("pr")))
+      .then(AnswerWith(false, Set("merge"), "user"))
+      .fail()
+
+  // the head changed after the question showed it: a merge approval is refused
+  run headChangedAfterQuestionTest =
+    init
+      .then(UserSays)
+      .then(AnswerWith(false, Set("pr"), "user"))
+      .then(PrCreate)
+      .then(QuestionWith(Set("merge")))
+      .then(Commit)
+      .then(PrCreate)
+      .expect(qShown == 1 and gh == 2)
+      .then(AnswerWith(false, Set("merge"), "user"))
+      .fail()
 
   // auto-merge at a head the approval is not bound to is refused, and the approval is marked refused
   run enableAtAnotherHeadTest =
@@ -645,7 +850,21 @@ module ApprovalAll {
     GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+}
+
+// every reachable state with questions that show a head and ask for kinds, two answers of pr or merge, two heads: the
+// merge against the head the question showed (the big search above has no questions, so it stays as it was)
+module ApprovalQuestions {
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = true, SCOPE_CAN_END = false).*
 }
 
 // broken variants: each must break its property
@@ -653,68 +872,171 @@ module ApprovalReadWithdrawn {
   import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = true, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalUseUp {
   import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = true, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalNoCarryCheck {
   import Approval(NANS = 2, HEADS = 3, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = true, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalToBaseByTime {
   import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = true, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalLeadPushOpen {
   import Approval(NANS = 2, HEADS = 2, PUSHES = 1, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = true,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalInstallNoMergeCheck {
   import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge"), Set("install")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = true, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalInstallReadsWithdrawn {
   import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge"), Set("install")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = true, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalUiApproves {
   import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 1, GRANTS = Set(Set(), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = true,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalWithdrawKeepsAuto {
   import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = true, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = false).*
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
 module ApprovalDoneNotWithdrawn {
   import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
-    DONE_NOT_WITHDRAWN = true).*
+    DONE_NOT_WITHDRAWN = true,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+}
+
+module ApprovalMergeUnseen {
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = true, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+}
+
+module ApprovalTextNoRecord {
+  import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = true, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+}
+
+module ApprovalDelegNoRecheck {
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = true,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = true).*
+}
+
+// today: the code does not hold these yet (each breaks its property; the fix moves it to the broken variants)
+module ApprovalTodayHeadByAnswerTime {
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = true, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = true, SCOPE_CAN_END = false).*
+}
+
+module ApprovalTodayExtraKinds {
+  import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = true, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = true, SCOPE_CAN_END = false).*
+}
+
+module ApprovalTodayInstallAnySha {
+  import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("install")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = true, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+}
+
+module ApprovalTodayEnableErrorLost {
+  import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = true,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+}
+
+module ApprovalTodayChildUngated {
+  import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("ask")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = true, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
