@@ -17,7 +17,7 @@
 //! [`REWAKE_FIRST_MS`] after the answer, then every [`REWAKE_EVERY_MS`], at most [`REWAKE_MAX`] times per ask. The
 //! count and the last time are in meta ([`names::ASK_REWAKE_META`]).
 
-use std::time::Duration;
+use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -160,7 +160,7 @@ pub fn reason(list: &[Unrelayed]) -> String {
 }
 
 /// The banto's Stop check. Returns the block reason if it blocks
-pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
+pub fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<Option<String>> {
     let Some(sid) = input
         .get("session_id")
         .and_then(Value::as_str)
@@ -172,8 +172,7 @@ pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
         return Ok(None);
     };
     l.space_guard = false;
-    l.wait_at_most(Duration::from_millis(busy_ms))
-        .map_err(Fail::from)?;
+    l.wait_until(deadline).map_err(Fail::from)?;
     let Ok(Some((list, last))) = l.read(|tx| {
         if !handoff::is_banto_session(tx, sid)? {
             return Ok(None);

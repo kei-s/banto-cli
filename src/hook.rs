@@ -33,7 +33,7 @@ use crate::workers;
 
 pub mod hcstatus;
 
-/// How long stop waits for the ledger lock (the hook returns within 100 ms).
+/// How long stop waits for the ledger lock in all (the hook returns within 100 ms).
 pub const STOP_BUSY_MS: u64 = 50;
 /// How often the watcher looks at the ledger again (ledger writes do not show in hc events, so it reads data_version).
 pub const WATCH_POLL_MS: u64 = 1000;
@@ -96,17 +96,29 @@ impl HookOut {
     }
 }
 
+/// The end of the ledger lock waits of one hook run, [`STOP_BUSY_MS`] from now. One run makes it once and passes it to
+/// every ledger it opens ([`Ledger::wait_until`]), so that all its lock waits together stay within the limit.
+fn lock_deadline() -> Instant {
+    Instant::now() + Duration::from_millis(STOP_BUSY_MS)
+}
+
 /// The entry of `bnt hook …`. Returns the exit code (panics and failures are exit 0).
 pub fn main(args: &[String], env: &Env) -> u8 {
+    let deadline = lock_deadline();
     let name = args.first().cloned().unwrap_or_default();
     let rest = args.get(1..).unwrap_or(&[]).to_vec();
     // no default panic message on stderr: with asyncRewake, stderr becomes the wake text
     panic::set_hook(Box::new(|_| {}));
-    let r = panic::catch_unwind(AssertUnwindSafe(|| dispatch(&name, &rest, env)));
+    let r = panic::catch_unwind(AssertUnwindSafe(|| dispatch(&name, &rest, env, deadline)));
     let out = match r {
         Ok(Ok(out)) => out,
         Ok(Err(f)) => {
-            incident(env, &name, &format!("{} (exit {})", f.msg, f.code.exit()));
+            incident(
+                env,
+                &name,
+                &format!("{} (exit {})", f.msg, f.code.exit()),
+                deadline,
+            );
             HookOut::silent()
         }
         Err(p) => {
@@ -115,7 +127,7 @@ pub fn main(args: &[String], env: &Env) -> u8 {
                 .map(|s| s.to_string())
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "panic".into());
-            incident(env, &name, &format!("panic: {msg}"));
+            incident(env, &name, &format!("panic: {msg}"), deadline);
             HookOut::silent()
         }
     };
@@ -133,19 +145,19 @@ pub fn main(args: &[String], env: &Env) -> u8 {
     clippy::panic,
     reason = "the development switch DEV_PANIC tests that a panic in a hook ends with exit 0"
 )]
-fn dispatch(name: &str, rest: &[String], env: &Env) -> Res<HookOut> {
+fn dispatch(name: &str, rest: &[String], env: &Env, deadline: Instant) -> Res<HookOut> {
     if env.dev_enabled() && env.banto("DEV_PANIC") == Some(name) {
         panic!("test panic by {}", names::env_var("DEV_PANIC"));
     }
     match name {
         "session-start" => Ok(session_start(env, &read_input())),
-        "stop" => stop(env, &read_input()),
+        "stop" => stop(env, &read_input(), deadline),
         "watch" => watch(env, &read_input()),
-        names::HOOK_PRE_TOOL => pre_tool(env, &read_input()),
+        names::HOOK_PRE_TOOL => pre_tool(env, &read_input(), deadline),
         names::HOOK_ASK_ANSWER => {
             crate::apprledger::ask_answer(env, &read_input()).map(|()| HookOut::silent())
         }
-        names::HOOK_USER_PROMPT => user_prompt(env, &read_input()),
+        names::HOOK_USER_PROMPT => user_prompt(env, &read_input(), deadline),
         "redeliver" => redeliver(env, rest),
         names::HOOK_HELD_PR => held_pr(env),
         other => Err(Fail::usage(
@@ -175,13 +187,13 @@ fn read_input() -> Value {
     serde_json::from_slice(&buf).unwrap_or(Value::Null)
 }
 
-/// One incident line in events (nothing when it cannot write within a short lock wait; keeps stop within 100 ms).
-fn incident(env: &Env, hook: &str, msg: &str) {
+/// One incident line in events (nothing when it cannot write by `deadline`; keeps stop within 100 ms).
+fn incident(env: &Env, hook: &str, msg: &str, deadline: Instant) {
     let Ok(root) = env.state_root() else { return };
     let Ok(Some(mut l)) = Ledger::open_existing(&root) else {
         return;
     };
-    if l.wait_at_most(Duration::from_millis(STOP_BUSY_MS)).is_err() {
+    if l.wait_until(deadline).is_err() {
         return;
     }
     let _ = l.write_quiet(|tx| {
@@ -210,17 +222,17 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 /// additionalContext. Another session without a role (the user's own claude, or another program's on the same machine)
 /// is not told. The SessionStart input does not get `permission_mode` (measured with Claude Code 2.1.329) and
 /// UserPromptSubmit does, so the mode warning is only here.
-fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
+fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A lead's, worker's or reviewer's agent that does not report its status to hc: write working
-    hcstatus::turn_on(env);
+    hcstatus::turn_on(env, deadline);
     crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
         return Ok(HookOut::silent());
     }
-    let texts: Vec<String> = taken_notice(env, input)
+    let texts: Vec<String> = taken_notice(env, input, deadline)
         .into_iter()
         .chain(
-            session_is_banto(env, input)
+            session_is_banto(env, input, deadline)
                 .then(|| crate::agent::banto_mode_warning(crate::agent::running(env), input))
                 .flatten(),
         )
@@ -239,11 +251,11 @@ fn user_prompt(env: &Env, input: &Value) -> Res<HookOut> {
 /// The notice for the old banto that was taken over (the hook input's session_id has the mark
 /// [`names::BANTO_TAKEN_META_PREFIX`]). The mark is removed after once. When the ledger cannot be opened or written,
 /// nothing is said (so it does not block every time).
-fn taken_notice(env: &Env, input: &Value) -> Option<String> {
+fn taken_notice(env: &Env, input: &Value, deadline: Instant) -> Option<String> {
     let sid = input_str(input, "session_id").filter(|s| !s.is_empty())?;
     let mut l = Ledger::open_existing(&env.state_root().ok()?).ok()??;
     l.space_guard = false;
-    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS)).ok()?;
+    l.wait_until(deadline).ok()?;
     let to = l
         .write_quiet(|tx| context::take_taken_notice(tx, sid))
         .ok()??;
@@ -291,6 +303,7 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
                     env,
                     "session-start",
                     &format!("{} (exit {})", f.msg, f.code.exit()),
+                    lock_deadline(),
                 );
                 texts.push(match claim_pending_banto(env, input) {
                     // refused because of an SDK conversation waiting for its claim: do not let it run register (the registration must not
@@ -352,6 +365,7 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
                     env,
                     "session-start",
                     &format!("{} (exit {})", f.msg, f.code.exit()),
+                    lock_deadline(),
                 );
                 notes.push(format!(
                     "Note: cannot write to the {BIN} ledger ({}). Stop the {BIN} steps and tell the banto (a worker tells the lead)",
@@ -585,11 +599,11 @@ pub fn path_version_warning(
 /// PreToolUse: denies the forbidden operations of workers' and reviewers' agents, and a lead's `bnt wait … &`, merges
 /// into main and publishing that do not go through bnt; for the banto the latter become ask (src/pretool.rs). When it
 /// cannot decide, it lets it through (a failure becomes an incident at the entry and exit 0).
-fn pre_tool(env: &Env, input: &Value) -> Res<HookOut> {
+fn pre_tool(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A tool is about to run: the turn goes on (best-effort; a failure does not stop the tool)
     if let Some(bind) = env.banto("BIND") {
-        let _ = turn_goes_on(env, bind);
-        hcstatus::turn_on(env);
+        let _ = turn_goes_on(env, bind, deadline);
+        hcstatus::turn_on(env, deadline);
     }
     Ok(match crate::pretool::decide(env, input)? {
         Some(v) => HookOut::json(&v),
@@ -609,13 +623,12 @@ pub fn clear_turn_end(tx: &Connection, bind: &str) -> Res<()> {
 }
 
 /// PreToolUse: remove the turn-end mark if there is one (read first; write only after a Stop, so most tool calls
-/// do not write). The ledger lock waits at most [`STOP_BUSY_MS`]
-fn turn_goes_on(env: &Env, bind: &str) -> Res<()> {
+/// do not write). The ledger lock waits until `deadline`
+fn turn_goes_on(env: &Env, bind: &str, deadline: Instant) -> Res<()> {
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(());
     };
-    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS))
-        .map_err(Fail::from)?;
+    l.wait_until(deadline).map_err(Fail::from)?;
     let key = turn_end_key(bind);
     let marked = l.read(|tx| ledger::meta_get(tx, &key))?.is_some();
     if marked {
@@ -650,12 +663,12 @@ pub(crate) fn stop_key(bind: &str) -> String {
 /// Stop (synchronous, within 100 ms): blocks on unread messages to itself, and redelivers the undelivered to-lead and
 /// to-worker messages it sent (handed to a child process, no wait). hc is not called. A worker or reviewer without unread
 /// messages that owes a report gets [`unreported`] (one block per span).
-fn stop(env: &Env, input: &Value) -> Res<HookOut> {
+fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // The ledger decides whether this is the banto (`context::is_banto_stop`), not the absence of BANTO_ROLE: then
     // measure the context and ask for a handoff memo (src/handoff.rs), have the approval line written
     // (src/apprnotice.rs), and name unrelayed asks (src/askrelay.rs), in one block
-    if stop_is_banto(env, input) {
-        return banto_stop(env, input);
+    if stop_is_banto(env, input, deadline) {
+        return banto_stop(env, input, deadline);
     }
     let Some(bind) = env.banto("BIND") else {
         return Ok(HookOut::silent());
@@ -670,8 +683,7 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(HookOut::silent());
     };
-    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS))
-        .map_err(Fail::from)?;
+    l.wait_until(deadline).map_err(Fail::from)?;
     // nothing when the context is not decided or not bound (a child agent)
     let Ok(ctx) = l.read(|tx| context::resolve(tx, &env)) else {
         return Ok(HookOut::silent());
@@ -754,13 +766,15 @@ fn stop(env: &Env, input: &Value) -> Res<HookOut> {
 }
 
 /// Is this Stop the banto's ([`context::is_banto_stop`] on the ledger)? No session ID or no ledger: no
-fn stop_is_banto(env: &Env, input: &Value) -> bool {
-    banto_ledger_says(env, input, context::is_banto_stop)
+fn stop_is_banto(env: &Env, input: &Value, deadline: Instant) -> bool {
+    banto_ledger_says(env, input, deadline, context::is_banto_stop)
 }
 
 /// Is this hook's session the registered banto ([`context::is_banto`] by the session ID)? No session ID or no ledger: no
-fn session_is_banto(env: &Env, input: &Value) -> bool {
-    banto_ledger_says(env, input, |tx, sid| context::is_banto(tx, Some(sid), None))
+fn session_is_banto(env: &Env, input: &Value, deadline: Instant) -> bool {
+    banto_ledger_says(env, input, deadline, |tx, sid| {
+        context::is_banto(tx, Some(sid), None)
+    })
 }
 
 /// `is` on the ledger with the hook input's session ID, within the short lock wait of Stop (false without a session
@@ -768,6 +782,7 @@ fn session_is_banto(env: &Env, input: &Value) -> bool {
 fn banto_ledger_says(
     env: &Env,
     input: &Value,
+    deadline: Instant,
     is: impl Fn(&rusqlite::Connection, &str) -> Res<bool>,
 ) -> bool {
     let Some(sid) = input_str(input, "session_id").filter(|s| !s.is_empty()) else {
@@ -780,7 +795,7 @@ fn banto_ledger_says(
         return false;
     };
     l.space_guard = false;
-    if l.wait_at_most(Duration::from_millis(STOP_BUSY_MS)).is_err() {
+    if l.wait_until(deadline).is_err() {
         return false;
     }
     l.read(|tx| is(tx, sid)).unwrap_or(false)
@@ -789,18 +804,18 @@ fn banto_ledger_says(
 /// The banto's Stop: the context break (handoff), the approval notice (apprnotice) and asks whose answer was not passed on
 /// (askrelay). When one fails, the other's block is still given. It returns the failure only when none blocks (the entry
 /// turns it into an incident and exit 0).
-fn banto_stop(env: &Env, input: &Value) -> Res<HookOut> {
+fn banto_stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // the old banto that was taken over gets only the notice, once (the other reminders do not come, since its registration
     // is gone)
-    if let Some(text) = taken_notice(env, input) {
+    if let Some(text) = taken_notice(env, input, deadline) {
         return Ok(HookOut::json(&json!({"decision": "block", "reason": text})));
     }
     let mut reasons = Vec::new();
     let mut err = None;
     for r in [
-        crate::handoff::stop(env, input, STOP_BUSY_MS),
-        crate::apprnotice::stop(env, input, STOP_BUSY_MS),
-        crate::askrelay::stop(env, input, STOP_BUSY_MS),
+        crate::handoff::stop(env, input, deadline),
+        crate::apprnotice::stop(env, input, deadline),
+        crate::askrelay::stop(env, input, deadline),
     ] {
         match r {
             Ok(Some(s)) => reasons.push(s),
@@ -828,7 +843,7 @@ pub(crate) fn report_key(bind: &str) -> String {
 /// When a worker or reviewer stops while it owes a report ([`workers::report_due`]), returns the block reason only the
 /// first time in the span. Later times do nothing: it often ends the turn to wait for background work such as VERIFY,
 /// and telling the lead would be a false alarm; a worker that stays stopped without reporting is picked up by the lead's
-/// wait and next. The check and the mark are one write; when the ledger lock is held (past [`STOP_BUSY_MS`]) it does not
+/// wait and next. The check and the mark are one write; when the ledger lock is held (past the run's deadline) it does not
 /// block (blocking without the mark would remind every time).
 fn unreported(l: &mut Ledger, role: &Role, job: &str, bind: &str) -> Option<String> {
     let (who, task) = match role {

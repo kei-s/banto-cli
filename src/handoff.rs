@@ -21,7 +21,7 @@ pub mod home;
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
@@ -195,7 +195,7 @@ fn next_after(ctx: u64, threshold: u64) -> u64 {
 
 /// The banto's Stop. Returns the reason when it blocks; None for another role or when the conditions do not hold (the
 /// next Stop looks again).
-pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
+pub fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<Option<String>> {
     let Some(sid) = input
         .get("session_id")
         .and_then(Value::as_str)
@@ -206,8 +206,7 @@ pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(None);
     };
-    l.wait_at_most(Duration::from_millis(busy_ms))
-        .map_err(Fail::from)?;
+    l.wait_until(deadline).map_err(Fail::from)?;
     if !l.read(|tx| is_banto_session(tx, sid))? {
         return Ok(None);
     }

@@ -15,11 +15,10 @@ use std::io::Write as _;
 use std::os::unix::fs::{FileTypeExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::Instant;
 
 use serde_json::Value;
 
-use super::STOP_BUSY_MS;
 use crate::config::Config;
 use crate::env::{Env, HC_TERMINAL_VAR};
 use crate::error::Res;
@@ -138,11 +137,11 @@ fn enabled(env: &Env) -> bool {
 
 /// UserPromptSubmit and PreToolUse of a lead, worker or reviewer (`BANTO_BIND` and `HC_TERMINAL_ID`): decide once per agent
 /// process whether it reports its status itself, and if not, write working. Best-effort
-pub fn turn_on(env: &Env) {
-    let _ = turn_on_res(env);
+pub fn turn_on(env: &Env, deadline: Instant) {
+    let _ = turn_on_res(env, deadline);
 }
 
-fn turn_on_res(env: &Env) -> Res<()> {
+fn turn_on_res(env: &Env, deadline: Instant) -> Res<()> {
     let (Some(bind), Some(term)) = (env.banto("BIND"), env.get(HC_TERMINAL_VAR)) else {
         return Ok(());
     };
@@ -156,7 +155,7 @@ fn turn_on_res(env: &Env) -> Res<()> {
         return Ok(());
     };
     l.space_guard = false;
-    l.wait_at_most(Duration::from_millis(STOP_BUSY_MS))?;
+    l.wait_until(deadline)?;
     let key = meta_key(bind);
     let stored = l
         .read(|tx| ledger::meta_get(tx, &key))?

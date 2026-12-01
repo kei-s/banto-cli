@@ -27,7 +27,7 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_millis(10_000);
 pub const TRY_WRITE_WAIT: Duration = Duration::from_millis(100);
 /// The backup interval (after a state change, no backup more often than this).
 pub const BACKUP_INTERVAL_MS: i64 = 10 * 60 * 1000;
-/// The longest sleep between two tries of a short lock wait ([`Ledger::wait_at_most`]).
+/// The longest sleep between two tries of a short lock wait ([`Ledger::wait_until`]).
 pub const SHORT_WAIT_STEP: Duration = Duration::from_millis(5);
 /// How many recent backups are kept (at most one every 10 minutes, so 2 hours).
 pub const BACKUP_KEEP_RECENT: usize = 12;
@@ -503,18 +503,14 @@ impl Ledger {
         Ok(out)
     }
 
-    /// Waits for the ledger lock at most `limit` of real time, then gives up (SQLITE_BUSY). `busy_timeout` adds up the
-    /// sleeps it planned, not the time that passed: on a busy machine each sleep wakes late, and a 50 ms wait added
-    /// 100 to 150 ms to the Stop hook on a CI runner. This one reads the clock before each sleep ([`short_wait_sleep`]).
-    pub fn wait_at_most(&mut self, limit: Duration) -> rusqlite::Result<()> {
-        let mut start = Instant::now();
-        self.conn.busy_handler(Some(move |count: i32| {
-            let now = Instant::now();
-            // count is 0 at the first busy answer of each lock attempt
-            if count == 0 {
-                start = now;
-            }
-            match short_wait_sleep(now.duration_since(start), limit) {
+    /// Waits for the ledger lock only until `deadline`, then gives up (SQLITE_BUSY). Every lock attempt of this
+    /// connection ends by the same deadline, so a hook that passes one deadline to all its connections waits at most
+    /// that long in all. `busy_timeout` adds up the sleeps it planned, not the time that passed: on a busy machine each
+    /// sleep wakes late, and a 50 ms wait added 100 to 150 ms to the Stop hook on a CI runner. This one reads the clock
+    /// before each sleep ([`short_wait_sleep`]).
+    pub fn wait_until(&mut self, deadline: Instant) -> rusqlite::Result<()> {
+        self.conn.busy_handler(Some(move |_count: i32| {
+            match short_wait_sleep(Instant::now(), deadline) {
                 Some(d) => {
                     std::thread::sleep(d);
                     true
@@ -675,10 +671,12 @@ pub fn meta_del_if(conn: &Connection, key: &str, value: &str) -> Res<bool> {
     )? > 0)
 }
 
-/// What a short lock wait does after `waited` of real time: sleep this long and try again, or None (give up). The
-/// last sleep ends at `limit`, so a wake that comes late is not followed by more sleeps.
-pub fn short_wait_sleep(waited: Duration, limit: Duration) -> Option<Duration> {
-    let left = limit.checked_sub(waited).filter(|d| !d.is_zero())?;
+/// What a short lock wait does at `now`: sleep this long and try again, or None (give up). The last sleep ends at
+/// `deadline`, so a wake that comes late is not followed by more sleeps.
+pub fn short_wait_sleep(now: Instant, deadline: Instant) -> Option<Duration> {
+    let left = deadline
+        .checked_duration_since(now)
+        .filter(|d| !d.is_zero())?;
     Some(left.min(SHORT_WAIT_STEP))
 }
 
