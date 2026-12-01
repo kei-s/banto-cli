@@ -86,13 +86,21 @@ Approval ApprovalTodayInstallAnySha invariant:InstallIsMergedHead
 Approval ApprovalTodayEnableErrorLost invariant:LedgerKnowsMerge
 Approval ApprovalTodayChildUngated invariant:NoOutsideOpWithoutApproval
 
-# Handoff: an SDK banto handing off to a new conversation
+# Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
 Handoff HandoffAll pass
 Handoff HandoffNoCarry invariant:NoInputLostOnRelaunch
 Handoff HandoffNoPromptFirst invariant:PromptBeforeMessages
 Handoff HandoffNoCarryPrompt invariant:NoInputLostOnRelaunch
+Handoff HandoffTermBase pass
+Handoff HandoffSwapBase pass
+Handoff HandoffTerm pass
+Handoff HandoffSwap pass
 Handoff HandoffNoStartText invariant:NewBantoReadsWithinK
+Handoff HandoffWakeKeepsMark invariant:NoteGivenOnce
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Handoff HandoffTodayClearSilent invariant:NewBantoReadsWithinK
+Handoff HandoffTodaySwapSilent invariant:NewBantoReadsWithinK
 
 # Slots: the VERIFY slots, their queue, the steps, the load gate and pause
 Slots SlotsBase pass
