@@ -37,6 +37,20 @@ Wake WakeNoUnreadMark invariant:OneWakePerMessage
 Wake WakeMarkBeforePost invariant:WokenIsReceived
 Wake WakeSdkSkipsHeld invariant:BothSurfacesAgree
 Wake WakeNoRewake invariant:AnsweredAskRelayedWithinK
+Wake WakeFreeSlot pass
+Wake WakeLimited pass
+Wake WakeHeld pass
+Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
+Wake WakeRelayedRewake invariant:NoWakeForRelayed
+Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerHold
+Wake WakeHeldMarkDeferred invariant:WokenIsReceived
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
+Wake WakeTodayMergeWakesOnly invariant:MergedHeldCloses
+Wake WakeTodayHeldReasonAgain invariant:HeldWakeOncePerHold
+Wake WakeTodayAnswerBeforeRelay invariant:NoLostAskAnswer
+Wake WakeTodayRewakeNamesDue invariant:EveryAnsweredAskNamed
+Wake WakeTodayAskWakeEachConversation invariant:AskWakesBounded
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
