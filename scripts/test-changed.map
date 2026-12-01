@@ -151,10 +151,11 @@ share/* release self_install guide docs
 sdk-host/* all
 scripts/sdk-deps all
 
-# This tool, the scan and the perf and latency scripts have no test (shellcheck only)
+# tests/scan.rs runs the scan on a throwaway repository
+scripts/scan scan
+# This tool and the perf and latency scripts have no test (shellcheck only)
 scripts/test-changed none
 scripts/test-changed.map none
-scripts/scan none
 scripts/perf-status none
 scripts/latency none
 
