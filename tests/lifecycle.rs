@@ -307,7 +307,7 @@ fn run_args_count(s: &Sandbox) -> usize {
         .count()
 }
 
-/// The content of the old root (`$HOME/.local/state/cos`): path → (content, mtime)
+/// The content of the old root (`$HOME/.local/state/old-root`): path → (content, mtime)
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -326,8 +326,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     out
 }
 
-/// The old cos root (relative to `$HOME`). bnt has no code for it any more
-const OLD_ROOT_REL: &str = ".local/state/cos";
+/// The old root (relative to `$HOME`). bnt has no code for it any more
+const OLD_ROOT_REL: &str = ".local/state/old-root";
 
 fn old_job(home: &Path, dir: &str, file: &str, first: &str, short: Option<&str>) {
     let d = home.join(OLD_ROOT_REL).join(dir);
@@ -541,13 +541,13 @@ fn start_uses_live_lead_terms_when_more_than_ledgers() {
     assert!(o.stderr.contains("live lead terminals: 3"), "{}", o.stderr);
 }
 
-/// A live terminal with only the old cos label (cos.role=lead) does not count toward the limit (the parallel run ended)
+/// A live terminal with only an old label (old.role=lead) does not count toward the limit (the parallel run ended)
 #[test]
-fn start_ignores_old_cos_lead_label() {
+fn start_ignores_old_lead_label() {
     let s = lc();
     for t in ["o1", "o2"] {
         s.set_status(t, "working");
-        s.set_labels(t, &serde_json::json!({ "cos.role": "lead" }));
+        s.set_labels(t, &serde_json::json!({ "old.role": "lead" }));
     }
     s.set_status("h1", "working");
     s.set_labels("h1", &serde_json::json!({ names::label("role"): "lead" }));
@@ -780,7 +780,7 @@ fn finish_done_runs_steps_in_order() {
         .unwrap();
     assert!(kd < rd);
     assert_eq!(calls.last().unwrap(), &format!("kill --json {LEAD_TERM}"));
-    // no project record is written (the old cos-project is not called)
+    // no project record is written (the old project command is not called)
     assert!(project_calls(&s).is_empty(), "{:?}", project_calls(&s));
     let n: i64 = s
         .db()
@@ -1171,12 +1171,12 @@ fn closing_allows_question_and_info_from_lead() {
     assert!(o.stdout.contains("State: closing"), "{}", o.stdout);
 }
 
-// ---------------------------------------------------------------- the project record (old cos-project) is not called
+// ---------------------------------------------------------------- the project record (old project command) is not called
 
 /// Puts a fake that leaves a mark when called at the default place under the throwaway HOME too
-/// (`~/.claude/cos/bin/cos-project`)
+/// (`~/.claude/old-tool/bin/old-project`)
 fn fake_default_project_bin(s: &Sandbox) {
-    let p = s.dir.join(".claude/cos/bin/cos-project");
+    let p = s.dir.join(".claude/old-tool/bin/old-project");
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(
         &p,

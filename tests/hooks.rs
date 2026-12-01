@@ -675,7 +675,7 @@ fn lock_pid(s: &Sandbox) -> Option<u32> {
 
 /// Puts an "unread" message in the old root (the watcher does not look at it)
 fn old_root_message(s: &Sandbox) {
-    let d = s.dir.join(".local/state/cos/20261116-old/to-banto");
+    let d = s.dir.join(".local/state/old-root/20261116-old/to-banto");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("1.md"), "old message").unwrap();
 }

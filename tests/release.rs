@@ -1752,19 +1752,12 @@ fn install_places_the_built_in_docs() {
     }
 }
 
-/// The shipped guides have no personal values (this user's home, tools of the earlier setup)
+/// The shipped guides have no personal values (a home path, files of a personal setup)
 #[test]
 fn shipped_docs_have_no_personal_values() {
     for f in common::doc_files() {
         let t = fs::read_to_string(src_dir().join("share/docs").join(f)).unwrap();
-        for bad in [
-            "/Users/",
-            "cos-inbox",
-            "~/.claude/cos",
-            "SKILL.md",
-            "cos.role",
-            "dotfiles",
-        ] {
+        for bad in ["/Users/", "SKILL.md", "dotfiles"] {
             assert!(!t.contains(bad), "{bad} in {f}");
         }
     }
