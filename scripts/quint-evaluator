@@ -1,0 +1,53 @@
+#!/bin/sh
+# quint-evaluator: puts the Rust evaluator of quint into QUINT_HOME once, downloaded with gh and its token, before
+# mise run spec. The workflows run it (ci.yml, spec.yml); on a development machine quint has it already.
+#
+#   GH_TOKEN=<token> scripts/quint-evaluator
+#
+# quint test and quint run use the Rust evaluator by default. When QUINT_HOME has none, quint fetches it itself from
+# the GitHub API, without a token, once for each test of a file at the same time. On a GitHub-hosted runner the API
+# limit for requests without a token is per address and shared with other jobs, so the fetch can fail with
+# "[QNT516] Release <version> not found: Error: Failed to fetch from GitHub". With the evaluator in place quint does
+# not fetch. (docs/decisions/20261201-stage-29-ci-quint-evaluator.md)
+#
+# The version is the one the installed quint asks for (QUINT_EVALUATOR_VERSION in its rust/binaryManager.js), and the
+# file goes where quint looks: ${QUINT_HOME}/rust-evaluator-<version>/quint_evaluator. QUINT_HOME, quint and node come
+# from mise.toml.
+# Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${QUINT_HOME:-}" ]; then
+  exec mise -C "${top}" exec -- sh "$0" "$@"
+fi
+manager="$(mise -C "${top}" where npm:@informalsystems/quint)/node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js"
+version=$(mise -C "${top}" exec -- node -p 'require(process.argv[1]).QUINT_EVALUATOR_VERSION' "${manager}")
+dir="${QUINT_HOME}/rust-evaluator-${version}"
+if [ -x "${dir}/quint_evaluator" ]; then
+  echo "quint-evaluator: ${version} is already in ${dir}"
+  exit 0
+fi
+
+# the asset names of the evaluator releases (the same choice as quint's inferAssetAndExecutableNames)
+case "$(uname -s) $(uname -m)" in
+  'Darwin arm64') target=aarch64-apple-darwin ;;
+  'Darwin x86_64') target=x86_64-apple-darwin ;;
+  'Linux x86_64') target=x86_64-unknown-linux-gnu ;;
+  'Linux aarch64') target=aarch64-unknown-linux-gnu ;;
+  *)
+    echo "quint-evaluator: no evaluator release for $(uname -s) $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+asset="quint_evaluator-${target}.tar.gz"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/quint-evaluator.XXXXXX")
+trap 'rm -rf "${work}"' EXIT INT TERM
+gh release download "evaluator/${version}" --repo quint-co/quint --pattern "${asset}" --dir "${work}"
+tar -xzf "${work}/${asset}" -C "${work}"
+mkdir -p "${dir}"
+# into the folder in one rename, so that a quint started meanwhile finds the whole file or none
+mv "${work}/quint_evaluator" "${dir}/quint_evaluator.tmp"
+chmod +x "${dir}/quint_evaluator.tmp"
+mv "${dir}/quint_evaluator.tmp" "${dir}/quint_evaluator"
+echo "quint-evaluator: ${version} put into ${dir}"

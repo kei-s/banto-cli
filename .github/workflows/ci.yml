@@ -42,5 +42,12 @@ jobs:
       - uses: jdx/mise-action@v5.2.8
         with:
           cache: true
+      # the Rust evaluator of quint (quint test and quint run use it), downloaded once with the token of the job; without
+      # it quint fetches it from the GitHub API with no token, which the shared limit of the runner can refuse
+      # (scripts/quint-evaluator)
+      - name: the evaluator of quint
+        run: sh scripts/quint-evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
       # lint, test, sdk-test, spec, scan and deny, then test-e2e (mise.toml [tasks.ci])
       - run: mise run ci

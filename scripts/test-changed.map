@@ -162,6 +162,7 @@ scripts/latency none
 # check); no test does
 spec/* none
 scripts/spec-verify none
+scripts/quint-evaluator none
 scripts/check-spec-map.sh none
 
 # Documents

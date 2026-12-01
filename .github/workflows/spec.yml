@@ -41,5 +41,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/cache/banto-cli/quint
           key: quint-${{ steps.quint.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      # the Rust evaluator, when the cache had none: downloaded once with the token of the job, not fetched by quint
+      # with no token (scripts/quint-evaluator)
+      - name: the evaluator of quint
+        run: sh scripts/quint-evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: mise run spec
       - run: mise run spec-verify
