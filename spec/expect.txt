@@ -36,6 +36,7 @@ JobLife JobLifeSlowClose invariant:ClosingLeaves
 # Approval: the approvals and the operations they let through
 Approval ApprovalBase pass
 Approval ApprovalAll pass
+Approval ApprovalQuestions pass
 Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
 Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
 Approval ApprovalNoCarryCheck invariant:MergeBoundToHead
@@ -46,6 +47,15 @@ Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
 Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate
 Approval ApprovalUiApproves invariant:UiCannotApprove
 Approval ApprovalDoneNotWithdrawn invariant:ApprovalCanBeWithdrawn
+Approval ApprovalMergeUnseen invariant:MergeIsWhatWasSeen
+Approval ApprovalTextNoRecord invariant:UserApprovalHasRecord
+Approval ApprovalDelegNoRecheck invariant:DelegatedCarryInScope
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Approval ApprovalTodayHeadByAnswerTime invariant:MergeIsWhatFinalShowed
+Approval ApprovalTodayExtraKinds invariant:GrantsWereAsked
+Approval ApprovalTodayInstallAnySha invariant:InstallIsMergedHead
+Approval ApprovalTodayEnableErrorLost invariant:LedgerKnowsMerge
+Approval ApprovalTodayChildUngated invariant:NoOutsideOpWithoutApproval
 
 # Handoff: an SDK banto handing off to a new conversation
 Handoff HandoffBase pass
