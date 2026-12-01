@@ -45,6 +45,8 @@ JobLife JobLifeReopenDone invariant:TransitionsAreTheTable
 JobLife JobLifeCloseNoRecount invariant:NoCloseWithUnread
 JobLife JobLifeKeepWaitOk invariant:WaitNeedsPermission
 JobLife JobLifeSlowClose invariant:ClosingLeaves
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+JobLife JobLifeTodayWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
 
 # Approval: the approvals and the operations they let through
 Approval ApprovalBase pass
@@ -91,3 +93,6 @@ Slots SlotsNoExpiry invariant:NoStuckStep
 Slots SlotsDeadStep invariant:NoStuckStep
 Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart
 Slots SlotsPauseBlocksWorker invariant:NoStuckStep
+Slots SlotsNoGateWake invariant:NoStuckStep
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Slots SlotsTodayChildOutlives invariant:AtMostNSlots
