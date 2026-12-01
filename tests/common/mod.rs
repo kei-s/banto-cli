@@ -77,6 +77,23 @@ pub fn path_with_git() -> String {
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
+/// The base folder of every throwaway folder of the tests (sandboxes, templates). It is under the system temp folder,
+/// outside the repository, so git run inside a test never finds the outer clone and its refs. One folder per checkout
+/// (named by a hash of its target dir) so templates are reused within a run and parallel checkouts do not share it.
+/// Canonical, so macOS `/var` and `/private/var` paths compare equal.
+pub fn test_tmp() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        env!("CARGO_TARGET_TMPDIR").hash(&mut h);
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = tmp.join(format!("{}-test-{:016x}", names::BIN, h.finish()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    })
+}
+
 /// How long to watch for "does not wake" after the watcher subscribed to hc events. On the first events line the
 /// watcher reads the ledger again and, if it wakes, waits the settle time (100 ms in tests) and exits 2; this is long
 /// enough for that one round.
@@ -235,7 +252,7 @@ impl Drop for Sandbox {
 
 impl Sandbox {
     pub fn new() -> Sandbox {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        let dir = test_tmp().join(format!(
             "{}-test-{}-{}-{}",
             names::BIN,
             std::process::id(),
@@ -1153,7 +1170,7 @@ impl std::ops::Deref for Template {
     }
 }
 
-/// A prepared directory reused within one test run (`CARGO_TARGET_TMPDIR/bnt-tpl/<name>-<key>`), built once by `build`
+/// A prepared directory reused within one test run (`<test_tmp>/bnt-tpl/<name>-<key>`, [`test_tmp`]), built once by `build`
 /// in an empty directory. nextest runs each test in its own process, so a flock on a lock file per name guards it:
 /// - only one holder of LOCK_EX builds and deletes old keys. It builds in `.<name>-<key>` and renames it to
 ///   `<name>-<key>` when done, so readers only see a complete directory
@@ -1163,7 +1180,7 @@ impl std::ops::Deref for Template {
 /// throwaway root with [`copy_tree`]; do not change the prepared directory.
 pub fn template(name: &str, key: u64, build: impl FnOnce(&Path)) -> Template {
     use std::os::fd::AsRawFd;
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bnt-tpl");
+    let base = test_tmp().join("bnt-tpl");
     let dir = base.join(format!("{name}-{key:016x}"));
     std::fs::create_dir_all(&base).unwrap();
     let lock = std::fs::OpenOptions::new()

@@ -112,7 +112,7 @@ fn installed_template(n: usize) -> common::Template {
 
 /// In template `dst`, replace each releases/<version>/bnt that is the same (size, mtime, content) as that version in the
 /// template before, `prev`, with a hardlink to it. Otherwise each template keeps its own copy of about 16 MB per version
-/// in target/tmp after the run. Templates are not written to, and the `cp -Rp` that copies them does not keep
+/// in the test temp folder after the run. Templates are not written to, and the `cp -Rp` that copies them does not keep
 /// hardlinks, so the copies of a test are separate files. The mtime of the version folder is put back
 fn link_same_bins(prev: &Path, dst: &Path) {
     for e in fs::read_dir(dst.join("home").join(RELEASES_REL)).unwrap() {
