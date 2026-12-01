@@ -1,4 +1,4 @@
-//! `bnt-stats [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json|--brief]`.
+//! `bnt-stats [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--cache] [--json|--brief]`.
 //! A separate bin of the same crate (`src/bin/bnt-stats.rs`): it opens the ledger read-only ([`open_read_only`]), so it
 //! cannot write by construction. [`inbox_brief_line`] stays for `bnt inbox`.
 //!
@@ -27,12 +27,30 @@
 //!     lack of a slot; dirty (did not run because of uncommitted changes) is not counted. The rest: how often it ran,
 //!     the sum of ms, and how often verify-start had full true. The wait is the sum, per job and task, from the first
 //!     busy verify-start (else verify-done) to the next verify-start that ran
+//! - `--cache` counts prompt cache misses per role (banto, lead, worker, reviewer) instead, from the agent's conversation
+//!   records (read through [`crate::agent`]; nothing is written):
+//!   - sessions: the session_id of each convs row (with its work folder) and of each terms row (the session the
+//!     terminal is bound to now; earlier sessions of a terminal are not in the ledger). One whose record is not found
+//!     (or whose agent's usage bnt cannot read) is counted as not_found
+//!   - turns: the assistant turns of the main conversation whose answer is in the period
+//!   - a miss: the previous turn of the same session had a context (input + cache write + cache read) of at least
+//!     [`CACHE_MIN_PREV_CTX`] tokens, and this turn read less than [`CACHE_HIT_SHARE`] of it from the cache
+//!   - w: the sum over misses of the cache write tokens times [`WEIGHT_WRITE_5M`], or [`WEIGHT_WRITE_1H`] when the turn
+//!     wrote a 1-hour cache
+//!   - the gap of a miss: from the previous turn's answer to this turn's request, in three buckets (under
+//!     [`GAP_SHORT_MS`], up to [`GAP_LONG_MS`], over it)
+//!   - top_tools: the last tool call of the turn before a miss (Bash with the first two words of its command), the
+//!     [`CACHE_TOP_TOOLS`] most common
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 
+use crate::agent::{self, CacheTtl, UsageTurn};
+use crate::config::Config;
+use crate::context::{Role, RoleKind};
 use crate::ctx::{Args, no_args};
 use crate::env::Env;
 use crate::error::{Fail, Res};
@@ -163,7 +181,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 }
 
 /// A date to days since 1970-01-01 (Howard Hinnant's days_from_civil; the inverse of civil_from_days in `timefmt`).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -566,9 +584,228 @@ pub fn table(st: &Stats, since: Option<&str>, until: Option<&str>) -> String {
     o
 }
 
+/// A turn is a cache miss only when the previous turn of its session had at least this many context tokens.
+const CACHE_MIN_PREV_CTX: i64 = 20_000;
+/// A turn is a cache miss when it read less than this share of the previous turn's context from the cache.
+const CACHE_HIT_SHARE: f64 = 0.5;
+/// The gap bounds of the miss buckets, in ms (under 5 minutes, 5 to 60 minutes, over 60 minutes).
+const GAP_SHORT_MS: i64 = 5 * 60_000;
+const GAP_LONG_MS: i64 = 60 * 60_000;
+/// The price weight of a cache write (input = 1): one that lives 5 minutes and one that lives 1 hour.
+const WEIGHT_WRITE_5M: f64 = 1.25;
+const WEIGHT_WRITE_1H: f64 = 2.0;
+/// How many tool calls before a miss are shown per role.
+const CACHE_TOP_TOOLS: usize = 3;
+/// The roles counted by `--cache`, in the order printed.
+const CACHE_ROLES: [RoleKind; 4] = [
+    RoleKind::Banto,
+    RoleKind::Lead,
+    RoleKind::Worker,
+    RoleKind::Reviewer,
+];
+
+/// The cache counts of one role.
+#[derive(Debug, Default, Clone)]
+pub struct CacheCount {
+    pub sessions: i64,
+    pub not_found: i64,
+    pub turns: i64,
+    pub misses: i64,
+    pub w: f64,
+    pub gap_under_5m: i64,
+    pub gap_5m_to_60m: i64,
+    pub gap_over_60m: i64,
+    /// the last tool call of the turn before a miss → misses
+    pub tools: BTreeMap<String, i64>,
+}
+
+impl CacheCount {
+    fn top_tools(&self) -> Vec<(&str, i64)> {
+        let mut v: Vec<(&str, i64)> = self.tools.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        v.truncate(CACHE_TOP_TOOLS);
+        v
+    }
+
+    /// Counts the turns of one session whose answer is in [since, until).
+    fn add_session(&mut self, turns: &[UsageTurn], since: i64, until: i64) {
+        let mut prev: Option<&UsageTurn> = None;
+        for t in turns {
+            let p = prev.replace(t);
+            if t.at < since || t.at >= until {
+                continue;
+            }
+            self.turns += 1;
+            let Some(p) = p else {
+                continue;
+            };
+            let prev_ctx = p.input + p.cache_write + p.cache_read;
+            if prev_ctx < CACHE_MIN_PREV_CTX
+                || t.cache_read as f64 >= CACHE_HIT_SHARE * prev_ctx as f64
+            {
+                continue;
+            }
+            self.misses += 1;
+            let weight = match t.write_ttl {
+                CacheTtl::FiveMinutes => WEIGHT_WRITE_5M,
+                CacheTtl::OneHour => WEIGHT_WRITE_1H,
+            };
+            self.w += t.cache_write as f64 * weight;
+            let gap = t.request_at - p.at;
+            if gap < GAP_SHORT_MS {
+                self.gap_under_5m += 1;
+            } else if gap <= GAP_LONG_MS {
+                self.gap_5m_to_60m += 1;
+            } else {
+                self.gap_over_60m += 1;
+            }
+            if let Some(tool) = &p.last_tool {
+                *self.tools.entry(tool.clone()).or_default() += 1;
+            }
+        }
+    }
+}
+
+/// The sessions bnt recorded: session_id → (role, work folder when known). convs has the work folder; terms has the
+/// session each terminal is bound to now. The ui role has no conversation of its own and is not counted.
+fn recorded_sessions(conn: &Connection) -> Res<BTreeMap<String, (RoleKind, Option<PathBuf>)>> {
+    let mut m = BTreeMap::new();
+    let mut q = conn.prepare("SELECT role, session_id FROM terms WHERE session_id IS NOT NULL")?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (role, sid) = row?;
+        if let Some(r) = Role::from_addr(&role) {
+            m.insert(sid, (r.kind(), None));
+        }
+    }
+    let mut q = conn.prepare("SELECT role, session_id, cwd FROM convs")?;
+    let rows = q.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (role, sid, cwd) = row?;
+        if let Some(r) = RoleKind::parse(&role) {
+            m.insert(sid, (r, Some(PathBuf::from(cwd))));
+        }
+    }
+    Ok(m)
+}
+
+/// The cache counts per role (counted as the module doc says). Reads the conversation records; writes nothing.
+pub fn collect_cache(
+    conn: &Connection,
+    env: &Env,
+    since: i64,
+    until: i64,
+) -> Res<BTreeMap<RoleKind, CacheCount>> {
+    let job_kind = Config::load(env).agent_kind(env)?;
+    let mut out: BTreeMap<RoleKind, CacheCount> = BTreeMap::new();
+    for (sid, (role, cwd)) in recorded_sessions(conn)? {
+        let kind = match role {
+            RoleKind::Banto => agent::BANTO,
+            RoleKind::Lead | RoleKind::Worker | RoleKind::Reviewer => job_kind,
+            RoleKind::Ui => continue,
+        };
+        let c = out.entry(role).or_default();
+        c.sessions += 1;
+        let root = agent::projects_dir(kind, env)?;
+        let turns = agent::transcript_of_session(kind, &root, cwd.as_deref(), &sid)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| agent::usage_turns(kind, &text));
+        match turns {
+            Some(t) => c.add_session(&t, since, until),
+            None => c.not_found += 1,
+        }
+    }
+    Ok(out)
+}
+
+fn cache_of(cache: &BTreeMap<RoleKind, CacheCount>, role: RoleKind) -> CacheCount {
+    cache.get(&role).cloned().unwrap_or_default()
+}
+
+pub fn cache_json(
+    conn: &Connection,
+    cache: &BTreeMap<RoleKind, CacheCount>,
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Res<Value> {
+    let mut m = jsonout::head(conn)?;
+    let roles: serde_json::Map<String, Value> = CACHE_ROLES
+        .iter()
+        .map(|r| {
+            let c = cache_of(cache, *r);
+            let top: Vec<Value> = c
+                .top_tools()
+                .iter()
+                .map(|(t, n)| json!({"tool": t, "misses": n}))
+                .collect();
+            (
+                r.as_str().to_string(),
+                json!({
+                    "sessions": c.sessions,
+                    "not_found": c.not_found,
+                    "turns": c.turns,
+                    "misses": c.misses,
+                    "w": c.w,
+                    "gap_under_5m": c.gap_under_5m,
+                    "gap_5m_to_60m": c.gap_5m_to_60m,
+                    "gap_over_60m": c.gap_over_60m,
+                    "top_tools": top,
+                }),
+            )
+        })
+        .collect();
+    m.insert("since".into(), json!(since));
+    m.insert("until".into(), json!(until));
+    m.insert("cache".into(), Value::Object(roles));
+    Ok(Value::Object(m))
+}
+
+/// The `--cache` table for people.
+pub fn cache_table(
+    cache: &BTreeMap<RoleKind, CacheCount>,
+    since: Option<&str>,
+    until: Option<&str>,
+) -> String {
+    let mut o = String::new();
+    o.push_str(&format!("Period: {}\n", period_label(since, until)));
+    o.push_str("Prompt cache misses (role: sessions, not found, turns, misses, w, gap <5m, 5-60m, >60m; tools before misses):\n");
+    for r in CACHE_ROLES {
+        let c = cache_of(cache, r);
+        let top: Vec<String> = c
+            .top_tools()
+            .iter()
+            .map(|(t, n)| format!("{t} {n}"))
+            .collect();
+        o.push_str(&format!(
+            "  {}: {} {} {} {} {:.0} {} {} {}; {}\n",
+            r.as_str(),
+            c.sessions,
+            c.not_found,
+            c.turns,
+            c.misses,
+            c.w,
+            c.gap_under_5m,
+            c.gap_5m_to_60m,
+            c.gap_over_60m,
+            if top.is_empty() {
+                "-".to_string()
+            } else {
+                top.join(", ")
+            }
+        ));
+    }
+    o
+}
+
 /// The usage line of `bnt-stats`
 pub fn usage() -> String {
-    format!("{STATS_BIN} [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json|--brief]")
+    format!("{STATS_BIN} [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--cache] [--json|--brief]")
 }
 
 /// The entry of the `bnt-stats` bin. Returns the exit code (0, 2 for a usage error, 3 for no ledger or a schema
@@ -635,11 +872,16 @@ fn open_read_only(env: &Env) -> Res<Ledger> {
 
 fn cmd_stats(rest: &[String], env: &Env) -> Res<()> {
     let usage = usage();
-    let a = Args::parse(rest, &["since", "until"], &["json", "brief"], &usage)?;
+    let a = Args::parse(
+        rest,
+        &["since", "until"],
+        &["json", "brief", "cache"],
+        &usage,
+    )?;
     no_args(&a.pos, &usage)?;
-    if a.has("json") && a.has("brief") {
+    if a.has("brief") && (a.has("json") || a.has("cache")) {
         return Err(Fail::usage(
-            "--json and --brief cannot be used together",
+            "--brief cannot be used with --json or --cache",
             usage,
         ));
     }
@@ -674,6 +916,14 @@ fn cmd_stats(rest: &[String], env: &Env) -> Res<()> {
     );
     let mut l = open_read_only(env)?;
     let out = l.read(|tx| {
+        if a.has("cache") {
+            let cache = collect_cache(tx, env, lo, hi)?;
+            return Ok(if a.has("json") {
+                format!("{}\n", cache_json(tx, &cache, s, u)?)
+            } else {
+                cache_table(&cache, s, u)
+            });
+        }
         let st = collect(tx, lo, hi)?;
         Ok(if a.has("json") {
             format!("{}\n", json_of(tx, &st, s, u)?)

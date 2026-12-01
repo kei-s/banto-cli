@@ -157,3 +157,54 @@ fn no_ledger_is_not_created() {
     assert_eq!(o.code, 3, "{}", o.stderr);
     assert!(!s.root().join(banto_cli::names::DB_FILE).exists());
 }
+
+/// `--cache`: a worker session whose third turn comes 10 minutes after the second and reads nothing from the cache is
+/// one miss in the 5-60 minute bucket, weighted as a 5-minute write
+#[test]
+fn cache_miss_after_a_gap() {
+    let s = Sandbox::seeded();
+    s.bind(JOB, "worker", Some("a"), "bind-w", Some("sid-w"));
+    let dir = s.dir.join(".claude/projects/-w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let user = |ts: &str| json!({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}});
+    let turn = |ts: &str, id: &str, cw: i64, cr: i64, content: Value| {
+        json!({"type": "assistant", "timestamp": ts, "message": {"id": id, "content": content, "usage": {
+            "input_tokens": 10, "cache_creation_input_tokens": cw, "cache_read_input_tokens": cr,
+            "cache_creation": {"ephemeral_5m_input_tokens": cw, "ephemeral_1h_input_tokens": 0}}}})
+    };
+    let lines = [
+        user("2026-11-15T20:30:00.000Z"),
+        turn("2026-11-15T20:30:01.000Z", "m1", 30_000, 0, json!([])),
+        user("2026-11-15T20:31:00.000Z"),
+        turn(
+            "2026-11-15T20:31:05.000Z",
+            "m2",
+            100,
+            30_000,
+            json!([{"type": "text", "text": "x"}]),
+        ),
+        // the same message again with its tool call (one turn)
+        turn(
+            "2026-11-15T20:31:05.500Z",
+            "m2",
+            100,
+            30_000,
+            json!([{"type": "tool_use", "name": "Bash", "input": {"command": "bnt wait 1"}}]),
+        ),
+        user("2026-11-15T20:41:05.000Z"),
+        turn("2026-11-15T20:41:10.000Z", "m3", 30_100, 0, json!([])),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(dir.join("sid-w.jsonl"), text.join("\n") + "\n").unwrap();
+    let o = run(s.stats().args(["--cache", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    let w = &v["cache"]["worker"];
+    assert_eq!(w["turns"], json!(3), "{v}");
+    assert_eq!(w["misses"], json!(1), "{v}");
+    assert_eq!(w["gap_under_5m"], json!(0), "{v}");
+    assert_eq!(w["gap_5m_to_60m"], json!(1), "{v}");
+    assert_eq!(w["gap_over_60m"], json!(0), "{v}");
+    assert_eq!(w["w"], json!(37_625.0), "{v}");
+    assert_eq!(w["not_found"], json!(0), "{v}");
+}
