@@ -41,7 +41,18 @@ jobs:
           # scripts/scan reads the whole history
           fetch-depth: 0
       # the tools of mise.toml, kept in the Actions cache (keyed by mise.toml) so that a run does not download them all
-      - uses: jdx/mise-action@v5.2.8
+      - id: mise
+        uses: jdx/mise-action@v5.2.8
+        # A download that does not match the digest of its release fails mise install even when nothing in this
+        # repository changed (a fresh install after a cache miss). mise then removes the bad download, so the step
+        # below runs the same install once more; a second failure fails the job.
+        # docs/decisions/20261201-stage-32-ci-mise-lockfile.md
+        continue-on-error: true
+        with:
+          cache: true
+      - name: the tools of mise.toml, again after a failed install
+        if: ${{ steps.mise.outcome == 'failure' }}
+        uses: jdx/mise-action@v5.2.8
         with:
           cache: true
       # the Rust evaluator of quint (quint test and quint run use it), downloaded once with the token of the job; without
