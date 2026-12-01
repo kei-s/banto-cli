@@ -29,6 +29,8 @@ jobs:
       GIT_CONFIG_COUNT: 1
       GIT_CONFIG_KEY_0: user.email
       GIT_CONFIG_VALUE_0: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
+      # the nextest profile of .config/nextest.toml that runs every test after a failure (test and test-e2e)
+      NEXTEST_PROFILE: ci
     steps:
       - uses: actions/checkout@v7.0.1
         with:
