@@ -164,6 +164,7 @@ spec/* none
 scripts/spec-verify none
 scripts/quint-evaluator none
 scripts/check-spec-map.sh none
+scripts/check-spec-jobs.sh none
 
 # Documents
 docs/* docs

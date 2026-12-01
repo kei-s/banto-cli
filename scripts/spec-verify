@@ -1,7 +1,13 @@
 #!/bin/sh
 # Checks every instance of the Quint models in spec/ with quint verify and compares the results with spec/expect.txt.
 #
-#   scripts/spec-verify [<module>...]   (a module is a file stem of spec/, such as Mail; default: all of expect.txt)
+#   scripts/spec-verify [--list] [<name>...]
+#
+# A <name> is a module (a file stem of spec/, such as Mail) or an instance (such as MailLeadRead): the lines of that
+# module or instance run. -<name> leaves out the lines of that module or instance. With no <name> (only -<name>s or
+# nothing), every line of spec/expect.txt runs, less those left out. The jobs of .github/workflows/spec.yml each run
+# a part this way; scripts/check-spec-jobs.sh checks that the parts together are every line, each once.
+# --list prints the chosen lines of spec/expect.txt and checks nothing (it needs no quint and no Java).
 #
 # Each line of spec/expect.txt is "<module> <instance> <result>", <result> pass or invariant:<name>. How a line is
 # checked follows from its instance name and its result (docs/decisions/20261126-quint-spec.md):
@@ -20,9 +26,14 @@
 set -eu
 
 top=$(cd "$(dirname "$0")/.." && pwd)
+list=0
+if [ "${1:-}" = --list ]; then
+  list=1
+  shift
+fi
 # run outside mise (the script itself, not mise run spec-verify): the tools of mise.toml by their paths, because the
 # checks run in a directory of their own, where the shims of mise find no version (QUINT_HOME comes from mise.toml)
-if [ -z "${QUINT_HOME:-}" ] && command -v mise >/dev/null 2>&1; then
+if [ "${list}" -eq 0 ] && [ -z "${QUINT_HOME:-}" ] && command -v mise >/dev/null 2>&1; then
   exec mise -C "${top}" exec -- sh "$0" "$@"
 fi
 expect="${top}/spec/expect.txt"
@@ -39,15 +50,31 @@ printf '{"maxHeap": "%s", "workers": "4"}\n' "${heap}" >"${work}/tlc.json"
 # a port of this run for the Apalache server that quint starts (a server another run started is not shared)
 port=$((20000 + $$ % 20000))
 
-want=" $* "
-every=$(($# == 0))
+want=" "
+skip=" "
+for name in "$@"; do
+  case "${name}" in
+    -*) skip="${skip}${name#-} " ;;
+    *) want="${want}${name} " ;;
+  esac
+done
+every=0
+if [ "${want}" = " " ]; then
+  every=1
+fi
 fails=0
 ran=0
 out="${work}/out"
 while read -r module instance result; do
   case "${module}" in '' | '#'*) continue ;; esac
   if [ "${every}" -eq 0 ]; then
-    case "${want}" in *" ${module} "*) ;; *) continue ;; esac
+    case "${want}" in *" ${module} "* | *" ${instance} "*) ;; *) continue ;; esac
+  fi
+  case "${skip}" in *" ${module} "* | *" ${instance} "*) continue ;; esac
+  if [ "${list}" -eq 1 ]; then
+    echo "${module} ${instance} ${result}"
+    ran=$((ran + 1))
+    continue
   fi
   file="${top}/spec/${module}.qnt"
   case "${instance}" in
@@ -90,8 +117,11 @@ while read -r module instance result; do
 done <"${expect}"
 
 if [ "${ran}" -eq 0 ]; then
-  echo "spec-verify: no line of ${expect} matched: ${want}" >&2
+  echo "spec-verify: no line of ${expect} matched:${want}(left out:${skip})" >&2
   exit 1
+fi
+if [ "${list}" -eq 1 ]; then
+  exit 0
 fi
 if [ "${fails}" -gt 0 ]; then
   echo "spec-verify: ${fails} of ${ran} results differ from spec/expect.txt" >&2

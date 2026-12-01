@@ -51,7 +51,7 @@ run = [
 ]
 
 [tasks.lint-guide]
-description = "Guide, spec map and layer checks: the guide changes check and the spec map check (CI of a pull request only), the Don't reasons check and the layers check"
+description = "Guide, spec map and layer checks: the guide changes check and the spec map check (CI of a pull request only), the spec jobs check, the Don't reasons check and the layers check"
 run = [
   # only in the CI of a pull request: lines added to share/docs/ need a "### Guide changes" heading in a decision record
   # added in the same diff (skipped elsewhere)
@@ -59,6 +59,8 @@ run = [
   # only in the CI of a pull request: a file that spec/map.txt maps to a Quint model changes with its model, or the PR
   # body has a "Spec-unchanged: <why>" line (skipped elsewhere)
   "sh scripts/check-spec-map.sh",
+  # the verify jobs of .github/workflows/spec.yml together run every line of spec/expect.txt, each once
+  "sh scripts/check-spec-jobs.sh",
   # the bullets without a reason in the Don't sections of share/docs/*.md, per guide, against docs/contributing/guide-reasons-baseline.txt
   "sh scripts/check-guide-reasons.sh",
   # the uses of the entry layer (cli, hook, guide) from the rest of src/, against docs/contributing/layers-baseline.txt
@@ -106,7 +108,7 @@ description = "The Quint models in spec/, each file: quint typecheck, quint test
 run = '''for f in spec/*.qnt; do m=$(basename "$f" .qnt); quint typecheck "$f" && quint test --main="${m}Base" "$f" && quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "$f" || exit 1; done'''
 
 [tasks.spec-verify]
-description = "quint verify of every instance of the models in spec/, compared with spec/expect.txt (scripts/spec-verify): the inductive invariant of the safety properties, every reachable state with the bounded properties, and each broken variant breaking its property. Uses Java; quint downloads Apalache into QUINT_HOME once (needs the network)"
+description = "quint verify of every instance of the models in spec/, compared with spec/expect.txt (scripts/spec-verify): the inductive invariant of the safety properties, every reachable state with the bounded properties, and each broken variant breaking its property. Uses Java; quint downloads Apalache into QUINT_HOME once (needs the network). Takes names after --: mise run spec-verify -- Mail -MailLeadRead"
 run = "sh scripts/spec-verify"
 
 [tasks.ci]

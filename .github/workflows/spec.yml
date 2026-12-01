@@ -1,7 +1,11 @@
-# The Quint models in spec/ (docs/decisions/20261126-quint-spec.md): the spec map check (a file of spec/map.txt
-# changes with its model, or the PR body has a Spec-unchanged: line), mise run spec and mise run spec-verify. On a
-# GitHub-hosted ubuntu runner: quint, node and Java run there, and no step builds bnt. Runners:
-# docs/decisions/20261201-stage-26-hosted-runners.md
+# The Quint models in spec/ (docs/decisions/20261126-quint-spec.md), on GitHub-hosted ubuntu runners: quint, node and
+# Java run there, and no step builds bnt. Runners: docs/decisions/20261201-stage-26-hosted-runners.md
+# - models: the spec map check (a file of spec/map.txt changes with its model, or the PR body has a Spec-unchanged:
+#   line) and mise run spec
+# - verify: scripts/spec-verify in a matrix of jobs that run at the same time, each a part of spec/expect.txt (its
+#   args). Together they run every line, each once: scripts/check-spec-jobs.sh (mise run lint) checks it
+# - spec: one result for the protection of main; it fails when models or any verify job did not pass
+# The split and its times: docs/decisions/20261201-stage-30-spec-matrix.md
 name: spec
 
 on:
@@ -11,13 +15,13 @@ permissions:
   contents: read
 
 jobs:
-  spec:
+  models:
     # only while the repository is public (GitHub-hosted runners are billed for private repositories); skipped otherwise
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
     steps:
-      # QUINT_HOME (mise.toml [env]) goes under it: Apalache and the evaluator quint downloads, cached below. Without it
-      # QUINT_HOME would be ~/Library/Caches/banto-cli/quint, the macOS place
+      # QUINT_HOME (mise.toml [env]) goes under it. Without it QUINT_HOME would be ~/Library/Caches/banto-cli/quint, the
+      # macOS place
       - name: the cache folder of the job
         run: echo "XDG_CACHE_HOME=${RUNNER_TEMP}/cache" >>"${GITHUB_ENV}"
       - uses: actions/checkout@v7.0.1
@@ -25,7 +29,8 @@ jobs:
           persist-credentials: false
           # the spec map check compares with the merge base of the base branch
           fetch-depth: 0
-      # the tools, kept in the Actions cache (the key has the hash of mise.toml and of install_args)
+      # the tools, kept in the Actions cache (the key has the hash of mise.toml and of install_args; the same
+      # install_args in every job of this workflow, so they share one cache)
       - uses: jdx/mise-action@v5.2.8
         with:
           cache: true
@@ -34,18 +39,67 @@ jobs:
       # node reads the PR body
       - name: the spec map check
         run: sh scripts/check-spec-map.sh
-      - name: the version of quint (the key of the cache)
-        id: quint
-        run: echo "version=$(mise exec -- quint --version)" >>"${GITHUB_OUTPUT}"
-      - uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.temp }}/cache/banto-cli/quint
-          key: quint-${{ steps.quint.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
-      # the Rust evaluator, when the cache had none: downloaded once with the token of the job, not fetched by quint
-      # with no token (scripts/quint-evaluator)
+      # the Rust evaluator that quint test and quint run use, downloaded with the token of the job, not fetched by quint
+      # with no token (scripts/quint-evaluator). This job keeps no cache of QUINT_HOME: it has no Apalache, and a cache
+      # it saved would hide Apalache from the verify jobs under the same key
       - name: the evaluator of quint
         run: sh scripts/quint-evaluator
         env:
           GH_TOKEN: ${{ github.token }}
       - run: mise run spec
-      - run: mise run spec-verify
+
+  verify:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    strategy:
+      # every job runs to its end, so one run shows every result that differs from spec/expect.txt
+      fail-fast: false
+      matrix:
+        # the names for scripts/spec-verify: a module or an instance runs its lines, -<name> leaves them out. About 6
+        # minutes or less each (the seconds of each line on ubuntu-24.04: the decision record above)
+        include:
+          - args: ApprovalAll
+          - args: SlotsTwoBase Approval -ApprovalAll
+          - args: MailLeadRead MailWorkerRead Handoff
+          - args: Mail -MailLeadRead -MailWorkerRead Wake
+          - args: Slots -SlotsTwoBase JobLife
+    name: verify ${{ matrix.args }}
+    steps:
+      - name: the cache folder of the job
+        run: echo "XDG_CACHE_HOME=${RUNNER_TEMP}/cache" >>"${GITHUB_ENV}"
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # the same install_args as models: one cache for every job
+      - uses: jdx/mise-action@v5.2.8
+        with:
+          cache: true
+          install_args: node java npm:@informalsystems/quint
+      - name: the version of quint (the key of the cache)
+        id: quint
+        run: echo "version=$(mise exec -- quint --version)" >>"${GITHUB_OUTPUT}"
+      # Apalache, which quint verify downloads into QUINT_HOME (both the inductive check and the explicit search use it).
+      # The key has no matrix value, so every verify job restores the same cache, and any of them saves the same files
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/cache/banto-cli/quint
+          key: quint-${{ steps.quint.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      # the tools of mise.toml on PATH; QUINT_HOME is set (mise-action), so spec-verify runs as it is
+      - run: mise exec -- sh scripts/spec-verify ${{ matrix.args }}
+
+  # The check that the protection of main requires, with ci (ci.yml). It runs even when a job it needs failed, was
+  # cancelled or was skipped (always()), and passes only when every one of them succeeded: a skipped or cancelled
+  # result fails too, as a required check that is skipped would count as passed. Skipped in a private repository, like
+  # the jobs it needs
+  spec:
+    if: ${{ always() && !github.event.repository.private }}
+    needs: [models, verify]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: every job of the spec passed
+        env:
+          MODELS: ${{ needs.models.result }}
+          VERIFY: ${{ needs.verify.result }}
+        run: |
+          echo "models: ${MODELS}, verify: ${VERIFY}"
+          test "${MODELS}" = success && test "${VERIFY}" = success
