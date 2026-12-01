@@ -890,7 +890,6 @@ fn unknown_hook_or_broken_input_is_exit_0() {
 fn stop_blocks_within_100ms_even_when_ledger_write_lock_is_held() {
     let s = Sandbox::seeded();
     let id = run(s.banto().args(["post", "request", JOB]), Some("x")).message_id();
-    let db = s.db();
     let stop = || {
         let t = Instant::now();
         let o = run(
@@ -903,7 +902,13 @@ fn stop_blocks_within_100ms_even_when_ledger_write_lock_is_held() {
         assert!(r.contains(&format!("request {id}")), "{r}");
         took
     };
-    // the first run includes loading right after the build, so it is not measured
+    assert_lock_adds_under_100ms(&s, "lead", stop);
+}
+
+/// Runs `stop` once (not measured: loading right after the build), then 5 times each with and without the ledger's write
+/// lock held, and checks that the median difference (all the lock waits of one hook run together) stays within 100 ms
+fn assert_lock_adds_under_100ms(s: &Sandbox, who: &str, mut stop: impl FnMut() -> Duration) {
+    let db = s.db();
     stop();
     let (mut free, mut held) = (Vec::new(), Vec::new());
     for _ in 0..5 {
@@ -915,12 +920,39 @@ fn stop_blocks_within_100ms_even_when_ledger_write_lock_is_held() {
     free.sort();
     held.sort();
     let extra = held[2].saturating_sub(free[2]);
-    eprintln!("hook stop took: free {free:?}, held {held:?}");
+    eprintln!("hook stop of the {who} took: free {free:?}, held {held:?}");
     assert!(
         extra < Duration::from_millis(100),
-        "the lock added {extra:?} (the lock wait limit is {}ms); free {free:?}, held {held:?}",
+        "the lock added {extra:?} to the {who}'s Stop (the lock wait limit is {}ms); free {free:?}, held {held:?}",
         banto_cli::hook::STOP_BUSY_MS
     );
+}
+
+/// A worker's Stop without unread messages writes more than once (the report reminder's mark, the turn-end mark): with the
+/// lock held, all its waits together stay within the limit
+#[test]
+fn worker_stop_within_100ms_even_when_ledger_write_lock_is_held() {
+    let s = worker_t1("worker");
+    // the reminder of the span is given once; the measured runs are the later Stops
+    worker_stop(&s, "worker", false);
+    assert_lock_adds_under_100ms(&s, "worker", || {
+        let t = Instant::now();
+        worker_stop(&s, "worker", false);
+        t.elapsed()
+    });
+}
+
+/// The banto's Stop opens the ledger for the taken-over notice, the handoff, the approval notice and the ask relay: with
+/// the lock held, all their waits together stay within the limit
+#[test]
+fn banto_stop_within_100ms_even_when_ledger_write_lock_is_held() {
+    let s = Sandbox::seeded();
+    let tr = transcript(&s, 5_000);
+    assert_lock_adds_under_100ms(&s, "banto", || {
+        let t = Instant::now();
+        banto_stop(&s, &tr);
+        t.elapsed()
+    });
 }
 
 /// A message sent to an idle recipient that ends its continued turn past the Stop block with the message still unread

@@ -4,3 +4,8 @@
 status-level = "fail"
 final-status-level = "fail"
 slow-timeout = "3s"
+
+# The CI job (NEXTEST_PROFILE=ci in .github/workflows/ci.yml): run every test after a failure, so that one failing test
+# does not hide whether the others pass on the runner. Local runs keep stopping at the first failure.
+[profile.ci]
+fail-fast = false

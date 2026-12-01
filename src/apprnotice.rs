@@ -11,7 +11,7 @@
 //!   differ from last time, the same Stop block says once "the delegation config changed: <element names…>"
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::Instant;
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -154,7 +154,7 @@ pub fn reason(lines: &[String]) -> String {
 }
 
 /// The approval notice of the banto's Stop. Returns the reason when it blocks.
-pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
+pub fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<Option<String>> {
     let Some(sid) = input
         .get("session_id")
         .and_then(Value::as_str)
@@ -166,9 +166,7 @@ pub fn stop(env: &Env, input: &Value, busy_ms: u64) -> Res<Option<String>> {
         return Ok(None);
     };
     l.space_guard = false;
-    l.conn
-        .busy_timeout(Duration::from_millis(busy_ms))
-        .map_err(Fail::from)?;
+    l.wait_until(deadline).map_err(Fail::from)?;
     let since = timefmt::now_ms() - APPROVE_NOTICE_WINDOW_MS;
     let Ok(Some(todo)) = l.read(|tx| {
         if !handoff::is_banto_session(tx, sid)? {

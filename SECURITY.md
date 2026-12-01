@@ -2,11 +2,13 @@
 
 ## Supported versions
 
-There is no release yet. Only the `main` branch receives security fixes.
-Please check that the problem still exists on `main` before you report it.
+Only the latest release receives security fixes.
+Please check that the problem still exists in the latest release before you report it.
 
-<!-- TODO: at the first release, replace this section with "Only the latest release
-receives security fixes" and a table: Latest release: Yes / Older releases: No. -->
+| version | supported |
+|---|---|
+| Latest release | Yes |
+| Older releases | No |
 
 ## Reporting a vulnerability
 

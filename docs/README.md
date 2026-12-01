@@ -43,6 +43,7 @@ The rules for working in this repository are in [AGENTS.md](../AGENTS.md); how t
 |---|---|
 | [contributing/testing.md](contributing/testing.md) | how the tests work: the sandbox, the fake tools, waiting, the test marks |
 | [contributing/shell.md](contributing/shell.md) | the rules for shell scripts and the reasons for the shell checks |
+| [contributing/release.md](contributing/release.md) | how to make a release: the checks, the tag, the release workflow |
 | [contributing/i18n-glossary.md](contributing/i18n-glossary.md) | the words of banto and their form in code, the ledger, JSON, screen text and file names |
 | `contributing/guide-reasons-baseline.txt`, `contributing/layers-baseline.txt` | the baselines of two `mise run lint` checks (not for reading) |
 

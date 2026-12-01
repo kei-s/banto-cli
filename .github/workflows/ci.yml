@@ -29,6 +29,8 @@ jobs:
       GIT_CONFIG_COUNT: 1
       GIT_CONFIG_KEY_0: user.email
       GIT_CONFIG_VALUE_0: ${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com
+      # the nextest profile of .config/nextest.toml that runs every test after a failure (test and test-e2e)
+      NEXTEST_PROFILE: ci
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -39,8 +41,26 @@ jobs:
           # scripts/scan reads the whole history
           fetch-depth: 0
       # the tools of mise.toml, kept in the Actions cache (keyed by mise.toml) so that a run does not download them all
-      - uses: jdx/mise-action@v5.2.8
+      - id: mise
+        uses: jdx/mise-action@v5.2.8
+        # A download that does not match the digest of its release fails mise install even when nothing in this
+        # repository changed (a fresh install after a cache miss). mise then removes the bad download, so the step
+        # below runs the same install once more; a second failure fails the job.
+        # docs/decisions/20261201-stage-32-ci-mise-lockfile.md
+        continue-on-error: true
         with:
           cache: true
+      - name: the tools of mise.toml, again after a failed install
+        if: ${{ steps.mise.outcome == 'failure' }}
+        uses: jdx/mise-action@v5.2.8
+        with:
+          cache: true
+      # the Rust evaluator of quint (quint test and quint run use it), downloaded once with the token of the job; without
+      # it quint fetches it from the GitHub API with no token, which the shared limit of the runner can refuse
+      # (scripts/quint-evaluator)
+      - name: the evaluator of quint
+        run: sh scripts/quint-evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
       # lint, test, sdk-test, spec, scan and deny, then test-e2e (mise.toml [tasks.ci])
       - run: mise run ci

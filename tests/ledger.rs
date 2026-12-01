@@ -687,3 +687,17 @@ fn newer_minor_ledger_with_pause_row_is_read() {
     assert!(banto_cli::ledger::check_version("1.99").is_ok());
     assert!(banto_cli::ledger::check_version("2.0").is_err());
 }
+
+/// A short lock wait reads the clock, not the sleeps it planned: its last sleep ends at the deadline, and after a wake
+/// that came late past the deadline it gives up instead of sleeping again
+#[test]
+fn short_lock_wait_gives_up_by_the_clock_after_a_late_wake() {
+    use banto_cli::ledger::short_wait_sleep;
+    use std::time::{Duration, Instant};
+    let ms = Duration::from_millis;
+    let t = Instant::now();
+    let deadline = t + ms(50);
+    assert_eq!(short_wait_sleep(t + ms(48), deadline), Some(ms(2)));
+    assert_eq!(short_wait_sleep(deadline, deadline), None);
+    assert_eq!(short_wait_sleep(t + ms(120), deadline), None);
+}
