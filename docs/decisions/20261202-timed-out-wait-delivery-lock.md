@@ -45,7 +45,9 @@ took its wait lock and closes right after, while the limit is at least a poll la
 the delivery stops in it for the whole wait.
 
 spec/Mail.qnt: a delivery that pushes keeps the delivery lock (`sending`) until a new step `DeliverEnd`; deliveries
-meanwhile do nothing (Busy). `WaitTimeout` returns with nothing while `sending` holds. A new property 7
+meanwhile do nothing (Busy). `DeliverEnd` does not count on the clocks of the bounded properties: it ends the
+delivery step before it, which was one step before, so the bounds keep their meaning (counted, the extra steps broke
+`K_WAIT = 14` in MailWorkerWait). `WaitTimeout` returns with nothing while `sending` holds. A new property 7
 `NoWaitOnSend` (a wait at its limit never waits for a delivery that pushes) is part of `Safety`, and the broken variant
 `WAIT_ON_SEND` (instance `MailWaitOnSend`, the code before this change: the wait goes to `blocked` and reads in
 `WaitUnblock` once the lock is free) breaks it. No K bound changed.

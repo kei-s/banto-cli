@@ -476,7 +476,6 @@ module Mail {
 
   action system(r: str): bool = any {
     msgSteps(r), Redeliver(r),
-    DeliverEnd(r),
     WaitStart(r), WaitTake(r), WaitSee(r), WaitTimeout(r), WaitUnblock(r), WaitReread(r), WaitPrint(r), WaitMark(r), WaitDie(r),
     Inbox(r), AgentStop(r), AgentStopAgain(r), AgentTurn(r), HostPass(r), AgentDie(r),
     Quiet,
@@ -485,9 +484,14 @@ module Mail {
   // one step of recipient r that takes action a (the tests use it to pick the action)
   action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, surf' = surf }
 
+  // DeliverEnd does not count on the clocks: it ends the delivery step before it (one step before the delivery lock was
+  // kept across a push), so the bounds keep their meaning
   action step = {
     nondet r = R.oneOf()
-    all { system(r), tick(r), rcpt' = rcpt, surf' = surf }
+    any {
+      all { system(r), tick(r), rcpt' = rcpt, surf' = surf },
+      all { DeliverEnd(r), age' = age, wage' = wage, rcpt' = rcpt, surf' = surf },
+    }
   }
 
   // ---- properties (stage 20a, 5.2: 1 to 6; 6a is the double delivery of stage 20b5) ----
