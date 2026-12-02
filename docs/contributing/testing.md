@@ -126,8 +126,8 @@ After the tests and checks, `test-changed` runs `scripts/spec-changed` with the 
 It runs the steps of `mise run spec` (`quint typecheck`, `quint test`, `quint run`) for the Quint models a change
 touches (a changed file that a glob of `spec/map.txt` matches, a changed `spec/<model>.qnt`, or a changed line of
 `spec/expect.txt`), and `scripts/spec-verify` for only the lines of `spec/expect.txt` the change touches: a changed
-line; for a changed `spec/<model>.qnt`, the lines of the instances whose modules changed, or the `*Base` and `pass`
-lines of the model when its own module (the shared part) changed. A mapped code file alone picks no line. A change to
+line; for a changed `spec/<model>.qnt`, the lines of the instances whose modules changed, or the `*Base` lines of the
+model when its own module (the shared part) changed. A mapped code file alone picks no line. A change to
 the spec tooling (`scripts/spec-verify`, `scripts/quint-evaluator`, `scripts/spec-changed` or `mise.toml`) runs the
 steps of `mise run spec` for every model and picks no line. `mise run spec-changed -- --list [<base>]` prints the
 choice and why, and runs nothing. On GitHub Actions it is skipped: `.github/workflows/spec.yml` runs the whole

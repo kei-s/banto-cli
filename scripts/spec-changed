@@ -14,9 +14,9 @@
 #   2. a changed spec/<model>.qnt: each changed line (old side and new side) belongs to the module it is in, or to the
 #      next module when it is between two (the comment above a module is that module's). A change only in the
 #      modules of instances picks the lines of those instances. A change in the model's own module (or after the
-#      last module) is a change to the shared part: it picks the *Base lines and the pass lines of the model, and
+#      last module) is a change to the shared part: it picks the *Base lines of the model (the inductive check), and
 #      the instance modules it changed pick nothing more (a new const changes the import of every instance); the
-#      other broken variants are left to GitHub
+#      other lines (pass, broken variants, today) are left to GitHub
 #   3. a code file that only a glob of spec/map.txt matches picks no line: the model and its lines did not change
 # - a change to the spec tooling (scripts/spec-verify, scripts/quint-evaluator, this script or mise.toml), or a base
 #   it cannot compare with, runs the steps of mise run spec for every model and picks no line; spec-verify of every
@@ -138,8 +138,8 @@ for f in ${changed}; do
       if [ "${shared}" -eq 1 ]; then
         while read -r module instance result; do
           [ "${module}" = "${m}" ] || continue
-          case "${instance} ${result}" in
-            *Base\ * | *\ pass) pick_line "${instance}" "shared part of ${f}" ;;
+          case "${instance}" in
+            *Base) pick_line "${instance}" "shared part of ${f}" ;;
           esac
         done <spec/expect.txt
       else

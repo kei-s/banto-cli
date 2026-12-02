@@ -178,9 +178,9 @@ fn a_change_inside_one_instance_picks_its_line_only() {
     );
 }
 
-/// A change to the model's own module picks the *Base and pass lines; the broken variants are left to GitHub
+/// A change to the model's own module picks the *Base lines; the other lines are left to GitHub
 #[test]
-fn a_change_to_the_shared_part_picks_the_base_and_pass_lines() {
+fn a_change_to_the_shared_part_picks_the_base_lines() {
     let r = Repo::new();
     // uncommitted
     r.write("spec/Slots.qnt", &SLOTS.replace("N > 0", "N >= 1"));
@@ -188,10 +188,7 @@ fn a_change_to_the_shared_part_picks_the_base_and_pass_lines() {
         r.listed(),
         listed(
             &["Slots (spec/Slots.qnt)"],
-            &[
-                "Slots SlotsBase pass (shared part of spec/Slots.qnt)",
-                "Slots SlotsTwo pass (shared part of spec/Slots.qnt)",
-            ]
+            &["Slots SlotsBase pass (shared part of spec/Slots.qnt)"]
         )
     );
 }
