@@ -1,0 +1,144 @@
+#!/bin/sh
+# Checks only the Quint models in spec/ that a change touches (docs/decisions/20261202-spec-changed.md).
+#
+#   scripts/spec-changed [--list] [<base>]
+#
+# - base: the argument, else BANTO_VERIFY_BASE, else the target of origin/HEAD, else origin/main (as scripts/test-changed)
+# - change: git diff --name-only <base>...HEAD, plus uncommitted (git diff HEAD) and untracked files
+# - a model is picked by a changed file that a glob of spec/map.txt matches, by a changed spec/<model>.qnt, or by a
+#   changed line (old or new) of spec/expect.txt
+# - a picked model gets the steps of mise run spec for its file (quint typecheck, quint test and quint run), then one
+#   scripts/spec-verify of every picked model
+# - a change to the spec tooling (scripts/spec-verify, scripts/quint-evaluator, this script or mise.toml), or a base
+#   it cannot compare with, runs the steps of mise run spec for every model; spec-verify of every model is left to
+#   GitHub (.github/workflows/spec.yml)
+# - --list prints the picked models and why, and runs nothing (no quint, no Java). A run prints the same list first.
+# - on GitHub Actions (GITHUB_ACTIONS=true) it checks nothing: spec.yml checks every model there
+# Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
+set -eu
+
+list=0
+if [ "${1:-}" = --list ]; then
+  list=1
+  shift
+fi
+if [ "${list}" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+  echo "spec-changed: skipped: spec.yml checks every model"
+  exit 0
+fi
+
+top=$(git rev-parse --show-toplevel)
+cd "${top}"
+
+default_base() {
+  # origin/<name> from refs/remotes/origin/HEAD (a repo whose default branch is not main), else origin/main
+  head_ref=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
+  case "${head_ref}" in
+    refs/remotes/origin/?*) echo "origin/${head_ref#refs/remotes/origin/}" ;;
+    *) echo "origin/main" ;;
+  esac
+}
+base="${1:-${BANTO_VERIFY_BASE:-$(default_base)}}"
+
+every=""
+if committed=$(git diff --name-only "${base}...HEAD" 2>/dev/null); then
+  expect_diff=$(git diff "${base}...HEAD" -- spec/expect.txt)
+else
+  every="cannot compare with ${base}"
+  committed=""
+  expect_diff=""
+fi
+changed=$(
+  {
+    printf '%s\n' "${committed}"
+    git diff --name-only HEAD
+    git ls-files --others --exclude-standard
+  } | sed '/^$/d' | sort -u
+)
+expect_diff="${expect_diff}
+$(git diff HEAD -- spec/expect.txt)"
+
+# the models to check (spec steps and spec-verify) and the lines that say why
+verify=""
+why=""
+pick() {
+  case " ${verify} " in *" $1 "*) return ;; esac
+  verify="${verify}${verify:+ }$1"
+  why="${why}  $1 ($2)
+"
+}
+
+for f in ${changed}; do
+  case "${f}" in
+    scripts/spec-verify | scripts/quint-evaluator | scripts/spec-changed | mise.toml)
+      [ -n "${every}" ] || every="spec tooling changed: ${f}"
+      ;;
+    spec/*.qnt)
+      m="${f#spec/}"
+      pick "${m%.qnt}" "${f}"
+      ;;
+  esac
+  while read -r glob model; do
+    case "${glob}" in '' | '#'*) continue ;; esac
+    # shellcheck disable=SC2254 # the glob of the map is a pattern
+    case "${f}" in
+      ${glob})
+        m="${model#spec/}"
+        pick "${m%.qnt}" "${f}"
+        ;;
+    esac
+  done <spec/map.txt
+done
+for m in $(printf '%s\n' "${expect_diff}" | sed -n 's/^[-+]\([A-Za-z][A-Za-z0-9_]*\) .*/\1/p'); do
+  pick "${m}" "spec/expect.txt"
+done
+
+# the models whose spec steps run: the picked ones, or every model
+steps="${verify}"
+if [ -n "${every}" ]; then
+  steps=""
+  for f in spec/*.qnt; do
+    m="${f#spec/}"
+    steps="${steps}${steps:+ }${m%.qnt}"
+  done
+fi
+
+if [ -z "${steps}" ]; then
+  echo "spec-changed: no model is touched by the change (base ${base}); nothing to check"
+  exit 0
+fi
+# quint and Java come from mise.toml: run under mise exec when not already (QUINT_HOME comes from mise.toml)
+if [ "${list}" -eq 0 ] && [ -z "${QUINT_HOME:-}" ] && command -v mise >/dev/null 2>&1; then
+  exec mise -C "${top}" exec -- sh "${top}/scripts/spec-changed" "${base}"
+fi
+
+echo "spec-changed: base ${base}"
+if [ -n "${every}" ]; then
+  echo "Every model, the steps of mise run spec (${every}); spec-verify of every model is left to GitHub CI (spec.yml)"
+fi
+echo "Picked models (spec and spec-verify):"
+printf '%s' "${why:-  (none)
+}"
+if [ "${list}" -eq 1 ]; then
+  exit 0
+fi
+
+# a model whose file the change deleted has nothing to check
+present=""
+for m in ${verify}; do
+  [ -f "spec/${m}.qnt" ] && present="${present}${present:+ }${m}"
+done
+for m in ${steps}; do
+  f="spec/${m}.qnt"
+  [ -f "${f}" ] || continue
+  echo "spec-changed: ${m}: quint typecheck, test and run"
+  # the same steps as [tasks.spec] in mise.toml
+  quint typecheck "${f}"
+  quint test --main="${m}Base" "${f}"
+  quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "${f}"
+done
+if [ -n "${present}" ]; then
+  # split into words for spec-verify (model names hold no spaces)
+  # shellcheck disable=SC2086 # split into words, as above
+  sh "${top}/scripts/spec-verify" ${present}
+fi
