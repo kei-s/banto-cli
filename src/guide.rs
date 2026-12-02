@@ -571,7 +571,7 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
             let limit = cfg.max_leads(env);
             l.read(|tx| banto_next(tx, limit))?
         }
-        Role::Lead => lead_next_of(&mut l, env, &ctx, &cfg, full)?,
+        Role::Lead => lead_next_of(&mut l, env, &ctx, &cfg, full, Reports::Count)?,
         Role::Worker(task) => {
             let job = ctx.job_name()?.to_string();
             l.read(|tx| worker_next(tx, &root, &job, task))?
@@ -586,6 +586,16 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
     Ok(())
 }
 
+/// Whether the lead's Next counts the unread reports ([`lead_next_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reports {
+    /// an unread report is phase message, as any unread message (bnt next, the lead's bnt wait)
+    Count,
+    /// unread reports are passed: the step is chosen as if they were read (`bnt land` acts on them and leaves them
+    /// unread until it prints them)
+    Pass,
+}
+
 /// The lead's Next (bnt next and the return of the lead's bnt wait print the same).
 pub(crate) fn lead_next_of(
     l: &mut crate::ledger::Ledger,
@@ -593,13 +603,14 @@ pub(crate) fn lead_next_of(
     ctx: &Ctx,
     cfg: &Config,
     full: bool,
+    reports: Reports,
 ) -> Res<Next> {
     let wave_parallel = cfg.wave_parallel(env);
     let root = l.root.clone();
     let job = ctx.job_name()?.to_string();
     let (stopped, blocked, install) = lead_inputs(l, env, cfg, &job)?;
-    let mut n =
-        l.read(|tx| lead_next(tx, &root, &job, wave_parallel, &stopped, &blocked, &install))?;
+    let peers = (&stopped, &blocked, &install);
+    let mut n = l.read(|tx| lead_next(tx, &root, &job, wave_parallel, peers, reports))?;
     // building waves (the start phase) depends on the parallel count, so start keeps the default lines even though they
     // moved to --full
     if n.phase == "start" && !full {
@@ -632,7 +643,7 @@ fn writes_user_text(n: &Next) -> bool {
 /// it returns).
 pub fn lead_next_text(l: &mut crate::ledger::Ledger, env: &Env, ctx: &Ctx) -> Res<String> {
     let cfg = Config::load(env);
-    let n = lead_next_of(l, env, ctx, &cfg, false)?;
+    let n = lead_next_of(l, env, ctx, &cfg, false, Reports::Count)?;
     Ok(render(&n, ctx, &cfg, env, false))
 }
 
@@ -2248,11 +2259,10 @@ fn lead_next(
     root: &Path,
     job: &str,
     wave_parallel: u32,
-    stopped: &StoppedWorkers,
-    blocked: &BlockedWorkers,
-    install: &Install,
+    peers: (&StoppedWorkers, &BlockedWorkers, &Install),
+    reports: Reports,
 ) -> Res<Next> {
-    let mut n = lead_step(conn, root, job, wave_parallel, stopped, blocked, install)?;
+    let mut n = lead_step(conn, root, job, wave_parallel, peers, reports)?;
     let r = records::must_job_full(conn, job)?;
     n.docs = lead_docs(&n.phase, &r);
     if let Some(line) = project_records_line(&n.phase, &r, root) {
@@ -2445,17 +2455,20 @@ fn lead_step(
     root: &Path,
     job: &str,
     wave_parallel: u32,
-    stopped: &StoppedWorkers,
-    blocked: &BlockedWorkers,
-    install: &Install,
+    (stopped, blocked, install): (&StoppedWorkers, &BlockedWorkers, &Install),
+    reports: Reports,
 ) -> Res<Next> {
     let r = records::must_job_full(conn, job)?;
     if r.state.is_closed() {
         return Ok(closed_next(&r));
     }
-    // unread (job, answer, report, stop)
+    // unread (job, answer, report, stop); the reports are left out when they are passed
+    let pass = match reports {
+        Reports::Count => "",
+        Reports::Pass => " AND m.kind <> 'report'",
+    };
     let mut st = conn.prepare(&format!(
-        "SELECT id, kind, sender FROM messages m WHERE job=?1 AND recipient='lead' AND {}
+        "SELECT id, kind, sender FROM messages m WHERE job=?1 AND recipient='lead' AND {}{pass}
          ORDER BY id LIMIT 6",
         crate::message::UNREAD_WHERE
     ))?;

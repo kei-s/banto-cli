@@ -84,9 +84,9 @@ module Mail {
   const LATE_SEND: bool
   // the lead may run bnt land (a call counted with WAITS)
   const LAND: bool
-  // the land waits for the VERIFY of sync in its own process, to its end, without looking at messages (pdk land)
+  // the land waits for the VERIFY of sync in its own process, to its end, without looking at messages (a land command)
   const LAND_BLOCKS_ON_SYNC: bool
-  // the land marks a report read when it acts on it, before it prints it (pdk land)
+  // the land marks a report read when it acts on it, before it prints it (a land command)
   const LAND_MARKS_EARLY: bool
 
   // MessageState (src/message.rs), with "none" before the post

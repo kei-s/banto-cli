@@ -4,7 +4,7 @@
 //! - Each round reads the ledger again and picks the step from the lead's Next ([`guide::lead_next_of`], the typed
 //!   [`Act`]). It keeps no task state of its own
 //! - Reports: it acts on them and leaves them unread until it prints them at its end (spec/Mail.qnt LandAct, LandEnd).
-//!   It reads its Next from a view of the ledger in which the unread reports count as read ([`passing_view`])
+//!   It reads its Next with the reports passed ([`guide::Reports::Pass`])
 //! - verify runs as a child `bnt verify` that returns at once; the verify child goes on, and land watches its end and
 //!   the messages each poll. sync gets no wait for its VERIFY ([`sync::sync_in`]). A message that is not a report
 //!   returns land while the verify goes on (the next land picks it up)
@@ -23,7 +23,7 @@ use crate::ctx::{Args, no_args, open_ctx};
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::flow;
-use crate::guide::{self, Act, Next, Step};
+use crate::guide::{self, Act, Next, Reports, Step};
 use crate::ledger::Ledger;
 use crate::message::MessageKind;
 use crate::names::{self, BIN, NEXT_MARK, NOT_YET_MARK, RAN_MARK, STOPPED_MARK, land_why};
@@ -75,8 +75,6 @@ struct Land<'a> {
     ctx: Ctx,
     job: String,
     root: PathBuf,
-    /// the ledger the Next is read from ([`passing_view`])
-    view: Ledger,
     deadline: Instant,
     /// the background form (`--timeout` at or above [`wait::BG_TIMEOUT_S`]): waits for the reviewer's report itself
     long: bool,
@@ -131,7 +129,6 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     let _hold = wait::try_wait_lock(&root, &job, &Role::Lead.addr())?;
     let mut land = Land {
         env,
-        view: passing_view(&root)?,
         log: workers::reports_dir(&root, &job).join(names::LAND_LOG),
         ctx,
         job,
@@ -151,42 +148,6 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     land.log_line(&format!("# {BIN} {} {}", names::LAND_CMD, rest.join(" ")));
     let end = land.run(&mut l);
     land.finish(&mut l, end)
-}
-
-/// A second connection to the ledger on which the unread reports to the lead count as read: a TEMP view named messages
-/// shadows the table on this connection only (read_at of such a report is its created_at). land reads only its Next
-/// from it, so the step is chosen as if the reports were read while they stay unread in the ledger. bnt next and the
-/// lead's wait still count them.
-fn passing_view(root: &Path) -> Res<Ledger> {
-    let l = Ledger::open_existing(root)?.ok_or_else(|| {
-        Fail::internal(format!(
-            "no ledger under {} after it was opened",
-            root.display()
-        ))
-    })?;
-    let cols = {
-        let mut st = l
-            .conn
-            .prepare("SELECT name FROM pragma_table_info('messages') ORDER BY cid")?;
-        st.query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let report = MessageKind::Report;
-    let lead = Role::Lead.addr();
-    let sel: Vec<String> = cols
-        .into_iter()
-        .map(|c| match c.as_str() {
-            "read_at" => format!(
-                "CASE WHEN read_at IS NULL AND recipient='{lead}' AND kind='{report}' THEN created_at ELSE read_at END AS read_at"
-            ),
-            _ => c,
-        })
-        .collect();
-    l.conn.execute_batch(&format!(
-        "CREATE TEMP VIEW messages AS SELECT {} FROM main.messages",
-        sel.join(", ")
-    ))?;
-    Ok(l)
 }
 
 /// The argument of `bnt verify` for a task (the integration is `--integration`).
@@ -224,7 +185,7 @@ impl Land<'_> {
         // what the wait before returned with (the same again at once means nothing moved)
         let mut came: Option<Came> = None;
         loop {
-            let n = self.next()?;
+            let n = self.next(l)?;
             match n.phase.as_str() {
                 "message" => {
                     return Ok(End::Stop(Stop::new(
@@ -896,9 +857,9 @@ impl Land<'_> {
     }
 
     /// The lead's Next with the unread reports passed.
-    fn next(&mut self) -> Res<Next> {
+    fn next(&self, l: &mut Ledger) -> Res<Next> {
         let cfg = Config::load(self.env);
-        guide::lead_next_of(&mut self.view, self.env, &self.ctx, &cfg, false)
+        guide::lead_next_of(l, self.env, &self.ctx, &cfg, false, Reports::Pass)
     }
 
     fn ran(&mut self, what: &str) {
@@ -988,7 +949,7 @@ impl Land<'_> {
         }
         if let Some(over) = next {
             let cfg = Config::load(self.env);
-            let mut n = guide::lead_next_of(l, self.env, &self.ctx, &cfg, false)?;
+            let mut n = guide::lead_next_of(l, self.env, &self.ctx, &cfg, false, Reports::Count)?;
             if let Some(x) = over {
                 n.next = x;
             }
