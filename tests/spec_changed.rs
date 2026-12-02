@@ -88,6 +88,7 @@ impl Repo {
         out.lines()
             .filter(|l| l.starts_with("  "))
             .map(|l| l.trim().to_string())
+            .filter(|l| l != "(none)")
             .collect()
     }
 }
@@ -134,6 +135,16 @@ fn nothing_picked_or_github_runs_no_quint() {
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );
+    let o = r.run(&["main"], &[]);
+    assert_ne!(o.status.code(), Some(0), "quint ran with no quint on PATH");
+}
+
+/// A change to the spec tooling runs the spec steps of every model, with no model picked for spec-verify
+#[test]
+fn a_tooling_change_checks_every_model() {
+    let r = Repo::new();
+    r.write("mise.toml", "\n");
+    assert!(r.picked().is_empty());
     let o = r.run(&["main"], &[]);
     assert_ne!(o.status.code(), Some(0), "quint ran with no quint on PATH");
 }
