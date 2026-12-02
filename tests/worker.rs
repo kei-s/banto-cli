@@ -3928,6 +3928,43 @@ fn wait_does_not_return_for_reported_idle_worker() {
     assert!(!o.stdout.contains("without reporting"), "{}", o.stdout);
 }
 
+/// A reviewer that stops without reporting makes a bare lead wait return with the reviewer named, and the same stop does
+/// not make the next wait return again
+#[test]
+fn wait_returns_once_when_reviewer_stops_without_report() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
+    report_done(&s, T);
+    run(herd(&s).arg("inbox"), None).ok();
+    verified(&s, T);
+    run(herd(&s).args(["reviewer", T]), None).ok();
+    s.set_status("bnt-demox-t1-reviewer", "done");
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .env(names::env_var(IDLE_MS), "100")
+        .args(["wait", "--timeout", "20"]);
+    let o = run(&mut c, None);
+    o.ok();
+    assert!(
+        o.stdout.contains("Got: terminal t1-reviewer "),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout
+            .contains(&format!("{} reviewer {T} --again", names::BIN)),
+        "{}",
+        o.stdout
+    );
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .env(names::env_var(IDLE_MS), "100")
+        .args(["wait", "--timeout", "1"]);
+    let o = run(&mut c, None);
+    o.fails(16);
+    assert!(!o.stdout.contains("t1-reviewer"), "{}", o.stdout);
+}
+
 #[test]
 fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     let s = lab("scratch");

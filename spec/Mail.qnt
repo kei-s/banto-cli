@@ -72,6 +72,8 @@ module Mail {
   // The bounds of the bounded properties (steps); -1 turns a clock off
   const K_MAIL: int
   const K_WAIT: int
+  // the bound of WaitReturnsOnStop: the steps of the lead from a party's new stop or end to its wait's return
+  const K_STOP: int
   // The parties a lead's wait watches ("worker", "reviewer"; empty leaves them out) and how many events they may have
   const P: Set[str]
   const PARTY_EVENTS: int
@@ -92,11 +94,11 @@ module Mail {
   const NO_BLOCKED_ALARM: bool
   // nothing starts an agent again after its usage limit ended (no code yet)
   const NO_LIMIT_RESUME: bool
-  // a lead's wait returns for a stopped worker only, not for a stopped reviewer (wait::wait: the stopped check is for
-  // wait::unreported_workers)
+  // a lead's wait returns for a stopped worker only, not for a stopped reviewer (fixed when
+  // wait::unreported_workers took in reviewers)
   const WAIT_WORKER_ONLY: bool
-  // a lead's wait returns for an ended worker each time, also when it already returned for it (wait::wait: an awaiting
-  // worker that is gone returns even when it was gone at the start)
+  // a lead's wait returns for an ended worker each time, also when it already returned for it (fixed when
+  // wait::wait began to record the stops it told, events op=stop-told)
   const STALE_GONE: bool
 
   // Broken variants: each puts back a fault or adds a wait, to show that a property catches it (spec/expect.txt)
@@ -175,9 +177,11 @@ module Mail {
   var missedStop: bool
   var oldReturn: bool
   var waitSkipped: bool
-  // steps message 1 has been unread with its recipient alive; steps a wait has waited with a message unread
+  // steps message 1 has been unread with its recipient alive; steps a wait has waited with a message unread; steps a
+  // lead's wait has waited with a party's stop or end new
   var age: int
   var wage: str -> int
+  var sage: int
 
   pure val States = Set("none", "unread", "read", "withdrawn")
   pure val Agents = Set("idle", "working", "blocked", "limited", "lifted", "gone")
@@ -638,6 +642,7 @@ module Mail {
     missedStop' = false, oldReturn' = false, waitSkipped' = false,
     age' = 0,
     wage' = R.mapBy(r => 0),
+    sage' = 0,
   }
 
   action init = {
@@ -656,6 +661,9 @@ module Mail {
       else if (Set("loop", "seen").contains(wph.get(q)) and unreadTo(q) != Set()) min(wage.get(q) + 1, K_WAIT + 1)
       else if (Set("loop", "seen").contains(wph.get(q))) wage.get(q)
       else 0),
+    sage' = if (K_STOP < 0 or not(watches(r))) sage
+      else if (Set("loop", "seen").contains(wph.get(r)) and P.exists(p => pnew.get(p))) min(sage + 1, K_STOP + 1)
+      else 0,
   }
 
   pure def min(a: int, b: int): int = if (a < b) a else b
@@ -715,8 +723,9 @@ module Mail {
   // run does not stop before)
   val StuckAgentIsTold = not(Stuck and R.exists(r =>
     (Stalled.contains(agent.get(r)) and not(alarmed.get(r))) or agent.get(r) == "lifted"))
-  // 10. a lead's wait does not end at its limit while a party's stop or end is new: it returns for it
-  val WaitReturnsOnStop = not(missedStop)
+  // 10. a lead's wait does not end at its limit while a party's stop or end is new, and it returns for it within K_STOP
+  // steps of the lead (a stopped reviewer too, not only a worker)
+  val WaitReturnsOnStop = not(missedStop) and (K_STOP < 0 or sage <= K_STOP)
   // 11. a lead's wait returns for a party only for a new stop or end: not for one it returned for before, and not for
   // an event that needs no hand
   val NoReturnForOldStop = not(oldReturn)
@@ -724,6 +733,7 @@ module Mail {
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
+    and WaitReturnsOnStop
 
   // ---- the inductive invariant: the safety properties and the facts that keep them closed under step ----
   val TypeOK = all {
@@ -758,6 +768,7 @@ module Mail {
     waitSkipped.in(Set(false, true)),
     age.in(0.to(max(K_MAIL + 1, 0))),
     wage.in(setOfMaps(R, 0.to(max(K_WAIT + 1, 0)))),
+    sage.in(0.to(max(K_STOP + 1, 0))),
   }
 
   val Lemmas = all {
@@ -802,7 +813,7 @@ module Mail {
 
 // the safety properties with both recipients (the inductive invariant Ind)
 module MailBase {
-  import Mail(R = Set("lead", "worker"), M = 1.to(3), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(3), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -909,7 +920,7 @@ module MailBase {
 
 // every state with one recipient and one clock: the bounded properties
 module MailLeadRead {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -933,7 +944,7 @@ module MailLeadRead {
 }
 
 module MailLeadWait {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -957,7 +968,7 @@ module MailLeadWait {
 }
 
 module MailWorkerRead {
-  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1,
+  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -981,7 +992,7 @@ module MailWorkerRead {
 }
 
 module MailWorkerWait {
-  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
+  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1004,9 +1015,34 @@ module MailWorkerWait {
 
 }
 
+// every state of a lead's wait with a worker and a reviewer that may stop or end: WaitReturnsOnStop with its bound.
+// K_STOP is the smallest bound that passes (9 breaks)
+module MailLeadStop {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 10,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    STALE_GONE = false).*
+}
+
 // broken variants: each must break its property
 module MailReadBeforePrint {
-  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = true,
     UNLOCK_BEFORE_REREAD = false,
@@ -1030,7 +1066,7 @@ module MailReadBeforePrint {
 }
 
 module MailUnlockBeforeReread {
-  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = true,
@@ -1054,7 +1090,7 @@ module MailUnlockBeforeReread {
 }
 
 module MailBgWaitDies {
-  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1078,7 +1114,7 @@ module MailBgWaitDies {
 }
 
 module MailDeliverNoReread {
-  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1102,7 +1138,7 @@ module MailDeliverNoReread {
 }
 
 module MailKeptDeferred {
-  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1126,7 +1162,7 @@ module MailKeptDeferred {
 }
 
 module MailNoHandBack {
-  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1150,7 +1186,7 @@ module MailNoHandBack {
 }
 
 module MailLateSend {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1174,7 +1210,7 @@ module MailLateSend {
 }
 
 module MailSlowWait {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1199,7 +1235,7 @@ module MailSlowWait {
 
 // a wait skips a message that was sent and is unread
 module MailWaitSkipsSent {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1223,7 +1259,7 @@ module MailWaitSkipsSent {
 
 // a lead's wait returns for an event that needs no hand
 module MailIdleInCall {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1245,9 +1281,57 @@ module MailIdleInCall {
     STALE_GONE = false).*
 }
 
+// a lead's wait returns for a stopped worker only (a reviewer that stops without reporting is left until the limit)
+module MailWaitWorkerOnly {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 10,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = true,
+    STALE_GONE = false).*
+}
+
+// a lead's wait returns for an ended worker each time, also when it already returned for it
+module MailStaleGone {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    STALE_GONE = true).*
+}
+
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
 module MailBgWaitFound {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1271,7 +1355,7 @@ module MailBgWaitFound {
 
 // every state with a blocked or limited agent: the bounded properties
 module MailStalls {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1297,7 +1381,7 @@ module MailStalls {
 // variants)
 // deliver_inner sends after its look at the wait lock, in a step of its own
 module MailTodaySendGap {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1321,7 +1405,7 @@ module MailTodaySendGap {
 
 // delivery to an SDK host does not look at the wait lock
 module MailTodaySdkIgnoresWait {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1345,7 +1429,7 @@ module MailTodaySdkIgnoresWait {
 
 // the banto is told only of unread messages that were not sent
 module MailTodayDeadSentSilent {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1369,7 +1453,7 @@ module MailTodayDeadSentSilent {
 
 // a background wait may be killed, and nothing finds it
 module MailTodayBgWaitLost {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1393,7 +1477,7 @@ module MailTodayBgWaitLost {
 
 // nothing tells the banto of a blocked or limited agent
 module MailTodayNoBlockedAlarm {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1417,7 +1501,7 @@ module MailTodayNoBlockedAlarm {
 
 // nothing starts an agent again after its limit ended
 module MailTodayNoLimitResume {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1437,52 +1521,4 @@ module MailTodayNoLimitResume {
     NO_LIMIT_RESUME = true,
     WAIT_WORKER_ONLY = false,
     STALE_GONE = false).*
-}
-
-// a lead's wait returns for a stopped worker only
-module MailTodayWaitWorkerOnly {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = true,
-    STALE_GONE = false).*
-}
-
-// a lead's wait returns for an ended worker each time
-module MailTodayStaleGone {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    STALE_GONE = true).*
 }
