@@ -1377,7 +1377,7 @@ module MailIdleInCall {
 // a wait at its limit waits for a delivery that pushes (the code before the send lock)
 module MailWaitOnSend {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
