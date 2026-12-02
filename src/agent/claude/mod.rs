@@ -27,6 +27,9 @@ use super::InputBox;
 pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "trust this folder",
     keys: &["down", "enter"],
+    // the words a user saw after Claude Code quit at the prompt (issue #18; the full line is unverified)
+    quit_mark: Some("isn't trusted"),
+    by_hand: "run claude in that folder, choose \"Yes, I trust this folder\" and quit it",
 };
 /// The project memory files Claude Code loads from the folder it starts in (`CLAUDE.md`, and `CLAUDE.local.md` for the
 /// user's own additions), and its import form (`@<file>`). Claude Code does not load an import of a file outside the

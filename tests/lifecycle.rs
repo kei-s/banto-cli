@@ -1906,6 +1906,53 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
     assert_trust_answered(&s, &o, "bnt-sc");
 }
 
+/// The `boot-stuck` events rows of a terminal: (seen, hc state)
+fn boot_stuck_rows(s: &Sandbox, term: &str) -> Vec<(String, String)> {
+    let db = s.db();
+    let mut q = db
+        .prepare(
+            "SELECT json_extract(data,'$.seen'), json_extract(data,'$.state') FROM events
+               WHERE ev='term' AND json_extract(data,'$.op')=?1 AND json_extract(data,'$.term')=?2",
+        )
+        .unwrap();
+    q.query_map([names::OP_BOOT_STUCK, term], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn start_stuck_at_trust_dialog_records_what_it_saw() {
+    // the dialog stays (every answer is dropped): exit 5 and the last state is in events
+    let s = lc();
+    trust_screen_reported(&s);
+    std::fs::write(s.dir.join("hc-keys-ignore"), "1000").unwrap();
+    start_trust(&s, &["--kind", "scratch"], "sc", "sc-x").fails(5);
+    assert_eq!(
+        boot_stuck_rows(&s, "bnt-sc"),
+        vec![("trust-dialog".to_string(), "blocked".to_string())]
+    );
+    // Claude Code quit at the dialog and only the shell is left (no status, its last words on the screen): exit 5 at
+    // once, nothing is typed into the shell, and the row says the agent is gone
+    let s = lc();
+    std::fs::write(s.dir.join("hc-run-status"), "nostatus").unwrap();
+    std::fs::write(
+        s.dir.join("hc-run-screen"),
+        format!("{REAL_TRUST_SCREEN}\nthis folder isn't trusted\n% \n"),
+    )
+    .unwrap();
+    start_trust(&s, &["--kind", "scratch"], "sg", "sg-x").fails(5);
+    assert_eq!(
+        boot_stuck_rows(&s, "bnt-sg"),
+        vec![("agent-gone".to_string(), "none".to_string())]
+    );
+    assert!(
+        !s.hc_calls().iter().any(|l| l.starts_with("keys bnt-sg")),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
 #[test]
 fn trust_allowed_only_for_job_dir_or_named_repo() {
     use banto_cli::workers::trust_allowed;

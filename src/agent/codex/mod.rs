@@ -65,6 +65,8 @@ pub const NO_MCP: &str = "mcp_servers={}";
 pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "Trust this folder?",
     keys: &["enter"],
+    quit_mark: None,
+    by_hand: "run codex in that folder, choose \"Trust and continue\" and quit it",
 };
 
 /// The name of the Codex plugin that carries the hooks of `bnt` (`name` in share/plugin/.codex-plugin/plugin.json) and of
