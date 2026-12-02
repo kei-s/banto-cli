@@ -1964,6 +1964,26 @@ fn status_alarms_agent_limited() {
     assert_eq!(limited_jobs(&status_json(&s)), vec![Value::Null]);
     hook(&mut s.banto(), BANTO_SID, "Stop");
     assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    // a limited worker whose task the lead then discards (removed_at) or merges: the alarm goes with the task
+    for (task, column) in [("t1", "removed_at"), ("t2", "merged_at")] {
+        s.db()
+            .execute(
+                "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, ?2, 1, 'true', 0)",
+                [JOB, task],
+            )
+            .unwrap();
+        let (bind, sid) = (format!("bind-{task}"), format!("sid-{task}"));
+        s.bind(JOB, "worker", Some(task), &bind, Some(&sid));
+        hook(&mut s.worker(task, &bind, &sid), &sid, "StopFailure");
+        assert_eq!(limited_jobs(&status_json(&s)), vec![Value::from(JOB)]);
+        s.db()
+            .execute(
+                &format!("UPDATE tasks SET {column}=?2 WHERE job=?1 AND task=?3"),
+                rusqlite::params![JOB, banto_cli::timefmt::now_ms(), task],
+            )
+            .unwrap();
+        assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    }
 }
 
 /// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and

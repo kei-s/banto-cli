@@ -332,7 +332,8 @@ fn answer_wait(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
                 ))
-            })?
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     })?;
@@ -505,7 +506,8 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
 }
 
 /// A role whose turn ended on a usage limit or an API error (the meta marks [`names::AGENT_LIMITED_META`] of
-/// `hook::limited`), with no normal turn after it: the banto, or a lead, worker or reviewer of a job that is not done.
+/// `hook::limited`), with no normal turn after it: the banto, or a lead, worker or reviewer of a job that is not done
+/// (a worker or reviewer only while its task is neither removed nor merged).
 fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
     let head = format!("{}:", names::AGENT_LIMITED_META);
     let rows = l.read(|tx| {
@@ -516,10 +518,21 @@ fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
               WHERE substr(m.key, 1, length(?1))=?1
                 AND (json_extract(m.value, '$.job') IS NULL
                      OR EXISTS (SELECT 1 FROM jobs r WHERE r.name=json_extract(m.value, '$.job') AND r.state<>'done'))
+                AND ((substr(json_extract(m.value, '$.role'), 1, length(?2))<>?2
+                      AND substr(json_extract(m.value, '$.role'), 1, length(?3))<>?3)
+                     OR EXISTS (SELECT 1 FROM tasks t WHERE t.job=json_extract(m.value, '$.job')
+                                  AND json_extract(m.value, '$.role') IN (?2 || t.task, ?3 || t.task)
+                                  AND t.removed_at IS NULL AND t.merged_at IS NULL))
               ORDER BY json_extract(m.value, '$.at'), m.key",
         )?;
         let rows = st
-            .query_map(params![head], |r| {
+            .query_map(
+                params![
+                    head,
+                    Role::Worker(String::new()).addr(),
+                    Role::Reviewer(String::new()).addr()
+                ],
+                |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
