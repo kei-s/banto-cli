@@ -1925,6 +1925,67 @@ fn status_alarms_agent_blocked() {
     );
 }
 
+/// The lead's and the banto's turns end on a usage limit (the StopFailure hook): one agent-limited for each; the next
+/// normal Stop of each takes its alarm away
+#[test]
+fn status_alarms_agent_limited() {
+    let s = Sandbox::seeded();
+    let limited_jobs = |v: &Value| -> Vec<Value> {
+        let mut jobs: Vec<Value> = v["alarms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "agent-limited")
+            .map(|a| a["job"].clone())
+            .collect();
+        jobs.sort_by_key(Value::to_string);
+        jobs
+    };
+    let hook = |c: &mut std::process::Command, sid: &str, event: &str| {
+        let input = serde_json::json!({
+            "session_id": sid, "hook_event_name": event,
+            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+        });
+        let name = if event == "Stop" {
+            "stop"
+        } else {
+            names::HOOK_STOP_FAILURE
+        };
+        run(c.args(["hook", name]), Some(&input.to_string())).ok();
+    };
+    assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    hook(&mut s.lead(), SID, "StopFailure");
+    hook(&mut s.banto(), BANTO_SID, "StopFailure");
+    assert_eq!(
+        limited_jobs(&status_json(&s)),
+        vec![Value::from(JOB), Value::Null]
+    );
+    hook(&mut s.lead(), SID, "Stop");
+    assert_eq!(limited_jobs(&status_json(&s)), vec![Value::Null]);
+    hook(&mut s.banto(), BANTO_SID, "Stop");
+    assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    // a limited worker whose task the lead then discards (removed_at) or merges: the alarm goes with the task
+    for (task, column) in [("t1", "removed_at"), ("t2", "merged_at")] {
+        s.db()
+            .execute(
+                "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, ?2, 1, 'true', 0)",
+                [JOB, task],
+            )
+            .unwrap();
+        let (bind, sid) = (format!("bind-{task}"), format!("sid-{task}"));
+        s.bind(JOB, "worker", Some(task), &bind, Some(&sid));
+        hook(&mut s.worker(task, &bind, &sid), &sid, "StopFailure");
+        assert_eq!(limited_jobs(&status_json(&s)), vec![Value::from(JOB)]);
+        s.db()
+            .execute(
+                &format!("UPDATE tasks SET {column}=?2 WHERE job=?1 AND task=?3"),
+                rusqlite::params![JOB, banto_cli::timefmt::now_ms(), task],
+            )
+            .unwrap();
+        assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    }
+}
+
 /// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and
 /// ROUTINE_MCP_LOAD of src/names.rs). A code missing from the doc fails, and so does a word only in the doc
 #[test]
