@@ -4642,7 +4642,8 @@ fn nogit_machine_worker_verify_merge_next_finish() {
     run(herd(&s).args(["verify", T]), None).ok();
     let o = run(herd(&s).args(["next"]), None);
     o.ok();
-    assert!(o.stdout.contains("Next: bnt merge t1"), "{}", o.stdout);
+    assert!(o.stdout.contains("→ bnt merge t1"), "{}", o.stdout);
+    assert!(o.stdout.contains("Next: run bnt land"), "{}", o.stdout);
     assert!(o.stdout.contains("Outside git"), "{}", o.stdout);
     // merge records without integrating
     let o = run(herd(&s).args(["merge", T]), None);

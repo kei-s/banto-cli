@@ -184,6 +184,8 @@ pub fn help_phase(name: &str) -> String {
     let status = names::STATUS_FILE;
     let bg = wait::BG_TIMEOUT_S;
     let fg = wait::TIMEOUT_S;
+    let land = names::LAND_CMD;
+    let stopped = names::STOPPED_MARK;
     let amax = crate::workers::ANSWER_MAX;
     let ops = names::JOB_OPS_FILE;
     let ops_line = names::OPS_LINE_FORM;
@@ -261,9 +263,9 @@ lead:
 2. Launch a worker: {BIN} worker <task> (copies VERIFY, SETUP, REVIEW and WAVE of the brief to the task table (SCOPE to allow) and makes a worktree. How many run in one wave: the default line of {BIN} next --full).
    If there is no integration branch, git fetch and make it from the tip of origin/<base> (the local base does not move. If the local base is ahead or diverged, or fetch fails, it is made from the local base with a warning)
 3. Put tasks that touch the same files or depend on results in a later wave: the brief's WAVE line or {BIN} task <task> --wave N. next also counts briefs before worker and holds final-ready. If not needed, {BIN} task drop <task> --why '<why>'
-4. Wait: run {BIN} wait --timeout {bg} once with Bash run_in_background (it returns on a report, message, verify done, waiting for permission or a worker down,
-   and does not return while nothing comes). When it returns (the done notice wakes you), read the output and follow the next step it shows (it carries the message body and next's phase;
-   do not run next or inbox again). To wait in the foreground, leave out --timeout (default {fg} seconds, inside the Bash tool limit)
+4. Wait: run {BIN} {land} --timeout {bg} once with Bash run_in_background (it waits as {BIN} wait does, runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
+   and returns with {stopped}<why> where you decide). When it returns (the done notice wakes you), read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
+   (do not run next or inbox again). In the foreground, leave out --timeout (default {fg} seconds, inside the Bash tool limit); exit 16 means run it again
 5. Do not answer a wait for permission (next's phase blocked; if it needs Yes, ask the banto with a question). See the screen with hc read <terminal>;
    if it is destructive you may cancel with hc interrupt <terminal> (same as Esc = No). For a worker, tell what to avoid and redo with
    cat instructions.md | {BIN} post rework <task> (follow-up instructions use the same way; after a report it counts as a rework).
@@ -279,25 +281,25 @@ worker:
         ),
         "verify" => format!(
             "\
-1. Do not trust the report; run it again: {BIN} verify <task> ({BIN} runs the brief's VERIFY. Do not copy it)
-2. If it takes long it returns once with exit 16; wait for the rest with {BIN} wait --verify <task>. With uncommitted changes in the worktree it does not run,
+1. Do not trust the report; {BIN} {land} runs it again as {BIN} verify <task> ({BIN} runs the brief's VERIFY. Do not copy it)
+2. By hand, if it takes long it returns once with exit 16; wait for the rest with {BIN} wait --verify <task>. With uncommitted changes in the worktree it does not run,
    and if the worktree gets dirty while running it does not write verify_head. Both show the dirty paths (the first few of git status --porcelain and the count of the rest)
 3. See the touched paths in the summary at the end of {BIN} verify ({m_rc}, {m_diff} stat, {m_out}, {m_fb}, {m_un}).
    Read the diff only when {m_out} or {m_fb} lists paths. Check {m_un} (text outside the paths: of SCOPE and FORBIDDEN) by eye
-4. If it passed: with REVIEW: yes, {BIN} reviewer <task>; otherwise {BIN} merge <task>
+4. If it passed, {BIN} {land} goes on: with REVIEW: yes, {BIN} reviewer <task>; otherwise {BIN} merge <task>
    Jobs with no integration branch (scratch, external) do not merge. When all are verified, look at the output in reports/ and post final
-5. If it failed: send rework that says which ACCEPTANCE is not met, with a concrete input and result:
+5. If it failed ({stopped}rework): send rework that says which ACCEPTANCE is not met, with a concrete input and result:
    cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {BIN} post question)
    Do not send rework for style or naming preferences
-6. When all are merged, check the integration: {BIN} verify --integration (if long it returns once with exit 16;
+6. When all are merged, {BIN} {land} checks the integration with {BIN} verify --integration (by hand, if long it returns once with exit 16;
    wait for the rest with {BIN} wait --integration. Same when {BIN} sync returns)
 "
         ),
         "reviewer" => format!(
             "\
-1. Only REVIEW: yes tasks. After verify passes, {BIN} reviewer <task>
+1. Only REVIEW: yes tasks. After verify passes, {BIN} {land} runs {BIN} reviewer <task> and waits for its report
 2. The reviewer is read-only. The first line of the result is VERDICT: OK or {fix_line}, delivered with {BIN} report
-3. If OK, {BIN} merge <task>. If it needs fixes, send the findings as rework: cat findings.md | {BIN} post rework <task>
+3. If OK, {BIN} {land} goes on to {BIN} merge <task>. If it needs fixes ({stopped}reviewer-fix), send the findings as rework: cat findings.md | {BIN} post rework <task>
    Findings may only be bugs, unmet ACCEPTANCE, FORBIDDEN violations and additions nobody asked for
 4. After a rework, again: report → {BIN} verify <task> → {BIN} reviewer <task> ({BIN} stops the reviewer terminal of the previous round and
    relaunches it, even if it is working. A working reviewer that is not of an earlier round is left alone). For a cancelled or stopped reviewer, {BIN} reviewer <task> --again
@@ -309,13 +311,13 @@ worker:
         "merge" => format!(
             "\
 1. Only verified tasks can merge (the last verify passed and its head is the branch's current head).
-   With REVIEW: yes, after the reviewer's VERDICT: OK: {BIN} merge <task> (if the reviewer's latest report is not OK, or is before
+   With REVIEW: yes, after the reviewer's VERDICT: OK: {BIN} merge <task>, which {BIN} {land} runs (if the reviewer's latest report is not OK, or is before
    the worker's latest report or the last verify, {BIN} merge refuses. Have the reviewer check again with {BIN} reviewer <task>)
 2. On a conflict {BIN} aborts and restores. Ask the worker to merge it in with the fixed text it shows ({BIN} post rework <task>)
-3. After merging, clean up: {BIN} cleanup <task> (all at once: {BIN} cleanup --merged)
+3. After merging, {BIN} {land} cleans up with {BIN} cleanup <task> (by hand all at once: {BIN} cleanup --merged)
    For kind external, {BIN} cleanup <task> of a verified task needs a line with the job name in the workspace {ops} (jobs/<job>/{ops})
    (`- <date time> <job> <operation> {ops_line}`); without it, it does not clean up and exits 5. --discard only warns
-4. When all are merged, {BIN} verify --integration (when it returns, {BIN} wait --integration) → {BIN} help pr, {BIN} help finish
+4. When all are merged, {BIN} {land} runs {BIN} verify --integration, sync and the PR ({BIN} help pr) and ends with the final draft ({BIN} help finish)
 5. If merging in with {BIN} sync conflicts, have the worker resolve it with git merge origin/<base> in the task worktree
    (no rebase), pass verify, then {BIN} merge <task> → {BIN} sync again.
    After the merge approval, the resolved and merged head keeps the approval if the PR's changed lines are the same as at approval. If not, ask
@@ -330,11 +332,11 @@ worker:
         ),
         "pr" => format!(
             "\
-1. After the integration verify ({BIN} verify --integration) passes. Before final, {BIN} sync (merges origin/<base> in,
+1. {BIN} {land} runs 1 to 3. After the integration verify ({BIN} verify --integration) passes. Before final, {BIN} sync (merges origin/<base> in,
    runs VERIFY again and pushes. No rebase or force push. Does nothing if not behind. Conflicts: {BIN} help merge)
 2. If always-ask ({BIN} help ask-rules) has pr-create, ask in final whether to create the PR too and wait for a --approve pr answer.
    If not, create it first, tell the URL with info, then ask the rest (merge, hold, discard) in final
-3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto)
+3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file, or the theme)
 4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} automerge enable [--method m]
    (m is merge|squash|rebase. Without it, the same as the last merged PR; if unreadable, merge; if not allowed, the first allowed).
    If behind, it does not enable ({BIN} sync first). Enable it even if another job in the same repo is in auto-merge (strict mode and
@@ -419,7 +421,7 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
         ),
         "finish" => format!(
             "\
-1. When all are merged and the last verify ({BIN} verify --integration) passed, post final:
+1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0). Fill in its decisions and post it:
    cat final.md | {BIN} post final (decision format. For the PR, {BIN} help pr)
    A decision that needs approvals may have \"- Approval: merge, install\" (\"{none}\" if none; without it, taken from the options' --approve X. Unknown values: exit 2)
    A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
@@ -2187,6 +2189,38 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
     (what, cmd)
 }
 
+/// Whether `bnt land` runs the step of a task (the fixed steps; the others are the lead's own).
+fn lands(s: &Step) -> bool {
+    match s {
+        Step::Verify | Step::Verifying | Step::Reviewer | Step::Merge => true,
+        Step::Merged
+        | Step::Later(_)
+        | Step::Worker
+        | Step::Wait(_)
+        | Step::WorkerStopped(_)
+        | Step::Unread
+        | Step::Rework(_)
+        | Step::Ask(_)
+        | Step::Answer(_)
+        | Step::StatusUnknown
+        | Step::ReviewerUnread(_)
+        | Step::Removed
+        | Step::Checked(_) => false,
+    }
+}
+
+/// The lead's Next that runs `bnt land` in the background. `by_hand` is the one command of the step, for when land
+/// stopped with `phase`.
+fn land_next(by_hand: &str) -> String {
+    format!(
+        "run {BIN} {} --timeout {} once with Bash run_in_background (it runs the fixed steps up to the final draft, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
+        names::LAND_CMD,
+        wait::BG_TIMEOUT_S,
+        names::STOPPED_MARK,
+        names::land_why::PHASE
+    )
+}
+
 /// The priority of the next step (smaller first).
 pub fn priority(s: &Step) -> u8 {
     match s {
@@ -2352,7 +2386,8 @@ fn to_base_next(
             "final-ready",
             why,
             format!(
-                "run {BIN} verify --integration, and when it passes ask for the merge approval (--approve merge) with cat final.md | {BIN} post final. After the answer, {BIN} merge --to-base"
+                "{} After the answer (--approve merge), {BIN} merge --to-base",
+                land_next(&format!("{BIN} verify --integration"))
             ),
         )
         .help("finish")
@@ -2476,19 +2511,25 @@ fn lead_step(
         .query_map(params![job], |x| {
             Ok((
                 x.get::<_, i64>(0)?,
-                x.get::<_, String>(1)?,
+                x.get::<_, MessageKind>(1)?,
                 x.get::<_, String>(2)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if !unread.is_empty() {
         let total = message::unread_count(conn, "lead", Some(job))?;
-        let mut n = Next::new(
-            "message",
-            format!("unread {total}"),
-            format!("read the full text with {BIN} inbox (reading marks it done)"),
-        )
-        .help("worker");
+        // only reports: land acts on them and shows them at its end
+        let reports = usize::try_from(total).is_ok_and(|t| t == unread.len())
+            && unread
+                .iter()
+                .all(|(_, kind, _)| *kind == MessageKind::Report);
+        let read = format!("{BIN} inbox");
+        let next = if reports {
+            land_next(&read)
+        } else {
+            format!("read the full text with {read} (reading marks it done)")
+        };
+        let mut n = Next::new("message", format!("unread {total}"), next).help("worker");
         for (id, kind, sender) in unread.iter().take(5) {
             n.lines.push(format!("- {id} {kind} (from {sender})"));
         }
@@ -2736,7 +2777,7 @@ fn lead_step(
         let mut n = Next::new(
             "final-ready",
             why,
-            format!("run {BIN} verify --integration, and when it passes, cat final.md | {BIN} post final"),
+            land_next(&format!("{BIN} verify --integration")),
         )
         .help("finish")
         .act(Act::Integrate { local: false });
@@ -2831,16 +2872,16 @@ fn lead_step(
         counts[2]
     );
     let mut n = match best {
-        Some((_, c, h, s, task)) => Next::new("workers", why, c)
-            .help(h)
-            .act(Act::Task(s, task.to_string())),
+        Some((_, c, h, s, task)) => {
+            let c = if lands(&s) { land_next(&c) } else { c };
+            Next::new("workers", why, c)
+                .help(h)
+                .act(Act::Task(s, task.to_string()))
+        }
         None => Next::new(
             "workers",
             why,
-            format!(
-                "run {BIN} wait --timeout {} once with Bash run_in_background and wait for reports, message and verify done (when it returns, follow the next step of the output)",
-                wait::BG_TIMEOUT_S
-            ),
+            land_next(&format!("{BIN} wait --timeout {}", wait::BG_TIMEOUT_S)),
         )
         .help("worker")
         .act(Act::WaitWorkers),

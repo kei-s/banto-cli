@@ -9,7 +9,7 @@ Read this in the workers and blocked phases of `~/.local/share/banto/bin/bnt nex
 - When you cancel a reviewer, check again with `~/.local/share/banto/bin/bnt reviewer <task> --again` (rework goes to the worker. Do not send it to the reviewer)
 
 ## When a worker asks (STATUS: BLOCKED, NEEDS_CONTEXT)
-- Do not verify; read the report (wait's return carries the body. If you learned it other than by wait, follow "the worker is asking" in `~/.local/share/banto/bin/bnt next` and run `~/.local/share/banto/bin/bnt inbox`)
+- Do not verify; read the report (land stops with `Stopped: worker-asks`, and its return or wait's carries the body. If you learned it otherwise, follow "the worker is asking" in `~/.local/share/banto/bin/bnt next` and run `~/.local/share/banto/bin/bnt inbox`)
 - If you can find out, answer (`cat answer.md | ~/.local/share/banto/bin/bnt post rework <task>`. Not counted as a rework. Up to 3 times together with instructions before the report)
 - If you cannot decide yourself whether it hits always-ask, ask the banto with a question and pass the answer by rework. For a report with no STATUS line, ask for a rewrite by rework (this counts as a rework)
 
@@ -19,12 +19,12 @@ Read this in the workers and blocked phases of `~/.local/share/banto/bin/bnt nex
 - Silence, a timeout, or not being able to tell whether it is alive does not alone mean it is finished, nor that you may rebuild it on your own. Decide by bnt's state (the report, the finished mark, the judgment of `bnt reopen`) (for workers and reviewers, decide by wait's return and next's "stopped without a report" guidance)
 
 ## What a rework says
-- Do not trust the report; look at Out of scope and Forbidden at the end of the verify result (run `~/.local/share/banto/bin/bnt verify <task>`. If the worker's report step passed at the same clean HEAD with the same VERIFY, bnt marks it passed without running. To run again, `--again`). Read the diff only when they show something (check Unchecked words by eye)
+- Do not trust the report; look at Out of scope and Forbidden at the end of the verify result (`bnt land` runs `~/.local/share/banto/bin/bnt verify <task>` and shows the marks when it stops with `Stopped: rework`. If the worker's report step passed at the same clean HEAD with the same VERIFY, bnt marks it passed without running. To run again, `--again`). Read the diff only when they show something (check Unchecked words by eye)
 - The worker's report message is a summary when the kind is repo or machine and STATUS is DONE (the STATUS line and the sections whose heading contains STATUS, VERIFY, ASSUMED, CONCERNS or QUESTION, or the old Japanese words still read: 未確認, 前提, 懸念, 推測. If none, the first 40 lines). When you need the full text to check the diff or as grounds for a rework, read the report path on the first line of the message. For other than DONE, and for scratch and external, the full text comes
 - Write a rework with which ACCEPTANCE is not met, and concrete input and result. Do not send a rework for style or naming preferences
 - Up to 2 reworks. The 3rd time, ask the banto with a question
 - After you send a rework or follow-up instructions after a report, until the worker reads it with `~/.local/share/banto/bin/bnt inbox`, `~/.local/share/banto/bin/bnt next` waits with "the worker has not read the follow-up instructions", and `~/.local/share/banto/bin/bnt merge` refuses too. If the worker's terminal has ended, relaunch with `~/.local/share/banto/bin/bnt worker <task>`
-- A rework to a merged task makes bnt undo the merged mark. Once it reports again, merge again with `~/.local/share/banto/bin/bnt verify <task>` → `~/.local/share/banto/bin/bnt merge <task>` as `~/.local/share/banto/bin/bnt next` says (do not go to the integration verify until all are merged again)
+- A rework to a merged task makes bnt undo the merged mark. Once it reports again, `~/.local/share/banto/bin/bnt land --timeout 1800` (as `~/.local/share/banto/bin/bnt next` says) verifies and merges it again (do not go to the integration verify until all are merged again)
 
 ## After verify
-- Do not merge a task of a job with no integration branch (scratch, external). When verified (the report is DONE and verify passed), close it with `~/.local/share/banto/bin/bnt cleanup <task>`
+- Do not merge a task of a job with no integration branch (scratch, external). When verified (the report is DONE and verify passed; land stops there with `Stopped: phase`), close it with `~/.local/share/banto/bin/bnt cleanup <task>`
