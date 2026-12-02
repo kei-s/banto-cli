@@ -68,5 +68,6 @@ jobs:
         run: sh scripts/quint-evaluator
         env:
           GH_TOKEN: ${{ github.token }}
-      # lint, test, sdk-test, spec, scan and deny, then test-e2e (mise.toml [tasks.ci])
+      # lint, test, sdk-test, spec-changed, scan and deny, then test-e2e (mise.toml [tasks.ci]). spec-changed is skipped on
+      # GitHub Actions (spec.yml checks every model)
       - run: mise run ci

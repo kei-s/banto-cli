@@ -162,10 +162,11 @@ scripts/test-changed.map none
 scripts/perf-status none
 scripts/latency none
 
-# The Quint models, their map and their checks: mise run spec and spec-verify check them (mise run lint runs the map
-# check); no test does
+# The Quint models, their map and their checks: scripts/spec-changed (run after the tests) checks the models a change
+# touches, mise run spec and spec-verify check them all (mise run lint runs the map check); no test does
 spec/* none
 scripts/spec-verify none
+scripts/spec-changed spec_changed
 scripts/quint-evaluator none
 scripts/check-spec-map.sh none
 scripts/check-spec-jobs.sh none
