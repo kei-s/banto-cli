@@ -121,3 +121,12 @@ after them (the map name `e2e`). A file the map does not know runs everything
 (`mise run ci`). The map is a guess of the tests that mostly exercise a file; `mise run ci` before a commit still runs
 everything. When you add a file under `src/`, add its line to the map (`mise run lint-sh` runs
 `test-changed --check-map`).
+
+After the tests and checks, `test-changed` runs `scripts/spec-changed` with the same base (`mise run ci` runs it too):
+the steps of `mise run spec` (`quint typecheck`, `quint test`, `quint run`) and `scripts/spec-verify` for only the
+Quint models that the change touches: a changed file that a glob of `spec/map.txt` matches, a changed `spec/<model>.qnt`,
+or a changed line of `spec/expect.txt`. A change to the spec tooling (`scripts/spec-verify`, `scripts/quint-evaluator`,
+`scripts/spec-changed` or `mise.toml`) runs the steps of `mise run spec` for every model and leaves `spec-verify` of
+every model to GitHub. `mise run spec-changed -- --list [<base>]` prints the choice and runs nothing. On GitHub Actions it
+is skipped: `.github/workflows/spec.yml` runs the whole `mise run spec` and `mise run spec-verify`; run those by hand
+only when you need every model (docs/decisions/20261202-spec-changed.md).
