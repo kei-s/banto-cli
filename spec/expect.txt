@@ -16,6 +16,7 @@ Mail MailKeptDeferred invariant:DeliveredOnce
 Mail MailNoHandBack invariant:SentMeansSomeoneWillRead
 Mail MailLateSend invariant:UnreadReadWithinK
 Mail MailSlowWait invariant:WaitReturnsOnMail
+Mail MailWaitOnSend invariant:NoWaitOnSend
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
