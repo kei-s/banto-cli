@@ -8,11 +8,18 @@ on:
 permissions:
   contents: read
 
+# a new push to the pull request cancels the older run of it
+concurrency:
+  group: actions-lock-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     # only while the repository is public (GitHub-hosted runners are billed for private repositories); skipped otherwise
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    # its runs take well under a minute
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
         with:
