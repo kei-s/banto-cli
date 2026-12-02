@@ -16,8 +16,8 @@
 //!   take-in with a resolved conflict, for example), it still carries if the approved head is an ancestor, the current
 //!   head was pushed by sync and passed VERIFY, and the changed lines of the PR (+/- lines from the merge-base) are the
 //!   same as at approval
-//! - The check of `bnt automerge enable`: when the head is behind the base it does not turn it on and points to sync
-//!   (exit 5). It turns it on even when another job in the same repo is on auto-merge (GitHub's strict mode and required
+//! - The check of `bnt automerge enable`: when the base requires up-to-date branches (strict) and the head is behind
+//!   it, it does not turn it on and points to sync (exit 5). It turns it on even when another job in the same repo is on auto-merge (GitHub's strict mode and required
 //!   checks keep the merge order)
 
 use std::path::Path;
