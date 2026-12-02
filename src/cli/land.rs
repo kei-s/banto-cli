@@ -27,6 +27,7 @@ use crate::guide::{self, Act, Next, Reports, Step};
 use crate::ledger::Ledger;
 use crate::message::MessageKind;
 use crate::names::{self, BIN, NEXT_MARK, NOT_YET_MARK, RAN_MARK, STOPPED_MARK, land_why};
+use crate::readers::{Outcome, ReaderResult};
 use crate::records;
 use crate::slotq;
 use crate::sync;
@@ -582,32 +583,35 @@ impl Land<'_> {
         Ok(End::Stop(s))
     }
 
-    /// The readers of the JSON version at the integration head: Some(Stop) when one does not read the new version (the
-    /// final refuses it until the lead updates it or gives a reason).
+    /// The readers of the JSON version at the integration head: Some(Stop) when one does not read the new version, or
+    /// when it cannot be compared (the final refuses the first until the lead updates the reader or gives a reason; the
+    /// lead must see the second). None when there are no readers, the version did not change, or all read it.
     fn readers(&self, l: &mut Ledger) -> Res<Option<Stop>> {
         let job = &self.job;
         let r = l.read(|tx| records::must_job_full(tx, job))?;
         let cfg = Config::load(self.env);
         let readers = cfg.contract_readers(&r.project);
-        let Ok(iwt) = flow::integration_wt(&self.root, &r, false) else {
-            return Ok(None);
-        };
-        let Some((head, _)) = workers::tree_state(&iwt) else {
-            return Ok(None);
-        };
-        let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-        let o = crate::readers::check(self.env, readers, &iwt, base, &head);
-        let crate::readers::Outcome::Checked(c) = o else {
-            return Ok(None);
-        };
-        if !c.results.iter().any(crate::readers::ReaderResult::failing) {
+        if readers.is_empty() {
             return Ok(None);
         }
-        let mut s = Stop::new(
-            land_why::READERS,
-            "a reader of the JSON version does not read the new version",
-        );
-        s.lines = c.lines();
+        let o = match flow::integration_wt(&self.root, &r, false) {
+            Err(f) => Outcome::Unknown(format!("no integration worktree: {}", f.msg)),
+            Ok(iwt) => match workers::tree_state(&iwt) {
+                None => Outcome::Unknown(format!("cannot read the head of {}", iwt.display())),
+                Some((head, _)) => {
+                    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+                    crate::readers::check(self.env, readers, &iwt, base, &head)
+                }
+            },
+        };
+        let msg = match &o {
+            Outcome::Quiet => return Ok(None),
+            Outcome::Checked(c) if !c.results.iter().any(ReaderResult::failing) => return Ok(None),
+            Outcome::Checked(_) => "a reader of the JSON version does not read the new version",
+            Outcome::Unknown(_) => "the readers of the JSON version cannot be compared",
+        };
+        let mut s = Stop::new(land_why::READERS, msg);
+        s.lines = crate::readers::summary_lines(&o);
         Ok(Some(s))
     }
 

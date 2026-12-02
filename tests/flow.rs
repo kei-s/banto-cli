@@ -4095,3 +4095,35 @@ fn land_returns_on_a_message_while_the_integration_verify_runs() {
     std::fs::write(&go, "").unwrap();
     assert!(r.s.wait_until(std::time::Duration::from_secs(30), || !running()));
 }
+
+/// The readers of the JSON version cannot be compared (the base of the job is not a ref): land stops before sync and
+/// the PR, and shows why
+#[test]
+fn land_stops_when_the_readers_cannot_be_compared() {
+    let r = Repo::new();
+    r.s.write_config(&format!(
+        "schema = 1\n[ask]\nremove = [\"pr-create\"]\n\n[projects.demo]\ncontract_readers = [\n  {{ name = \"screen\", repo = \"{}\", file = \"version.go\", pattern = \"const JSONVersion = {{v}}\" }},\n]\n",
+        r.dir().join("no-reader").display()
+    ));
+    r.merged_task("t1");
+    r.s.db()
+        .execute(
+            "UPDATE jobs SET project='demo', base='no-such-base' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.lines().any(|x| x == "Stopped: readers"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("Readers: cannot compare"), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_url"), None);
+}
