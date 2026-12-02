@@ -158,6 +158,8 @@ pub struct Want {
     pub queue_times: crate::slotq::Times,
     /// watch for the gate to open for a worker step it refused (load exit 12, space exit 11); a lead's wait without a name
     pub gate: Option<GateWatch>,
+    /// the IDs of unread messages it does not return on (`bnt land` passes the reports it has seen; they stay unread)
+    pub pass: Vec<i64>,
 }
 
 /// What is needed to watch for the gate to open for a refused worker step ([`Came::Gate`]).
@@ -476,10 +478,16 @@ fn gate_opened(l: &mut Ledger, g: &GateWatch, job: &str) -> Res<Option<loadgate:
     Ok(Some(me))
 }
 
-/// The unread messages to `addr`, with the delivery recorded as sent by this wait (a redelivery after the lock is free
-/// does not hc send the same message). None when there are none.
-fn take_unread(l: &mut Ledger, addr: &str, job: Option<&str>) -> Res<Option<Vec<Unread>>> {
-    let u = l.read(|tx| unread(tx, addr, job))?;
+/// The unread messages to `addr` but those in `pass`, with the delivery recorded as sent by this wait (a redelivery after
+/// the lock is free does not hc send the same message). None when there are none.
+pub(crate) fn take_unread(
+    l: &mut Ledger,
+    addr: &str,
+    job: Option<&str>,
+    pass: &[i64],
+) -> Res<Option<Vec<Unread>>> {
+    let mut u = l.read(|tx| unread(tx, addr, job))?;
+    u.retain(|(id, ..)| !pass.contains(id));
     if u.is_empty() {
         return Ok(None);
     }
@@ -581,7 +589,7 @@ pub fn wait(
         let _ = fs::write(p, std::process::id().to_string());
     }
     loop {
-        if watch_message && let Some(u) = take_unread(l, addr, job)? {
+        if watch_message && let Some(u) = take_unread(l, addr, job, &want.pass)? {
             return Ok(Some(Came::Message(u)));
         }
         if let Some(r) = job {
@@ -714,7 +722,7 @@ pub fn wait(
                 crate::sys::dev_hold(h);
             }
             let u = if watch_message {
-                take_unread(l, addr, job)?
+                take_unread(l, addr, job, &want.pass)?
             } else {
                 None
             };

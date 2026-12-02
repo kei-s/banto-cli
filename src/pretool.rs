@@ -22,8 +22,8 @@
 //! - A `git checkout` that writes files back (`-- <path>`, `--theirs`, `--ours`, a positional argument that is an
 //!   existing file) is stopped for workers and reviewers with the fix (`git show <rev>:<path> > <path>`)
 //!   ([`Checker::checkout_files`])
-//! - A lead's (the lead's agent pid in the ledger, matched the same way as workers and reviewers) `bnt wait … &` is
-//!   stopped with run_in_background as the fix ([`lead_bg_wait`])
+//! - A lead's (the lead's agent pid in the ledger, matched the same way as workers and reviewers) `bnt wait … &` or
+//!   `bnt land … &` is stopped with run_in_background as the fix ([`lead_bg_wait`])
 //! - For a lead and the banto (the banto's agent pid in the ledger, matched the same way; the nearer role wins), merges
 //!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a force push,
 //!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
@@ -252,7 +252,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     {
         return Ok(Some(deny_role_assign_json(&var)));
     }
-    // a lead's `bnt wait … &` (the shell returns exit 0 at once with no output)
+    // a lead's `bnt wait … &` or `bnt land … &` (the shell returns exit 0 at once with no output)
     if let Some(w) = lead_bg_wait(cmd)
         && is_lead(env)?
     {
@@ -553,8 +553,9 @@ fn deny_bg_wait_json(wait: &str) -> Value {
     gate_json(
         Decision::Deny,
         format!(
-            "The lead cannot run {bin} wait in the background with & (the shell returns exit 0 at once and the wait result is lost). \
+            "The lead cannot run {bin} wait or {bin} {land} in the background with & (the shell returns exit 0 at once and the result is lost). \
                  Fix: run `{wait}` without & using run_in_background of Bash",
+            land = names::LAND_CMD,
             bin = names::BIN,
         ),
     )
@@ -673,9 +674,9 @@ fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
     Ok(Some(gate_json(Decision::Deny, reason)))
 }
 
-/// When there is a `bnt wait …` ending with a background `&` (the basename of the first word is bnt and the first
-/// positional argument is wait), returns that simple command (the words without & and redirections). `&&` does not
-/// match.
+/// When there is a `bnt wait …` or `bnt land …` ending with a background `&` (the basename of the first word is bnt and
+/// the first positional argument is wait or land), returns that simple command (the words without & and redirections).
+/// `&&` does not match.
 pub fn lead_bg_wait(cmd: &str) -> Option<String> {
     let items = split_items(cmd);
     items.windows(2).find_map(|w| {
@@ -687,7 +688,7 @@ pub fn lead_bg_wait(cmd: &str) -> Option<String> {
             return None;
         }
         let sub = words[i + 1..].iter().find(|a| !a.starts_with('-'))?;
-        (sub == "wait").then(|| words[i..].join(" "))
+        (sub == "wait" || sub == names::LAND_CMD).then(|| words[i..].join(" "))
     })
 }
 
