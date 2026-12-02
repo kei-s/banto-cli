@@ -14,11 +14,18 @@ on:
 permissions:
   contents: read
 
+# a new push to the pull request cancels the older run of it
+concurrency:
+  group: spec-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   models:
     # only while the repository is public (GitHub-hosted runners are billed for private repositories); skipped otherwise
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    # successful runs take about 2 minutes
+    timeout-minutes: 15
     # mise exec and mise run use only the tools of install_args below and do not install the other tools of mise.toml
     # (each download is one more chance to fail). docs/decisions/20261202-ci-mise-pin.md
     env:
@@ -58,6 +65,9 @@ jobs:
   verify:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    # the slowest job of the matrix took up to 10 and a half minutes in successful runs, and quint verify varies from run
+    # to run; the margin is wide so that a slow normal run is not cut
+    timeout-minutes: 40
     # the same as models: no install of the other tools of mise.toml
     env:
       MISE_AUTO_INSTALL: "0"
@@ -111,6 +121,8 @@ jobs:
     if: ${{ always() && !github.event.repository.private }}
     needs: [models, verify]
     runs-on: ubuntu-24.04
+    # it only reads the results of the other jobs
+    timeout-minutes: 5
     steps:
       - name: every job of the spec passed
         env:
