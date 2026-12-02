@@ -637,6 +637,15 @@ pub const HOOK_ASK_ANSWER: &str = "ask-answer";
 /// not run it).
 pub const HOOK_USER_PROMPT: &str = "user-prompt";
 
+/// The hook that marks a role whose turn ended on a usage limit or an API error (`bnt hook <this>`; Claude Code's
+/// StopFailure; people do not run it). The mark is meta [`AGENT_LIMITED_META`].
+pub const HOOK_STOP_FAILURE: &str = "stop-failure";
+
+/// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on a usage limit or an API error.
+/// The value is JSON `{"at", "role", "job", "error"}`; a later Stop or UserPromptSubmit of the same role removes it, and
+/// `alarm::collect` shows [`ALARM_AGENT_LIMITED`] while it is there.
+pub const AGENT_LIMITED_META: &str = "agent_limited";
+
 /// The events `ev` of a button answer of the banto (data `{"session","tool_use_id","answers":[{"question","answer"}]}`).
 pub const ASK_ANSWER_EVENT: &str = "ask-answer";
 
@@ -992,6 +1001,8 @@ pub const ALARM_ANSWER_WAIT: &str = "answer-wait";
 pub const ALARM_BANTO_DOWN: &str = "banto-down";
 /// A lead, worker or reviewer has waited on a permission prompt, or a worker's BLOCKED report on its answer, for a while.
 pub const ALARM_AGENT_BLOCKED: &str = "agent-blocked";
+/// The agent of a role stopped its turn on a usage limit or an API error, and no normal turn came after it.
+pub const ALARM_AGENT_LIMITED: &str = "agent-limited";
 
 /// When the status of role ui was last read (directly under the state root; one line of epoch ms; not in the ledger).
 pub const UI_SEEN_FILE: &str = "ui-seen";

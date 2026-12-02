@@ -6,8 +6,8 @@
 //!   runs with `--no-hc` too
 //! - when one check cannot read or write, it warns and the others go on (status does not stop)
 //! - the time the status of role ui last read is in a file under the root ([`mark_ui_seen`]), not in the ledger
-//! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`]) read only rows the ledger already has. A
-//!   usage-limit wait (agent-limited) would be one more such function once bnt records a signal for it
+//! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`], [`agent_limited`]) read only rows the ledger
+//!   already has (agent-limited reads the meta marks of `hook::limited`)
 
 use std::fs;
 use std::path::Path;
@@ -82,6 +82,7 @@ pub fn collect(l: &mut Ledger, env: &Env, lost: &crate::sdk::LostScan) -> Vec<Al
         names::ALARM_AGENT_BLOCKED,
         agent_blocked(l, now, blocked_ms),
     );
+    warn(names::ALARM_AGENT_LIMITED, agent_limited(l, now));
     out
 }
 
@@ -498,6 +499,59 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
             job: Some(job),
             task: Some(task),
             since: Some(at),
+        });
+    }
+    Ok(out)
+}
+
+/// A role whose turn ended on a usage limit or an API error (the meta marks [`names::AGENT_LIMITED_META`] of
+/// `hook::limited`), with no normal turn after it: the banto, or a lead, worker or reviewer of a job that is not done.
+fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
+    let head = format!("{}:", names::AGENT_LIMITED_META);
+    let rows = l.read(|tx| {
+        let mut st = tx.prepare(
+            "SELECT json_extract(m.value, '$.role'), json_extract(m.value, '$.job'),
+                    json_extract(m.value, '$.error'), json_extract(m.value, '$.at')
+               FROM meta m
+              WHERE substr(m.key, 1, length(?1))=?1
+                AND (json_extract(m.value, '$.job') IS NULL
+                     OR EXISTS (SELECT 1 FROM jobs r WHERE r.name=json_extract(m.value, '$.job') AND r.state<>'done'))
+              ORDER BY json_extract(m.value, '$.at'), m.key",
+        )?;
+        let rows = st
+            .query_map(params![head], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    let mut out = Vec::new();
+    for (role, job, error, at) in rows {
+        let Some(role) = Role::from_addr(&role) else {
+            continue;
+        };
+        let min = timefmt::minutes_since(at, now);
+        let text = match (&role, &job) {
+            (Role::Banto, _) => format!(
+                "the banto stopped on an API error ({error}) {min} min ago and has not gone on. When the usage limit resets (or the error is fixed), type to the banto in its terminal, or start it again with {BIN} banto start --sdk"
+            ),
+            (Role::Lead | Role::Worker(_) | Role::Reviewer(_), Some(job)) => format!(
+                "{} of job {job} stopped on an API error ({error}) {min} min ago and has not gone on. When the usage limit resets (or the error is fixed), type to it in its terminal; see {BIN} show {job}",
+                role.addr()
+            ),
+            (Role::Lead | Role::Worker(_) | Role::Reviewer(_), None) | (Role::Ui, _) => continue,
+        };
+        out.push(Alarm {
+            kind: names::ALARM_AGENT_LIMITED,
+            task: role.task().map(str::to_string),
+            job,
+            since: Some(at),
+            text,
         });
     }
     Ok(out)

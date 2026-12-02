@@ -1,4 +1,4 @@
-# Alarms for waits that never end: answer-wait, banto-down, agent-blocked
+# Alarms for waits that never end: answer-wait, banto-down, agent-blocked, agent-limited
 
 Date: 2026-12-02. PR: #<n>
 
@@ -30,8 +30,23 @@ The thresholds are `[limits]` keys with env overrides, environment > config > de
 default 30). The defaults are a first choice, each in one constant in `src/config.rs`; the owner may change them.
 The banto-down grace is a constant, not a key: no caller needs to tune it yet.
 
-A usage-limit wait (agent-limited) is not part of this change: bnt records no signal for it yet. It would be one more
-function next to these three.
+### The limited signal (agent-limited)
+
+Claude Code runs the hook event `StopFailure` instead of `Stop` when a turn ends on an API error
+(https://code.claude.com/docs/en/hooks#stopfailure). Its input has the common fields (`session_id`, ...) and `error`
+(the error type: `rate_limit`, `authentication_failed`, `billing_error`, `server_error`, ...), with optional
+`error_details` and `last_assistant_message`; its output is ignored.
+
+- The Claude Code plugin's hooks.json registers `bnt hook stop-failure` (`names::HOOK_STOP_FAILURE`) on `StopFailure`.
+- The handler (`src/hook/limited.rs`) finds the role as the other hooks do: the registered banto by its session ID,
+  else the bound lead, worker or reviewer. It writes the meta row `agent_limited:<role>[:<job>]` with JSON
+  `{at, role, job, error}`. No new column or table: meta already holds per-terminal hook marks (`hook_turn_end`).
+- The next normal turn of the same role, its `Stop` or its `UserPromptSubmit`, deletes the row (it reads first, so most
+  turns do not write).
+- `agent-limited` rings for each row at once (no threshold: an agent stopped on an error does not go on by itself),
+  for the banto and for a role of a job that is not done. The line names the error type and says to type to the agent
+  when the limit resets (the banto: or `bnt banto start --sdk`).
+- Every error type counts, not only `rate_limit`: each one ends the turn and leaves the agent waiting.
 
 ## Options not chosen
 
@@ -45,3 +60,9 @@ function next to these three.
 - How often a terminal banto that ended keeps a live state in `terms.status` (when neither the watcher nor a delivery
   wrote `gone`); then banto-down does not ring.
 - The defaults (4 hours, 30 minutes, 5 minutes of grace) are not tuned against real use.
+- `terms.status` of workers and leads is only updated when the watcher, a delivery or a wait copies the hc state, so a
+  `blocked` may stay after the permission wait ended, and agent-blocked rings falsely until the next copy.
+- `StopFailure` was not seen from a real usage limit here; the test feeds the documented input. A Codex agent has no
+  such event, so its limits do not ring. An agent that ends while limited (no later Stop) keeps its row: a new
+  conversation of the same role clears it on its first prompt, but a role that never comes back rings until its job is
+  done (the banto's row stays until a banto turn).
