@@ -1,5 +1,6 @@
 // -*- mode: Bluespec; -*-
-// Handoff: an Agent SDK banto handing off to a new conversation when its context is large.
+// Handoff: the banto handing off to a new conversation when its context is large (an Agent SDK banto replaced by bnt,
+// or a terminal banto that the user clears), and another SDK banto taking over from the live one.
 //
 // The banto's Stop measures the context (handoff::stop) and, past the threshold, blocks once to ask for a handoff
 // note. bnt banto handoff --file places it, and for an SDK banto puts the replace request and the hold
@@ -30,10 +31,23 @@
 // | UserInput(e) | the user's words to the host (POST /input of the UI; host.ts refuseIfHeld while held) |
 // | HoldExpire | the hold's until passes (the host releases itself; HANDOFF_HOLD_MS) |
 // | HostDie(e) | the host ends (sdk::mark_lost_hosts, or sdk state lost) |
+// | Clear(e) | TERM only: the user runs /clear in the terminal banto's agent; hook.rs session_start -> handoff::wake: with the mark (handoff.pending) it removes the mark, registers the new conversation, places the kick mark (BANTO_KICK_META) and gives the note and the unread counts as the start context |
+// | Kick(e) | TERM only: the watcher wakes the new conversation once for the kick mark (wake::kick, wake::mark); the Stop of a turn the user started first removes the mark |
+// | Swap(e) | SWAP only: sdk::cmd_banto_start --take-over: a new host on its own terminal, the registration moves to it, the old rows closed (Close::Replaced) once it started; the old agent is not stopped and no longer gets messages |
+//
+// The terminal path (TERM) uses the same actions for delivery: Deliver and HostPass stand for the watcher waking the
+// idle banto with exit 2 for its wakers (wake::mark marks them sent). A terminal banto has no replace request, no hold
+// and no start text.
 //
 // What the model leaves out (also in the decision record):
-// - The terminal banto's handoff (/clear, the kick of the watcher): that path is Wake's kick, and the terminal banto's
-//   Stop only suggests /clear.
+// - The terminal banto's Stop that asks again for /clear after the note (it only repeats the suggestion), and a
+//   /clear while a turn runs (the user types it at the prompt).
+// - A second /clear before the first turn of the conversation that got the note: the note was in the context of the
+//   conversation that was cleared, and the next one is not given it again (the file stays on disk).
+// - A take-over to or from a terminal banto (bnt banto register --take-over), and a take-over while the start text of
+//   the current conversation is not passed yet.
+// - A lead's conversation that bnt reopen moves to a new host (sdk::reopen_lead_host): it resumes the same
+//   conversation, so nothing is handed over.
 // - The contents: the note, the start text and a message are flags; the user's words are one input (0). The host
 //   passes the start text first, then the messages (one input per pass).
 // - Which messages are unanswered (handoff::stop does not ask while a question or final is unanswered): that only
@@ -55,6 +69,11 @@ module Handoff {
   const USERS: int
   // the bound of NewBantoReadsWithinK (steps); -1 turns the clock off
   const K_READ: int
+  // The paths (off in the first instances, which stay as they were)
+  // the banto is a terminal banto: the note, /clear (Clear), the wake at SessionStart and the kick (Kick)
+  const TERM: bool
+  // another SDK banto takes over from the live one (Swap; an SDK banto only)
+  const SWAP: bool
 
   // Broken variants
   // the inputs the old host did not process are not put in the new conversation's start text
@@ -66,6 +85,19 @@ module Handoff {
   // a replacement drops the start text of the conversation it replaces when that one never got it (the code before
   // this stage's fix)
   const NO_CARRY_PROMPT: bool
+  // the SessionStart after a /clear gives the note and does not remove the mark (handoff::wake without its
+  // remove_file), so a later /clear gives the same note again
+  const WAKE_KEEPS_MARK: bool
+
+  // The code today (each breaks a property; the fix moves its instance to the broken variants)
+  // a /clear without a note gives the new conversation nothing: handoff::wake returns nothing without the mark, no kick
+  // is placed, and the messages delivered to the old conversation and unread wake nobody again (src/handoff.rs wake,
+  // src/hook.rs session_start). The fix: the start context tells of them and the kick mark is placed
+  const CLEAR_SILENT: bool
+  // a take-over puts no start text and no start context: the new host is not told of the messages delivered to the
+  // old one and unread, and they wake nobody again (src/sdk.rs cmd_banto_start). The fix: a start text, as
+  // cmd_relaunch puts for them (delivered_unread)
+  const SWAP_SILENT: bool
 
   pure val Es = 1.to(E)
   pure val Inputs = M.union(Set(0))
@@ -110,6 +142,11 @@ module Handoff {
   var badLost: bool
   // steps a message has been unread with the banto alive after a replacement
   var age: int
+  // the current conversation's first turn is told of the unread messages (the start context of handoff::wake, or the
+  // start text of a take-over); the kick mark (TERM); how often the current note was given at a SessionStart (TERM)
+  var tell: bool
+  var kick: bool
+  var notes: int
 
   def unread: Set[int] = M.filter(m => msg.get(m) == "unread")
   // the messages delivery gives (message::banto_wakers: unread and not sent)
@@ -126,12 +163,13 @@ module Handoff {
   action keepMemo = all { memo' = memo, pending' = pending, big' = big }
   action keepCounts = all { misses' = misses, deaths' = deaths, fails' = fails, users' = users }
   action keepBad = all { badPrompt' = badPrompt, badLost' = badLost }
+  action keepWake = all { tell' = tell, kick' = kick, notes' = notes }
 
   action Post(m: int): bool = all {
     msg.get(m) == "none",
     msg' = msg.set(m, "unread"),
     sent' = sent,
-    keepHost, keepTurn, keepConv, keepHold, keepPrompt, keepMemo, keepCounts, keepBad,
+    keepHost, keepTurn, keepConv, keepHold, keepPrompt, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   // (not in the last conversation of the bounds: its replacement could not happen)
@@ -140,7 +178,7 @@ module Handoff {
     cur < E,
     big' = true,
     memo' = memo, pending' = pending,
-    keepMsgs, keepHost, keepTurn, keepConv, keepHold, keepPrompt, keepCounts, keepBad,
+    keepMsgs, keepHost, keepTurn, keepConv, keepHold, keepPrompt, keepCounts, keepBad, keepWake,
   }
 
   // the banto works: it reads its unread messages (bnt inbox shows them all) and writes the note when asked. Not
@@ -153,27 +191,30 @@ module Handoff {
     val skipped = if (reads) Set() else told.get(e).intersect(unread).exclude(ignored.get(e))
     val note = writes and memo == "asked"
     val missed = (if (skipped != Set()) 1 else 0) + (if (memo == "asked" and not(writes)) 1 else 0)
+    // an SDK banto's note puts the replace request and the hold; a terminal banto's only the note and the mark
+    val sdkNote = note and not(TERM)
     all {
       e == cur,
       conv.get(e) == "working",
       not(acted),
       missed == 0 or (misses + missed <= MISS and e <= MISS_UNTIL),
-      holdOk or not(note) or fails < FAILS,
+      holdOk or not(sdkNote) or fails < FAILS,
       misses' = misses + missed,
-      fails' = if (note and not(holdOk)) fails + 1 else fails,
+      fails' = if (sdkNote and not(holdOk)) fails + 1 else fails,
       ignored' = ignored.set(e, ignored.get(e).union(skipped)),
       msg' = if (reads) M.mapBy(m => if (msg.get(m) == "unread") "read" else msg.get(m)) else msg,
       sent' = sent,
       memo' = if (note) "placed" else memo,
       pending' = (pending or note),
-      relaunch' = (relaunch or note),
-      hold' = (hold or note),
-      hostHold' = if (note and holdOk) hostHold.set(e, true) else hostHold,
+      relaunch' = (relaunch or sdkNote),
+      hold' = (hold or sdkNote),
+      hostHold' = if (sdkNote and holdOk) hostHold.set(e, true) else hostHold,
       passed' = passed.set(e, Set()),
       acted' = true,
       outStart' = outStart, outbox' = outbox, told' = told, first' = first,
       cur' = cur, conv' = conv, hostUp' = hostUp, spawned' = spawned,
       big' = big, deaths' = deaths, users' = users, keepPrompt, keepBad,
+      tell' = tell, kick' = kick, notes' = if (note) 0 else notes,
     }
   }
 
@@ -191,7 +232,7 @@ module Handoff {
     pending' = pending, big' = big,
     cur' = cur, hostUp' = hostUp, relaunch' = relaunch, spawned' = spawned,
     told' = told, ignored' = ignored, first' = first,
-    keepMsgs, keepHost, keepHold, keepPrompt, keepCounts, keepBad,
+    keepMsgs, keepHost, keepHold, keepPrompt, keepCounts, keepBad, keepWake,
   }
 
   action Replace(e: int): bool = all {
@@ -205,7 +246,7 @@ module Handoff {
     spawned' = true,
     memo' = "none",
     hostUp' = hostUp, pending' = pending, big' = false,
-    keepMsgs, keepHost, keepTurn, keepHold, keepPrompt, keepCounts, keepBad,
+    keepMsgs, keepHost, keepTurn, keepHold, keepPrompt, keepCounts, keepBad, keepWake,
   }
 
   action Relaunch = {
@@ -247,7 +288,7 @@ module Handoff {
       hostHold' = hostHold,
       cur' = cur, relaunch' = relaunch,
       badPrompt' = badPrompt, misses' = misses, users' = users,
-      keepMsgs, keepTurn, keepMemo,
+      keepMsgs, keepTurn, keepMemo, keepWake,
     }
   }
 
@@ -260,7 +301,7 @@ module Handoff {
     hostHold' = hostHold.set(e, hold),
     hold' = hold,
     cur' = cur, hostUp' = hostUp, relaunch' = relaunch, spawned' = spawned,
-    keepMsgs, keepHost, keepTurn, keepPrompt, keepMemo, keepCounts, keepBad,
+    keepMsgs, keepHost, keepTurn, keepPrompt, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   action PassPrompt(e: int): bool = all {
@@ -275,7 +316,7 @@ module Handoff {
     hostHold' = hostHold.set(e, false),
     hold' = false,
     outbox' = outbox, passed' = passed,
-    keepMsgs, keepTurn, keepConv, keepMemo, keepCounts, keepBad,
+    keepMsgs, keepTurn, keepConv, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   action ReleaseHold(e: int): bool = all {
@@ -286,7 +327,7 @@ module Handoff {
     hold or hostHold.get(e),
     hostHold' = hostHold.set(e, false),
     hold' = false,
-    keepMsgs, keepHost, keepTurn, keepConv, keepPrompt, keepMemo, keepCounts, keepBad,
+    keepMsgs, keepHost, keepTurn, keepConv, keepPrompt, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   action Deliver(e: int): bool = all {
@@ -304,13 +345,13 @@ module Handoff {
     outbox' = outbox.set(e, wakers),
     sent' = M.mapBy(m => sent.get(m) or wakers.contains(m)),
     msg' = msg, outStart' = outStart, passed' = passed,
-    keepTurn, keepConv, keepHold, keepPrompt, keepMemo, keepCounts, keepBad,
+    keepTurn, keepConv, keepHold, keepPrompt, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   // the host passes its queue at its idle: the start text first, else the inputs; the first turn of a conversation
-  // after a handoff gets handoff::wake's text with the unread counts
+  // after a handoff gets handoff::wake's text with the unread counts (also after a /clear or a take-over that tells)
   action HostPass(e: int): bool = {
-    val wake = if (not(first.get(e)) and pending) unread else Set()
+    val wake = if (not(first.get(e)) and (pending or tell)) unread else Set()
     all {
       e == cur,
       conv.get(e) == "idle",
@@ -335,35 +376,47 @@ module Handoff {
       cur' = cur, hostUp' = hostUp, relaunch' = relaunch, spawned' = spawned,
       memo' = memo, big' = big,
       keepMsgs, keepHold, keepPrompt, keepCounts,
+      // the first turn uses the start context; its Stop removes the kick mark
+      tell' = false, kick' = false, notes' = notes,
     }
   }
 
   // the user's words: the host takes them unless it is held. An idle current conversation starts a turn with them; a
   // host whose row was closed for the replacement keeps them until its POST /close
-  action UserInput(e: int): bool = all {
-    users < USERS,
-    hostUp.get(e),
-    not(hostHold.get(e)),
-    // (an idle host with a queue passes it first: the words come after it)
-    (conv.get(e) == "idle" and outbox.get(e) == Set() and not(outStart.get(e)))
-      or (conv.get(e) == "closed" and spawned and e == cur - 1),
-    users' = users + 1,
-    passed' = passed.set(e, passed.get(e).union(Set(0))),
-    if (conv.get(e) == "idle") all {
-      conv' = conv.set(e, "working"), acted' = false,
-    } else all { conv' = conv, acted' = acted },
-    outStart' = outStart, outbox' = outbox,
-    told' = told, ignored' = ignored, first' = first,
-    cur' = cur, hostUp' = hostUp, relaunch' = relaunch, spawned' = spawned,
-    misses' = misses, deaths' = deaths, fails' = fails,
-    keepMsgs, keepHold, keepPrompt, keepMemo, keepBad,
+  action UserInput(e: int): bool = {
+    // the first turn of a conversation with a start context that tells of the unread messages
+    val t = tell and e == cur and conv.get(e) == "idle" and not(first.get(e))
+    all {
+      users < USERS,
+      hostUp.get(e),
+      not(hostHold.get(e)),
+      // (an idle host with a queue passes it first: the words come after it)
+      (conv.get(e) == "idle" and outbox.get(e) == Set() and not(outStart.get(e)))
+        or (conv.get(e) == "closed" and spawned and e == cur - 1),
+      users' = users + 1,
+      passed' = passed.set(e, passed.get(e).union(Set(0))),
+      if (conv.get(e) == "idle") all {
+        conv' = conv.set(e, "working"), acted' = false,
+      } else all { conv' = conv, acted' = acted },
+      outStart' = outStart, outbox' = outbox,
+      told' = if (t) told.set(e, told.get(e).union(unread)) else told,
+      first' = if (t) first.set(e, true) else first,
+      ignored' = ignored,
+      cur' = cur, hostUp' = hostUp, relaunch' = relaunch, spawned' = spawned,
+      misses' = misses, deaths' = deaths, fails' = fails,
+      keepMsgs, keepHold, keepPrompt, keepMemo, keepBad,
+      tell' = if (t) false else tell,
+      // the Stop of a turn the user started removes the kick mark
+      kick' = if (e == cur and conv.get(e) == "idle") false else kick,
+      notes' = notes,
+    }
   }
 
   action HoldExpire = all {
     hold or Es.exists(e => hostHold.get(e)),
     hold' = false,
     hostHold' = Es.mapBy(e => false),
-    keepMsgs, keepHost, keepTurn, keepConv, keepPrompt, keepMemo, keepCounts, keepBad,
+    keepMsgs, keepHost, keepTurn, keepConv, keepPrompt, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   action HostDie(e: int): bool = all {
@@ -377,19 +430,94 @@ module Handoff {
     cur' = cur, relaunch' = relaunch, spawned' = spawned,
     misses' = misses, fails' = fails, users' = users,
     told' = told, ignored' = ignored, first' = first, acted' = false,
-    keepMsgs, keepHold, keepPrompt, keepMemo, keepBad,
+    keepMsgs, keepHold, keepPrompt, keepMemo, keepBad, keepWake,
+  }
+
+  // TERM: the user runs /clear at the idle terminal banto (not in the last conversation of the bounds). The
+  // SessionStart of the new conversation (handoff::wake): with the mark, it removes it, gives the note and the unread
+  // counts as the start context and places the kick mark; the fix does the same without a note when messages delivered
+  // to the old conversation are unread
+  action Clear(e: int): bool = {
+    val t = pending or (not(CLEAR_SILENT) and unread.exists(m => sent.get(m)))
+    all {
+      TERM,
+      e == cur,
+      e < E,
+      conv.get(e) == "idle",
+      outbox.get(e) == Set(), not(outStart.get(e)),
+      conv' = conv.set(e, "closed").set(e + 1, "idle"),
+      cur' = e + 1,
+      hostUp' = hostUp.set(e, false).set(e + 1, true),
+      passed' = passed.set(e, Set()),
+      outbox' = outbox, outStart' = outStart,
+      memo' = "none", big' = false,
+      pending' = (pending and WAKE_KEEPS_MARK),
+      tell' = t, kick' = t,
+      notes' = if (pending) notes + 1 else notes,
+      acted' = false, told' = told, ignored' = ignored, first' = first,
+      relaunch' = relaunch, spawned' = spawned,
+      keepMsgs, keepHold, keepPrompt, keepCounts, keepBad,
+    }
+  }
+
+  // TERM: the watcher wakes the idle new conversation once for the kick mark; its turn starts with the start context
+  action Kick(e: int): bool = all {
+    TERM,
+    e == cur,
+    kick,
+    conv.get(e) == "idle",
+    outbox.get(e) == Set(), not(outStart.get(e)),
+    conv' = conv.set(e, "working"),
+    acted' = false,
+    told' = if (tell and not(first.get(e))) told.set(e, told.get(e).union(unread)) else told,
+    first' = first.set(e, true),
+    tell' = false, kick' = false, notes' = notes,
+    ignored' = ignored,
+    cur' = cur, hostUp' = hostUp, relaunch' = relaunch, spawned' = spawned,
+    keepMsgs, keepHost, keepHold, keepPrompt, keepMemo, keepCounts, keepBad,
+  }
+
+  // SWAP: bnt banto start --sdk --take-over while the SDK banto lives (not in the last conversation of the bounds): a
+  // new host on its own terminal, before its claim; the old rows are closed and the old host gets no more messages
+  // (what it had queued or passed stays with it). The fix tells the new conversation of the messages delivered to the
+  // old one and unread: a start text when there are some, and the start context of its first turn
+  action Swap(e: int): bool = {
+    val t = not(SWAP_SILENT)
+    val text = if (t and unread.exists(m => sent.get(m))) "pending" else "none"
+    all {
+      SWAP,
+      not(TERM),
+      e == cur,
+      e < E,
+      open(e),
+      not(spawned),
+      prompt.get(e) != "pending",
+      conv' = conv.set(e, "closed").set(e + 1, "pre"),
+      cur' = e + 1,
+      hostUp' = hostUp.set(e, false).set(e + 1, true),
+      outbox' = outbox.set(e, Set()), passed' = passed.set(e, Set()), outStart' = outStart.set(e, false),
+      relaunch' = false, spawned' = false,
+      // the hold is for the old terminal
+      hold' = false, hostHold' = hostHold.set(e, false),
+      prompt' = prompt.set(e + 1, text), carried' = carried.set(e + 1, Set()),
+      memo' = "none", big' = false, pending' = pending,
+      tell' = t, kick' = kick, notes' = notes,
+      acted' = false, told' = told, ignored' = ignored, first' = first,
+      keepMsgs, keepCounts, keepBad,
+    }
   }
 
   val Finished = not(alive) or (unread == Set() and not(Es.exists(e => conv.get(e) == "working"))
     and not(spawned) and not(Es.exists(e => outStart.get(e) or outbox.get(e) != Set())))
   action Quiet: bool = all {
     Finished,
-    keepMsgs, keepHost, keepTurn, keepConv, keepHold, keepPrompt, keepMemo, keepCounts, keepBad,
+    keepMsgs, keepHost, keepTurn, keepConv, keepHold, keepPrompt, keepMemo, keepCounts, keepBad, keepWake,
   }
 
   // The steps the system owes, in one predicate: the banto's turn and its end, the replacement, bnt sdk relaunch, the
-  // claim, the start text, the hold's release and its time, the deliveries and the host's passes (the steps of the
-  // environment, such as a post, the context growing, the user's words, a host that ends, may happen but are not
+  // claim, the start text, the hold's release and its time, the deliveries, the host's passes and the kick (the steps of
+  // the environment, such as a post, the context growing, the user's words, a /clear, a take-over, a host that ends,
+  // may happen but are not
   // owed). Stuck: none of them can happen, and the run is not finished (the explicit search runs with deadlock
   // checking off, so the bounded property names it)
   val CanStep = Finished or (spawned and conv.get(cur) == "pre") or hold or Es.exists(e => hostHold.get(e))
@@ -402,7 +530,8 @@ module Handoff {
       or (conv.get(e) == "idle" and wakers != Set() and not(relaunch)
         and (prompt.get(e) != "pending" or NO_PROMPT_FIRST) and not(hostHold.get(e)) and outbox.get(e) == Set()
         and not(outStart.get(e)))
-      or (conv.get(e) == "idle" and (outStart.get(e) or outbox.get(e) != Set()))))
+      or (conv.get(e) == "idle" and (outStart.get(e) or outbox.get(e) != Set()))
+      or (TERM and kick and conv.get(e) == "idle" and outbox.get(e) == Set() and not(outStart.get(e)))))
   val Stuck = not(CanStep)
 
   action init = all {
@@ -434,6 +563,9 @@ module Handoff {
     badPrompt' = false,
     badLost' = false,
     age' = 0,
+    tell' = false,
+    kick' = false,
+    notes' = 0,
   }
 
   pure def min(a: int, b: int): int = if (a < b) a else b
@@ -449,7 +581,7 @@ module Handoff {
     nondet e = Es.oneOf()
     any {
       Post(m), ContextGrow, BantoTurn(e), TurnEnd(e), Replace(e), Relaunch, Claim(e), PassPrompt(e), ReleaseHold(e),
-      Deliver(e), HostPass(e), UserInput(e), HoldExpire, HostDie(e), Quiet,
+      Deliver(e), HostPass(e), UserInput(e), HoldExpire, HostDie(e), Clear(e), Kick(e), Swap(e), Quiet,
     }
   }
 
@@ -466,9 +598,12 @@ module Handoff {
   val PromptBeforeMessages = not(badPrompt)
   // 21. after a replacement, an unread message is read within K_READ steps while the banto lives (and the run does
   // not stop before)
+  // (also after a /clear of a terminal banto and a take-over)
   val NewBantoReadsWithinK = K_READ < 0 or (age <= K_READ and not(cur > 1 and unread != Set() and alive and Stuck))
+  // a terminal banto's note is given at most once: the SessionStart that gives it removes the mark
+  val NoteGivenOnce = notes <= 1
 
-  val Safety = NoInputLostOnRelaunch and PromptBeforeMessages
+  val Safety = NoInputLostOnRelaunch and PromptBeforeMessages and NoteGivenOnce
   val Bounded = NewBantoReadsWithinK
 
   val TypeOK = all {
@@ -500,6 +635,9 @@ module Handoff {
     badPrompt.in(Set(false, true)),
     badLost.in(Set(false, true)),
     age.in(0.to(if (K_READ < 0) 0 else K_READ + 1)),
+    tell.in(Set(false, true)),
+    kick.in(Set(false, true)),
+    notes.in(0.to(E)),
   }
 
   val Lemmas = all {
@@ -531,6 +669,11 @@ module Handoff {
     // the turn
     acted implies conv.get(cur) == "working",
     relaunch implies memo == "placed",
+    // the terminal path: a kick and a given note only for a terminal banto; a placed note was not given yet
+    TERM implies (not(relaunch) and not(spawned) and Es.forall(e => prompt.get(e) == "none")),
+    kick implies TERM,
+    notes > 0 implies TERM,
+    (TERM and pending) implies notes == 0,
   }
 
   val Ind = TypeOK and Lemmas and Safety
@@ -542,7 +685,8 @@ module Handoff {
 // the safety properties (the inductive invariant Ind) with three conversations (two replacements)
 module HandoffBase {
   import Handoff(E = 3, M = 1.to(2), MISS = 1, MISS_UNTIL = 3, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = -1,
-    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false).*
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
 
   // the user's words start a turn; past the threshold the Stop asks for the note once, and the turn goes on
   run stopAsksForTheNoteTest =
@@ -571,26 +715,78 @@ module HandoffBase {
 // conversation)
 module HandoffAll {
   import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
-    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false).*
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
 }
 
 // broken variants: each must break its property
 module HandoffNoCarry {
   import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 2, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = -1,
-    NO_CARRY = true, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false).*
+    NO_CARRY = true, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
 }
 
 module HandoffNoPromptFirst {
   import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 2, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = -1,
-    NO_CARRY = false, NO_PROMPT_FIRST = true, NO_START_TEXT = false, NO_CARRY_PROMPT = false).*
+    NO_CARRY = false, NO_PROMPT_FIRST = true, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
 }
 
 module HandoffNoCarryPrompt {
   import Handoff(E = 3, M = Set(1), MISS = 0, MISS_UNTIL = 0, DEATHS = 0, FAILS = 1, USERS = 2, K_READ = -1,
-    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = true).*
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = true,
+    TERM = false, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
 }
 
 module HandoffNoStartText {
   import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
-    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = true, NO_CARRY_PROMPT = false).*
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = true, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
+}
+
+// the terminal path and the take-over: the safety properties (the inductive invariant Ind) with three conversations
+module HandoffTermBase {
+  import Handoff(E = 3, M = 1.to(2), MISS = 1, MISS_UNTIL = 3, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = -1,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = true, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
+
+}
+
+module HandoffSwapBase {
+  import Handoff(E = 3, M = 1.to(2), MISS = 1, MISS_UNTIL = 3, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = -1,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = true, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
+}
+
+// every reachable state of the terminal path with one /clear, and of one take-over, the bounded property
+module HandoffTerm {
+  import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = true, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
+}
+
+module HandoffSwap {
+  import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = true, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = false).*
+}
+
+// broken variant: two /clears give the same note twice
+module HandoffWakeKeepsMark {
+  import Handoff(E = 3, M = Set(1), MISS = 0, MISS_UNTIL = 0, DEATHS = 0, FAILS = 0, USERS = 1, K_READ = -1,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = true, SWAP = false, WAKE_KEEPS_MARK = true, CLEAR_SILENT = false, SWAP_SILENT = false).*
+}
+
+// today: the code does not hold these yet (each breaks its property; the fix moves it to the broken variants)
+module HandoffTodayClearSilent {
+  import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = true, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = true, SWAP_SILENT = false).*
+}
+
+module HandoffTodaySwapSilent {
+  import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
+    NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
+    TERM = false, SWAP = true, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = true).*
 }
