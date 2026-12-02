@@ -189,8 +189,8 @@ module Mail {
   var wage: str -> int
   // steps message 1 has been unread to a recipient that is gone, the banto not told; steps an agent has been blocked or
   // limited with a message unread, not alarmed
-  var tage: int
-  var sage: str -> int
+  var tellAge: int
+  var stuckAge: str -> int
 
   pure val States = Set("none", "unread", "read", "withdrawn")
   pure val Agents = Set("idle", "working", "blocked", "limited", "lifted", "gone")
@@ -654,8 +654,8 @@ module Mail {
     missedStop' = false, oldReturn' = false, waitSkipped' = false,
     age' = 0,
     wage' = R.mapBy(r => 0),
-    tage' = 0,
-    sage' = R.mapBy(r => 0),
+    tellAge' = 0,
+    stuckAge' = R.mapBy(r => 0),
   }
 
   action init = {
@@ -675,9 +675,9 @@ module Mail {
       else if (Set("loop", "seen").contains(wph.get(q))) wage.get(q)
       else 0),
     // the tell clocks look at the state before the step, as the others do, and start again from 0 when it is over
-    tage' = if (K_TELL < 0 or rcpt.get(1) != r) tage else if (deadUntold(1)) min(tage + 1, K_TELL + 1) else 0,
-    sage' = R.mapBy(q =>
-      if (q != r or K_TELL < 0) sage.get(q) else if (stuckUntold(q)) min(sage.get(q) + 1, K_TELL + 1) else 0),
+    tellAge' = if (K_TELL < 0 or rcpt.get(1) != r) tellAge else if (deadUntold(1)) min(tellAge + 1, K_TELL + 1) else 0,
+    stuckAge' = R.mapBy(q =>
+      if (q != r or K_TELL < 0) stuckAge.get(q) else if (stuckUntold(q)) min(stuckAge.get(q) + 1, K_TELL + 1) else 0),
   }
 
   pure def min(a: int, b: int): int = if (a < b) a else b
@@ -732,14 +732,14 @@ module Mail {
   val DeliveredOnce = M.forall(m => pushes.get(m) <= 1 + backs.get(m))
   // 8. the banto is told of an unread message whose recipient is gone, also when it was sent: within K_TELL steps of
   // its recipient (the clock follows message 1), and the run does not stop before
-  val DeadRecipientIsTold = (K_TELL < 0 or tage <= K_TELL) and not(Stuck and M.exists(m => deadUntold(m)))
+  val DeadRecipientIsTold = (K_TELL < 0 or tellAge <= K_TELL) and not(Stuck and M.exists(m => deadUntold(m)))
   // 9. the banto is told of an agent that is blocked or limited, and an agent whose limit ended is started again (the
   // run does not stop before)
   val StuckAgentIsTold = not(Stuck and R.exists(r =>
     (Stalled.contains(agent.get(r)) and not(alarmed.get(r))) or agent.get(r) == "lifted"))
   // 12. an agent blocked or limited with a message unread is told to the banto (the alarm) within K_TELL steps of the
   // agent, and the run does not stop before
-  val StuckAgentToldWithinK = K_TELL < 0 or R.forall(r => sage.get(r) <= K_TELL and not(stuckUntold(r) and Stuck))
+  val StuckAgentToldWithinK = K_TELL < 0 or R.forall(r => stuckAge.get(r) <= K_TELL and not(stuckUntold(r) and Stuck))
   // 10. a lead's wait does not end at its limit while a party's stop or end is new: it returns for it
   val WaitReturnsOnStop = not(missedStop)
   // 11. a lead's wait returns for a party only for a new stop or end: not for one it returned for before, and not for
@@ -784,8 +784,8 @@ module Mail {
     waitSkipped.in(Set(false, true)),
     age.in(0.to(max(K_MAIL + 1, 0))),
     wage.in(setOfMaps(R, 0.to(max(K_WAIT + 1, 0)))),
-    tage.in(0.to(max(K_TELL + 1, 0))),
-    sage.in(setOfMaps(R, 0.to(max(K_TELL + 1, 0)))),
+    tellAge.in(0.to(max(K_TELL + 1, 0))),
+    stuckAge.in(setOfMaps(R, 0.to(max(K_TELL + 1, 0)))),
   }
 
   val Lemmas = all {
