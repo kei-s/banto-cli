@@ -339,8 +339,9 @@ worker:
 3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file, or the theme)
 4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} automerge enable [--method m]
    (m is merge|squash|rebase. Without it, the same as the last merged PR; if unreadable, merge; if not allowed, the first allowed).
-   If behind, it does not enable ({BIN} sync first). Enable it even if another job in the same repo is in auto-merge (strict mode and
-   required checks keep the order). To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
+   If the base requires up-to-date branches (strict) and the head is behind, it does not enable ({BIN} sync first).
+   Enable it even if another job in the same repo is in auto-merge (strict mode and required checks keep the order).
+   To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
 5. Wait: with auto-merge enabled, {BIN} finish hold --result success (bnt watches the PR while held and wakes the banto on merged,
    closed, a failed required check, auto-merge off, or gh unreadable; the banto's {BIN} reopen brings you back to {BIN} next).
    Serial merge (queued, not enabled): run {BIN} wait --pr --message --timeout {bg} once with Bash run_in_background (returns on merge, behind,
