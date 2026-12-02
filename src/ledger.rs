@@ -19,7 +19,7 @@ use crate::space;
 use crate::timefmt;
 
 pub const SCHEMA_MAJOR: u32 = 1;
-pub const SCHEMA_MINOR: u32 = 9;
+pub const SCHEMA_MINOR: u32 = 10;
 
 /// How long to wait for the write lock (busy_timeout of [`Ledger::open`]).
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -75,6 +75,8 @@ CREATE TABLE tasks(job TEXT NOT NULL, task TEXT NOT NULL, wave INTEGER, verify T
 CREATE TABLE terms(name TEXT PRIMARY KEY, job TEXT, role TEXT NOT NULL, bind TEXT, session_id TEXT,
   status TEXT, status_at INTEGER, resident INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX terms_bind ON terms(bind) WHERE bind IS NOT NULL;
+CREATE TABLE term_sessions(term TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, job TEXT, at INTEGER NOT NULL,
+  PRIMARY KEY(term, session_id));
 CREATE TABLE declares(job TEXT PRIMARY KEY, repo TEXT, paths TEXT NOT NULL, shared TEXT NOT NULL, base_branch TEXT,
   exclusive INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE ops(job TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL, detail TEXT, at INTEGER, PRIMARY KEY(job, key));
@@ -211,6 +213,17 @@ WHERE result IN ",
         ),
         backup: true,
     },
+    // 1.10: every session a terminal has had (terms.session_id keeps only the current one); the current sessions are
+    // copied in, with the terminal's last status time as the time first seen
+    MinorStep {
+        to: 10,
+        done: |c| has_table(c, "term_sessions"),
+        sql: "CREATE TABLE term_sessions(term TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, job TEXT, at INTEGER NOT NULL,
+  PRIMARY KEY(term, session_id));
+INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
+  SELECT name, session_id, role, job, coalesce(status_at, 0) FROM terms WHERE session_id IS NOT NULL;",
+        backup: false,
+    },
 ];
 
 fn has_column(c: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
@@ -258,6 +271,7 @@ pub const TABLES: &[&str] = &[
     "deliveries",
     "tasks",
     "terms",
+    "term_sessions",
     "declares",
     "ops",
     "queue",
