@@ -20,6 +20,8 @@ Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
+Mail MailDeadSentSilent invariant:DeadRecipientIsTold
+Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Mail MailTodaySendGap invariant:NoSendWhileWaiting
 Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
