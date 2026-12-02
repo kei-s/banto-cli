@@ -1,6 +1,6 @@
 # A wait at its limit does not wait for a delivery that is sending
 
-Date: 2026-12-02. PR: #?
+Date: 2026-12-02. PR: #15
 
 ## Context
 
