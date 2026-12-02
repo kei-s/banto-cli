@@ -9,8 +9,8 @@ on:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
+# no permission at the workflow level; the job asks for what it needs
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -20,6 +20,11 @@ jobs:
     # only while the repository is public (GitHub-hosted runners are billed for private repositories); skipped otherwise
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15
+    # gh release create makes the release and uploads its files
+    permissions:
+      contents: write
+    # successful runs take about 4 minutes, with no cache of the tools
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
