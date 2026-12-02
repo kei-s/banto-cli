@@ -7,6 +7,8 @@
 # - checks: lint-rust when Rust changed, lint-sh when a shell script under scripts/ or tests/common/ changed
 # - the map name e2e is not a test binary but mise run test-e2e (the scenario tests), run after the chosen tests and
 #   checks; everything (mise run ci) already includes it, so it is not run twice
+# - then scripts/spec-changed with the same base: the Quint models the change touches (it exits at once when none);
+#   mise run ci runs it too, with the base in BANTO_VERIFY_BASE
 # - BANTO_VERIFY_SCOPE=integration runs everything (mise run ci), unless BANTO_VERIFY_FULL_DONE=1 says the same
 #   integration verify already ran everything through the project's verify_full
 # - --check-map: print each gap of the map and exit non-zero if there is one (mise run lint-sh runs it)
@@ -88,6 +90,8 @@ default_base() {
   esac
 }
 base="${1:-${BANTO_VERIFY_BASE:-$(default_base)}}"
+# mise run ci runs scripts/spec-changed, which reads the base from here
+export BANTO_VERIFY_BASE="${base}"
 
 if [ "${BANTO_VERIFY_SCOPE:-}" = "integration" ] && [ "${BANTO_VERIFY_FULL_DONE:-}" = "1" ]; then
   echo "test-changed: the same integration verify already ran everything (BANTO_VERIFY_FULL_DONE=1); nothing to run"
@@ -223,3 +227,4 @@ fi
 for c in ${after}; do
   mise run "${c}"
 done
+sh scripts/spec-changed "${base}"
