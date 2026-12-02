@@ -29,9 +29,9 @@
 //!     busy verify-start (else verify-done) to the next verify-start that ran
 //! - `--cache` counts prompt cache misses per role (banto, lead, worker, reviewer) instead, from the agent's conversation
 //!   records (read through [`crate::agent`]; nothing is written):
-//!   - sessions: the session_id of each convs row (with its work folder) and of each terms row (the session the
-//!     terminal is bound to now; earlier sessions of a terminal are not in the ledger). One whose record is not found
-//!     (or whose agent's usage bnt cannot read) is counted as not_found
+//!   - sessions: the session_id of each convs row (with its work folder) and every session each terminal has had
+//!     (the term_sessions rows, earlier ones too, not only the current terms.session_id). One whose record is not
+//!     found (or whose agent's usage bnt cannot read) is counted as not_found
 //!   - turns: the assistant turns of the main conversation whose answer is in the period
 //!   - a miss: the previous turn of the same session had a context (input + cache write + cache read) of at least
 //!     [`CACHE_MIN_PREV_CTX`] tokens, and this turn read less than [`CACHE_HIT_SHARE`] of it from the cache
@@ -666,11 +666,11 @@ impl CacheCount {
     }
 }
 
-/// The sessions bnt recorded: session_id → (role, work folder when known). convs has the work folder; terms has the
-/// session each terminal is bound to now. The ui role has no conversation of its own and is not counted.
+/// The sessions bnt recorded: session_id → (role, work folder when known). convs has the work folder; term_sessions
+/// has every session each terminal has had. The ui role has no conversation of its own and is not counted.
 fn recorded_sessions(conn: &Connection) -> Res<BTreeMap<String, (RoleKind, Option<PathBuf>)>> {
     let mut m = BTreeMap::new();
-    let mut q = conn.prepare("SELECT role, session_id FROM terms WHERE session_id IS NOT NULL")?;
+    let mut q = conn.prepare("SELECT role, session_id FROM term_sessions")?;
     let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     for row in rows {
         let (role, sid) = row?;
