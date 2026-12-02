@@ -47,7 +47,8 @@ heap="${heap:--Xmx2g}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/spec-verify.XXXXXX")
 trap 'rm -rf "${work}"' EXIT INT TERM
 printf '{"maxHeap": "%s", "workers": "4"}\n' "${heap}" >"${work}/tlc.json"
-# a port of this run for the Apalache server that quint starts (a server another run started is not shared)
+# a port of this run for the Apalache server that quint starts, for every line (the TLC backend starts one too): a
+# server another run started is not shared, and two runs at once do not take the same port
 port=$((20000 + $$ % 20000))
 
 want=" "
@@ -81,10 +82,10 @@ while read -r module instance result; do
     *Base) set -- --main="${instance}" --inductive-invariant=Ind --invariant=Safety \
       --server-endpoint="localhost:${port}" --verbosity=3 ;;
     *) case "${result}" in
-      invariant:*) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" --verbosity=3 \
-        --invariant="${result#invariant:}" ;;
-      *) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" --verbosity=3 \
-        --invariant=Bounded ;;
+      invariant:*) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" \
+        --server-endpoint="localhost:${port}" --verbosity=3 --invariant="${result#invariant:}" ;;
+      *) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" \
+        --server-endpoint="localhost:${port}" --verbosity=3 --invariant=Bounded ;;
     esac ;;
   esac
   start=$(date +%s)

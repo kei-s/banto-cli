@@ -1,5 +1,6 @@
-//! scripts/spec-changed on a throwaway repository with two models: which models a change picks (--list), and that a
-//! run with nothing to check, or on GitHub Actions, exits 0 without quint (the PATH has none).
+//! scripts/spec-changed on a throwaway repository with two models: which models and which lines of spec/expect.txt a
+//! change picks (--list), and that a run with nothing to check, or on GitHub Actions, exits 0 without quint (the PATH
+//! has none).
 
 // clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -11,9 +12,52 @@ use std::process::{Command, Output};
 
 use common::{Sandbox, git_in, init_repo, path_with_git};
 
+/// Slots: the model's own module (the shared part) and three instances, each a module of its own
+const SLOTS: &str = "// Slots: the slots
+module Slots {
+  const N: int
+  val Safety = N > 0
+}
+
+// one slot
+module SlotsBase {
+  import Slots(N = 1).*
+}
+
+module SlotsTwo {
+  import Slots(N = 2).*
+}
+
+// a broken variant
+module SlotsNoFlock {
+  import Slots(N = 1).*
+}
+";
+
+const EXPECT: &str = "# the lines
+Slots SlotsBase pass
+Slots SlotsTwo pass
+Slots SlotsNoFlock invariant:AtMostNSlots
+Mail MailBase pass
+";
+
 struct Repo {
     s: Sandbox,
     path: String,
+}
+
+/// What --list printed: the models (spec steps) and the lines of spec/expect.txt (spec-verify), each with its why
+#[derive(Debug, PartialEq)]
+struct Listed {
+    models: Vec<String>,
+    lines: Vec<String>,
+}
+
+fn listed(models: &[&str], lines: &[&str]) -> Listed {
+    Listed {
+        models: models.iter().map(|m| m.to_string()).collect(),
+        lines: lines.iter().map(|m| m.to_string()).collect(),
+    }
 }
 
 impl Repo {
@@ -25,11 +69,8 @@ impl Repo {
         };
         init_repo(&r.s.dir, &r.path, &r.repo(), "main");
         r.write("spec/map.txt", "# the map\nsrc/slot.rs spec/Slots.qnt\n");
-        r.write(
-            "spec/expect.txt",
-            "Slots SlotsBase pass\nMail MailBase pass\n",
-        );
-        r.write("spec/Slots.qnt", "module Slots {}\n");
+        r.write("spec/expect.txt", EXPECT);
+        r.write("spec/Slots.qnt", SLOTS);
         r.write("spec/Mail.qnt", "module Mail {}\n");
         r.write("src/slot.rs", "\n");
         r.write("docs/a.md", "a\n");
@@ -75,8 +116,8 @@ impl Repo {
         c.output().unwrap()
     }
 
-    /// The models --list picks against main, each with the file that picked it
-    fn picked(&self) -> Vec<String> {
+    /// What --list prints against main
+    fn listed(&self) -> Listed {
         let o = self.run(&["--list", "main"], &[]);
         let out = String::from_utf8_lossy(&o.stdout).to_string();
         assert_eq!(
@@ -85,31 +126,95 @@ impl Repo {
             "{out}{}",
             String::from_utf8_lossy(&o.stderr)
         );
-        out.lines()
-            .filter(|l| l.starts_with("  "))
-            .map(|l| l.trim().to_string())
-            .filter(|l| l != "(none)")
-            .collect()
+        let mut l = listed(&[], &[]);
+        // the heading above an item: Some(true) the lines, Some(false) the models
+        let mut in_lines = None;
+        for line in out.lines() {
+            let Some(item) = line.strip_prefix("  ") else {
+                in_lines = if line.starts_with("Lines of") {
+                    Some(true)
+                } else if line.starts_with("Models") {
+                    Some(false)
+                } else {
+                    None
+                };
+                continue;
+            };
+            match (in_lines, item) {
+                (_, "(none)") => {}
+                (Some(true), _) => l.lines.push(item.to_string()),
+                (Some(false), _) => l.models.push(item.to_string()),
+                (None, _) => panic!("an item under no known heading: {item}\n{out}"),
+            }
+        }
+        l
     }
 }
 
+/// A mapped code file runs the spec steps of its model and picks no line: the model and its lines did not change
 #[test]
-fn a_mapped_file_picks_its_model_only() {
+fn a_mapped_file_picks_its_model_and_no_line() {
     let r = Repo::new();
     r.commit("src/slot.rs", "fn a() {}\n");
-    assert_eq!(r.picked(), ["Slots (src/slot.rs)"]);
+    assert_eq!(r.listed(), listed(&["Slots (src/slot.rs)"], &[]));
 }
 
 #[test]
-fn a_changed_model_or_expect_line_picks_that_model() {
+fn a_change_inside_one_instance_picks_its_line_only() {
     let r = Repo::new();
-    r.commit("spec/Mail.qnt", "module Mail { }\n");
-    assert_eq!(r.picked(), ["Mail (spec/Mail.qnt)"]);
+    r.commit(
+        "spec/Slots.qnt",
+        &SLOTS.replace(
+            "module SlotsNoFlock {\n  import Slots(N = 1).*",
+            "module SlotsNoFlock {\n  import Slots(N = 3).*",
+        ),
+    );
+    assert_eq!(
+        r.listed(),
+        listed(
+            &["Slots (spec/Slots.qnt)"],
+            &["Slots SlotsNoFlock invariant:AtMostNSlots (spec/Slots.qnt: inside SlotsNoFlock)"]
+        )
+    );
+}
 
+/// A change to the model's own module picks the *Base lines; the other lines are left to GitHub
+#[test]
+fn a_change_to_the_shared_part_picks_the_base_lines() {
     let r = Repo::new();
-    // uncommitted: the old line of Slots goes
-    r.write("spec/expect.txt", "Mail MailBase pass\n");
-    assert_eq!(r.picked(), ["Slots (spec/expect.txt)"]);
+    // uncommitted
+    r.write("spec/Slots.qnt", &SLOTS.replace("N > 0", "N >= 1"));
+    assert_eq!(
+        r.listed(),
+        listed(
+            &["Slots (spec/Slots.qnt)"],
+            &["Slots SlotsBase pass (shared part of spec/Slots.qnt)"]
+        )
+    );
+}
+
+#[test]
+fn a_changed_expect_line_picks_that_line() {
+    let r = Repo::new();
+    r.commit(
+        "spec/expect.txt",
+        &EXPECT.replace("AtMostNSlots", "QueueOrder"),
+    );
+    assert_eq!(
+        r.listed(),
+        listed(
+            &["Slots (spec/expect.txt)"],
+            &["Slots SlotsNoFlock invariant:QueueOrder (spec/expect.txt)"]
+        )
+    );
+
+    // uncommitted: a line that went has nothing to check
+    let r = Repo::new();
+    r.write(
+        "spec/expect.txt",
+        &EXPECT.replace("Mail MailBase pass\n", ""),
+    );
+    assert_eq!(r.listed(), listed(&["Mail (spec/expect.txt)"], &[]));
 }
 
 /// A change no model maps to picks nothing, and a run then exits 0 without quint; on GitHub Actions a run checks nothing
@@ -118,7 +223,7 @@ fn a_changed_model_or_expect_line_picks_that_model() {
 fn nothing_picked_or_github_runs_no_quint() {
     let r = Repo::new();
     r.commit("docs/a.md", "b\n");
-    assert!(r.picked().is_empty());
+    assert_eq!(r.listed(), listed(&[], &[]));
     let o = r.run(&["main"], &[]);
     assert_eq!(
         o.status.code(),
@@ -139,12 +244,13 @@ fn nothing_picked_or_github_runs_no_quint() {
     assert_ne!(o.status.code(), Some(0), "quint ran with no quint on PATH");
 }
 
-/// A change to the spec tooling runs the spec steps of every model, with no model picked for spec-verify
+/// A change to the spec tooling runs the spec steps of every model, with no line picked for spec-verify
 #[test]
 fn a_tooling_change_checks_every_model() {
     let r = Repo::new();
     r.write("mise.toml", "\n");
-    assert!(r.picked().is_empty());
+    r.commit("spec/Slots.qnt", &SLOTS.replace("N > 0", "N >= 1"));
+    assert!(r.listed().lines.is_empty());
     let o = r.run(&["main"], &[]);
     assert_ne!(o.status.code(), Some(0), "quint ran with no quint on PATH");
 }

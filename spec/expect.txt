@@ -21,6 +21,7 @@ Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
 Mail MailLandMarksEarly invariant:ReadIsDelivered
+Mail MailWaitOnSend invariant:NoWaitOnSend
 Mail MailBgWaitFound pass
 Mail MailStalls pass
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
