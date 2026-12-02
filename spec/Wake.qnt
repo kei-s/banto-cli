@@ -31,6 +31,8 @@
 // | BantoNew | a new conversation of the banto starts (handoff::is_banto_session gives the new session) |
 // | Hold, PrChange, PrMerge | flowcmd finish hold of a job with auto-merge; what heldpr::refresh reads of its PR |
 // | CloseMerged | no code yet: bnt reopens a held job whose PR merged by itself |
+// | Alarm(a) | a status read (the UI reads it every few seconds) shows the alarm of an answered ask that is not relayed |
+// |   | while the banto is gone or limited, or after its rewakes are used up (alarm::collect; banto-down, answer-wait) |
 //
 // What the model leaves out (also in the decision record):
 // - The watcher's exit 2 reaches the banto: the watcher ends only with its banto's conversation. The watcher marks
@@ -43,8 +45,9 @@
 //   every state have it alone (WakeFreeSlot); the inductive check (WakeBase) has all three.
 // - The held PR (HOLDS > 0): one job, one PR; its reasons are "trouble" (any change but the merge: behind, a failed
 //   check, auto-merge off, unreadable) and "merged".
-// - The alarm of an unrelayed ask is a value alarm::collect would compute at each status read (the UI reads it every
-//   few seconds), not a step.
+// - The alarm of an unrelayed ask is one step, Alarm(a), with no kind (banto-down and answer-wait are one alarm here),
+//   and once shown it stays until the ask is relayed: the model does not take it away when the banto works again.
+//   The other alarms of status (agent-blocked) are not in this model.
 module Wake {
   // the messages to the banto that wake it (question, final, a declaration, an info with --wake)
   const M: Set[int]
@@ -57,6 +60,8 @@ module Wake {
   const REWAKE_MAX: int
   // the bound of AnsweredAskRelayedWithinK (steps); -1 turns the clock off
   const K_ASK: int
+  // the bound of UnrelayedIsAlarmedWithinK (steps); -1 turns the clock off
+  const K_ALARM: int
   // the time-based reasons of this instance, of "stale", "held" and "free" (the free slot)
   const TIMED: Set[str]
   // how many times the banto may stop at its usage limit
@@ -132,6 +137,9 @@ module Wake {
   var deaths: int
   // steps an answered ask has been unrelayed with the banto able to work
   var askAge: int -> int
+  // the status showed the alarm of the ask; steps an ask has had a cause for the alarm (alarmCause) and none shown
+  var alarmShown: int -> bool
+  var alarmAge: int -> int
   // the usage limits so far; the new conversations so far
   var limits: int
   var gen: int
@@ -161,6 +169,10 @@ module Wake {
   def able: bool = alive and banto != "limited"
   def wakers: Set[int] = M.filter(m => msg.get(m) == "unread" and not(marked.get(m)))
   def unrelayed: Set[int] = A.filter(a => ask.get(a) == "answered")
+  // an answered ask waits on a banto that is gone or limited, or it is past its rewakes
+  def alarmCause(a: int): bool = ask.get(a) == "answered" and (not(able) or rw.get(a) >= REWAKE_MAX)
+  // the status read owes the alarm of the ask
+  def alarmOwed(a: int): bool = alarmed(a) and not(alarmShown.get(a))
   def rewakeDue: Set[int] = A.filter(a =>
     (ask.get(a) == "answered" or (RELAYED_REWAKE and ask.get(a) == "relayed"))
     and rwDue.get(a) and rw.get(a) < REWAKE_MAX and not(NO_REWAKE))
@@ -507,7 +519,7 @@ module Wake {
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
   }
 
-  val Finished = not(hold == "held" and prMerged) and (not(able) or
+  val Finished = not(hold == "held" and prMerged) and A.forall(a => not(alarmOwed(a))) and (not(able) or
     (M.forall(m => msg.get(m) != "unread") and unrelayed == Set() and Due == Set() and not(woke)))
   action Quiet: bool = all {
     Finished,
@@ -527,6 +539,7 @@ module Wake {
     or (surf == "sdk" and banto == "idle" and wakers == Set() and A.exists(a => askWakeDue(a)))
     or banto == "working"
     or (hold == "held" and prMerged and not(MERGE_WAKES_ONLY))
+    or A.exists(a => alarmOwed(a))
     or Finished
   val Stuck = not(CanStep)
 
@@ -549,6 +562,8 @@ module Wake {
     misses' = 0,
     deaths' = 0,
     askAge' = A.mapBy(a => 0),
+    alarmShown' = A.mapBy(a => false),
+    alarmAge' = A.mapBy(a => 0),
     limits' = 0,
     gen' = 0,
     askWoke' = A.mapBy(a => false),
@@ -574,6 +589,14 @@ module Wake {
 
   action tick: bool = all {
     askAge' = A.mapBy(a => if (K_ASK >= 0 and ask.get(a) == "answered" and able) min(askAge.get(a) + 1, K_ASK + 1) else askAge.get(a)),
+    alarmAge' = A.mapBy(a => if (K_ALARM >= 0 and alarmCause(a) and not(alarmShown.get(a))) min(alarmAge.get(a) + 1, K_ALARM + 1) else 0),
+  }
+
+  // the status read shows the alarm of an answered ask that has a cause for it (no step of the banto)
+  action Alarm(a: int): bool = all {
+    alarmOwed(a),
+    alarmShown' = alarmShown.set(a, true),
+    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepNew,
   }
 
   action system = {
@@ -581,16 +604,23 @@ module Wake {
     nondet a = A.oneOf()
     nondet x = Flags.oneOf()
     any {
-      Post(m), Raise(x), Answer(a), Minute(a),
-      WatchSee, WatchWake, SdkIdle, SdkAskWake(a), SdkTick,
-      BantoRead, BantoAnswer(a), BantoStop, BantoTurn, BantoDie, BantoLimit, BantoResume, BantoNew,
-      Hold, PrChange, PrMerge, CloseMerged,
-      Quiet,
+      all {
+        any {
+          Post(m), Raise(x), Answer(a), Minute(a),
+          WatchSee, WatchWake, SdkIdle, SdkAskWake(a), SdkTick,
+          BantoRead, BantoAnswer(a), BantoStop, BantoTurn, BantoDie, BantoLimit, BantoResume, BantoNew,
+          Hold, PrChange, PrMerge, CloseMerged,
+          Quiet,
+        },
+        alarmShown' = alarmShown,
+      },
+      Alarm(a),
     }
   }
 
-  // one step that takes action a (the tests use it to pick the action)
-  action by(a: bool): bool = all { a, tick, surf' = surf }
+  // one step that takes action a (the tests use it to pick the action); byAlarm takes the alarm of ask a
+  action by(a: bool): bool = all { a, alarmShown' = alarmShown, tick, surf' = surf }
+  action byAlarm(a: int): bool = all { Alarm(a), tick, surf' = surf }
 
   action step = all { system, tick, surf' = surf }
 
@@ -609,10 +639,13 @@ module Wake {
 
   // an answered ask that waits on a banto that is gone or limited, or that is past its rewakes, is in the alarms of
   // status (the alarm a status read would show; NO_UNRELAYED_ALARM: none)
-  def alarmed(a: int): bool =
-    not(NO_UNRELAYED_ALARM) and ask.get(a) == "answered" and (not(able) or rw.get(a) >= REWAKE_MAX)
+  def alarmed(a: int): bool = not(NO_UNRELAYED_ALARM) and alarmCause(a)
   // someone knows of every answered ask: the banto can work on it and the run goes on, or the alarm names it
   val UnrelayedIsAlarmed = A.forall(a => not(ask.get(a) == "answered" and not(alarmed(a)) and (not(able) or Stuck)))
+  // an answered ask that has a cause for the alarm is relayed or alarmed within K_ALARM steps (and the run does not
+  // stop before)
+  val UnrelayedIsAlarmedWithinK = K_ALARM < 0 or A.forall(a =>
+    alarmAge.get(a) <= K_ALARM and not(alarmCause(a) and not(alarmShown.get(a)) and Stuck))
   // no rewake is due for an ask that was relayed
   val NoWakeForRelayed = rewakeDue.forall(a => ask.get(a) == "answered")
   // every rewake names every answered ask that is not relayed
@@ -628,7 +661,7 @@ module Wake {
 
   val Safety = OneWakePerMessage and WokenIsReceived and BothSurfacesAgree and NoWakeForRelayed
     and EveryAnsweredAskNamed and NoLostAskAnswer and AskWakesBounded and HeldWakeOncePerHold
-  val Bounded = AnsweredAskRelayedWithinK and UnrelayedIsAlarmed and MergedHeldCloses
+  val Bounded = AnsweredAskRelayedWithinK and UnrelayedIsAlarmed and UnrelayedIsAlarmedWithinK and MergedHeldCloses
 
   val TypeOK = all {
     surf.in(Set("term", "sdk")),
@@ -649,6 +682,8 @@ module Wake {
     misses.in(0.to(MISS)),
     deaths.in(0.to(DEATHS)),
     askAge.in(setOfMaps(A, 0.to(if (K_ASK < 0) 0 else K_ASK + 1))),
+    alarmShown.in(setOfMaps(A, Set(false, true))),
+    alarmAge.in(setOfMaps(A, 0.to(if (K_ALARM < 0) 0 else K_ALARM + 1))),
     limits.in(0.to(LIMITS)),
     gen.in(0.to(GENS)),
     askWoke.in(setOfMaps(A, Set(false, true))),
@@ -692,7 +727,7 @@ module Wake {
 // the safety properties (the inductive invariant Ind) with two messages, two asks, every time-based reason, a limit, a
 // new conversation and two holds; the clock is off (K = -1)
 module WakeBase {
-  import Wake(M = 1.to(2), A = 1.to(2), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = 1.to(2), A = 1.to(2), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("stale", "held", "free"), LIMITS = 1, GENS = 1, ASK_WAKES_MAX = 1, HOLDS = 2, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -733,11 +768,13 @@ module WakeBase {
       .then(by(Answer(1)))
       .then(by(BantoDie))
       .expect(alarmed(1) and UnrelayedIsAlarmed)
+      .then(byAlarm(1))
+      .expect(alarmShown.get(1) and not(alarmOwed(1)))
 }
 
 // every state with one message, the bounded properties (two messages took three minutes; the inductive check has them)
 module WakeAll {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20, K_ALARM = 8,
     TIMED = Set("stale", "held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -748,7 +785,7 @@ module WakeAll {
 // every state with the free slot as the only time-based reason (beside the stale notice and the held PR it made the
 // search too large)
 module WakeFreeSlot {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20, K_ALARM = 8,
     TIMED = Set("free"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -758,7 +795,7 @@ module WakeFreeSlot {
 
 // every state with one message, one ask, a limit and a new conversation (no time-based reason)
 module WakeLimited {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20, K_ALARM = 8,
     TIMED = Set(), LIMITS = 1, GENS = 1, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -768,7 +805,7 @@ module WakeLimited {
 
 // every state with one message, one ask and the held job held twice
 module WakeHeld {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 2, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -778,7 +815,7 @@ module WakeHeld {
 
 // broken variants: each must break its property
 module WakeNoUnreadMark {
-  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("stale", "held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = true, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -787,7 +824,7 @@ module WakeNoUnreadMark {
 }
 
 module WakeMarkBeforePost {
-  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("stale", "held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = true, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -796,7 +833,7 @@ module WakeMarkBeforePost {
 }
 
 module WakeSdkSkipsHeld {
-  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("stale", "held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = true, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -806,7 +843,7 @@ module WakeSdkSkipsHeld {
 
 // WakeAll with no rewake
 module WakeNoRewake {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = 20, K_ALARM = -1,
     TIMED = Set("stale", "held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = true,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -817,7 +854,7 @@ module WakeNoRewake {
 // one rewake and one turn the banto ends without relaying: then only the block at Stop makes it relay (the same
 // instance with the block passes)
 module WakeNoStopBlock {
-  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 1, REWAKE_MAX = 1, K_ASK = 20,
+  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 1, REWAKE_MAX = 1, K_ASK = 20, K_ALARM = -1,
     TIMED = Set("stale", "held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = true, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -826,7 +863,7 @@ module WakeNoStopBlock {
 }
 
 module WakeRelayedRewake {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = true, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -836,7 +873,7 @@ module WakeRelayedRewake {
 
 // WakeHeld with no look at the hold
 module WakeHeldNoLiveCheck {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 2, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = true, HELD_MARK_DEFERRED = false,
@@ -846,7 +883,7 @@ module WakeHeldNoLiveCheck {
 
 // WakeHeld with the held mark of a deferred input
 module WakeHeldMarkDeferred {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 2, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = true,
@@ -854,11 +891,21 @@ module WakeHeldMarkDeferred {
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
 }
 
+// no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm on
+module WakeNoUnrelayedAlarm {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = 2,
+    TIMED = Set(), LIMITS = 1, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+}
+
 // today: the code does not hold these yet (each instance puts in one behavior of the code today)
 
 // an answered ask on a banto that is gone or limited
 module WakeTodayNoUnrelayedAlarm {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 1, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -869,7 +916,7 @@ module WakeTodayNoUnrelayedAlarm {
 // a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
 // turn the banto may spend on something else; no death, so no deferred input
 module WakeTodayMergeWakesOnly {
-  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 0, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 0, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 1, HELD_MAX = 1,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -879,7 +926,7 @@ module WakeTodayMergeWakesOnly {
 
 // a change of the PR that goes away and comes back in one hold
 module WakeTodayHeldReasonAgain {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 1, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -888,7 +935,7 @@ module WakeTodayHeldReasonAgain {
 }
 
 module WakeTodayAnswerBeforeRelay {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -898,7 +945,7 @@ module WakeTodayAnswerBeforeRelay {
 
 // two asks, one rewake each
 module WakeTodayRewakeNamesDue {
-  import Wake(M = Set(1), A = 1.to(2), MISS = 2, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1,
+  import Wake(M = Set(1), A = 1.to(2), MISS = 2, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
@@ -908,7 +955,7 @@ module WakeTodayRewakeNamesDue {
 
 // one ask and a new conversation
 module WakeTodayAskWakeEachConversation {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1,
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 0, GENS = 1, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
