@@ -1,6 +1,6 @@
 # CI pins mise to 2026.12.0, and the spec jobs install only their tools
 
-Date: 2026-12-02. PR: (this PR)
+Date: 2026-12-02. PR: #10
 
 ## Context
 
