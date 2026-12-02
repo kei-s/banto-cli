@@ -20,6 +20,12 @@
 // | WaitPrint(r) | workercmd::cmd_wait: message::inbox_peek and emit_reason (src/workercmd.rs); a worker's wait prints the Got line |
 // | WaitMark(r) | workercmd::cmd_wait: message::inbox_mark -> mark_read (a lead's wait only) |
 // | WaitDie(r) | the wait's process ends before it prints (stdout fails, the shell is killed) |
+// | LandStart(r) | bnt land (src/cli/land.rs): it holds the wait lock while it runs, as a wait does |
+// | LandAct(r) | bnt land acts on a report (verify, reviewer, merge, the integration verify, sync): it passes the report by its ID and leaves it unread; the integration verify and the VERIFY of sync run in a child |
+// | LandDone(r) | bnt land: the child of the long step ends |
+// | LandPoll(r) | (LAND_BLOCKS_ON_SYNC only) the land waits inside sync to its end and does not look at messages |
+// | LandTake(r) | bnt land: a message that is not a report it passes returns it (take_unread; the child of a long step goes on) |
+// | LandEnd(r) | bnt land stops or ends (Stopped:, the final draft, its limit): take_unread, then it prints and marks as a lead's wait does |
 // | Inbox(r) | bnt inbox: messageview::worker_inbox -> message::inbox_claim -> inbox_mark -> mark_read |
 // | Withdraw(m) | message::withdraw -> withdraw_row -> set_withdrawn |
 // | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock, else the turn ends |
@@ -76,11 +82,18 @@ module Mail {
   const SLOW_WAIT: bool
   // delivery to an idle terminal does not send (the recipient reads only in a turn it starts by itself)
   const LATE_SEND: bool
+  // the lead may run bnt land (a call counted with WAITS)
+  const LAND: bool
+  // the land waits for the VERIFY of sync in its own process, to its end, without looking at messages (pdk land)
+  const LAND_BLOCKS_ON_SYNC: bool
+  // the land marks a report read when it acts on it, before it prints it (pdk land)
+  const LAND_MARKS_EARLY: bool
 
   // MessageState (src/message.rs), with "none" before the post
   var st: int -> str
-  // the recipient, chosen at init
+  // the recipient, chosen at init; the message is a report (bnt report) that a land acts on, chosen at init
   var rcpt: int -> str
+  var rep: int -> bool
   // a deliveries row with result sent (deliver::was_sent)
   var sent: int -> bool
   // the post's own delivery has not run yet
@@ -97,10 +110,13 @@ module Mail {
   // the SDK host holds an input it has not passed yet (Kept)
   var hostq: str -> bool
   // the recipient's wait: "none", "loop" (waiting), "seen" and "reread" (only in the broken variants SLOW_WAIT and
-  // UNLOCK_BEFORE_REREAD), "got" (returned with
-  // messages, not printed), "shown" (a lead's wait printed the bodies, not marked)
+  // UNLOCK_BEFORE_REREAD), "land" (a lead's bnt land runs), "got" (returned with messages, not printed), "shown" (a
+  // lead's wait printed the bodies, not marked)
   var wph: str -> str
+  // the messages a wait returned with or printed; in "land", the reports the land acted on
   var wset: str -> Set[int]
+  // the land runs a long step (the integration verify, the VERIFY of sync) in a child
+  var lsync: str -> bool
   // the wait lock (wait::WaitLock)
   var wlock: str -> bool
   // counters of the bounded environment
@@ -116,9 +132,15 @@ module Mail {
 
   pure val States = Set("none", "unread", "read", "withdrawn")
   pure val Agents = Set("idle", "working", "gone")
-  pure val Phases = Set("none", "loop", "seen", "reread", "got", "shown")
+  pure val Phases = Set("none", "loop", "seen", "reread", "land", "got", "shown")
+  // the phases that hold the wait lock and return on a message
+  pure val Waiting = Set("loop", "seen", "land")
 
   def unreadTo(r: str): Set[int] = M.filter(m => rcpt.get(m) == r and st.get(m) == "unread")
+  // the unread messages that make r's wait return: all of them, but a land passes the reports
+  def wanted(r: str): Set[int] = if (wph.get(r) == "land") unreadTo(r).filter(m => not(rep.get(m))) else unreadTo(r)
+  // the unread reports a land has not acted on yet
+  def toAct(r: str): Set[int] = unreadTo(r).filter(m => rep.get(m) and not(wset.get(r).contains(m)))
   def alive(r: str): bool = agent.get(r) != "gone"
 
   // ---- delivery: deliver_inner for recipient r and the given messages, in one step ----
@@ -140,13 +162,13 @@ module Mail {
       backs' = backs,
       agent' = if (push and not(keptNow)) agent.set(r, "working") else agent,
       hostq' = if (keptNow) hostq.set(r, true) else hostq,
-      sendInWait' = (sendInWait or (push and surf.get(r) == "term" and Set("loop", "seen", "reread").contains(wph.get(r)))),
+      sendInWait' = (sendInWait or (push and surf.get(r) == "term" and Set("loop", "seen", "reread", "land").contains(wph.get(r)))),
       pushedWithdrawn' = (pushedWithdrawn or (push and s.exists(m => st.get(m) == "withdrawn"))),
     }
   }
 
   action keepMsgs = all { st' = st, inCtx' = inCtx }
-  action keepWait = all { wph' = wph, wset' = wset, wlock' = wlock, waits' = waits }
+  action keepWait = all { wph' = wph, wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync }
   action keepPush = all { sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn }
   action keepCounts = all { deaths' = deaths, turns' = turns }
 
@@ -190,6 +212,7 @@ module Mail {
     wset' = wset.set(r, Set()),
     wlock' = wlock.set(r, true),
     waits' = waits + 1,
+    lsync' = lsync,
     keepMsgs, keepPush, keepCounts,
     agent' = agent, pend' = pend,
   }
@@ -201,6 +224,7 @@ module Mail {
     wph' = wph.set(r, if (u == Set()) "none" else "got"),
     wset' = wset.set(r, u),
     wlock' = wlock.set(r, false),
+    lsync' = lsync.set(r, false),
     // a wait that returns with nothing: its Bash call ends, so a background wait's agent gets a turn too
     agent' = if (agent.get(r) == "idle") agent.set(r, "working") else agent,
     inCtx' = inCtx,
@@ -220,7 +244,7 @@ module Mail {
     wph.get(r) == "loop",
     unreadTo(r) != Set(),
     wph' = wph.set(r, "seen"),
-    wset' = wset, wlock' = wlock, waits' = waits,
+    wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync,
     keepMsgs, keepPush, keepCounts, agent' = agent, pend' = pend,
   }
 
@@ -230,7 +254,7 @@ module Mail {
     if (UNLOCK_BEFORE_REREAD) all {
       wph' = wph.set(r, "reread"),
       wlock' = wlock.set(r, false),
-      wset' = wset, waits' = waits,
+      wset' = wset, waits' = waits, lsync' = lsync,
       keepMsgs, keepPush, keepCounts, agent' = agent, pend' = pend,
     } else take(r, unreadTo(r)),
   }
@@ -257,7 +281,7 @@ module Mail {
       wph' = wph.set(r, "none"),
       wset' = wset.set(r, Set()),
     },
-    st' = st, wlock' = wlock, waits' = waits, keepPush, keepCounts, pend' = pend,
+    st' = st, wlock' = wlock, waits' = waits, lsync' = lsync, keepPush, keepCounts, pend' = pend,
   }
 
   // inbox_mark: the shown messages that are still unread become read (or done by kind)
@@ -266,7 +290,7 @@ module Mail {
     st' = M.mapBy(m => if (wset.get(r).contains(m) and st.get(m) == "unread") "read" else st.get(m)),
     wph' = wph.set(r, "none"),
     wset' = wset.set(r, Set()),
-    inCtx' = inCtx, wlock' = wlock, waits' = waits, agent' = agent, keepPush, keepCounts, pend' = pend,
+    inCtx' = inCtx, wlock' = wlock, waits' = waits, lsync' = lsync, agent' = agent, keepPush, keepCounts, pend' = pend,
   }
 
   action WaitDie(r: str): bool = all {
@@ -277,8 +301,74 @@ module Mail {
     wph' = wph.set(r, "none"),
     wset' = wset.set(r, Set()),
     wlock' = wlock.set(r, false),
+    lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
     keepMsgs, keepPush, agent' = agent, pend' = pend,
+  }
+
+  // ---- bnt land (a lead's): it holds the wait lock, acts on the reports and returns on any other message ----
+  action LandStart(r: str): bool = all {
+    LAND,
+    r == "lead",
+    agent.get(r) == "working",
+    wph.get(r) == "none",
+    not(wlock.get(r)),
+    waits < WAITS,
+    wph' = wph.set(r, "land"),
+    wset' = wset.set(r, Set()),
+    wlock' = wlock.set(r, true),
+    waits' = waits + 1,
+    lsync' = lsync.set(r, false),
+    keepMsgs, keepPush, keepCounts,
+    agent' = agent, pend' = pend,
+  }
+
+  // it acts on an unread report (its steps, then a long step in a child); the report stays unread (by its ID), unless
+  // LAND_MARKS_EARLY. A poll comes first: with a message it does not pass, the land returns (LandTake) instead
+  action LandAct(r: str): bool = all {
+    wph.get(r) == "land",
+    not(lsync.get(r)),
+    wanted(r) == Set(),
+    toAct(r) != Set(),
+    wset' = wset.set(r, wset.get(r).union(toAct(r))),
+    lsync' = lsync.set(r, true),
+    st' = if (LAND_MARKS_EARLY) M.mapBy(m => if (toAct(r).contains(m)) "read" else st.get(m)) else st,
+    inCtx' = inCtx,
+    wph' = wph, wlock' = wlock, waits' = waits,
+    keepPush, keepCounts, agent' = agent, pend' = pend,
+  }
+
+  // the child of the long step ends (the land looks at it and at the messages each poll: a message comes first)
+  action LandDone(r: str): bool = all {
+    wph.get(r) == "land",
+    lsync.get(r),
+    wanted(r) == Set() or LAND_BLOCKS_ON_SYNC,
+    lsync' = lsync.set(r, false),
+    wph' = wph, wset' = wset, wlock' = wlock, waits' = waits,
+    keepMsgs, keepPush, keepCounts, agent' = agent, pend' = pend,
+  }
+
+  // LAND_BLOCKS_ON_SYNC only: one more poll of the VERIFY of sync, inside the land, that does not look at messages
+  action LandPoll(r: str): bool = all {
+    LAND_BLOCKS_ON_SYNC,
+    wph.get(r) == "land",
+    lsync.get(r),
+    keepMsgs, keepWait, keepPush, keepCounts, agent' = agent, pend' = pend,
+  }
+
+  // a message it does not pass returns the land (the child of a long step goes on; the next land picks it up)
+  action LandTake(r: str): bool = all {
+    wph.get(r) == "land",
+    not(LAND_BLOCKS_ON_SYNC and lsync.get(r)),
+    wanted(r) != Set(),
+    take(r, unreadTo(r)),
+  }
+
+  // the land stops or ends with no long step running: it returns with the unread messages, the reports among them
+  action LandEnd(r: str): bool = all {
+    wph.get(r) == "land",
+    not(lsync.get(r)),
+    take(r, unreadTo(r)),
   }
 
   action Inbox(r: str): bool = all {
@@ -350,6 +440,7 @@ module Mail {
     wph' = wph.set(r, "none"),
     wset' = wset.set(r, Set()),
     wlock' = wlock.set(r, false),
+    lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
     sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     keepMsgs, pend' = pend,
@@ -381,9 +472,12 @@ module Mail {
   val Stuck = not(CanStep)
 
   // ---- init and step ----
-  action initWith(t: int -> str, s: str -> str): bool = all {
+  action initWith(t: int -> str, s: str -> str): bool = initLand(t, M.mapBy(m => false), s)
+
+  action initLand(t: int -> str, k: int -> bool, s: str -> str): bool = all {
     st' = M.mapBy(m => "none"),
     rcpt' = t,
+    rep' = k,
     sent' = M.mapBy(m => false),
     pend' = M.mapBy(m => false),
     pushes' = M.mapBy(m => 0),
@@ -395,6 +489,7 @@ module Mail {
     wph' = R.mapBy(r => "none"),
     wset' = R.mapBy(r => Set()),
     wlock' = R.mapBy(r => false),
+    lsync' = R.mapBy(r => false),
     deaths' = 0, turns' = 0, waits' = 0,
     sendInWait' = false, pushedWithdrawn' = false,
     age' = 0,
@@ -404,7 +499,8 @@ module Mail {
   action init = {
     nondet t = setOfMaps(M, R).oneOf()
     nondet s = setOfMaps(R, Set("term", "sdk")).oneOf()
-    initWith(t, s)
+    nondet k = setOfMaps(M, if (LAND) Set(false, true) else Set(false)).oneOf()
+    initLand(t, k, s)
   }
 
   // the clocks, counted in the steps of one recipient (steps of the other recipient run beside them and add no wait):
@@ -414,8 +510,8 @@ module Mail {
     age' = if (K_MAIL >= 0 and rcpt.get(1) == r and st.get(1) == "unread" and alive(r)) min(age + 1, K_MAIL + 1) else age,
     wage' = R.mapBy(q =>
       if (q != r or K_WAIT < 0) wage.get(q)
-      else if (Set("loop", "seen").contains(wph.get(q)) and unreadTo(q) != Set()) min(wage.get(q) + 1, K_WAIT + 1)
-      else if (Set("loop", "seen").contains(wph.get(q))) wage.get(q)
+      else if (Waiting.contains(wph.get(q)) and wanted(q) != Set()) min(wage.get(q) + 1, K_WAIT + 1)
+      else if (Waiting.contains(wph.get(q))) wage.get(q)
       else 0),
   }
 
@@ -431,20 +527,21 @@ module Mail {
   action system(r: str): bool = any {
     msgSteps(r), Redeliver(r),
     WaitStart(r), WaitTake(r), WaitSee(r), WaitTimeout(r), WaitReread(r), WaitPrint(r), WaitMark(r), WaitDie(r),
+    LandStart(r), LandAct(r), LandDone(r), LandPoll(r), LandTake(r), LandEnd(r),
     Inbox(r), AgentStop(r), AgentStopAgain(r), AgentTurn(r), HostPass(r), AgentDie(r),
     Quiet,
   }
 
   // one step of recipient r that takes action a (the tests use it to pick the action)
-  action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, surf' = surf }
+  action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, rep' = rep, surf' = surf }
 
   action step = {
     nondet r = R.oneOf()
-    all { system(r), tick(r), rcpt' = rcpt, surf' = surf }
+    all { system(r), tick(r), rcpt' = rcpt, rep' = rep, surf' = surf }
   }
 
   // ---- properties (stage 20a, 5.2: 1 to 6; 6a is the double delivery of stage 20b5) ----
-  // 1. a message read (or done) was shown to its recipient
+  // 1. a message read (or done) was shown to its recipient (a report a land acted on, too)
   val ReadIsDelivered = M.forall(m => st.get(m) == "read" implies inCtx.get(m))
   // 2. no hc send while the recipient's wait is waiting for messages
   val NoSendWhileWaiting = not(sendInWait)
@@ -457,9 +554,10 @@ module Mail {
   // 5. an unread message to a live recipient is read within K_MAIL steps of the recipient (and the run does not stop
   // before)
   val UnreadReadWithinK = K_MAIL < 0 or (age <= K_MAIL and not(st.get(1) == "unread" and alive(rcpt.get(1)) and Stuck))
-  // 6. a waiting wait returns within K_WAIT steps once a message is unread (and the run does not stop before)
+  // 6. a waiting wait returns within K_WAIT steps once a message is unread (and the run does not stop before); a land
+  // too, once a message it does not pass is unread, in its long steps as well
   val WaitReturnsOnMail = K_WAIT < 0 or (R.forall(r => wage.get(r) <= K_WAIT
-    and not(Set("loop", "seen").contains(wph.get(r)) and unreadTo(r) != Set() and Stuck)))
+    and not(Waiting.contains(wph.get(r)) and wanted(r) != Set() and Stuck)))
   // 6a. delivery pushes a message to its recipient at most once, and once more after each hand back
   val DeliveredOnce = M.forall(m => pushes.get(m) <= 1 + backs.get(m))
 
@@ -470,6 +568,7 @@ module Mail {
   val TypeOK = all {
     st.in(setOfMaps(M, States)),
     rcpt.in(setOfMaps(M, R)),
+    rep.in(setOfMaps(M, Set(false, true))),
     sent.in(setOfMaps(M, Set(false, true))),
     pend.in(setOfMaps(M, Set(false, true))),
     pushes.in(setOfMaps(M, 0.to(MISS + 2))),
@@ -481,6 +580,7 @@ module Mail {
     wph.in(setOfMaps(R, Phases)),
     wset.in(setOfMaps(R, M.powerset())),
     wlock.in(setOfMaps(R, Set(false, true))),
+    lsync.in(setOfMaps(R, Set(false, true))),
     deaths.in(0.to(DEATHS)),
     turns.in(0.to(MISS)),
     waits.in(0.to(WAITS)),
@@ -493,8 +593,13 @@ module Mail {
   val Lemmas = all {
     // the reread after the lock went is only in the broken variant
     not(UNLOCK_BEFORE_REREAD) implies R.forall(r => wph.get(r) != "reread"),
-    // the wait lock is held exactly while the wait waits
-    R.forall(r => wlock.get(r) iff Set("loop", "seen").contains(wph.get(r))),
+    // the wait lock is held exactly while the wait (or the land) waits
+    R.forall(r => wlock.get(r) iff Waiting.contains(wph.get(r))),
+    // only a lead runs a land, and only a land runs a long step
+    R.forall(r => wph.get(r) == "land" implies (LAND and r == "lead")),
+    R.forall(r => lsync.get(r) implies wph.get(r) == "land"),
+    // the reports a land acted on are its recipient's, posted, and unread or read only with LAND_MARKS_EARLY
+    R.forall(r => wph.get(r) == "land" implies wset.get(r).forall(m => rcpt.get(m) == r and rep.get(m) and st.get(m) != "none")),
     not(SLOW_WAIT) implies R.forall(r => wph.get(r) != "seen"),
     // a gone recipient has no wait and no host queue
     R.forall(r => not(alive(r)) implies (wph.get(r) == "none" and not(hostq.get(r)))),
@@ -514,7 +619,7 @@ module Mail {
     M.forall(m => st.get(m) == "none" implies (not(sent.get(m)) and pushes.get(m) == 0 and backs.get(m) == 0 and not(inCtx.get(m)) and not(pend.get(m)))),
     // an idle agent with an unread message that was sent has its host's queue or a wait that has it
     M.forall(m => (st.get(m) == "unread" and sent.get(m) and agent.get(rcpt.get(m)) == "idle") implies
-      (hostq.get(rcpt.get(m)) or Set("loop", "seen", "got").contains(wph.get(rcpt.get(m))))),
+      (hostq.get(rcpt.get(m)) or Set("loop", "seen", "land", "got").contains(wph.get(rcpt.get(m))))),
   }
 
   val Ind = TypeOK and Lemmas and Safety
@@ -536,7 +641,8 @@ module MailBase {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 
   pure val toLead = Map(1 -> "lead", 2 -> "lead", 3 -> "worker")
   pure val terms = Map("lead" -> "term", "worker" -> "term")
@@ -577,6 +683,24 @@ module MailBase {
       .then(by("worker", AgentStop("worker")))
       .expect(st.get(3) == "read" and inCtx.get(3) and agent.get("worker") == "idle")
 
+  // a land acts on a report and leaves it unread; a request in its long step returns it, and it prints both before it
+  // marks them
+  run landReturnsInItsLongStepTest =
+    initLand(toLead, Map(1 -> true, 2 -> false, 3 -> false), terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", LandStart("lead")))
+      .then(by("lead", Post(1)))
+      .then(by("lead", DeliverPost(1)))
+      .then(by("lead", LandAct("lead")))
+      .expect(lsync.get("lead") and st.get(1) == "unread" and pushes.get(1) == 0)
+      .then(by("lead", Post(2)))
+      .then(by("lead", DeliverPost(2)))
+      .then(by("lead", LandTake("lead")))
+      .expect(wset.get("lead") == Set(1, 2) and not(wlock.get("lead")) and not(lsync.get("lead")))
+      .then(by("lead", WaitPrint("lead")))
+      .then(by("lead", WaitMark("lead")))
+      .expect(st.get(1) == "read" and st.get(2) == "read" and inCtx.get(1) and inCtx.get(2) and Safety)
+
   // a turn that ends past the Stop block without reading hands the message back, and the next redelivery sends it again
   run handBackAfterUnreadTurnTest =
     initWith(toLead, terms)
@@ -598,7 +722,8 @@ module MailLeadRead {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailLeadWait {
@@ -610,7 +735,8 @@ module MailLeadWait {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailWorkerRead {
@@ -622,7 +748,8 @@ module MailWorkerRead {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailWorkerWait {
@@ -634,7 +761,22 @@ module MailWorkerWait {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+}
+
+// a lead that runs bnt land: its wait returns on a message that is not a report, in the long steps too
+module MailLandWait {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 14,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 // broken variants: each must break its property
@@ -647,7 +789,8 @@ module MailReadBeforePrint {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailUnlockBeforeReread {
@@ -659,7 +802,8 @@ module MailUnlockBeforeReread {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailBgWaitDies {
@@ -671,7 +815,8 @@ module MailBgWaitDies {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailDeliverNoReread {
@@ -683,7 +828,8 @@ module MailDeliverNoReread {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailKeptDeferred {
@@ -695,7 +841,8 @@ module MailKeptDeferred {
     KEPT_DEFERRED = true,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailNoHandBack {
@@ -707,7 +854,8 @@ module MailNoHandBack {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = true,
     SLOW_WAIT = false,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailLateSend {
@@ -719,7 +867,8 @@ module MailLateSend {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = false,
-    LATE_SEND = true).*
+    LATE_SEND = true,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 module MailSlowWait {
@@ -731,5 +880,33 @@ module MailSlowWait {
     KEPT_DEFERRED = false,
     NO_HAND_BACK = false,
     SLOW_WAIT = true,
-    LATE_SEND = false).*
+    LATE_SEND = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+}
+
+// (smaller bounds than the others: the search reaches the break sooner, and one land call is enough to show it)
+module MailLandBlocksOnSync {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 0, MISS = 1, WAITS = 1, K_MAIL = -1, K_WAIT = 14,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false).*
+}
+
+module MailLandMarksEarly {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true).*
 }
