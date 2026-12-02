@@ -7,9 +7,11 @@ cargo-deny = "0.22.0"
 typos = "1.52.2"
 shellcheck = "0.11.0"
 node = "26.13.1"
-# dist builds the release archive and the shell installer (dist-workspace.toml); actionlint checks the workflows
+# dist builds the release archive and the shell installer (dist-workspace.toml)
 cargo-dist = "0.34.0"
-actionlint = "1.7.12"
+# actionlint checks the workflows. The upstream binary through aqua, not the short name: mise deprecated the short name
+# in favor of the jactionlint fork (docs/decisions/20261202-actionlint-backend.md)
+"aqua:rhysd/actionlint" = "1.7.12"
 # quint checks the models in spec/ (docs/decisions/20261126-quint-spec.md); quint verify downloads Apalache, which runs on Java
 "npm:@informalsystems/quint" = "0.34.0"
 java = "temurin-21.0.13+9.0.LTS"
