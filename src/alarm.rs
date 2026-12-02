@@ -414,8 +414,8 @@ fn banto_down(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
 }
 
 /// A lead, worker or reviewer of a job that is not done blocked for `wait_ms` or more: its terminal state is blocked (a
-/// permission prompt), or a worker's last report is BLOCKED or NEEDS_CONTEXT and nothing was sent to or from that worker
-/// after it.
+/// permission prompt), or a worker's last report is BLOCKED or NEEDS_CONTEXT, nothing was sent to or from that worker
+/// after it, and its task is neither merged nor removed.
 fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
     let (terms, reports) = l.read(|tx| {
         let mut st = tx.prepare(
@@ -438,19 +438,24 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
             "SELECT m.job, m.sender, m.body, m.created_at
                FROM messages m JOIN jobs r ON r.name=m.job AND r.state<>'done'
               WHERE m.kind='report' AND m.superseded=0 AND m.created_at + ?1 <= ?2
+                AND EXISTS (SELECT 1 FROM tasks t WHERE t.job=m.job AND ?3 || t.task=m.sender
+                              AND t.removed_at IS NULL AND t.merged_at IS NULL)
                 AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.job=m.job AND n.id > m.id
                                   AND (n.sender=m.sender OR n.recipient=m.sender))
               ORDER BY m.created_at, m.id",
         )?;
         let reports = st
-            .query_map(params![wait_ms, now], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })?
+            .query_map(
+                params![wait_ms, now, Role::Worker(String::new()).addr()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((terms, reports))
     })?;

@@ -1860,6 +1860,12 @@ fn status_alarms_banto_down() {
 fn status_alarms_agent_blocked() {
     let s = Sandbox::seeded();
     let wait = 30 * MIN_MS;
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, 'b', 1, 'true', 0)",
+            [JOB],
+        )
+        .unwrap();
     let block_at = |at: i64| {
         let db = s.db();
         db.execute(
@@ -1897,6 +1903,26 @@ fn status_alarms_agent_blocked() {
         .map(|a| a["task"].as_str().unwrap_or("-").to_string())
         .collect();
     assert_eq!(tasks, set(&["-", "b"]), "{v}");
+    // the task was discarded (removed_at): its report no longer rings
+    s.db()
+        .execute(
+            "UPDATE tasks SET removed_at=?2 WHERE job=?1 AND task='b'",
+            rusqlite::params![JOB, banto_cli::timefmt::now_ms()],
+        )
+        .unwrap();
+    let v = status_json(&s);
+    let a = alarm_of(&v, "agent-blocked").unwrap_or_else(|| panic!("no agent-blocked: {v}"));
+    assert_eq!(a["task"], Value::Null, "{v}");
+    assert_eq!(
+        v["alarms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "agent-blocked")
+            .count(),
+        1,
+        "{v}"
+    );
 }
 
 /// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and
