@@ -23,6 +23,8 @@ jobs:
     # private ones. In a private repository the job is skipped and takes no runner
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15
+    # successful runs take 7 to 13 minutes; the margin is for a run that installs every tool again after a cache miss
+    timeout-minutes: 30
     env:
       # scripts/scan checks that the configured user.email is a GitHub noreply address; the runner has none, so the job
       # gives the one of the account that started the run
