@@ -1783,6 +1783,122 @@ fn status_alarms_ui_stale() {
     assert_eq!(a["since"], old, "{a}");
 }
 
+/// `status --json --no-hc` of a sandbox (the alarms are for the whole ledger, whatever the role)
+fn status_json(s: &Sandbox) -> Value {
+    let o = run(s.cmd().args(["status", "--json", "--no-hc"]), None);
+    o.ok();
+    json_of(&o)
+}
+
+/// One minute in ms: the margin around a threshold (just before it, and past it)
+const MIN_MS: i64 = 60 * 1000;
+
+/// A question to the banto with no answer: no answer-wait 1 minute before the default 4 hours, answer-wait 1 minute after
+#[test]
+fn status_alarms_answer_wait() {
+    let s = Sandbox::seeded();
+    let wait = 4 * 60 * MIN_MS;
+    let id: i64 = {
+        let db = s.db();
+        db.execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at) VALUES (?1, 'question', 'lead', 'banto', 'which?', ?2)",
+            rusqlite::params![JOB, banto_cli::timefmt::now_ms() - wait + MIN_MS],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "answer-wait").is_none(), "{v}");
+    let old = banto_cli::timefmt::now_ms() - wait - MIN_MS;
+    s.db()
+        .execute(
+            "UPDATE messages SET created_at=?2 WHERE id=?1",
+            rusqlite::params![id, old],
+        )
+        .unwrap();
+    let v = status_json(&s);
+    let a = alarm_of(&v, "answer-wait").unwrap_or_else(|| panic!("no answer-wait: {v}"));
+    assert_eq!(a["job"], JOB, "{a}");
+    assert_eq!(a["since"], old, "{a}");
+}
+
+/// A message to the banto is unread: no banto-down while the banto terminal is live or went gone less than 5 minutes ago,
+/// banto-down once it has been gone longer
+#[test]
+fn status_alarms_banto_down() {
+    let s = Sandbox::seeded();
+    let now = banto_cli::timefmt::now_ms();
+    s.db()
+        .execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at) VALUES (?1, 'info', 'lead', 'banto', 'note', ?2)",
+            rusqlite::params![JOB, now - 10 * MIN_MS],
+        )
+        .unwrap();
+    let gone_at = |at: i64| {
+        s.db()
+            .execute(
+                "UPDATE terms SET status='gone', status_at=?2 WHERE name=?1",
+                rusqlite::params![BANTO_TERM, at],
+            )
+            .unwrap();
+    };
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "banto-down").is_none(), "{v}");
+    gone_at(banto_cli::timefmt::now_ms() - 5 * MIN_MS + MIN_MS);
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "banto-down").is_none(), "{v}");
+    let old = banto_cli::timefmt::now_ms() - 5 * MIN_MS - MIN_MS;
+    gone_at(old);
+    let v = status_json(&s);
+    let a = alarm_of(&v, "banto-down").unwrap_or_else(|| panic!("no banto-down: {v}"));
+    assert_eq!(a["since"], old, "{a}");
+}
+
+/// The lead's terminal blocked (a permission prompt) and a worker's BLOCKED report with no answer: no agent-blocked 1
+/// minute before the default 30 minutes, one agent-blocked for each 1 minute after
+#[test]
+fn status_alarms_agent_blocked() {
+    let s = Sandbox::seeded();
+    let wait = 30 * MIN_MS;
+    let block_at = |at: i64| {
+        let db = s.db();
+        db.execute(
+            "UPDATE terms SET status='blocked', status_at=?2 WHERE name=?1",
+            rusqlite::params![LEAD_TERM, at],
+        )
+        .unwrap();
+        db.execute("DELETE FROM messages WHERE kind='report'", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at, read_at)
+             VALUES (?1, 'report', 'worker:b', 'lead', 'STATUS: BLOCKED\n## QUESTION\nwhich?', ?2, ?2)",
+            rusqlite::params![JOB, at],
+        )
+        .unwrap();
+    };
+    block_at(banto_cli::timefmt::now_ms() - wait + MIN_MS);
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "agent-blocked").is_none(), "{v}");
+    let old = banto_cli::timefmt::now_ms() - wait - MIN_MS;
+    block_at(old);
+    let v = status_json(&s);
+    let tasks: BTreeSet<String> = v["alarms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == "agent-blocked")
+        .inspect(|a| {
+            assert_eq!(
+                (&a["job"], &a["since"]),
+                (&Value::from(JOB), &Value::from(old)),
+                "{a}"
+            )
+        })
+        .map(|a| a["task"].as_str().unwrap_or("-").to_string())
+        .collect();
+    assert_eq!(tasks, set(&["-", "b"]), "{v}");
+}
+
 /// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and
 /// ROUTINE_MCP_LOAD of src/names.rs). A code missing from the doc fails, and so does a word only in the doc
 #[test]
