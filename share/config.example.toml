@@ -48,11 +48,11 @@ schema = 1
 # narration = false        # whether leads, workers and reviewers may write prose (progress) on the screen. false adds a rule not to (BANTO_NARRATION). Default false
 
 [limits]
-# Many number defaults come from the CPU count and memory (values and origins are on the Limits line of bnt doctor)
+# The default max_leads comes from the CPU count and memory (values and origins are on the Limits line of bnt doctor)
 # wave_parallel = 2        # workers run in parallel in one wave (BANTO_WAVE_PARALLEL). Default 2
 # max_leads = 4            # leads running at once (BANTO_MAX_LEADS). Default max(1, min(CPU count, memory GiB / 2))
-# load_max = 8             # start and worker refuse while the 1-minute load average is at or above this (BANTO_LOAD_MAX). Default CPU count
-# wake_load_margin = 0.8   # the watcher wakes "free slot" below gate − this (BANTO_WAKE_LOAD_MARGIN). Default gate × 0.1
+# load_max = 8             # load gate: start and worker refuse while the 1-minute load average is at or above this (BANTO_LOAD_MAX). Default none: no load gate
+# wake_load_margin = 0.8   # with a load gate, the watcher wakes "free slot" below gate − this (BANTO_WAKE_LOAD_MARGIN). Default gate × 0.1
 # On a small machine (such as 8GiB of memory), add the next 2 to run heavy checks one at a time. By default there is no limit
 # verify_slots = 1         # heavy checks (VERIFY, bnt slot) run at once on the whole machine. 0 means no limit (BANTO_VERIFY_SLOTS). Default 0
 # heavy_cmds = ["mise run ci", "mise run test", "mise run test-changed"]   # heavy checks. Stopped when a worker or reviewer runs them without wrapping in bnt slot -- (BANTO_HEAVY_CMDS. Comma-separated). Default empty

@@ -2811,6 +2811,51 @@ fn start_refuses_high_load_with_exit_12_and_force_records_event() {
     assert!(d["free_mb"].is_u64(), "{d}");
 }
 
+/// With no threshold set (neither BANTO_LOAD_MAX nor `[limits] load_max`) there is no load gate: start, queue next and
+/// start --from-queue pass under any load, and nothing is recorded as refused or forced
+#[test]
+fn start_has_no_load_gate_without_a_threshold() {
+    let s = lc();
+    let ungated = |s: &Sandbox| {
+        let mut c = fore(s);
+        c.env(names::env_var(names::DEV), "1")
+            .env(names::env_var(names::DEV_LOADAVG), "1000.0")
+            .env(names::env_var("WORKTREE_MIN_FREE_MB"), "0");
+        c
+    };
+    let mut c = ungated(&s);
+    c.args([
+        "start",
+        "--project",
+        "proj",
+        "--kind",
+        "scratch",
+        "na",
+        "na-x",
+    ]);
+    run(&mut c, Some("first line of the job\n")).ok();
+    assert!(!no_launch(&s));
+    run(
+        fore(&s).args([
+            "queue",
+            "add",
+            "--project",
+            "p",
+            "--kind",
+            "scratch",
+            "nb",
+            "nb-x",
+        ]),
+        Some("a queued job"),
+    )
+    .ok();
+    let o = run(ungated(&s).args(["queue", "next"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Can start: 1 "), "{}", o.stdout);
+    run(ungated(&s).args(["start", "--from-queue", "1"]), None).ok();
+    assert!(gate_forces(&s).is_empty());
+}
+
 #[test]
 fn start_refuses_low_worktree_space_with_exit_11_and_force_passes() {
     let s = lc();
