@@ -30,6 +30,9 @@ jobs:
       # no Actions cache: the release takes its tools from their sources, not from a cache that other runs wrote
       - uses: jdx/mise-action@v5.2.8
         with:
+          # 2026.12.0 and later retry a download that the CDN answers with a status outside 100-599 (618 for an
+          # expired link), as older versions took its error page for the file (jdx/mise #16283)
+          version: 2026.12.0
           cache: false
       # dist refuses a tag that is not v<the version in Cargo.toml>
       - run: dist plan --tag="${TAG}"

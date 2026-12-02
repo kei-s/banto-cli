@@ -19,6 +19,10 @@ jobs:
     # only while the repository is public (GitHub-hosted runners are billed for private repositories); skipped otherwise
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    # mise exec and mise run use only the tools of install_args below and do not install the other tools of mise.toml
+    # (each download is one more chance to fail). docs/decisions/20261202-ci-mise-pin.md
+    env:
+      MISE_AUTO_INSTALL: "0"
     steps:
       # QUINT_HOME (mise.toml [env]) goes under it. Without it QUINT_HOME would be ~/Library/Caches/banto-cli/quint, the
       # macOS place
@@ -33,6 +37,9 @@ jobs:
       # install_args in every job of this workflow, so they share one cache)
       - uses: jdx/mise-action@v5.2.8
         with:
+          # 2026.12.0 and later retry a download that the CDN answers with a status outside 100-599 (618 for an
+          # expired link), as older versions took its error page for the file (jdx/mise #16283)
+          version: 2026.12.0
           cache: true
           # only what the models need: quint (on node) and the Java of Apalache
           install_args: node java npm:@informalsystems/quint
@@ -51,6 +58,9 @@ jobs:
   verify:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
+    # the same as models: no install of the other tools of mise.toml
+    env:
+      MISE_AUTO_INSTALL: "0"
     strategy:
       # every job runs to its end, so one run shows every result that differs from spec/expect.txt
       fail-fast: false
@@ -73,11 +83,17 @@ jobs:
       # the same install_args as models: one cache for every job
       - uses: jdx/mise-action@v5.2.8
         with:
+          version: 2026.12.0
           cache: true
           install_args: node java npm:@informalsystems/quint
+      # on its own line, so that a failed or empty quint --version fails the job (inside echo its failure was lost, and
+      # the key became quint--Linux-X64)
       - name: the version of quint (the key of the cache)
         id: quint
-        run: echo "version=$(mise exec -- quint --version)" >>"${GITHUB_OUTPUT}"
+        run: |
+          version=$(mise exec -- quint --version)
+          test -n "${version}"
+          echo "version=${version}" >>"${GITHUB_OUTPUT}"
       # Apalache, which quint verify downloads into QUINT_HOME (both the inductive check and the explicit search use it).
       # The key has no matrix value, so every verify job restores the same cache, and any of them saves the same files
       - uses: actions/cache@v6.1.0
