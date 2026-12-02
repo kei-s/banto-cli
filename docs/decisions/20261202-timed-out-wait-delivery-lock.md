@@ -47,10 +47,14 @@ the delivery stops in it for the whole wait.
 spec/Mail.qnt: a delivery that pushes keeps the delivery lock (`sending`) until a new step `DeliverEnd`; deliveries
 meanwhile do nothing (Busy). `DeliverEnd` does not count on the clocks of the bounded properties: it ends the
 delivery step before it, which was one step before, so the bounds keep their meaning (counted, the extra steps broke
-`K_WAIT = 14` in MailWorkerWait). `WaitTimeout` returns with nothing while `sending` holds. A new property 7
-`NoWaitOnSend` (a wait at its limit never waits for a delivery that pushes) is part of `Safety`, and the broken variant
-`WAIT_ON_SEND` (instance `MailWaitOnSend`, the code before this change: the wait goes to `blocked` and reads in
-`WaitUnblock` once the lock is free) breaks it. No K bound changed.
+`K_WAIT = 14` in MailWorkerWait, before #9 lowered it to 11). `WaitTimeout` returns with nothing while `sending`
+holds (`take` with "send"). That return leaves out the unread messages, which the clause of `WaitReturnsOnMail` added
+in #9 (a wait never returns while it leaves out an unread message) would count: the "send" return does not count
+there, because the push that holds the lock makes the recipient read them (`UnreadReadWithinK` still bounds that). A
+new property 12 `NoWaitOnSend` (a wait at its limit never waits for a delivery that pushes) is part of `Safety`, and
+the broken variant `WAIT_ON_SEND` (instance `MailWaitOnSend`, the code before this change: the wait goes to `blocked`
+and reads in `WaitUnblock` once the lock is free) breaks it. A split send of `SEND_GAP` (the Today variant of #9) also
+keeps `sending` after its `DeliverSend`. No K bound changed.
 
 Test: tests/worker.rs `lead_wait_at_its_limit_does_not_wait_for_a_send_in_progress`, with a fake hc whose send holds
 until the file `hc-send-hold` goes (tests/common/fake-hc.sh). It fails before this change (the wait does not end while
