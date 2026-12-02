@@ -6,22 +6,29 @@
 //!   runs with `--no-hc` too
 //! - when one check cannot read or write, it warns and the others go on (status does not stop)
 //! - the time the status of role ui last read is in a file under the root ([`mark_ui_seen`]), not in the ledger
+//! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`]) read only rows the ledger already has. A
+//!   usage-limit wait (agent-limited) would be one more such function once bnt records a signal for it
 
 use std::fs;
 use std::path::Path;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::config::Config;
+use crate::context::{Role, TermStatus};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::Ledger;
+use crate::message::UNREAD_WHERE;
 use crate::names::{self, BIN};
 use crate::timefmt;
 
 /// The margin after the verify limit (`verify::TIMEOUT_S` or the run's `timeout_s`) before it is reported.
 const VERIFY_GRACE_MS: i64 = 300 * 1000;
+/// How long the banto may be down while messages to it are unread before it is reported, so a banto restart does not
+/// ring.
+const BANTO_DOWN_GRACE_MS: i64 = 300 * 1000;
 /// Free space: reported when it falls below the worktree gate (`worktree_min_free_mb`) plus this, before the gate stops
 /// anything.
 const SPACE_MARGIN_MB: u64 = 1024;
@@ -50,6 +57,9 @@ pub struct Alarm {
 /// still shown as sdk-lost).
 pub fn collect(l: &mut Ledger, env: &Env, lost: &crate::sdk::LostScan) -> Vec<Alarm> {
     let now = timefmt::now_ms();
+    let cfg = Config::load(env);
+    let answer_wait_ms = min_to_ms(cfg.answer_wait_min(env));
+    let blocked_ms = min_to_ms(cfg.agent_blocked_min(env));
     let mut out = Vec::new();
     let mut warn = |what: &str, r: Res<Vec<Alarm>>| match r {
         Ok(v) => out.extend(v),
@@ -60,10 +70,26 @@ pub fn collect(l: &mut Ledger, env: &Env, lost: &crate::sdk::LostScan) -> Vec<Al
     };
     warn(names::ALARM_SDK_LOST, sdk_lost(l, &lost.unwritten));
     warn(names::ALARM_VERIFY_STUCK, verify_stuck(l, now));
-    warn(names::ALARM_SPACE_LOW, Ok(space_low(&l.root, env)));
+    warn(names::ALARM_SPACE_LOW, Ok(space_low(&l.root, &cfg, env)));
     warn(names::ALARM_UI_STALE, Ok(ui_stale(&l.root, now)));
     warn(names::ALARM_LEDGER_CHECK, ledger_check(l, now));
+    warn(
+        names::ALARM_ANSWER_WAIT,
+        answer_wait(l, now, answer_wait_ms),
+    );
+    warn(names::ALARM_BANTO_DOWN, banto_down(l, now));
+    warn(
+        names::ALARM_AGENT_BLOCKED,
+        agent_blocked(l, now, blocked_ms),
+    );
     out
+}
+
+/// Minutes of a `[limits]` key to ms (saturating).
+fn min_to_ms(min: u64) -> i64 {
+    i64::try_from(min)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(60_000)
 }
 
 /// Writes when the status of role ui read (one write; status does not stop when it fails).
@@ -187,11 +213,11 @@ fn verify_stuck(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
 
 /// The free space of the state root fell below the worktree gate plus [`SPACE_MARGIN_MB`] (nothing when statvfs cannot
 /// read it).
-fn space_low(root: &Path, env: &Env) -> Vec<Alarm> {
+fn space_low(root: &Path, cfg: &Config, env: &Env) -> Vec<Alarm> {
     let Some(free_mb) = crate::space::free_bytes(root).map(|b| b / MB) else {
         return Vec::new();
     };
-    let gate = Config::load(env).worktree_min_free_mb(env);
+    let gate = cfg.worktree_min_free_mb(env);
     let warn_at = gate.saturating_add(SPACE_MARGIN_MB);
     if free_mb >= warn_at {
         return Vec::new();
@@ -284,6 +310,197 @@ fn ledger_check(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
             "the ledger's quick_check is not ok ({res}). Check with {BIN} doctor and decide whether to restore from a backup"
         ),
     }])
+}
+
+/// Questions and finals to the banto of a job that is not done, with no answer (not done, not withdrawn) `wait_ms` or
+/// more after they were posted. One per message.
+fn answer_wait(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
+    let rows = l.read(|tx| {
+        let mut st = tx.prepare(
+            "SELECT m.id, m.job, m.kind, m.created_at
+               FROM messages m JOIN jobs r ON r.name=m.job AND r.state<>'done'
+              WHERE m.kind IN ('question','final') AND m.recipient=?1 AND m.done_at IS NULL AND m.superseded=0
+                AND m.created_at + ?2 <= ?3
+              ORDER BY m.created_at, m.id",
+        )?;
+        let rows = st
+            .query_map(params![Role::Banto.addr(), wait_ms, now], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, job, kind, at)| Alarm {
+            kind: names::ALARM_ANSWER_WAIT,
+            text: format!(
+                "{kind} {id} of job {job} has had no answer for {} min. Read it with {BIN} show {id} and answer it with {BIN} post answer {id}",
+                timefmt::minutes_since(at, now)
+            ),
+            job: Some(job),
+            task: None,
+            since: Some(at),
+        })
+        .collect())
+}
+
+/// Messages to the banto are unread and the newest banto terminal is not live (none registered, or its state is gone,
+/// lost or closed), both for [`BANTO_DOWN_GRACE_MS`] or more.
+fn banto_down(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
+    let banto = Role::Banto.addr();
+    let (oldest, term) = l.read(|tx| {
+        let oldest: Option<i64> = tx.query_row(
+            &format!("SELECT min(m.created_at) FROM messages m WHERE m.recipient=?1 AND {UNREAD_WHERE}"),
+            params![banto],
+            |r| r.get(0),
+        )?;
+        let term = tx
+            .query_row(
+                "SELECT name, status, status_at FROM terms WHERE role=?1 ORDER BY rowid DESC LIMIT 1",
+                params![banto],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok((oldest, term))
+    })?;
+    let Some(oldest) = oldest else {
+        return Ok(Vec::new());
+    };
+    let (what, down_at) = match term {
+        None => ("no banto is registered".to_string(), oldest),
+        Some((name, status, at)) => {
+            let Some(st) = status.as_deref().and_then(TermStatus::read) else {
+                return Ok(Vec::new());
+            };
+            match st {
+                TermStatus::Gone | TermStatus::Lost | TermStatus::Closed => (
+                    format!("banto terminal {name} is {st}"),
+                    at.unwrap_or(oldest),
+                ),
+                TermStatus::Idle
+                | TermStatus::Working
+                | TermStatus::Blocked
+                | TermStatus::Done
+                | TermStatus::Other => return Ok(Vec::new()),
+            }
+        }
+    };
+    let since = oldest.max(down_at);
+    if now - since < BANTO_DOWN_GRACE_MS {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Alarm {
+        kind: names::ALARM_BANTO_DOWN,
+        job: None,
+        task: None,
+        since: Some(since),
+        text: format!(
+            "messages to the banto are unread and {what} ({} min). Start it with {BIN} banto start --sdk, or run {BIN} banto register in the banto's terminal",
+            timefmt::minutes_since(since, now)
+        ),
+    }])
+}
+
+/// A lead, worker or reviewer of a job that is not done blocked for `wait_ms` or more: its terminal state is blocked (a
+/// permission prompt), or a worker's last report is BLOCKED or NEEDS_CONTEXT, nothing was sent to or from that worker
+/// after it, and its task is neither merged nor removed.
+fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
+    let (terms, reports) = l.read(|tx| {
+        let mut st = tx.prepare(
+            "SELECT t.name, t.job, t.role, t.status_at
+               FROM terms t JOIN jobs r ON r.name=t.job AND r.state<>'done'
+              WHERE t.status=?1 AND t.status_at + ?2 <= ?3
+              ORDER BY t.status_at, t.rowid",
+        )?;
+        let terms = st
+            .query_map(params![TermStatus::Blocked, wait_ms, now], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = tx.prepare(
+            "SELECT m.job, m.sender, m.body, m.created_at
+               FROM messages m JOIN jobs r ON r.name=m.job AND r.state<>'done'
+              WHERE m.kind='report' AND m.superseded=0 AND m.created_at + ?1 <= ?2
+                AND EXISTS (SELECT 1 FROM tasks t WHERE t.job=m.job AND ?3 || t.task=m.sender
+                              AND t.removed_at IS NULL AND t.merged_at IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.job=m.job AND n.id > m.id
+                                  AND (n.sender=m.sender OR n.recipient=m.sender))
+              ORDER BY m.created_at, m.id",
+        )?;
+        let reports = st
+            .query_map(
+                params![wait_ms, now, Role::Worker(String::new()).addr()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((terms, reports))
+    })?;
+    let mut out = Vec::new();
+    for (term, job, role, at) in terms {
+        let Some(role) = Role::from_addr(&role) else {
+            continue;
+        };
+        match role {
+            Role::Lead | Role::Worker(_) | Role::Reviewer(_) => {}
+            Role::Banto | Role::Ui => continue,
+        }
+        out.push(Alarm {
+            kind: names::ALARM_AGENT_BLOCKED,
+            text: format!(
+                "{} of job {job} has waited on a permission prompt for {} min (terminal {term}). Answer it there, or see {BIN} show {job}",
+                role.addr(),
+                timefmt::minutes_since(at, now)
+            ),
+            task: role.task().map(str::to_string),
+            job: Some(job),
+            since: Some(at),
+        });
+    }
+    for (job, sender, body, at) in reports {
+        let Some(Role::Worker(task)) = Role::from_addr(&sender) else {
+            continue;
+        };
+        let Some(status) =
+            crate::workers::report_status(&body).filter(|s| crate::workers::is_question(s))
+        else {
+            continue;
+        };
+        out.push(Alarm {
+            kind: names::ALARM_AGENT_BLOCKED,
+            text: format!(
+                "worker {task} of job {job} reported {status} {} min ago and has no answer. The lead answers with {BIN} post rework {task}; see {BIN} show {job}",
+                timefmt::minutes_since(at, now)
+            ),
+            job: Some(job),
+            task: Some(task),
+            since: Some(at),
+        });
+    }
+    Ok(out)
 }
 
 /// The lines of the text status (one per alarm).

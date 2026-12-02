@@ -67,6 +67,8 @@ schema = 1
 # git_timeout_s = 120      # limit of one git run (seconds, push included. BANTO_GIT_TIMEOUT_S). Default 120
 # gh_timeout_s = 60        # limit of one gh run (seconds. BANTO_GH_TIMEOUT_S). Default 60
 # sdk_claim_grace_ms = 120000   # grace until the SDK banto claims (milliseconds). After it, lost (BANTO_SDK_CLAIM_GRACE_MS). Default 120000
+# answer_wait_min = 240    # a question or final to the banto with no answer for this many minutes shows the alarm answer-wait in bnt status (BANTO_ANSWER_WAIT_MIN). Default 240
+# agent_blocked_min = 30   # a lead, worker or reviewer blocked this many minutes (permission prompt, or a worker's BLOCKED report with no answer) shows the alarm agent-blocked (BANTO_AGENT_BLOCKED_MIN). Default 30
 # banto_context_k = 150    # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note (BANTO_CONTEXT_K). Default 150
 
 [banto]
