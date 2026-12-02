@@ -49,11 +49,15 @@ jobs:
         # docs/decisions/20261201-stage-32-ci-mise-lockfile.md
         continue-on-error: true
         with:
+          # 2026.12.0 and later retry a download that the CDN answers with a status outside 100-599 (618 for an
+          # expired link), as older versions took its error page for the file (jdx/mise #16283)
+          version: 2026.12.0
           cache: true
       - name: the tools of mise.toml, again after a failed install
         if: ${{ steps.mise.outcome == 'failure' }}
         uses: jdx/mise-action@v5.2.8
         with:
+          version: 2026.12.0
           cache: true
       # the Rust evaluator of quint (quint test and quint run use it), downloaded once with the token of the job; without
       # it quint fetches it from the GitHub API with no token, which the shared limit of the runner can refuse
