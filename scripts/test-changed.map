@@ -180,7 +180,7 @@ _typos.toml none
 deny.toml none
 .gitleaks.toml none
 .gitignore none
-# the workflows: mise run lint runs actionlint, and the actions-lock workflow checks actions.lock
+# the workflows: mise run lint runs jactionlint, and the actions-lock workflow checks actions.lock
 .github/* none
 # the dist settings: mise run release-check and the release workflow use them
 dist-workspace.toml none

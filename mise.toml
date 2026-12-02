@@ -9,9 +9,9 @@ shellcheck = "0.11.0"
 node = "26.13.1"
 # dist builds the release archive and the shell installer (dist-workspace.toml)
 cargo-dist = "0.34.0"
-# actionlint checks the workflows. The upstream binary through aqua, not the short name: mise deprecated the short name
-# in favor of the jactionlint fork (docs/decisions/20261202-actionlint-backend.md)
-"aqua:rhysd/actionlint" = "1.7.12"
+# jactionlint checks the workflows: the maintained fork of actionlint that mise suggests in place of the deprecated
+# actionlint entry (docs/decisions/20261202-actionlint-backend.md)
+jactionlint = "2.7.0"
 # quint checks the models in spec/ (docs/decisions/20261126-quint-spec.md); quint verify downloads Apalache, which runs on Java
 "npm:@informalsystems/quint" = "0.34.0"
 java = "temurin-21.0.13+9.0.LTS"
@@ -70,12 +70,13 @@ run = [
 ]
 
 [tasks.lint]
-description = "All lints: lint-rust, lint-sh, lint-guide, the spelling check (typos), the banned words check and the workflow check (actionlint)"
+description = "All lints: lint-rust, lint-sh, lint-guide, the spelling check (typos), the banned words check and the workflow check (jactionlint)"
 depends = ["lint-rust", "lint-sh", "lint-guide"]
 run = [
   "typos",
-  # the workflows under .github/workflows (run: blocks go to shellcheck)
-  "actionlint",
+  # the workflows under .github/workflows and actions.lock (run: blocks go to shellcheck); only the check, never --fix,
+  # update or run
+  "jactionlint",
   # the tracked files and their paths hold none of the words that must not appear in the repository, in any case
   "sh scripts/check-banned-words.sh",
 ]
