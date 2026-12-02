@@ -2980,9 +2980,11 @@ pub fn automerge_enable(
     }
     // decide the path by whether the repo allows auto-merge and the base has required checks (serial otherwise)
     let pb = probe(&gh, &iwt, base, method)?;
-    // when the head is behind the base, do not turn it on (strict required checks would stop it; also on the serial path,
-    // no untested combination goes in; bnt sync catches up)
-    crate::sync::refuse_behind(&gh, &iwt, &pb.pc.repo, base, &head)?;
+    // when the base requires branches to be up to date (strict) and the head is behind it, do not turn it on (GitHub
+    // would block it; bnt sync catches up). Otherwise behind is no reason to refuse: GitHub's own rules decide
+    if pb.strict == Some(true) {
+        crate::sync::refuse_behind(&gh, &iwt, &pb.pc.repo, base, &head)?;
+    }
     if pb.way == Way::Serial {
         return serial_merge(
             l,
