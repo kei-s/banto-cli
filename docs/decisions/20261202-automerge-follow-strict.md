@@ -1,6 +1,6 @@
 # automerge enable refuses a behind head only when the base is strict
 
-Date: 2026-12-02. PR: (this PR)
+Date: 2026-12-02. PR: #17
 
 ## Context
 
