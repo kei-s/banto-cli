@@ -891,6 +891,7 @@ pub fn bind_session(
         "UPDATE terms SET session_id=?1, status_at=?2 WHERE bind=?3",
         params![session_id, timefmt::now_ms(), bind],
     )?;
+    record_session(conn, &t.name)?;
     if outcome == BindOutcome::Bound {
         // the launch that returned "still confirming" for this bind now has its mark
         if boot_pending(conn, bind)? {
@@ -915,6 +916,18 @@ pub fn bind_session(
         &serde_json::json!({"op": "bind", "term": t.name, "source": source, "pid": agent_pid}),
     )?;
     Ok(outcome)
+}
+
+/// Keeps the session terminal `term` is bound to now (terms.session_id) in the history table term_sessions, so that a
+/// later session of the same terminal does not lose it (`bnt-stats --cache` reads it). Every write of a new session_id
+/// into terms calls this in the same transaction. The same session again keeps its first row; no session, no row.
+fn record_session(conn: &Connection, term: &str) -> Res<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
+         SELECT name, session_id, role, job, ?2 FROM terms WHERE name=?1 AND session_id IS NOT NULL",
+        params![term, timefmt::now_ms()],
+    )?;
+    Ok(())
 }
 
 /// Has the SessionStart hook bound this bind (`terms.session_id` is set)? The mark that the launched agent started:
@@ -1108,6 +1121,7 @@ pub fn rebind_banto_session(conn: &Connection, term: &str, session_id: &str) -> 
         "UPDATE terms SET session_id=?1 WHERE role='banto' AND name=?2",
         params![session_id, term],
     )?;
+    record_session(conn, term)?;
     event(
         conn,
         None,
@@ -1212,6 +1226,7 @@ pub fn register_banto(
            status_at=excluded.status_at",
         params![term, timefmt::now_ms(), session_id],
     )?;
+    record_session(conn, term)?;
     // the wake mark of the earlier conversation is not carried over (the wake is placed again after the registration)
     ledger::meta_del(conn, crate::names::BANTO_KICK_META)?;
     match agent_pid {
