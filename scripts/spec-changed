@@ -1,18 +1,27 @@
 #!/bin/sh
-# Checks only the Quint models in spec/ that a change touches (docs/decisions/20261202-spec-changed.md).
+# Checks only the parts of the Quint models in spec/ that a change touches (docs/decisions/20261203-spec-changed-rows.md).
 #
 #   scripts/spec-changed [--list] [<base>]
 #
 # - base: the argument, else BANTO_VERIFY_BASE, else the target of origin/HEAD, else origin/main (as scripts/test-changed)
-# - change: git diff --name-only <base>...HEAD, plus uncommitted (git diff HEAD) and untracked files
-# - a model is picked by a changed file that a glob of spec/map.txt matches, by a changed spec/<model>.qnt, or by a
-#   changed line (old or new) of spec/expect.txt
-# - a picked model gets the steps of mise run spec for its file (quint typecheck, quint test and quint run), then one
-#   scripts/spec-verify of every picked model
+# - change: from the merge base of <base> and HEAD to the working tree (commits and uncommitted changes), plus
+#   untracked files
+# - the models: a model gets the steps of mise run spec for its file (quint typecheck, quint test and quint run) when
+#   a changed file that a glob of spec/map.txt matches, a changed spec/<model>.qnt or a changed line of spec/expect.txt
+#   names it
+# - the lines of spec/expect.txt, checked by one scripts/spec-verify of their instances:
+#   1. a changed line (old or new) of spec/expect.txt picks that line
+#   2. a changed spec/<model>.qnt: each changed line (old side and new side) belongs to the module it is in, or to the
+#      next module when it is between two (the comment above a module is that module's). A change only in the
+#      modules of instances picks the lines of those instances. A change in the model's own module (or after the
+#      last module) is a change to the shared part: it picks the *Base lines of the model (the inductive check), and
+#      the instance modules it changed pick nothing more (a new const changes the import of every instance); the
+#      other lines (pass, broken variants, today) are left to GitHub
+#   3. a code file that only a glob of spec/map.txt matches picks no line: the model and its lines did not change
 # - a change to the spec tooling (scripts/spec-verify, scripts/quint-evaluator, this script or mise.toml), or a base
-#   it cannot compare with, runs the steps of mise run spec for every model; spec-verify of every model is left to
-#   GitHub (.github/workflows/spec.yml)
-# - --list prints the picked models and why, and runs nothing (no quint, no Java). A run prints the same list first.
+#   it cannot compare with, runs the steps of mise run spec for every model and picks no line; spec-verify of every
+#   line is left to GitHub (.github/workflows/spec.yml)
+# - --list prints the models and the lines with why, and runs nothing (no quint, no Java). A run prints the same first.
 # - on GitHub Actions (GITHUB_ACTIONS=true) it checks nothing: spec.yml checks every model there
 # Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
 set -eu
@@ -41,31 +50,63 @@ default_base() {
 base="${1:-${BANTO_VERIFY_BASE:-$(default_base)}}"
 
 every=""
-if committed=$(git diff --name-only "${base}...HEAD" 2>/dev/null); then
-  expect_diff=$(git diff "${base}...HEAD" -- spec/expect.txt)
+if mb=$(git merge-base "${base}" HEAD 2>/dev/null); then
+  changed=$(
+    {
+      git diff --name-only "${mb}"
+      git ls-files --others --exclude-standard
+    } | sed '/^$/d' | sort -u
+  )
 else
   every="cannot compare with ${base}"
-  committed=""
-  expect_diff=""
+  changed=""
 fi
-changed=$(
-  {
-    printf '%s\n' "${committed}"
-    git diff --name-only HEAD
-    git ls-files --others --exclude-standard
-  } | sed '/^$/d' | sort -u
-)
-expect_diff="${expect_diff}
-$(git diff HEAD -- spec/expect.txt)"
 
-# the models to check (spec steps and spec-verify) and the lines that say why
-verify=""
-why=""
-pick() {
-  case " ${verify} " in *" $1 "*) return ;; esac
-  verify="${verify}${verify:+ }$1"
-  why="${why}  $1 ($2)
+work=$(mktemp -d "${TMPDIR:-/tmp}/spec-changed.XXXXXX")
+trap 'rm -rf "${work}"' EXIT INT TERM
+
+# the models to run the spec steps of, the instances whose lines spec-verify checks, and the lines that say why
+models=""
+mwhy=""
+pick_model() {
+  case " ${models} " in *" $1 "*) return ;; esac
+  models="${models}${models:+ }$1"
+  mwhy="${mwhy}  $1 ($2)
 "
+}
+lines=""
+lwhy=""
+pick_line() {
+  case " ${lines} " in *" $1 "*) return ;; esac
+  lines="${lines}${lines:+ }$1"
+  lwhy="${lwhy}$1 $2
+"
+}
+
+# the diff of a file from the merge base to the working tree, with no context (an untracked file: all of it is new)
+diff_of() {
+  if git ls-files --error-unmatch -- "$1" >/dev/null 2>&1 || git cat-file -e "${mb}:$1" 2>/dev/null; then
+    git diff -U0 "${mb}" -- "$1"
+  else
+    git diff -U0 --no-index /dev/null "$1" || :
+  fi
+}
+
+# the modules that the changed lines of the diff on stdin are in: $1 the old file, $2 the new file. A line belongs to
+# the module it is in, or to the next module when it is between two; a line after the last module prints as "-"
+changed_modules() {
+  awk '
+    FNR == 1 { f = (FILENAME == ARGV[1]) ? 1 : (FILENAME == ARGV[2]) ? 2 : 3; prev = 0; cur = "" }
+    f <= 2 && /^module [A-Za-z0-9_]+/ { cur = $2; next }
+    f <= 2 && /^}/ && cur != "" { for (i = prev + 1; i <= FNR; i++) own[f, i] = cur; prev = FNR; cur = ""; next }
+    f == 3 && /^@@ / {
+      split(substr($2, 2), o, ","); split(substr($3, 2), n, ",")
+      if (o[2] == "") o[2] = 1
+      if (n[2] == "") n[2] = 1
+      for (i = o[1]; i < o[1] + o[2]; i++) print ((1, i) in own) ? own[1, i] : "-"
+      for (i = n[1]; i < n[1] + n[2]; i++) print ((2, i) in own) ? own[2, i] : "-"
+    }
+  ' "$1" "$2" - | sort -u
 }
 
 for f in ${changed}; do
@@ -73,34 +114,76 @@ for f in ${changed}; do
     scripts/spec-verify | scripts/quint-evaluator | scripts/spec-changed | mise.toml)
       [ -n "${every}" ] || every="spec tooling changed: ${f}"
       ;;
+    spec/expect.txt)
+      # rule 1: the changed lines, old or new (a line that went has nothing to check)
+      for i in $(diff_of "${f}" | sed -n 's/^[-+][A-Za-z][A-Za-z0-9_]* \([A-Za-z][A-Za-z0-9_]*\) .*/\1/p'); do
+        pick_line "${i}" "${f}"
+      done
+      for m in $(diff_of "${f}" | sed -n 's/^[-+]\([A-Za-z][A-Za-z0-9_]*\) .*/\1/p'); do
+        pick_model "${m}" "${f}"
+      done
+      ;;
     spec/*.qnt)
       m="${f#spec/}"
-      pick "${m%.qnt}" "${f}"
+      m="${m%.qnt}"
+      pick_model "${m}" "${f}"
+      # rule 2: the modules the change is in, from the old file and the new one
+      git show "${mb}:${f}" >"${work}/old" 2>/dev/null || : >"${work}/old"
+      if [ -f "${f}" ]; then cp "${f}" "${work}/new"; else : >"${work}/new"; fi
+      mods=$(diff_of "${f}" | changed_modules "${work}/old" "${work}/new")
+      shared=0
+      for i in ${mods}; do
+        case "${i}" in "-" | "${m}") shared=1 ;; esac
+      done
+      if [ "${shared}" -eq 1 ]; then
+        while read -r module instance result; do
+          [ "${module}" = "${m}" ] || continue
+          case "${instance}" in
+            *Base) pick_line "${instance}" "shared part of ${f}" ;;
+          esac
+        done <spec/expect.txt
+      else
+        for i in ${mods}; do
+          pick_line "${i}" "${f}: inside ${i}"
+        done
+      fi
       ;;
   esac
+  # rule 3: a mapped code file runs the spec steps of its model and picks no line
   while read -r glob model; do
     case "${glob}" in '' | '#'*) continue ;; esac
     # shellcheck disable=SC2254 # the glob of the map is a pattern
     case "${f}" in
       ${glob})
         m="${model#spec/}"
-        pick "${m%.qnt}" "${f}"
+        pick_model "${m%.qnt}" "${f}"
         ;;
     esac
   done <spec/map.txt
 done
-for m in $(printf '%s\n' "${expect_diff}" | sed -n 's/^[-+]\([A-Za-z][A-Za-z0-9_]*\) .*/\1/p'); do
-  pick "${m}" "spec/expect.txt"
-done
 
-# the models whose spec steps run: the picked ones, or every model
-steps="${verify}"
+# the models whose spec steps run: the picked ones, or every model (then no line: GitHub checks them)
+steps="${models}"
 if [ -n "${every}" ]; then
   steps=""
   for f in spec/*.qnt; do
     m="${f#spec/}"
     steps="${steps}${steps:+ }${m%.qnt}"
   done
+  lines=""
+fi
+# the picked lines that are in spec/expect.txt now, in its order: "<module> <instance> <result> (<why>)"
+chosen=""
+verify=""
+if [ -n "${lines}" ]; then
+  while read -r module instance result; do
+    case "${module}" in '' | '#'*) continue ;; esac
+    case " ${lines} " in *" ${instance} "*) ;; *) continue ;; esac
+    why=$(printf '%s' "${lwhy}" | sed -n "s/^${instance} //p" | head -n 1)
+    chosen="${chosen}  ${module} ${instance} ${result} (${why})
+"
+    case " ${verify} " in *" ${instance} "*) ;; *) verify="${verify}${verify:+ }${instance}" ;; esac
+  done <spec/expect.txt
 fi
 
 if [ -z "${steps}" ]; then
@@ -114,22 +197,21 @@ fi
 
 echo "spec-changed: base ${base}"
 if [ -n "${every}" ]; then
-  echo "Every model, the steps of mise run spec (${every}); spec-verify of every model is left to GitHub CI (spec.yml)"
+  echo "Every model, the steps of mise run spec (${every}); spec-verify of every line is left to GitHub CI (spec.yml)"
+else
+  echo "Models (the steps of mise run spec):"
+  printf '%s' "${mwhy}"
 fi
-echo "Picked models (spec and spec-verify):"
-printf '%s' "${why:-  (none)
+echo "Lines of spec/expect.txt (spec-verify):"
+printf '%s' "${chosen:-  (none)
 }"
 if [ "${list}" -eq 1 ]; then
   exit 0
 fi
 
-# a model whose file the change deleted has nothing to check
-present=""
-for m in ${verify}; do
-  [ -f "spec/${m}.qnt" ] && present="${present}${present:+ }${m}"
-done
 for m in ${steps}; do
   f="spec/${m}.qnt"
+  # a model whose file the change deleted has nothing to check
   [ -f "${f}" ] || continue
   echo "spec-changed: ${m}: quint typecheck, test and run"
   # the same steps as [tasks.spec] in mise.toml
@@ -137,8 +219,8 @@ for m in ${steps}; do
   quint test --main="${m}Base" "${f}"
   quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "${f}"
 done
-if [ -n "${present}" ]; then
-  # split into words for spec-verify (model names hold no spaces)
+if [ -n "${verify}" ]; then
+  # split into words for spec-verify (instance names hold no spaces)
   # shellcheck disable=SC2086 # split into words, as above
-  sh "${top}/scripts/spec-verify" ${present}
+  sh "${top}/scripts/spec-verify" ${verify}
 fi

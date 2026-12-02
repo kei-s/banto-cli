@@ -8,6 +8,7 @@
 # trust screen), nostatus and starting (live with a null status), unreported (reported false), reportedidle
 # (reported true, idle). get's labels come from hc-labels/<terminal> (JSON, default {}; run writes its --label
 # values there). Every call goes to hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
+# While hc-send-hold exists, send writes hc-send-hold.ready and waits until the file goes (up to 60 s) before it types.
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
 D=${p%/*}
@@ -43,7 +44,13 @@ case $cmd in
     while [ $# -gt 0 ]; do
       case $1 in --if) want=$2; shift 2 ;; --json|--force) shift ;; *) break ;; esac
     done
-    t=$1; text=$2; s=$(st "$t")
+    t=$1; text=$2
+    if [ -f "$D/hc-send-hold" ]; then
+      : > "$D/hc-send-hold.ready"
+      i=0
+      while [ -f "$D/hc-send-hold" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
+    fi
+    s=$(st "$t")
     [ "$s" = slow ] && { sleep 1; s=idle; }
     case $s in
       none) echo '{"error":{"kind":"not_found"}}' >&2; exit 3 ;;
