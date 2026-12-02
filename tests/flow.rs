@@ -3969,3 +3969,161 @@ fn finish_sweep_dirs_default_is_target_only_and_config_adds_names() {
         );
     }
 }
+
+// ---------------------------------------------------------------- land
+
+/// `bnt land` of the lead (VERIFY runs in /bin/bash)
+fn land(r: &Repo, args: &[&str]) -> Command {
+    let mut c = r.lead();
+    c.env(names::env_var("SHELL"), "/bin/bash")
+        .arg(names::LAND_CMD)
+        .args(args);
+    c
+}
+
+/// A worker's report to the lead (unread)
+fn report(r: &Repo, task: &str, body: &str) -> i64 {
+    r.s.insert_message("report", &format!("worker:{task}"), "lead", body)
+}
+
+fn read_at(r: &Repo, id: i64) -> Option<i64> {
+    r.s.db()
+        .query_row("SELECT read_at FROM messages WHERE id=?1", [id], |x| {
+            x.get(0)
+        })
+        .unwrap()
+}
+
+/// Two reported tasks: one land verifies and merges both, runs the integration verify and creates the PR, and ends with
+/// the final draft. The reports stay unread until it prints them
+#[test]
+fn land_merges_reported_tasks_and_creates_the_pr() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"pr-create\"]\n");
+    r.task("t1", "t1.txt", "1\n");
+    r.task("t2", "t2.txt", "2\n");
+    let a = report(&r, "t1", "STATUS: DONE\nreport body of t1\n");
+    let b = report(&r, "t2", "STATUS: DONE\nreport body of t2\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.ok();
+    assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
+    assert!(r.task_col("t2", "merged_at").is_some(), "{}", o.stdout);
+    assert!(
+        r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(
+        r.job_col("pr_url").as_deref(),
+        Some("https://github.com/o/r/pull/7")
+    );
+    // the integration verify passed at the integration head that went to origin
+    let int = r.git(&r.repo(), &["rev-parse", INT]);
+    assert_eq!(
+        r.git(
+            &r.dir().join("origin.git"),
+            &["rev-parse", "refs/heads/banto/demo-x"]
+        ),
+        int
+    );
+    for (id, body) in [(a, "report body of t1"), (b, "report body of t2")] {
+        assert!(o.stdout.contains(body), "{}", o.stdout);
+        assert!(read_at(&r, id).is_some());
+    }
+}
+
+/// A task whose VERIFY fails: land stops (exit 17) with the rework as the next step and does not merge it
+#[test]
+fn land_stops_on_failed_verify_without_merging() {
+    let r = Repo::new();
+    r.task("t1", "t1.txt", "1\n");
+    r.s.db()
+        .execute(
+            "UPDATE tasks SET verify='false' WHERE job=?1 AND task='t1'",
+            [JOB],
+        )
+        .unwrap();
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.fails(17);
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::REWORK)),
+        "{}",
+        o.stdout
+    );
+    let next = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default();
+    assert!(next.contains("post rework t1"), "{}", o.stdout);
+    assert_eq!(r.task_col("t1", "merged_at"), None);
+}
+
+/// A message from the banto while the integration verify runs: land returns at once with the message shown (marked
+/// read only then), and the verify goes on
+#[test]
+fn land_returns_on_a_message_while_the_integration_verify_runs() {
+    let r = Repo::new();
+    let go = r.dir().join("go");
+    r.merged_task("t1");
+    r.s.db()
+        .execute(
+            "UPDATE tasks SET verify=?2 WHERE job=?1 AND task='t1'",
+            rusqlite::params![JOB, verify_until(&go, "true")],
+        )
+        .unwrap();
+    let mut bg = Bg::spawn(&mut land(&r, &["--timeout", "90"]), "");
+    let root = r.s.root();
+    let running = || banto_cli::verify::is_running(&root, JOB, "_integration").unwrap();
+    assert!(r.s.wait_until(std::time::Duration::from_secs(30), running));
+    let id =
+        r.s.insert_message("request", "banto", "lead", "a request from the banto\n");
+    let o = bg
+        .wait_for(std::time::Duration::from_secs(30))
+        .expect("land returns on the message");
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("a request from the banto"),
+        "{}",
+        o.stdout
+    );
+    assert!(read_at(&r, id).is_some());
+    assert!(running(), "the integration verify goes on");
+    std::fs::write(&go, "").unwrap();
+    assert!(r.s.wait_until(std::time::Duration::from_secs(30), || !running()));
+}
+
+/// The readers of the JSON version cannot be compared (the base of the job is not a ref): land stops before sync and
+/// the PR, and shows why
+#[test]
+fn land_stops_when_the_readers_cannot_be_compared() {
+    let r = Repo::new();
+    r.s.write_config(&format!(
+        "schema = 1\n[ask]\nremove = [\"pr-create\"]\n\n[projects.demo]\ncontract_readers = [\n  {{ name = \"screen\", repo = \"{}\", file = \"version.go\", pattern = \"const JSONVersion = {{v}}\" }},\n]\n",
+        r.dir().join("no-reader").display()
+    ));
+    r.merged_task("t1");
+    r.s.db()
+        .execute(
+            "UPDATE jobs SET project='demo', base='no-such-base' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.lines().any(|x| x == "Stopped: readers"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("Readers: cannot compare"), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_url"), None);
+}

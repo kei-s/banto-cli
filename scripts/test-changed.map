@@ -20,6 +20,8 @@ src/cli.rs cli lifecycle message json hooks
 # (tests/release.rs) and its --skip-contained that bnt next relies on (tests/flow.rs), and the built-in files it writes
 src/cli/selfinstall.rs self_install release flow
 src/bundle.rs self_install
+# bnt land: its scenarios are in tests/flow.rs; the PreToolUse check of `bnt land &` in tests/pretool.rs
+src/cli/land.rs flow pretool
 src/cli/* cli lifecycle message json hooks
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker

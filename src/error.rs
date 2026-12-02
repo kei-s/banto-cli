@@ -43,13 +43,15 @@ pub enum Code {
     /// still running when the caller returns, `bnt wait` ran out with nothing). Nothing needs a person (unlike
     /// [`Code::Blocked`]).
     Later,
+    /// `bnt land` stopped where the lead must decide (`Stopped: <why>`; the output has the options and the next step).
+    Stopped,
     /// The exit status of a command that `bnt` ran, passed on as it is (`bnt slot`). Never one of the numbers above:
     /// [`Code::from_exit`] gives those their own variant.
     Passed(u8),
 }
 
 impl Code {
-    const NAMED: [Code; 15] = [
+    const NAMED: [Code; 16] = [
         Code::Internal,
         Code::Usage,
         Code::Context,
@@ -65,6 +67,7 @@ impl Code {
         Code::Lock,
         Code::Unanswerable,
         Code::Later,
+        Code::Stopped,
     ];
 
     /// The process exit status.
@@ -85,6 +88,7 @@ impl Code {
             Code::Lock => 14,
             Code::Unanswerable => 15,
             Code::Later => 16,
+            Code::Stopped => 17,
             Code::Passed(n) => n,
         }
     }
@@ -175,6 +179,8 @@ pub enum Reason {
     AskOpen,
     /// `bnt sync`: merging the base in conflicted (exit 13; it was stopped and put back).
     SyncConflict,
+    /// `bnt merge <task>`: merging the task into the integration branch conflicted (exit 13; it was aborted).
+    MergeConflict,
     /// `post answer --approve`: no approval route was found (no button answer naming the job, or the `--said` words are
     /// not the user's words or do not name the job). exit 15
     NoApprovalPath,
@@ -227,6 +233,7 @@ impl Reason {
             Reason::NoAsk => "no-ask",
             Reason::AskOpen => "ask-open",
             Reason::SyncConflict => "sync-conflict",
+            Reason::MergeConflict => "merge-conflict",
             Reason::NoApprovalPath => "no-approval-path",
             Reason::OutsideDelegation => "outside-delegation",
             Reason::UiGrant => "ui-grant",
@@ -262,6 +269,7 @@ impl Reason {
             | Code::Gate
             | Code::External
             | Code::Unanswerable
+            | Code::Stopped
             | Code::Passed(_) => Reason::Error,
         }
     }

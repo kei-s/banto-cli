@@ -87,6 +87,7 @@ Head + `posted`, (`notified`, `rerun` for `ask answer`), `reason`, `ask`. Same `
 | `14` | `Lock` | could not take a lock |
 | `15` | `Unanswerable` | not an answerable message, or this answer cannot answer it or cannot be read as an approval (see `no-message`, `not-answerable`, `needs-approval`, `answer-needs-approval`, `no-approval-path`, `outside-delegation`, `ui-grant`) |
 | `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing) |
+| `17` | `Stopped` | `bnt land` stopped where the lead must decide: the output has `Stopped: <why>`, the grounds, numbered options and the next step |
 
 ## Reason words
 
@@ -123,6 +124,7 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `ui-grant` | 15 | `post answer` (role ui) | `--approve` or `--wait-ok` given; only the banto gives them |
 | `wait-choice` | 5 | `post answer` | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer); nothing posted |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
+| `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
 | `usage` | 2 | any `--json` failure | usage error without a specific word |
 | `context` | 3 | any `--json` failure | context error without a specific word |
 | `guard` | 5 | any `--json` failure | guard error without a specific word |

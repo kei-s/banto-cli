@@ -15,6 +15,7 @@ mod dev;
 mod doctor;
 mod finish;
 mod inbox;
+mod land;
 mod misc;
 mod post;
 mod selfinstall;
@@ -26,6 +27,7 @@ use dev::cmd_dev;
 use doctor::cmd_doctor;
 use finish::cmd_finish;
 use inbox::{cmd_done, cmd_inbox, cmd_withdraw};
+use land::cmd_land;
 use misc::{cmd_version, cmd_whoami};
 use post::cmd_post;
 use show::{cmd_banto, cmd_show, cmd_status};
@@ -143,6 +145,11 @@ Commands:
   automerge enable [--method merge|squash|rebase]|disable
                                       turn on auto-merge for the PR at the approved head, or turn it off (lead)
   sync                                merge origin/<base> into the integration branch, rerun VERIFY and push (lead)
+  land [--title T] [--file F] [--timeout <sec>]
+                                      run the fixed steps up to the final in one command (lead): verify, reviewer, merge,
+                                      cleanup, verify --integration, sync and pr create, then the final draft (exit 0). Where
+                                      you must decide it prints Stopped: <why>, the options and the next step (exit 17). In the
+                                      background: --timeout 1800 once with run_in_background (without it, 100 seconds, then exit 16)
   inbox [--full]                      read your unread messages (--full also shows the standard lines: counts and the always-ask note)
   done <ID>…                          mark messages as processed (an info whose first line is a declaration goes after its answer)
   done --digest                       mark the info bundled in the inbox as processed (banto)
@@ -252,6 +259,7 @@ pub enum Cmd {
     Pr,
     Automerge,
     Sync,
+    Land,
     Doctor,
     Dev,
 }
@@ -310,6 +318,7 @@ const CMD_WORDS: &[(&str, Cmd)] = &[
     ("pr", Cmd::Pr),
     ("automerge", Cmd::Automerge),
     ("sync", Cmd::Sync),
+    (names::LAND_CMD, Cmd::Land),
     ("doctor", Cmd::Doctor),
     ("dev", Cmd::Dev),
 ];
@@ -329,10 +338,13 @@ impl Entry {
     }
 
     /// Whether the command handles a closed stdout itself, so SIGPIPE stays ignored: a hook keeps its exit code
-    /// (0, or 2 to wake), `wait` reports the reason it could not write with exit 13, and `slot` returns the exit code
+    /// (0, or 2 to wake), `wait` and `land` report the reason they could not write with exit 13, and `slot` returns the exit code
     /// of its child.
     fn keeps_sigpipe_ignored(self) -> bool {
-        matches!(self, Entry::Hook | Entry::Run(Cmd::Wait | Cmd::Slot))
+        matches!(
+            self,
+            Entry::Hook | Entry::Run(Cmd::Wait | Cmd::Slot | Cmd::Land)
+        )
     }
 }
 
@@ -488,6 +500,7 @@ fn run(cmd: Cmd, word: &str, rest: &[String], env: &Env) -> Res<()> {
         Cmd::Pr => flowcmd::cmd_pr(rest, env),
         Cmd::Automerge => flowcmd::cmd_automerge(rest, env),
         Cmd::Sync => flowcmd::cmd_sync(rest, env),
+        Cmd::Land => cmd_land(rest, env),
         Cmd::Doctor => cmd_doctor(rest, env),
         Cmd::Dev if env.dev_enabled() => cmd_dev(rest, env),
         // dev exists only in a development build; elsewhere it is no command

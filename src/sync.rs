@@ -78,8 +78,19 @@ pub enum AutoSync {
     Refused { why: String },
 }
 
-/// `bnt sync` (lead).
+/// `bnt sync` (lead): waits for its VERIFY up to `BANTO_VERIFY_RETURN_MS` ([`verify::RETURN_MS`] by default).
 pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
+    let max = Duration::from_millis(
+        env.banto("VERIFY_RETURN_MS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(verify::RETURN_MS),
+    );
+    sync_in(l, env, ctx, max)
+}
+
+/// [`sync`] that waits for its VERIFY up to `verify_max` (`bnt land` gives zero: it returns with exit 16 while the
+/// VERIFY child runs, and land watches the child and the messages itself).
+pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Res<SyncOut> {
     ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} sync"))?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
@@ -191,7 +202,16 @@ pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
         return Ok(out);
     }
     // run VERIFY again in the integration worktree (no push until it passes)
-    let (prepared, line) = run_verify(l, env, &r, &iwt, &before, behind, pr_url.is_some())?;
+    let (prepared, line) = run_verify(
+        l,
+        env,
+        &r,
+        &iwt,
+        &before,
+        behind,
+        pr_url.is_some(),
+        verify_max,
+    )?;
     out.prepared = prepared;
     out.verify = Some(line);
     let Some(url) = pr_url else {
@@ -431,6 +451,7 @@ fn run_verify(
     before: &str,
     merged_now: bool,
     has_pr: bool,
+    max: Duration,
 ) -> Res<(Option<String>, String)> {
     let left = match (merged_now, has_pr) {
         (true, true) => "the merge-in commit stays in the integration branch. Not pushed",
@@ -514,11 +535,6 @@ fn run_verify(
     let run = l.write(|tx| verify::start_tx_in(tx, "lead", &plan, &phase))?;
     let mut child = verify::spawn(env, run)?;
     verify::wait_spawned(l, &mut child, &r.name, INTEGRATION, run)?;
-    let max = Duration::from_millis(
-        env.banto("VERIFY_RETURN_MS")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(verify::RETURN_MS),
-    );
     match verify::wait_done(l, &r.name, INTEGRATION, run, max)? {
         None => Err(Fail::new(
             Code::Later,
