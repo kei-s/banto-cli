@@ -256,6 +256,16 @@ pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
     })
 }
 
+/// Where a task's VERIFY runs (for the worker and the lead alike). A git job runs it in the task's worktree `wt`. A job
+/// without one (scratch, external) gets only an empty folder there and writes its output to the job's reports/, so it runs
+/// in the job folder, and a relative path such as `reports/<file>` means the same file for everyone.
+pub fn verify_dir(root: &Path, r: &JobFull, wt: PathBuf) -> PathBuf {
+    match r.kind {
+        JobKind::Repo | JobKind::Machine => wt,
+        JobKind::Scratch | JobKind::External => crate::launch::job_dir(root, &r.name),
+    }
+}
+
 /// Copies the untracked files matched by `.worktreeinclude` (`.env` and the like) into the worktree. Returns how many.
 pub fn copy_worktreeinclude(repo: &Path, wt: &Path) -> Res<usize> {
     let inc = repo.join(".worktreeinclude");

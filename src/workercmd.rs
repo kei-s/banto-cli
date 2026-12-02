@@ -981,7 +981,11 @@ fn verify_in(
                         format!("make the worktree first with {BIN} worker {task}"),
                     )
                 })?;
-        (t.verify, wt, u32::try_from(t.rework).unwrap_or(0))
+        (
+            t.verify,
+            workers::verify_dir(&root, &job, wt),
+            u32::try_from(t.rework).unwrap_or(0),
+        )
     };
     let arg = verify_arg(&task);
     let wait = wait_arg(&task);
