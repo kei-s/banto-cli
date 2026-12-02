@@ -2028,13 +2028,18 @@ fn automerge_needs_pr() {
 
 // ---------------------------------------------------------------- the automerge precheck
 
-/// When the head is behind base it is not turned on, and it points to bnt sync
+/// When the base requires up-to-date branches (strict) and the head is behind base, it is not turned on, and it points
+/// to bnt sync
 #[test]
 fn automerge_refuses_when_head_is_behind_base() {
     let r = Repo::new();
     r.with_pr();
     r.approve("merge");
     r.gh_ready();
+    r.gh_file(
+        "api_repos_o_r_rules_branches_main.json",
+        r#"[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"ci"}]}}]"#,
+    );
     r.gh_file(
         "compare.json",
         r#"{"status":"diverged","ahead_by":2,"behind_by":1}"#,
@@ -2061,6 +2066,27 @@ fn automerge_refuses_when_head_is_behind_base() {
         "compare.json",
         r#"{"status":"ahead","ahead_by":2,"behind_by":0}"#,
     );
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+}
+
+/// When the base does not require up-to-date branches (strict false), a head behind base is still turned on: GitHub's
+/// own rules decide
+#[test]
+fn automerge_enables_when_behind_and_base_is_not_strict() {
+    let r = Repo::new();
+    r.with_pr();
+    r.approve("merge");
+    r.gh_ready();
+    r.gh_file(
+        "api_repos_o_r_rules_branches_main.json",
+        r#"[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"ci"}]}}]"#,
+    );
+    r.gh_file(
+        "compare.json",
+        r#"{"status":"diverged","ahead_by":2,"behind_by":1}"#,
+    );
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
     r.bnt(&["automerge", "enable"]).ok();
     assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
 }

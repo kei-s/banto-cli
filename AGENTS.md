@@ -18,11 +18,12 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
 | `mise run test-e2e` | `cargo nextest run --features e2e --test e2e`: the scenario tests in `tests/e2e/` |
 | `mise run spec` | the Quint models in `spec/`: `quint typecheck`, `quint test` and a short `quint run` of each (no Java) |
+| `mise run spec-changed [<base>]` | `scripts/spec-changed`: only the Quint models the change touches (`spec/map.txt`, changed `spec/` files): the steps of `spec` for each, then `spec-verify` of them; a change to the spec tooling runs `spec` for every model; skipped on GitHub (`spec.yml` checks every model); `--list` prints the choice |
 | `mise run spec-verify` | `scripts/spec-verify`: `quint verify` of every instance in `spec/expect.txt` (the inductive invariants, every reachable state, the broken variants); uses Java and downloads Apalache once |
 | `mise run sdk-test` | `scripts/sdk-deps` (node_modules), `node --test` and `tsc --noEmit` in `sdk-host/` (the TypeScript Agent SDK host) |
 | `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) |
-| `mise run ci` | `lint`, `test`, `sdk-test`, `spec`, `scan` and `deny`, then `test-e2e`; run it before every commit |
+| `mise run ci` | `lint`, `test`, `sdk-test`, `spec-changed`, `scan` and `deny`, then `test-e2e`; run it before every commit |
 | `mise run test-changed [<base>]` | `scripts/test-changed`: only the tests and checks that touch the change, from `scripts/test-changed.map` (`docs/contributing/testing.md`) |
 | `mise run release-check` | `dist build` (the release archive and shell installer, `dist-workspace.toml`), then `scripts/release-smoke`: the installer and `bnt self install` in a throwaway HOME (needs the network for npm) |
 | `mise run install` | `scripts/install.sh`: installs `bnt` into `$HOME` (`bnt help install`); not part of development |
@@ -61,7 +62,7 @@ These shape every change. The rules in Code and Tests are their concrete form.
 - **Type-system discipline.** Make wrong states impossible to write: an enum instead of a set of bools or a role string, a newtype when two `String`s mean different things, `match` over every variant without a catch-all `_`.
 - **Encode lessons in structure.** When the same review comment comes up twice, turn it into a clippy lint in `[lints]`, a type, a test or a `mise run lint` check, then drop the prose. See "Deterministic first" in Code.
 - **Fix root causes.** Reproduce the fault first, then fix the first place where the code did the wrong thing, and every place with the same fault. Do not hide it with a retry, a default value or a swallowed error unless that state is legitimate.
-- **Model every interaction.** Each exchange between roles (messages, delivery, waits, wakes, the job state, approvals, handoff, slots) has a Quint model in `spec/`, mapped to its code in `spec/map.txt`. A PR that changes a mapped file changes its model too, and `mise run spec` and `mise run spec-verify` pass; if the model really does not change, the PR body says why on a `Spec-unchanged:` line. Each property has a broken variant in `spec/expect.txt` that must break it.
+- **Model every interaction.** Each exchange between roles (messages, delivery, waits, wakes, the job state, approvals, handoff, slots) has a Quint model in `spec/`, mapped to its code in `spec/map.txt`. A PR that changes a mapped file changes its model too, and the checks of its models pass: `mise run test-changed` and `mise run ci` run `spec-changed` (the models the change touches), and `spec.yml` on GitHub runs the whole `mise run spec` and `mise run spec-verify` (run them by hand only when you need every model); if the model really does not change, the PR body says why on a `Spec-unchanged:` line. Each property has a broken variant in `spec/expect.txt` that must break it.
 - **Do not add waiting.** A change to an interaction must not make agents wait longer: compare `scripts/latency` before and after, and keep the bounds of the models (`age <= K`). Raising a K is a decision record.
 
 Based on the pstack principles (https://github.com/cursor/plugins, pstack/skills/principle-*/SKILL.md), MIT, Copyright (c) 2026 Lauren Tan.
