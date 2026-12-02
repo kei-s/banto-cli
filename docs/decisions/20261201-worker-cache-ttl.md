@@ -1,6 +1,6 @@
 # Workers keep the prompt cache for 1 hour
 
-Date: 2026-12-01. PR: (this PR)
+Date: 2026-12-01. PR: #4
 
 ## Context
 
