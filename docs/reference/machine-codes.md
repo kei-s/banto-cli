@@ -46,7 +46,7 @@ The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON 
 When a command that accepts `--json` is run with `--json` and fails, bnt prints exactly one JSON line to stdout:
 
 ```json
-{"schema":"1.9","json":3,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
+{"schema":"1.10","json":3,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
 ```
 
 - `ok`: always `false` in this shape

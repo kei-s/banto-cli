@@ -208,3 +208,67 @@ fn cache_miss_after_a_gap() {
     assert_eq!(w["w"], json!(37_625.0), "{v}");
     assert_eq!(w["not_found"], json!(0), "{v}");
 }
+
+/// Writes the conversation log of session `sid` (under the sandbox's `.claude/projects`) with two turns 10 minutes
+/// apart, where the second reads nothing from the cache: one miss.
+fn one_miss_log(s: &Sandbox, sid: &str) {
+    let dir = s.dir.join(".claude/projects/-w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let user = |ts: &str| json!({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}});
+    let turn = |ts: &str, id: &str| {
+        json!({"type": "assistant", "timestamp": ts, "message": {"id": id, "content": [], "usage": {
+            "input_tokens": 10, "cache_creation_input_tokens": 30_000, "cache_read_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 30_000, "ephemeral_1h_input_tokens": 0}}}})
+    };
+    let lines = [
+        user("2026-11-15T20:30:00.000Z"),
+        turn("2026-11-15T20:30:01.000Z", "m1"),
+        user("2026-11-15T20:40:00.000Z"),
+        turn("2026-11-15T20:40:01.000Z", "m2"),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(dir.join(format!("{sid}.jsonl")), text.join("\n") + "\n").unwrap();
+}
+
+fn cache_worker(s: &Sandbox) -> Value {
+    let o = run(s.stats().args(["--cache", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    v["cache"]["worker"].clone()
+}
+
+/// `--cache`: a worker terminal that had session A and then session B (started again) counts the misses of both
+#[test]
+fn cache_counts_earlier_sessions_of_a_terminal() {
+    let s = Sandbox::seeded();
+    s.bind(JOB, "worker", Some("a"), "bind-w", Some("sid-a"));
+    s.bind(JOB, "worker", Some("a"), "bind-w", Some("sid-b"));
+    one_miss_log(&s, "sid-a");
+    one_miss_log(&s, "sid-b");
+    let w = cache_worker(&s);
+    assert_eq!(w["sessions"], json!(2), "{w}");
+    assert_eq!(w["misses"], json!(2), "{w}");
+    assert_eq!(w["not_found"], json!(0), "{w}");
+}
+
+/// A 1.9 ledger (no session history) whose worker terminal is bound to a session is upgraded when `bnt` opens it, and
+/// that session is counted by `--cache`
+#[test]
+fn upgrade_from_1_9_keeps_the_current_session() {
+    let s = Sandbox::seeded();
+    s.bind(JOB, "worker", Some("a"), "bind-w", Some("sid-a"));
+    s.db()
+        .execute_batch(
+            "DROP TABLE IF EXISTS term_sessions; UPDATE meta SET value='1.9' WHERE key='schema_version';",
+        )
+        .unwrap();
+    one_miss_log(&s, "sid-a");
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    let o = run(s.cmd().args(["version", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    assert_eq!(v["schema"], json!("1.10"), "{v}");
+    let w = cache_worker(&s);
+    assert_eq!(w["sessions"], json!(1), "{w}");
+    assert_eq!(w["misses"], json!(1), "{w}");
+}
