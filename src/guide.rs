@@ -489,6 +489,32 @@ pub struct Next {
     pub docs: Vec<&'static str>,
     /// the next step
     pub next: String,
+    /// the lead's next step as a type, chosen in the same place as [`Next::next`] (bnt next prints only the text; a
+    /// command that runs the lead's steps reads this one)
+    pub act: Act,
+}
+
+/// The lead's next step as a type ([`Next::act`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Act {
+    /// a step only the lead takes (reading messages, writing a brief, answering, the final, closing, …)
+    #[default]
+    Lead,
+    /// the step of a task in the current wave (the one [`priority`] chose; [`Next::next`] is its text)
+    Task(Step, String),
+    /// no task has a step: wait in the background for reports, messages and verify done
+    WaitWorkers,
+    /// everything merged, before the approval (phase final-ready): the integration verify, then (with a remote) sync and
+    /// the PR, then the final. `local` is a repo without a remote (no sync or PR; `bnt merge --to-base` after the approval)
+    Integrate { local: bool },
+    /// a merge approval and no auto-merge yet (phase approved): `bnt automerge enable`
+    Enable,
+    /// waiting for the PR to merge (phase merge-wait)
+    PrWait,
+    /// a repo without a remote with a merge approval (phase merge-base): `bnt merge --to-base`
+    ToBase,
+    /// in the base (phases install, installed, base-merged)
+    Merged,
 }
 
 impl Next {
@@ -503,6 +529,11 @@ impl Next {
 
     fn help(mut self, h: &'static str) -> Next {
         self.help = Some(h);
+        self
+    }
+
+    fn act(mut self, a: Act) -> Next {
+        self.act = a;
         self
     }
 }
@@ -556,7 +587,7 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
 }
 
 /// The lead's Next (bnt next and the return of the lead's bnt wait print the same).
-fn lead_next_of(
+pub(crate) fn lead_next_of(
     l: &mut crate::ledger::Ledger,
     env: &Env,
     ctx: &Ctx,
@@ -992,7 +1023,8 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             format!("waiting for auto-merge of {pr}. Cannot read the PR state (gh)"),
             wait_cmd,
         )
-        .help("merge-wait");
+        .help("merge-wait")
+        .act(Act::PrWait);
         n.lines.push(format!("PR: {}", p.url));
         n.lines.push(format!(
             "gh pr view {} could not read it ({BIN} wait --pr reads again until it can. If it goes on, check gh auth status)",
@@ -1052,7 +1084,9 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
         // the caller looks at MERGED first (the install phase or base-merged)
         Some(flow::PrChange::Merged) => wait_cmd,
     };
-    let mut n = Next::new("merge-wait", why, next).help("merge-wait");
+    let mut n = Next::new("merge-wait", why, next)
+        .help("merge-wait")
+        .act(Act::PrWait);
     n.lines.push(format!("PR: {}", p.url));
     let ms = if v.merge_state.is_empty() {
         "-"
@@ -2290,7 +2324,8 @@ fn to_base_next(
             ),
             format!("{BIN} cleanup --merged → cat notice.md | {BIN} finish done --result success"),
         )
-        .help("finish"),
+        .help("finish")
+        .act(Act::Merged),
         (None, ap) if ap.is_some() || !ask => Next::new(
             "merge-base",
             match ap {
@@ -2301,7 +2336,8 @@ fn to_base_next(
                 "{BIN} merge --to-base (checks the integration verify and the approval, then git merge --no-ff into {base}. If refused, follow the fix shown)"
             ),
         )
-        .help("merge"),
+        .help("merge")
+        .act(Act::ToBase),
         (None, _) => Next::new(
             "final-ready",
             why,
@@ -2309,7 +2345,8 @@ fn to_base_next(
                 "run {BIN} verify --integration, and when it passes ask for the merge approval (--approve merge) with cat final.md | {BIN} post final. After the answer, {BIN} merge --to-base"
             ),
         )
-        .help("finish"),
+        .help("finish")
+        .act(Act::Integrate { local: true }),
     };
     n.lines.push(line);
     Ok(n)
@@ -2645,17 +2682,18 @@ fn lead_step(
     }
     let Some(wave) = wave else {
         if let Some(m) = install.merged.as_ref().filter(|_| !install.banto) {
-            return Ok(pr_merged_next(m));
+            return Ok(pr_merged_next(m).act(Act::Merged));
         }
         if let Some(m) = &install.merged {
-            return install_next(
+            return Ok(install_next(
                 conn,
                 &r,
                 m,
                 install.ask,
                 install.history.as_ref(),
                 install.skip.as_ref(),
-            );
+            )?
+            .act(Act::Merged));
         }
         if let Some(p) = &install.waiting {
             return merge_wait_next(conn, &r, p);
@@ -2677,7 +2715,8 @@ fn lead_step(
                     "{BIN} automerge enable (checks the change since the approval head and enables auto-merge. If refused, follow the fix shown)"
                 ),
             )
-            .help("pr");
+            .help("pr")
+            .act(Act::Enable);
             n.lines.push(format!("PR: {url}"));
             return Ok(n);
         }
@@ -2686,7 +2725,8 @@ fn lead_step(
             why,
             format!("run {BIN} verify --integration, and when it passes, cat final.md | {BIN} post final"),
         )
-        .help("finish");
+        .help("finish")
+        .act(Act::Integrate { local: false });
         n.lines.push(format!(
             "If the integration verify or {BIN} sync takes long and returns with exit 16, wait for the rest with {BIN} wait --integration"
         ));
@@ -2712,7 +2752,7 @@ fn lead_step(
     let busy = crate::num::count_u32(busy);
     let mut slots = wave_parallel.saturating_sub(busy);
     let mut lines = Vec::new();
-    let mut best: Option<(u8, String, &'static str)> = None;
+    let mut best: Option<(u8, String, &'static str, Step, &str)> = None;
     let mut counts = [0usize; 3]; // merged, act, wait
     // the worker steps the gate (load exit 12, space exit 11) refused and that were not run again (task → refusal). The
     // lead's next step is the background wait (it runs them again once the gate opens)
@@ -2760,7 +2800,8 @@ fn lead_step(
         if let Some(c) = cmd {
             let p = priority(&s);
             if best.as_ref().is_none_or(|b| p < b.0) {
-                best = Some((p, c, help_of(&s)));
+                let h = help_of(&s);
+                best = Some((p, c, h, s, &t.row.task));
             }
         }
     }
@@ -2777,7 +2818,9 @@ fn lead_step(
         counts[2]
     );
     let mut n = match best {
-        Some((_, c, h)) => Next::new("workers", why, c).help(h),
+        Some((_, c, h, s, task)) => Next::new("workers", why, c)
+            .help(h)
+            .act(Act::Task(s, task.to_string())),
         None => Next::new(
             "workers",
             why,
@@ -2786,7 +2829,8 @@ fn lead_step(
                 wait::BG_TIMEOUT_S
             ),
         )
-        .help("worker"),
+        .help("worker")
+        .act(Act::WaitWorkers),
     };
     n.lines = lines;
     n.lines.extend(bad_lines);
