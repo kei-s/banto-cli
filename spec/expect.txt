@@ -17,8 +17,21 @@ Mail MailKeptDeferred invariant:DeliveredOnce
 Mail MailNoHandBack invariant:SentMeansSomeoneWillRead
 Mail MailLateSend invariant:UnreadReadWithinK
 Mail MailSlowWait invariant:WaitReturnsOnMail
+Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
+Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
 Mail MailLandMarksEarly invariant:ReadIsDelivered
+Mail MailBgWaitFound pass
+Mail MailStalls pass
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Mail MailTodaySendGap invariant:NoSendWhileWaiting
+Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
+Mail MailTodayDeadSentSilent invariant:DeadRecipientIsTold
+Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
+Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold
+Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
+Mail MailTodayWaitWorkerOnly invariant:WaitReturnsOnStop
+Mail MailTodayStaleGone invariant:NoReturnForOldStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
@@ -27,6 +40,20 @@ Wake WakeNoUnreadMark invariant:OneWakePerMessage
 Wake WakeMarkBeforePost invariant:WokenIsReceived
 Wake WakeSdkSkipsHeld invariant:BothSurfacesAgree
 Wake WakeNoRewake invariant:AnsweredAskRelayedWithinK
+Wake WakeFreeSlot pass
+Wake WakeLimited pass
+Wake WakeHeld pass
+Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
+Wake WakeRelayedRewake invariant:NoWakeForRelayed
+Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerHold
+Wake WakeHeldMarkDeferred invariant:WokenIsReceived
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
+Wake WakeTodayMergeWakesOnly invariant:MergedHeldCloses
+Wake WakeTodayHeldReasonAgain invariant:HeldWakeOncePerHold
+Wake WakeTodayAnswerBeforeRelay invariant:NoLostAskAnswer
+Wake WakeTodayRewakeNamesDue invariant:EveryAnsweredAskNamed
+Wake WakeTodayAskWakeEachConversation invariant:AskWakesBounded
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
@@ -35,10 +62,13 @@ JobLife JobLifeReopenDone invariant:TransitionsAreTheTable
 JobLife JobLifeCloseNoRecount invariant:NoCloseWithUnread
 JobLife JobLifeKeepWaitOk invariant:WaitNeedsPermission
 JobLife JobLifeSlowClose invariant:ClosingLeaves
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+JobLife JobLifeTodayWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
 
 # Approval: the approvals and the operations they let through
 Approval ApprovalBase pass
 Approval ApprovalAll pass
+Approval ApprovalQuestions pass
 Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
 Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
 Approval ApprovalNoCarryCheck invariant:MergeBoundToHead
@@ -49,14 +79,31 @@ Approval ApprovalInstallNoMergeCheck invariant:InstallAfterMerge
 Approval ApprovalInstallReadsWithdrawn invariant:NextAgreesWithGate
 Approval ApprovalUiApproves invariant:UiCannotApprove
 Approval ApprovalDoneNotWithdrawn invariant:ApprovalCanBeWithdrawn
+Approval ApprovalMergeUnseen invariant:MergeIsWhatWasSeen
+Approval ApprovalTextNoRecord invariant:UserApprovalHasRecord
+Approval ApprovalDelegNoRecheck invariant:DelegatedCarryInScope
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Approval ApprovalTodayHeadByAnswerTime invariant:MergeIsWhatFinalShowed
+Approval ApprovalTodayExtraKinds invariant:GrantsWereAsked
+Approval ApprovalTodayInstallAnySha invariant:InstallIsMergedHead
+Approval ApprovalTodayEnableErrorLost invariant:LedgerKnowsMerge
+Approval ApprovalTodayChildUngated invariant:NoOutsideOpWithoutApproval
 
-# Handoff: an SDK banto handing off to a new conversation
+# Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
 Handoff HandoffAll pass
 Handoff HandoffNoCarry invariant:NoInputLostOnRelaunch
 Handoff HandoffNoPromptFirst invariant:PromptBeforeMessages
 Handoff HandoffNoCarryPrompt invariant:NoInputLostOnRelaunch
+Handoff HandoffTermBase pass
+Handoff HandoffSwapBase pass
+Handoff HandoffTerm pass
+Handoff HandoffSwap pass
 Handoff HandoffNoStartText invariant:NewBantoReadsWithinK
+Handoff HandoffWakeKeepsMark invariant:NoteGivenOnce
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Handoff HandoffTodayClearSilent invariant:NewBantoReadsWithinK
+Handoff HandoffTodaySwapSilent invariant:NewBantoReadsWithinK
 
 # Slots: the VERIFY slots, their queue, the steps, the load gate, pause and a land that runs its verify
 Slots SlotsBase pass
@@ -72,4 +119,7 @@ Slots SlotsNoExpiry invariant:NoStuckStep
 Slots SlotsDeadStep invariant:NoStuckStep
 Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart
 Slots SlotsPauseBlocksWorker invariant:NoStuckStep
+Slots SlotsNoGateWake invariant:NoStuckStep
 Slots SlotsLandHandsBack invariant:ReservedRuns
+# today: the code does not hold these yet (the fix moves the line to the broken variants)
+Slots SlotsTodayChildOutlives invariant:AtMostNSlots

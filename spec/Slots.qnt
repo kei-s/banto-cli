@@ -19,9 +19,10 @@
 // | WaitLimit(x) | the wait of bnt slot or wait --verify at its limit: Seat's Drop keeps the seat (keep_until) unless it is reserved |
 // | VerifyStart(x) | workercmd.rs cmd_verify: steps::take (recover, Claim or Retake), verify::refuse_if_busy (slotq::may_take; refused: Move::Release), spawn and steps::set_owner of the child |
 // | ChildBusy(x) | verify.rs the child: slotq::take gave none, step_done with later (Move::Release) |
-// | WorkerStart(x) | workercmd.rs, bnt worker in steps::guarded: steps::take, the load gate (loadgate::judge; refused: Move::Release) |
+// | WorkerStart(x) | workercmd.rs, bnt worker in steps::guarded: steps::take, the load gate (loadgate::judge; refused: Move::Release); a refused step runs again only from the lead's wait, when the gate opens (wait.rs gate_opened) |
+// | GateWait(x) | the lead's bnt wait in the background after a refused worker step (workercmd.rs, the GateWatch of the wait) |
 // | Finish(x) | the command ends: the slot's flock goes (Held dropped), step_done or steps::end (Move::End) |
-// | Die(x) | the process ends: a waiter's flock goes (no seat kept), a slot's flock goes, a running step keeps its dead owner |
+// | Die(x) | the process ends: a waiter's flock goes (no seat kept), a slot's flock goes, a running step keeps its dead owner (with CHILD_OUTLIVES, the command of the slot runs on) |
 // | Expire(x) | time: a reservation (RESERVE_MS) or a kept seat (KEEP_MS) runs out (advance removes it); not while a land's child takes it (the land runs verify at once, well within RESERVE_MS) |
 // | Abandon(x) | the agent does not run its command again (the lead ignores the wait's return, a worker gives up) |
 // | LoadUp, LoadDown | the load average crosses the threshold of loadgate::load_max |
@@ -63,14 +64,23 @@ module Slots {
   const PAUSE_IGNORED: bool
   // pause refuses a worker step too
   const PAUSE_BLOCKS_WORKER: bool
+  // the lead's wait does not return when the gate opens for a refused worker step, so the step is not run again
+  // (the wake of wait.rs gate_opened left out)
+  const NO_GATE_WAKE: bool
   // a land hands its reservation back and takes a slot again without it (a wait that returns, then bnt verify)
   const LAND_HANDS_BACK: bool
+
+  // The code today (each breaks a property; the fix moves its instance to the broken variants)
+  // the holder of a slot is killed (SIGKILL, which it cannot catch) and its command runs on in its own session, while
+  // the slot's flock goes with the holder (slot.rs run_cmd: sys::new_session, the flock is not passed to the command;
+  // only the signals it catches stop the tree)
+  const CHILD_OUTLIVES: bool
 
   var kind: int -> str
   // the party has its command to run
   var want: int -> bool
   // its process: "idle", "queue" (in the loop of bnt slot or wait --verify), "child" (the verify child, before it
-  // takes a slot), "run" (running its command), "done"
+  // takes a slot), "gate" (a refused worker step: the lead's wait watches the gate), "run" (running its command), "done"
   var proc: int -> str
   // its queue file: "none", "wait" (not reserved), "res" (reserved); the waiter holds its flock; a kept seat; the files
   // ahead of it (the order of their numbers, slotq's next_ticket)
@@ -88,6 +98,8 @@ module Slots {
   var gated: int -> bool
   // a land got its reservation and runs its verify with it: from LandRun until its child takes the slot or ends
   var held: int -> bool
+  // its command runs on after the holder of its slot died, without the slot (only with CHILD_OUTLIVES)
+  var orphan: int -> bool
   var load: bool
   var paused: bool
   var deaths: int
@@ -155,7 +167,9 @@ module Slots {
   }
 
   action keepQueue = all { q' = q, alive' = alive, keep' = keep, aheadOf' = aheadOf }
-  action keepEnv = all { load' = load, paused' = paused, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart }
+  action keepEnv = all {
+    load' = load, paused' = paused, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart, orphan' = orphan,
+  }
   // the actions that do not touch held: those of the other parties, of the queue, and of x before or after its land run
   action keepHeld = all { held' = held }
   action keepCounts = all { deaths' = deaths, misses' = misses }
@@ -223,7 +237,7 @@ module Slots {
   }
 
   action WaitLimit(x: int): bool = all {
-    proc.get(x) == "queue",
+    proc.get(x) == "queue" or proc.get(x) == "gate",
     misses < MISS,
     misses' = misses + 1,
     proc' = proc.set(x, "idle"),
@@ -266,20 +280,33 @@ module Slots {
     badOrder' = badOrder, keepCounts, keepEnv,
   }
 
-  // bnt worker: the step, then the load gate (refused: the step goes back to todo until the load falls)
+  // bnt worker: the step, then the load gate (refused: the step goes back to todo until the load falls). The first
+  // try is the lead's; a refused step runs again from the lead's wait, when the gate opens
+  def workerTurn(x: int): bool = (proc.get(x) == "idle" and not(gated.get(x)))
+    or (proc.get(x) == "gate" and not(load) and not(NO_GATE_WAKE))
   action WorkerStart(x: int): bool = all {
     want.get(x),
-    proc.get(x) == "idle",
     kind.get(x) == "worker",
-    not(gated.get(x) and load),
+    workerTurn(x),
     not(PAUSE_BLOCKS_WORKER and paused),
     takeStep(row.get(x), owner.get(x)) == "running",
     if (load) all {
-      row' = row.set(x, "todo"), owner' = owner.set(x, false), proc' = proc, gated' = gated.set(x, true),
+      row' = row.set(x, "todo"), owner' = owner.set(x, false), proc' = proc.set(x, "idle"), gated' = gated.set(x, true),
     } else all {
       row' = row.set(x, "running"), owner' = owner.set(x, true), proc' = proc.set(x, "run"), gated' = gated.set(x, false),
     },
     want' = want, kind' = kind, slot' = slot, tried' = tried,
+    badOrder' = badOrder, keepQueue, keepCounts, keepEnv, keepHeld,
+  }
+
+  // the lead runs bnt wait in the background for its refused worker step
+  action GateWait(x: int): bool = all {
+    want.get(x),
+    proc.get(x) == "idle",
+    kind.get(x) == "worker",
+    gated.get(x),
+    proc' = proc.set(x, "gate"),
+    want' = want, kind' = kind, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
     badOrder' = badOrder, keepQueue, keepCounts, keepEnv, keepHeld,
   }
 
@@ -299,17 +326,19 @@ module Slots {
 
   action Die(x: int): bool = all {
     deaths < DEATHS,
-    Set("queue", "child", "run").contains(proc.get(x)),
+    Set("queue", "child", "gate", "run").contains(proc.get(x)),
     deaths' = deaths + 1,
     proc' = proc.set(x, "idle"),
     slot' = slot.set(x, false),
+    orphan' = if (CHILD_OUTLIVES and slot.get(x)) orphan.set(x, true) else orphan,
     // a running step keeps its dead owner; a waiter keeps no seat
     owner' = owner.set(x, false),
     if (proc.get(x) == "queue") all { q' = q, alive' = alive.set(x, false), keep' = keep.set(x, false), aheadOf' = aheadOf }
     else keepQueue,
     want' = want, kind' = kind, row' = row, tried' = tried, gated' = gated,
     held' = held.set(x, false),
-    misses' = misses, badOrder' = badOrder, keepEnv,
+    misses' = misses, badOrder' = badOrder,
+    load' = load, paused' = paused, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart,
   }
 
   action Expire(x: int): bool = all {
@@ -343,25 +372,25 @@ module Slots {
   action LoadUp = all {
     not(load), loads < LOADS,
     load' = true, loads' = loads + 1,
-    paused' = paused, pauses' = pauses, starts' = starts, badStart' = badStart, keepParties,
+    paused' = paused, pauses' = pauses, starts' = starts, badStart' = badStart, orphan' = orphan, keepParties,
   }
 
   action LoadDown = all {
     load,
     load' = false,
-    loads' = loads, paused' = paused, pauses' = pauses, starts' = starts, badStart' = badStart, keepParties,
+    loads' = loads, paused' = paused, pauses' = pauses, starts' = starts, badStart' = badStart, orphan' = orphan, keepParties,
   }
 
   action Pause = all {
     not(paused), pauses < PAUSES,
     paused' = true, pauses' = pauses + 1,
-    load' = load, loads' = loads, starts' = starts, badStart' = badStart, keepParties,
+    load' = load, loads' = loads, starts' = starts, badStart' = badStart, orphan' = orphan, keepParties,
   }
 
   action Resume = all {
     paused,
     paused' = false,
-    load' = load, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart, keepParties,
+    load' = load, loads' = loads, pauses' = pauses, starts' = starts, badStart' = badStart, orphan' = orphan, keepParties,
   }
 
   action Start = all {
@@ -369,7 +398,7 @@ module Slots {
     not(paused) or PAUSE_IGNORED,
     starts' = starts + 1,
     badStart' = (badStart or paused),
-    load' = load, loads' = loads, paused' = paused, pauses' = pauses, keepParties,
+    load' = load, loads' = loads, paused' = paused, pauses' = pauses, orphan' = orphan, keepParties,
   }
 
   // every party ran its command or gave it up
@@ -385,10 +414,11 @@ module Slots {
     and (kind.get(x) == "slot" or kind.get(x) == "land" or (kind.get(x) == "verify" and tried.get(x) and qAdv(x) != "res"))
   def canVerify(x: int): bool = want.get(x) and proc.get(x) == "idle" and kind.get(x) == "verify"
     and (not(tried.get(x)) or qAdv(x) == "res") and takeStep(row.get(x), owner.get(x)) == "running"
-  def canWork(x: int): bool = want.get(x) and proc.get(x) == "idle" and kind.get(x) == "worker"
-    and not(gated.get(x) and load) and not(PAUSE_BLOCKS_WORKER and paused) and takeStep(row.get(x), owner.get(x)) == "running"
+  def canWork(x: int): bool = want.get(x) and kind.get(x) == "worker"
+    and workerTurn(x) and not(PAUSE_BLOCKS_WORKER and paused) and takeStep(row.get(x), owner.get(x)) == "running"
+  def canGateWait(x: int): bool = want.get(x) and proc.get(x) == "idle" and kind.get(x) == "worker" and gated.get(x)
   val CanStep = Finished or load or P.exists(x =>
-    canJoin(x) or canVerify(x) or canWork(x) or canTake(x)
+    canJoin(x) or canVerify(x) or canWork(x) or canGateWait(x) or canTake(x)
     or (proc.get(x) == "queue" and kind.get(x) == "verify" and qAdv(x) == "res")
     or (proc.get(x) == "queue" and kind.get(x) == "land" and qAdv(x) == "res" and takeStep(row.get(x), owner.get(x)) == "running")
     or (proc.get(x) == "child" and not(canTake(x)))
@@ -410,6 +440,7 @@ module Slots {
     tried' = P.mapBy(x => false),
     gated' = P.mapBy(x => false),
     held' = P.mapBy(x => false),
+    orphan' = P.mapBy(x => false),
     load' = false,
     paused' = false,
     deaths' = 0,
@@ -439,8 +470,8 @@ module Slots {
   }
 
   action system(x: int): bool = any {
-    Join(x), Take(x), Reserved(x), LandRun(x), WaitLimit(x), VerifyStart(x), ChildBusy(x), WorkerStart(x), Finish(x), Die(x),
-    Expire(x), Abandon(x),
+    Join(x), Take(x), Reserved(x), LandRun(x), WaitLimit(x), VerifyStart(x), ChildBusy(x), WorkerStart(x),
+    GateWait(x), Finish(x), Die(x), Expire(x), Abandon(x),
   }
 
   action envStep: bool = all {
@@ -457,8 +488,9 @@ module Slots {
   }
 
   // ---- properties (stage 20a, 5.2: 22 to 25) ----
-  // 22. at most N slots are in use
+  // 22. at most N slots are in use, and at most N commands run (a command whose slot holder died counts too)
   val AtMostNSlots = fewer(P.filter(x => slot.get(x)), N + 1)
+    and P.forall(x => orphan.get(x) implies fewer(P.filter(y => slot.get(y) or (orphan.get(y) and y != x)), N))
   // 23. a slot is taken in the queue's order: by a reservation, or with fewer unreserved entries ahead than free slots
   val QueueOrder = not(badOrder)
   // 24. a party that wants to run its command runs it within K_STEP of its steps (a step whose owner died is taken
@@ -477,7 +509,7 @@ module Slots {
   val TypeOK = all {
     kind.in(setOfMaps(P, KINDS)),
     want.in(setOfMaps(P, Set(false, true))),
-    proc.in(setOfMaps(P, Set("idle", "queue", "child", "run", "done"))),
+    proc.in(setOfMaps(P, Set("idle", "queue", "child", "gate", "run", "done"))),
     q.in(setOfMaps(P, Set("none", "wait", "res"))),
     alive.in(setOfMaps(P, Set(false, true))),
     keep.in(setOfMaps(P, Set(false, true))),
@@ -488,6 +520,7 @@ module Slots {
     tried.in(setOfMaps(P, Set(false, true))),
     gated.in(setOfMaps(P, Set(false, true))),
     held.in(setOfMaps(P, Set(false, true))),
+    orphan.in(setOfMaps(P, Set(false, true))),
     load.in(Set(false, true)),
     paused.in(Set(false, true)),
     deaths.in(0.to(DEATHS)),
@@ -519,6 +552,10 @@ module Slots {
     P.forall(x => proc.get(x) == "child" implies Set("verify", "land").contains(kind.get(x))),
     // a land holds its reservation only while its child runs
     P.forall(x => held.get(x) implies (kind.get(x) == "land" and proc.get(x) == "child")),
+    // only a refused worker step is watched by the lead's wait
+    P.forall(x => proc.get(x) == "gate" implies (kind.get(x) == "worker" and gated.get(x))),
+    // a command runs on without its slot only in the code today
+    P.forall(x => orphan.get(x) implies CHILD_OUTLIVES),
     // the step: running with a live owner only while its command or child runs; a bnt slot has no step
     P.forall(x => (row.get(x) == "running" and owner.get(x)) iff (Set("child", "run").contains(proc.get(x)) and kind.get(x) != "slot")),
     P.forall(x => owner.get(x) implies row.get(x) == "running"),
@@ -539,7 +576,8 @@ module SlotsBase {
   import Slots(P = 1.to(3), KINDS = Set("verify", "slot", "worker", "land"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 
   // a bnt slot waits in the queue; a verify without the queue is refused while it waits, and its step goes back
   run verifyWaitsBehindTheQueueTest =
@@ -580,14 +618,16 @@ module SlotsTwoBase {
   import Slots(P = 1.to(3), KINDS = Set("verify", "slot"), N = 2, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsTwo {
   import Slots(P = 1.to(3), KINDS = Set("verify", "slot"), N = 2, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 // every reachable state with two parties: a verify and a bnt slot, a verify and a worker
@@ -595,14 +635,16 @@ module SlotsVerifySlot {
   import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsVerifyWorker {
   import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 1, PAUSES = 1, STARTS = 1, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 // every reachable state with two parties: a land and a bnt slot
@@ -610,7 +652,8 @@ module SlotsLandSlot {
   import Slots(P = 1.to(2), KINDS = Set("land", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 // broken variants: each must break its property
@@ -618,14 +661,16 @@ module SlotsNoFlock {
   import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = true, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsNoQueueCheck {
   import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = true, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 // the same with two slots and three parties
@@ -633,40 +678,65 @@ module SlotsTwoNoQueueCheck {
   import Slots(P = 1.to(3), KINDS = Set("verify", "slot"), N = 2, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = true, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsNoExpiry {
   import Slots(P = 1.to(2), KINDS = Set("verify", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = true, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsDeadStep {
   import Slots(P = 1.to(2), KINDS = Set("verify", "worker"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = true, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsPauseIgnored {
   import Slots(P = Set(1), KINDS = Set("worker"), N = 1, DEATHS = 0, MISS = 0,
     LOADS = 0, PAUSES = 1, STARTS = 1, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = true,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
 module SlotsPauseBlocksWorker {
   import Slots(P = Set(1), KINDS = Set("worker"), N = 1, DEATHS = 0, MISS = 0,
     LOADS = 0, PAUSES = 1, STARTS = 1, K_STEP = 11,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = true, LAND_HANDS_BACK = false).*
+    PAUSE_BLOCKS_WORKER = true, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
 }
 
+// the lead's wait does not wake for the refused worker step when the gate opens
+module SlotsNoGateWake {
+  import Slots(P = Set(1), KINDS = Set("worker"), N = 1, DEATHS = 0, MISS = 0,
+    LOADS = 1, PAUSES = 0, STARTS = 0, K_STEP = 11,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = true, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
+}
+
+// a land hands its reservation back before its child takes the slot
 module SlotsLandHandsBack {
   import Slots(P = 1.to(2), KINDS = Set("land", "slot"), N = 1, DEATHS = 1, MISS = 1,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
-    PAUSE_BLOCKS_WORKER = false, LAND_HANDS_BACK = true).*
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = true).*
+}
+
+// the code today: each breaks a property (the fix makes its instance a broken variant)
+module SlotsTodayChildOutlives {
+  import Slots(P = 1.to(2), KINDS = Set("slot"), N = 1, DEATHS = 1, MISS = 0,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = true,
+    LAND_HANDS_BACK = false).*
 }
