@@ -326,20 +326,25 @@ fn reenable(
         Some(m) => m,
         None => flow::precheck(gh, iwt, base, None)?.method,
     };
-    if let Err(f) = flow::enable_auto(gh, iwt, n, head, &method) {
-        auto_off(l, job, n, "enable-failed")?;
-        return Err(Fail::new(
-            Code::External,
-            format!(
-                "could not enable auto-merge again at the pushed head {} (left disabled): {}",
-                short(head),
-                f.msg
-            ),
-            format!(
-                "check gh auth status and the network, then {BIN} automerge enable (if only merged in, the approval carries over)"
-            ),
-        ));
-    }
+    let failed = match flow::enable_auto(gh, iwt, n, head, &method) {
+        Ok(()) => None,
+        // GitHub turned it on anyway: the ledger records it as on (below), and the first error still fails sync
+        Err(f) if flow::auto_on_after_error(gh, iwt, n, head) => Some(f),
+        Err(f) => {
+            auto_off(l, job, n, "enable-failed")?;
+            return Err(Fail::new(
+                Code::External,
+                format!(
+                    "could not enable auto-merge again at the pushed head {} (left disabled): {}",
+                    short(head),
+                    f.msg
+                ),
+                format!(
+                    "check gh auth status and the network, then {BIN} automerge enable (if only merged in, the approval carries over)"
+                ),
+            ));
+        }
+    };
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
     l.write(|tx| {
         flow::put_pr_head(
@@ -351,6 +356,9 @@ fn reenable(
         )?;
         Ok(())
     })?;
+    if let Some(f) = failed {
+        return Err(flow::enabled_despite(&f, head));
+    }
     let lines = c.map(|c| c.lines(base)).unwrap_or_default();
     // record the wraps of the subjects in the carry lines (git-commit-subject), so that lines the lead copies into post
     // info get wrapped

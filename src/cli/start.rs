@@ -312,7 +312,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         Vec::new()
     } else {
         launch::launch(env, &hc_path, &la)?;
-        lead_wait_started(env, l, &hc_path, &la, repo.as_deref().map(Path::new))?.lines()
+        lifecycle::lead_wait_started(env, l, &hc_path, &la, repo.as_deref().map(Path::new))?.lines()
     };
     let mut lines = vec![format!(
         "Started: {name} (lead {}, {kind}{}). First request: {}",
@@ -341,19 +341,6 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     })
 }
 
-/// Waits until the started lead runs. It answers the trust prompt only for the workspace or the job's repo (as for
-/// workers).
-fn lead_wait_started(
-    env: &Env,
-    l: &mut Ledger,
-    hc_path: &Path,
-    la: &Launch,
-    repo: Option<&Path>,
-) -> Res<crate::workers::Answered> {
-    let allow = crate::workers::trust_allowed(&l.root, &la.cwd, repo);
-    crate::workers::wait_started(env, l, hc_path, &la.boot(), allow, &la.add_dirs)
-}
-
 pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!("{BIN} reopen <job> (stdin, if any, is passed as a request)");
     let a = Args::parse(rest, &[], &[], &usage)?;
@@ -365,85 +352,11 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
     let body = read_body_opt()?;
-    let r = l.read(|tx| message::resolve_job(tx, target))?;
-    let term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
-    let hc_path = hc::check(&mut l, env)?.path;
-    let agent = crate::config::Config::load(env).agent_kind(env)?;
-    let job_use = l.read(|tx| {
-        Ok(crate::agent::JobUse {
-            sdk: records::surface_of(tx, &r.name)? == crate::limits::SURFACE_SDK,
-            mcp: records::allowed(tx, &r.name, records::JobFlag::Mcp)?,
-            artifact: records::allowed(tx, &r.name, records::JobFlag::Artifact)?,
-        })
-    })?;
-    // live means the agent runs: a terminal with only the shell left is rebuilt. An Agent SDK host has no input box on
-    // its screen, so for it a live terminal is live
-    let seen = if job_use.sdk {
-        hc::is_live(&hc_path, &term).map(|up| {
-            if up {
-                hc::Presence::Agent
-            } else {
-                hc::Presence::Gone
-            }
-        })
-    } else {
-        hc::presence(&hc_path, &term, agent)
-    };
-    let live = seen.map(|p| p == hc::Presence::Agent);
-    crate::agent::may_run(agent, job_use)?;
-    crate::agent::bin(agent, env)?;
-    crate::agent::gate_ready(agent, env)?;
-    let bind = launch::new_bind()?;
-    let out =
-        l.write(|tx| lifecycle::reopen_tx(tx, &ctx, &r.name, live, body.as_deref(), &bind))?;
-    if seen == Some(hc::Presence::Shell) {
-        hc::kill_and_rm(&hc_path, &term)?;
-    }
-    let dir = launch::make_job_dir(&l.root, &out.job.name)?;
-    let cwd = out
-        .job
-        .repo
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dir.clone());
-    let home = env.home()?;
-    let banto = l.read(|tx| context::banto_term(tx))?;
-    let mcp = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Mcp))?;
-    let web = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Web))?;
-    let artifact = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Artifact))?;
-    let la = Launch {
-        agent,
-        term: term.clone(),
-        role: Role::Lead,
-        job: out.job.name.clone(),
-        bind,
-        cwd,
-        model: out.job.model.clone(),
-        prompt: launch::lead_prompt(env, &lifecycle::reopen_extra(&out))?,
-        add_dirs: vec![dir, home.join(names::DOCS_DIR_REL)],
-        herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &r.short),
-        mcp,
-        web,
-        artifact,
-    };
-    // a job on surface sdk restarts its Agent SDK host by resuming the same conversation (no trust prompt to wait for)
-    let sdk = l.read(|tx| records::surface_of(tx, &out.job.name))? == crate::limits::SURFACE_SDK;
-    if sdk {
-        crate::sdk::reopen_lead_host(&mut l, env, &hc_path, &la, &lifecycle::reopen_extra(&out))?;
-    } else {
-        launch::launch(env, &hc_path, &la)?;
-    }
-    let answered = if sdk {
-        crate::workers::Answered::default()
-    } else {
-        lead_wait_started(
-            env,
-            &mut l,
-            &hc_path,
-            &la,
-            out.job.repo.as_deref().map(Path::new),
-        )?
-    };
+    let lifecycle::Reopened {
+        out,
+        term,
+        answered,
+    } = lifecycle::reopen_launch(env, &mut l, &ctx, target, body.as_deref())?;
     let rule = match out.rule {
         Rule::T9 => "held → active",
         Rule::T10 => "down → active",

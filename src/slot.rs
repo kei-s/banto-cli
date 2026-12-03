@@ -1,8 +1,8 @@
 //! VERIFY slots: how many heavy checks run at once on the whole machine.
 //!
 //! - A slot is the flock of `locks/verify-slot-<n>` under the state root (n in 1..=verify_slots; `[limits] verify_slots`,
-//!   `BANTO_VERIFY_SLOTS`). The OS frees it when the holding process dies. The holder writes one line about itself in it
-//!   (`<job>/<task> (verify)` and so on)
+//!   `BANTO_VERIFY_SLOTS`). The OS frees it when the holder and the commands it started have ended. The holder writes
+//!   one line about itself in it (`<job>/<task> (verify)` and so on)
 //! - `bnt verify`, `verify --integration` and `sync` run in a child (`__verify-run`) that takes one slot first (jobs of
 //!   kind scratch take none). Without a free slot nothing runs and the exit is 16 ([`crate::verify`]). The order comes
 //!   from the queue and its reservations ([`crate::slotq`])
@@ -18,6 +18,8 @@
 //!   lead's `bnt verify <task>` does not run a pass of the same HEAD again
 //! - A peek ([`busy`], `verify::is_running`) takes the lock for a moment and lets it go. The taker ([`try_take`]) retries
 //!   for a short time, so that it does not mistake a peek for a busy slot
+//! - The commands the holder starts inherit the slot's fd ([`sys::pass_to_children`]). They run in their own session, so
+//!   when the holder is killed they run on; the slot stays taken until they end too
 
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -68,7 +70,9 @@ pub fn try_take(root: &Path, slots: u32, holder: &str) -> Res<Option<Held>> {
                 // the holder's line (status shows it; the slot is held even when it cannot be written)
                 let _ = f.set_len(0);
                 let _ = f.write_all(format!("{holder}\n").as_bytes());
-                return Ok(Some(Held { _f: f }));
+                return Ok(Some(Held {
+                    _f: sys::pass_to_children(&f)?,
+                }));
             }
         }
         if i + 1 < RETRY {

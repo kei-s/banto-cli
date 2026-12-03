@@ -1566,6 +1566,34 @@ fn withdrawing_a_done_merge_approval_turns_auto_merge_off() {
     r.bnt(&["automerge", "enable"]).fails(5);
 }
 
+/// gh pr merge --auto fails after GitHub turned auto-merge on: the command still fails, and the ledger has auto-merge on
+/// at that head, so the banto's withdraw turns it off on GitHub
+#[test]
+fn automerge_enable_error_with_auto_on_records_it() {
+    let r = Repo::new();
+    r.with_pr();
+    let merge = r.approve("merge");
+    r.gh_ready();
+    r.gh_file("merge-fail-after-on", "");
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    let o = r.bnt(&["automerge", "enable"]);
+    o.fails(13);
+    assert!(o.stderr.contains("merge failed"), "{}", o.stderr);
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    let mut c = r.s.banto();
+    c.env("PATH", path_with_git())
+        .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+        .args(["withdraw", &merge.to_string()]);
+    run(&mut c, None).ok();
+    assert!(
+        r.gh_calls()
+            .contains(&"pr merge 7 --disable-auto".to_string()),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
 #[test]
 fn automerge_prechecks_block_enable() {
     let r = Repo::new();

@@ -28,10 +28,8 @@ Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
+Mail MailBgWaitLost invariant:UnreadReadWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
-Mail MailTodayDeadSentSilent invariant:DeadRecipientIsTold
-Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
-Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold
 Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
 
 # Wake: the banto's wakes on its two paths
@@ -49,14 +47,14 @@ Wake WakeRelayedRewake invariant:NoWakeForRelayed
 Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerHold
 Wake WakeHeldMarkDeferred invariant:WokenIsReceived
 Wake WakeNoUnrelayedAlarm invariant:UnrelayedIsAlarmedWithinK
+Wake WakeRewakeNamesDue invariant:EveryAnsweredAskNamed
+Wake WakeAskWakeEachConversation invariant:AskWakesBounded
+Wake WakeMergeWakesOnly invariant:MergedHeldCloses
+Wake WakeAnswerBeforeRelay invariant:NoLostAskAnswer
 Wake WakeStopEveryTurn invariant:StopBlocksOncePerAsk
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
-Wake WakeTodayMergeWakesOnly invariant:MergedHeldCloses
 Wake WakeTodayHeldReasonAgain invariant:HeldWakeOncePerHold
-Wake WakeTodayAnswerBeforeRelay invariant:NoLostAskAnswer
-Wake WakeTodayRewakeNamesDue invariant:EveryAnsweredAskNamed
-Wake WakeTodayAskWakeEachConversation invariant:AskWakesBounded
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
@@ -84,11 +82,11 @@ Approval ApprovalDoneNotWithdrawn invariant:ApprovalCanBeWithdrawn
 Approval ApprovalMergeUnseen invariant:MergeIsWhatWasSeen
 Approval ApprovalTextNoRecord invariant:UserApprovalHasRecord
 Approval ApprovalDelegNoRecheck invariant:DelegatedCarryInScope
+Approval ApprovalEnableErrorLost invariant:LedgerKnowsMerge
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Approval ApprovalTodayHeadByAnswerTime invariant:MergeIsWhatFinalShowed
 Approval ApprovalTodayExtraKinds invariant:GrantsWereAsked
 Approval ApprovalTodayInstallAnySha invariant:InstallIsMergedHead
-Approval ApprovalTodayEnableErrorLost invariant:LedgerKnowsMerge
 Approval ApprovalTodayChildUngated invariant:NoOutsideOpWithoutApproval
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
@@ -120,5 +118,4 @@ Slots SlotsDeadStep invariant:NoStuckStep
 Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart
 Slots SlotsPauseBlocksWorker invariant:NoStuckStep
 Slots SlotsNoGateWake invariant:NoStuckStep
-# today: the code does not hold these yet (the fix moves the line to the broken variants)
-Slots SlotsTodayChildOutlives invariant:AtMostNSlots
+Slots SlotsChildOutlives invariant:AtMostNSlots

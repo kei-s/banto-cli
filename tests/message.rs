@@ -1060,6 +1060,43 @@ fn ui_answers_ask_once_and_banto_cannot() {
     assert_eq!(row(&s), picked);
 }
 
+/// The banto's `post answer` to a question with an answered ask on it that the banto has not read is refused (exit 5,
+/// nothing posted); after its `bnt inbox` read the user's answer, the same post answer passes (spec/Wake.qnt
+/// BantoAnswer, NoLostAskAnswer).
+#[test]
+fn banto_answer_waits_for_the_read_of_an_answered_ask() {
+    let s = Sandbox::seeded();
+    let q = post_lead(&s, "question", &decisions_body(1, false)).message_id();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state) VALUES (1, ?1, ?2, 'banto',
+               '[{"question":"which?","header":"","options":[{"label":"A","description":""},{"label":"B","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            rusqlite::params![JOB, q],
+        )
+        .unwrap();
+    run(
+        ui(&s).args(["ask", "answer", "a1", "--choice", "1=2"]),
+        None,
+    )
+    .ok();
+    let answers = |s: &Sandbox| -> i64 {
+        s.db()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE kind='answer' AND ref=?1",
+                [q],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let qs = q.to_string();
+    run(s.banto().args(["post", "answer", &qs]), Some("take A")).fails(5);
+    assert_eq!(answers(&s), 0);
+    run(s.banto().arg("inbox"), None).ok();
+    run(s.banto().args(["post", "answer", &qs]), Some("take B")).ok();
+    assert_eq!(answers(&s), 1);
+}
+
 #[test]
 fn ui_can_read_and_rerun_same_is_same_message_and_different_is_exit_7() {
     let s = Sandbox::seeded();
@@ -2334,6 +2371,8 @@ fn answer_approve_uses_ledger_ask_answered_by_ui() {
     c.answer(q, &[]).fails(15);
     assert!(c.approves().is_empty());
     put(q);
+    // the banto reads the user's answer before it answers the question
+    run(c.s.banto().arg("inbox"), None).ok();
     c.answer(q, &[]).ok();
     let e = &c.approves()[0];
     assert_eq!(e["via"], "button");

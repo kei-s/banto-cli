@@ -2270,6 +2270,7 @@ fn banto_stop_blocks_until_the_answered_ask_is_relayed() {
     let qid = question_with_ask(&s, "answered");
     let r = block_reason(&banto_stop_plain(&s, &tr)).expect("blocks on an answer not passed on");
     assert!(r.contains(&qid.to_string()), "{r}");
+    run(s.banto().arg("inbox"), None).ok();
     run(
         s.banto().args(["post", "answer", &qid.to_string()]),
         Some("go with A"),
@@ -2632,15 +2633,19 @@ fn banto_not_asked_list_has_no_lead_only_command() {
 const HELD_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A held job whose PR auto-merge waits on: while gh cannot read the PR and while it is OPEN with nothing changed, the
-/// watcher stays quiet and the job stays held; once the PR is MERGED, the watcher wakes the banto with `reopen <job>`.
+/// watcher stays quiet and the job stays held; once the PR is MERGED and bnt cannot reopen the job itself (the lead's
+/// agent still runs in its terminal), the watcher wakes the banto with `reopen <job>`.
 #[test]
-fn watch_wakes_for_a_held_job_once_its_pr_is_merged() {
+fn watch_wakes_for_a_merged_held_job_that_reopen_refuses() {
     let s = Sandbox::seeded();
     s.hc();
+    s.fake_claude();
+    s.set_status(LEAD_TERM, "idle");
     let gh = s.fake_gh();
     s.hold_with_pr(JOB, 7, HELD_HEAD);
     let mut c = watch_cmd(&s, BANTO_TERM);
-    c.env(names::env_var("WATCH_TICK_MS"), "100")
+    s.with_claude(&mut c)
+        .env(names::env_var("WATCH_TICK_MS"), "100")
         .env(names::env_var("GH_BIN"), &gh);
     let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
     let pr = s.dir.join("gh/pr-7.json");
@@ -2677,6 +2682,7 @@ fn watch_wakes_for_a_held_job_once_its_pr_is_merged() {
         .expect("the watcher wakes once the PR is merged");
     assert_eq!(o.code, 2, "{}", o.stderr);
     assert!(o.stderr.contains(&format!("reopen {JOB}")), "{}", o.stderr);
+    assert_eq!(s.state(JOB), "held");
 }
 
 // ---- the terminal watcher and the SDK tick wake for the same reasons -----------------------------------------
@@ -2687,7 +2693,7 @@ const HELD_JOB: &str = "20261116-held-x";
 
 /// Puts a ledger where every time-based wake is due at once: the rewake (a read question whose ask the user answered
 /// long ago and nobody relayed), the stale notice (a request to a worker undelivered for 31 minutes, tried once), a
-/// held job whose PR gh already read as merged, and a queue item that can start
+/// held job whose PR gh already read as closed without a merge, and a queue item that can start
 fn every_time_based_wake_due(s: &Sandbox, gh: &std::path::Path) {
     s.hc();
     let qid = question_with_ask(s, "answered");
@@ -2705,8 +2711,7 @@ fn every_time_based_wake_due(s: &Sandbox, gh: &std::path::Path) {
     s.hold_with_pr(HELD_JOB, 7, HELD_HEAD);
     std::fs::write(
         s.dir.join("gh/pr-7.json"),
-        json!({"state": "MERGED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
-               "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+        json!({"state": "CLOSED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
                "headRefOid": HELD_HEAD, "statusCheckRollup": []})
         .to_string(),
     )
@@ -2901,13 +2906,12 @@ fn watch_leaves_the_tick_wakes_to_an_sdk_banto() {
         None,
     )
     .ok();
-    // the held PR: a held job whose PR gh read as merged
+    // the held PR: a held job whose PR gh read as closed without a merge
     s.seed_job(HELD_JOB, "active");
     s.hold_with_pr(HELD_JOB, 7, HELD_HEAD);
     std::fs::write(
         s.dir.join("gh/pr-7.json"),
-        json!({"state": "MERGED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
-               "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+        json!({"state": "CLOSED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
                "headRefOid": HELD_HEAD, "statusCheckRollup": []})
         .to_string(),
     )
