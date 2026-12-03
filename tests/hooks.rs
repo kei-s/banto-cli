@@ -2070,6 +2070,32 @@ fn banto_clear_without_note_tells_of_unread() {
     assert_eq!(o.code, 2, "{}", o.stderr);
 }
 
+/// A /clear with no handoff note of a claude that is not the banto gets no context, even with unread messages for the
+/// banto and while another process holds the ledger's write lock
+#[test]
+fn clear_without_note_of_another_claude_gives_nothing() {
+    let s = Sandbox::seeded();
+    run(s.lead().args(["post", "info"]), Some("notice")).ok();
+    let lock = s.db();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for term in [None, Some("another-term")] {
+        let mut c = s.cmd();
+        if let Some(t) = term {
+            c.env("HC_TERMINAL_ID", t);
+        }
+        c.args(["hook", "session-start"]);
+        let o = run(
+            &mut c,
+            Some(&input(
+                &json!({"session_id": "OTHER", "source": "clear", "hook_event_name": "SessionStart"}),
+            )),
+        );
+        o.ok();
+        assert_eq!(context_of(&o), None, "{term:?}");
+    }
+    lock.execute_batch("ROLLBACK").unwrap();
+}
+
 /// Waking again: while the registered banto's claude (this test process) is alive, the startup of another claude does
 /// not overwrite the registration and returns a failure warning
 #[test]

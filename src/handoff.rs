@@ -470,19 +470,23 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     let dir = memo_dir(&root);
     let pending = dir.join(names::HANDOFF_PENDING_FILE);
     let sdk = env.banto(names::SURFACE) == Some(limits::SURFACE_SDK);
-    let note = pending.exists();
-    // without a note only a /clear of the terminal banto is told something (of the unread messages)
-    if !note && (source != "clear" || sdk) {
-        return Ok(None);
+    if !pending.exists() {
+        // without a note only a /clear of the terminal banto is told something (of the unread messages). Every claude
+        // with the plugin runs this hook: one that is not in a terminal is left before the ledger is opened, and a
+        // failure here is not the note's, so it gives nothing (the caller's fallback tells to register and read a note)
+        let me = env.get(crate::env::HC_TERMINAL_VAR);
+        return Ok(match me {
+            Some(me) if source == "clear" && !sdk => {
+                clear_without_note(&root, env, me, sid).unwrap_or(None)
+            }
+            _ => None,
+        });
     }
     let Some(mut l) = Ledger::open_existing(&root)? else {
         return Ok(None);
     };
     l.space_guard = false;
     let pid = crate::agent::caller_pid(crate::agent::running(env), env);
-    if !note {
-        return clear_without_note(&mut l, env, sid, pid);
-    }
     let term = l.read(|tx| banto_term_for(tx, env, sid, source, pid, sdk))?;
     let Some(term) = term else {
         return Ok(None);
@@ -535,29 +539,28 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
 /// conversation is told how many and the kick mark is placed (the messages delivered to the old conversation wake
 /// nobody again). None when nothing is unread or the agent is not the registered banto's. The watcher of the same
 /// SessionStart moves the registration to the new session.
-fn clear_without_note(
-    l: &mut Ledger,
-    env: &Env,
-    sid: &str,
-    pid: Option<u32>,
-) -> Res<Option<String>> {
-    let me = env.get(crate::env::HC_TERMINAL_VAR);
-    l.write(|tx| {
-        if me.is_none()
-            || pid.is_none()
-            || context::banto_term(tx)?.as_deref() != me
+fn clear_without_note(root: &Path, env: &Env, me: &str, sid: &str) -> Res<Option<String>> {
+    let Some(mut l) = Ledger::open_existing(root)? else {
+        return Ok(None);
+    };
+    l.space_guard = false;
+    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
+    let text = l.read(|tx| {
+        if pid.is_none()
+            || context::banto_term(tx)?.as_deref() != Some(me)
             || context::banto_pid(tx)? != pid
         {
             return Ok(None);
         }
-        let Some(text) = unread_notice(tx)? else {
-            return Ok(None);
-        };
-        crate::ledger::meta_put(tx, names::BANTO_KICK_META, sid)?;
-        Ok(Some(format!(
-            "{BIN} wake: this conversation started after /clear with no handoff memo. {text}"
-        )))
-    })
+        unread_notice(tx)
+    })?;
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    l.write_quiet(|tx| crate::ledger::meta_put(tx, names::BANTO_KICK_META, sid))?;
+    Ok(Some(format!(
+        "{BIN} wake: this conversation started after /clear with no handoff memo. {text}"
+    )))
 }
 
 /// The unread messages to the banto, and the answered ledger asks among the unread (the answers are in the ledger; a
