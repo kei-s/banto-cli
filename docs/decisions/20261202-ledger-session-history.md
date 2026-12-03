@@ -1,6 +1,6 @@
 # Keep every session of a terminal in the ledger
 
-Date: 2026-12-02. PR: (this PR)
+Date: 2026-12-02. PR: #19
 
 ## Context
 
