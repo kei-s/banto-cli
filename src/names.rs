@@ -790,6 +790,10 @@ pub const WATCH_MINUTE_MS_VAR: &str = "WATCH_MINUTE_MS";
 /// The meta key of the messages the stale notice ("undelivered 30 min", "terminal gone 5 min") already woke the banto
 /// for (a JSON list of message IDs; `deliver::mark_stale_woken`). Shared by the terminal watcher and `bnt sdk tick`.
 pub const STALE_WOKEN_META: &str = "watch_stale_woken";
+/// The meta key of the messages the stale notice already named as pushed `deliver::REDELIVER_MAX` times (a JSON list of
+/// message IDs; `deliver::mark_stale_woken`). Apart from [`STALE_WOKEN_META`], so a message named stale is named once
+/// more when its pushes stop.
+pub const CAPPED_WOKEN_META: &str = "watch_capped_woken";
 /// The meta key of what bnt last read of the PRs of held jobs waiting on auto-merge (a JSON object by job: the read
 /// times, the reason found and the reason the banto was woken for; `heldpr`). Shared by the terminal watcher and
 /// `bnt sdk tick`.

@@ -24,25 +24,30 @@ In `spec/Mail.qnt`:
 
 ### Measurements
 
-Measured on 2026-12-03 on main at `c1fa036`, as `scripts/spec-verify <instance>` checks each line (`quint verify
---backend tlc`, `--invariant=Bounded` for a pass line, `--invariant=UnreadReadWithinK` for `MailBgWaitLost`). The
-committed values ran in the repository; the other values ran on a copy of `spec/` outside the repository with only
-the named value changed.
+Measured on 2026-12-03 on main at `1a29958` (after PR #35), as `scripts/spec-verify <instance>` checks each line
+(`quint verify --backend tlc`, `--invariant=Bounded` for a pass line, `--invariant=UnreadReadWithinK` for
+`MailBgWaitLost`). The measured model has the redeliver cap of PR #35 (`PUSH_CAP = 5` in both instances, `NO_CAP` and
+`NO_CAP_TELL` false, and `age` that no longer counts for a capped message the banto was told of). The committed values
+ran in the repository with `scripts/spec-verify`; the other values, and the counterexample of `K_MAIL = 29`, ran on a
+copy of `spec/` outside the repository with only the named value changed.
 
 | instance | change | result | time | states, depth |
 |---|---|---|---|---|
-| `MailBgWaitFound` | `K_MAIL = 20` | pass | 61 s | 69,255, 28 |
-| `MailBgWaitFound` | `K_MAIL = 19` | violation of `Bounded` (age 20 > 19) | 52 s | 69,195, 26 |
-| `MailBgWaitLost` | `K_MAIL = 29` | violation of `UnreadReadWithinK` (as `spec/expect.txt` wants) | 45 s | 4,086, 7 |
-| `MailBgWaitLost` | `K_MAIL = -1` (clock off) | pass, so the line fails | 163 s | 1,229,741, 24 |
-| `MailBgWaitFound` | 2 messages (`M = 1.to(2)`), `K_MAIL = 29` | pass | 1007 s | 10,287,362, 36 |
-| `MailBgWaitLost` | `K_MAIL = 0` | violation of `UnreadReadWithinK` (through `age`, see Options not chosen) | 25 s | 38, 4 |
+| `MailBgWaitFound` | `K_MAIL = 20` | pass | 23 s | 69,255, 28 |
+| `MailBgWaitFound` | `K_MAIL = 19` | violation of `Bounded` (age 20 > 19) | 27 s | 69,148, 26 |
+| `MailBgWaitLost` | `K_MAIL = 29` | violation of `UnreadReadWithinK` (as `spec/expect.txt` wants) | 21 s | 3,673, 7 |
+| `MailBgWaitLost` | `K_MAIL = -1` (clock off) | pass, so the line fails | 141 s | 1,229,741, 24 |
+| `MailBgWaitFound` | 2 messages (`M = 1.to(2)`), `K_MAIL = 29` | pass | 606 s | 10,287,362, 36 |
+| `MailBgWaitLost` | `K_MAIL = 0` | violation of `UnreadReadWithinK` (through `age`, see Options not chosen) | 20 s | 42, 4 |
+
+The states of a violation are the states found before the search stopped; they differ a little from run to run (the
+copy with `K_MAIL = 29` found the same counterexample after 3,735 states).
 
 With `K_MAIL = 29`, the counterexample of `MailBgWaitLost` breaks the "not stuck" half (`Stuck`), not `age`: `Post`,
 `DeliverPost` (the push starts a turn), `DeliverEnd`, `WaitStart`, `AgentStop`, `WaitDie` (the background wait is
 killed while the lead is idle). The last state has a sent, unread message, no wait lock, an idle lead and age 4, far
 below 29. This is the fault of `WAIT_DEATH_UNSEEN`. With the clock off (`-1`) the line passes, so the clock is what
-the line needs.
+the line needs. The message is pushed once, far below the cap, so the cap of PR #35 does not take part.
 
 With 2 messages, `MailBgWaitFound` still passes at 29, the bound of the common path (`MailLeadRead`): a killed
 background wait does not make the longest wait longer than that bound.
@@ -71,4 +76,4 @@ No K goes up and no code changes, so `scripts/latency` cannot change. It was not
 
 - The smallest value with 2 messages in `MailBgWaitFound` was not searched; only 29 was checked.
 - The times are of one run each on the development machine, with other checks running beside them.
-- Other open PRs also change `spec/Mail.qnt`; these measurements are of `c1fa036` and may differ after they merge.
+- Other open PRs may also change `spec/Mail.qnt`; these measurements are of `1a29958` and may differ after they merge.
