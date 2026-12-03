@@ -1,6 +1,6 @@
 # Tell what exit 16 of a wait that met a delivery means
 
-Date: 2026-12-04. PR: (set when the PR opens)
+Date: 2026-12-04. PR: #49
 
 ## Context
 
