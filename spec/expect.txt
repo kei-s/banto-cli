@@ -4,9 +4,11 @@
 
 # Mail: messages, delivery and the waits for them (bnt land's too)
 Mail MailBase pass
-Mail MailLeadRead pass
+Mail MailLeadReadTerm pass
+Mail MailLeadReadSdk pass
 Mail MailLeadWait pass
-Mail MailWorkerRead pass
+Mail MailWorkerReadTerm pass
+Mail MailWorkerReadSdk pass
 Mail MailWorkerWait pass
 Mail MailLeadStop pass
 Mail MailLandWait pass
@@ -76,7 +78,10 @@ JobLife JobLifeWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
 
 # Approval: the approvals and the operations they let through
 Approval ApprovalBase pass
-Approval ApprovalAll pass
+Approval ApprovalAllNoPr pass
+Approval ApprovalAllPrNone pass
+Approval ApprovalAllPrPr pass
+Approval ApprovalAllPrMerge pass
 Approval ApprovalQuestions pass
 Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
 Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
