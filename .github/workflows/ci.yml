@@ -1,4 +1,4 @@
-# The checks of every commit (AGENTS.md): mise run ci, which runs lint, test, sdk-test, spec, scan and deny, then the
+# The checks of every commit (AGENTS.md): mise run ci, which runs lint, test, sdk-test, spec-changed, scan and deny, then the
 # scenario tests (test-e2e). On pull requests and pushes to main, on a GitHub-hosted macOS runner (bnt is built and
 # tested only for macOS). The job name ci is the check that the protection of main requires. spec-verify runs in
 # spec.yml. Runners: docs/decisions/20261201-stage-26-hosted-runners.md
@@ -61,13 +61,6 @@ jobs:
         with:
           version: 2026.12.0
           cache: true
-      # the Rust evaluator of quint (quint test and quint run use it), downloaded once with the token of the job; without
-      # it quint fetches it from the GitHub API with no token, which the shared limit of the runner can refuse
-      # (scripts/quint-evaluator)
-      - name: the evaluator of quint
-        run: sh scripts/quint-evaluator
-        env:
-          GH_TOKEN: ${{ github.token }}
       # lint, test, sdk-test, spec-changed, scan and deny, then test-e2e (mise.toml [tasks.ci]). spec-changed is skipped on
       # GitHub Actions (spec.yml checks every model)
       - run: mise run ci
