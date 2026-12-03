@@ -9,7 +9,7 @@
 //! | turn ended (done), no status, error | `hc send` without `--if` (hc refuses while it waits for a permission) | 0 |
 //! | working | not sent. The recipient's `bnt hook stop` passes it; one more look after 3 seconds (a child process) | 0 |
 //! | waiting for a permission | not sent (no `--force`) | 10 |
-//! | waiting for messages in `bnt wait` | not sent (wait returns and wakes it; [`wait::waiting_for_message`]) | 0 |
+//! | waiting for messages in `bnt wait` | not sent (wait returns and wakes it; [`wait::share_wait_lock`]) | 0 |
 //! | down or missing | not sent (`bnt reopen` passes it at start) | 6 |
 //!
 //! Before sending, `hc read` reads the recipient's input box. When only bnt's own signal is left, it is cleared with
@@ -502,13 +502,13 @@ fn deliver_inner(
     };
     // whether the recipient's wait is waiting for messages; looked at before the reread (wait records the delivery before
     // it lets the lock go, so when the lock is free here, the reread below sees wait's record; a wait at its limit reads
-    // once more and records inside this delivery lock, before it lets its lock go)
-    let waiting = conv.is_none() && wait::waiting_for_message(&l.root, job, recipient);
-    // a delivery that may push holds the send lock until it ends, so a wait at its limit does not wait for it
-    let _sending = if waiting {
+    // once more and records inside this delivery lock, before it lets its lock go). When no wait holds it, the look
+    // shares it until this delivery ends, so no wait begins between the look and the push (a banto has no wait for
+    // messages: its wait has no job)
+    let look = if banto {
         None
     } else {
-        Some(wait::send_lock(&l.root, job, recipient)?)
+        Some(wait::share_wait_lock(&l.root, job, recipient)?)
     };
     // do not send messages that were read or delivered while waiting for the lock (after the previous delivery sent and
     // recorded them)
@@ -527,13 +527,13 @@ fn deliver_inner(
         return Ok(Delivery::AlreadyDone { term });
     }
     let messages = messages.as_slice();
-    if let Some(c) = &conv {
-        let d = sdk::deliver(l, env, c, messages)?;
+    if matches!(look, Some(wait::WaitLook::Waiting)) {
+        let d = Delivery::Waiting { term };
         record_all(l, messages, None, &d)?;
         return Ok(d);
     }
-    if waiting {
-        let d = Delivery::Waiting { term };
+    if let Some(c) = &conv {
+        let d = sdk::deliver(l, env, c, messages)?;
         record_all(l, messages, None, &d)?;
         return Ok(d);
     }
