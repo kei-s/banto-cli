@@ -111,6 +111,11 @@ pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
 /// new count; this bounds gh flapping between readable and not, which swaps the reason woken for.
 pub const HELD_PR_WAKES_MAX: u32 = 3;
 
+/// The most times one answered ask that the banto has not read wakes the SDK banto, over all its conversations
+/// (`ask::to_wake`; the wake at the answer counts). Past it the ask stays in the banto's inbox, the rewake of an unrelayed
+/// ask goes on (`askrelay::rewake`), and the alarms of status name the waiting question (spec/Wake.qnt ASK_WAKES_MAX).
+pub const ASK_WAKES_MAX: i64 = 1;
+
 /// The default total size limit of the backups: the ledger size × this (or the config default, if smaller).
 pub const BACKUP_MAX_LEDGER_FACTOR: u64 = 20;
 

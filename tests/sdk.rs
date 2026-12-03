@@ -1586,10 +1586,10 @@ fn answered_ask_wakes_idle_sdk_banto_until_inbox() {
     assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
 }
 
-/// An answered ask the banto has not read wakes it once per conversation: the idle of the conversation that was woken
-/// gives nothing more, and a conversation other than the one woken before is woken again
+/// An answered ask the banto has not read wakes it once, at the answer: the idle of the conversation that was woken
+/// gives nothing more, and neither do the idles of new conversations of the banto, however many there are
 #[test]
-fn answered_ask_wakes_each_new_conversation_once_until_read() {
+fn answered_ask_wakes_a_bounded_number_of_times_over_conversations() {
     let s = Sandbox::seeded();
     let h = FakeHost::start(true);
     claimed_banto(&s, &h.path);
@@ -1606,22 +1606,27 @@ fn answered_ask_wakes_each_new_conversation_once_until_read() {
     ui.env(names::env_var("ROLE"), "ui")
         .args(["ask", "answer", "a1", "--choice", "1=1"]);
     run(&mut ui, None).ok();
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("a1"),
+        "{inputs:?}"
+    );
     let idle = |s: &Sandbox| {
         run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
     };
-    assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
     idle(&s);
+    for n in 2..5 {
+        // a new conversation of the banto on the same terminal
+        s.db()
+            .execute(
+                "UPDATE convs SET session_id=?1 WHERE term=?2",
+                rusqlite::params![format!("sid-{n}"), TERM],
+            )
+            .unwrap();
+        idle(&s);
+    }
     assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
-    s.db()
-        .execute("UPDATE asks SET woke_session='sid-before' WHERE id=1", [])
-        .unwrap();
-    idle(&s);
-    let inputs = h.inputs();
-    assert_eq!(inputs.len(), 2, "{inputs:?}");
-    assert!(
-        inputs[1]["text"].as_str().unwrap().contains("a1"),
-        "{inputs:?}"
-    );
 }
 
 // ---- the register of an SDK banto and where deliveries go ---------------------------------------------------------
@@ -1842,6 +1847,12 @@ fn answered_ask(s: &Sandbox, ago_ms: i64) -> i64 {
     );
     q.ok();
     let qid = q.message_id();
+    answer_ask_on(s, qid, ago_ms);
+    qid
+}
+
+/// An ask on message `qid`, answered `ago_ms` before now
+fn answer_ask_on(s: &Sandbox, qid: i64, ago_ms: i64) {
     let now = banto_cli::timefmt::now_ms();
     s.db()
         .execute(
@@ -1852,7 +1863,6 @@ fn answered_ask(s: &Sandbox, ago_ms: i64) -> i64 {
             rusqlite::params![JOB, qid, now - ago_ms],
         )
         .unwrap();
-    qid
 }
 
 fn tick(s: &Sandbox) {
@@ -1892,6 +1902,37 @@ fn sdk_tick_rewakes_banto_for_unrelayed_answer_up_to_the_limit() {
         tick(&s);
     }
     assert_eq!(h.inputs().len(), before + 3, "{:?}", h.inputs());
+}
+
+/// When one unrelayed answer is due for a rewake and another is not due yet, the rewake names both, so the banto
+/// relays both in one turn
+#[test]
+fn sdk_tick_rewake_names_every_unrelayed_answer() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let due = answered_ask(&s, 4 * 60_000);
+    let young = s.insert_message("question", "lead", "banto", "another question");
+    answer_ask_on(&s, young, 60_000);
+    // the banto read both questions
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk")
+            .arg("inbox"),
+        None,
+    )
+    .ok();
+    let before = h.inputs().len();
+    tick(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), before + 1, "{inputs:?}");
+    let text = inputs[before]["text"].as_str().unwrap();
+    for qid in [due, young] {
+        let want = format!("{} post answer {qid}", names::BIN);
+        assert!(text.contains(&want), "{text}");
+    }
 }
 
 /// No rewake for an answer younger than 3 minutes, nor after `post answer` relayed it

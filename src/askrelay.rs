@@ -92,43 +92,42 @@ fn rewake_mark(conn: &Connection, ask: i64) -> (i64, i64) {
         .unwrap_or((0, 0))
 }
 
-/// The unrelayed asks that are due for a rewake at `now` (ms): never rewoken and answered at least
-/// [`REWAKE_FIRST_MS`] ago, or rewoken fewer than [`REWAKE_MAX`] times and the last one at least
-/// [`REWAKE_EVERY_MS`] ago
-pub fn rewake_due(conn: &Connection, now: i64) -> Res<Vec<Unrelayed>> {
-    let mut out = Vec::new();
-    for u in unrelayed(conn)? {
-        let (count, last) = rewake_mark(conn, u.ask);
-        let due = if count == 0 {
-            u.answered_at.is_some_and(|a| now - a >= REWAKE_FIRST_MS)
-        } else {
-            count < REWAKE_MAX && now - last >= REWAKE_EVERY_MS
-        };
-        if due {
-            out.push(u);
-        }
-    }
-    Ok(out)
+/// Of `list` (the unrelayed asks), the ones due for a rewake at `now` (ms): never rewoken and answered at least
+/// [`REWAKE_FIRST_MS`] ago, or rewoken fewer than [`REWAKE_MAX`] times and the last one at least [`REWAKE_EVERY_MS`] ago
+fn rewake_due(conn: &Connection, list: &[Unrelayed], now: i64) -> Vec<i64> {
+    list.iter()
+        .filter(|u| {
+            let (count, last) = rewake_mark(conn, u.ask);
+            if count == 0 {
+                u.answered_at.is_some_and(|a| now - a >= REWAKE_FIRST_MS)
+            } else {
+                count < REWAKE_MAX && now - last >= REWAKE_EVERY_MS
+            }
+        })
+        .map(|u| u.ask)
+        .collect()
 }
 
-/// A rewake that is due: the asks and the text to give the banto
+/// A rewake that is due: the asks due for it (counted) and the text to give the banto
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewake {
     pub asks: Vec<i64>,
     pub text: String,
 }
 
-/// The rewake due at `now` ([`rewake_due`] and its [`reason`]), or None. The judgment of both paths
-/// (`wake::due`); both count with [`mark_rewoken`] (`wake::mark`) only after the wake was given. The meta is per ask,
-/// so the count and the interval hold across a change of the banto's kind
+/// The rewake due at `now`, or None. Some ask must be due ([`rewake_due`]); the text ([`reason`]) names every unrelayed
+/// ask, also the ones not due, so one rewake shows the banto all it has to relay. The judgment of both paths
+/// (`wake::due`); both count only the due asks with [`mark_rewoken`] (`wake::mark`), and only after the wake was given.
+/// The meta is per ask, so the count and the interval hold across a change of the banto's kind
 pub fn rewake(conn: &Connection, now: i64) -> Res<Option<Rewake>> {
-    let due = rewake_due(conn, now)?;
+    let all = unrelayed(conn)?;
+    let due = rewake_due(conn, &all, now);
     if due.is_empty() {
         return Ok(None);
     }
     Ok(Some(Rewake {
-        asks: due.iter().map(|u| u.ask).collect(),
-        text: reason(&due),
+        asks: due,
+        text: reason(&all),
     }))
 }
 

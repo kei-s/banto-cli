@@ -46,6 +46,51 @@ We record what GitHub has, instead of turning it off with `gh pr merge --disable
 `spec/expect.txt` moves `ApprovalTodayEnableErrorLost` to the broken variants as `ApprovalEnableErrorLost`
 (the flag `ENABLE_ERROR_LOST` stays).
 
+### RewakeNamesDue and AskWakeEachConversation
+
+The rewake of the banto for answered asks that were not relayed (`src/askrelay.rs` rewake) named only the asks due
+for it at that time. An ask answered a minute later waited for its own rewake, so the banto could end its turn with
+it unrelayed (property `EveryAnsweredAskNamed` of `spec/Wake.qnt`). Now the text names every unrelayed ask
+(`askrelay::unrelayed`). A rewake still happens only when some ask is due, and it counts and marks only the due asks
+(`mark_rewoken`), so the times and the limit of each ask stay the same and no wake is added.
+
+An answered ask the banto had not read woke each new conversation of an SDK banto once (`src/ask.rs` to_wake looked
+only at `woke_session`), with no bound over the conversations (property `AskWakesBounded`). Now the asks table has a
+column `wakes` (schema 1.11, a new minor step that adds the column with default 0). `ask::transition::woke` adds one
+for each ask the notice woke for (not woken in this conversation yet and under the limit), and `to_wake` does not
+take an ask as a trigger once it reached `limits::ASK_WAKES_MAX`. The limit is 1, the same as `ASK_WAKES_MAX` in the
+instances of `spec/Wake.qnt`: the wake at the answer (`deliver::wake_ask`) or at the next idle counts, and a new
+conversation is not woken again for the ask. After that:
+
+- The ask is still at the head of the banto's `bnt inbox` (`ask::answered_open`) in any conversation.
+- An ask with a ref keeps its rewakes (`askrelay::rewake`, up to `REWAKE_MAX`), which do not read `wakes`.
+- The alarms of status: `alarm::answer_wait` names the ref message when it is a question or a final to the banto
+  that has no answer after `[limits] answer_wait_min`, `alarm::banto_down` names unread messages while the banto is
+  gone, and `alarm::agent_limited` names a banto at its usage limit. Read in the code, an unrelayed ask always has a
+  ref message that is open (`ask::Relayed`); when that message is a question or a final, `answer_wait` names it in
+  the end, whatever the banto's state.
+
+`spec/expect.txt` moves both lines to the broken variants as `WakeRewakeNamesDue` and `WakeAskWakeEachConversation`
+(the flags `REWAKE_NAMES_DUE` and `ASK_WAKE_EACH_CONVERSATION` stay).
+
+`WakeTodayNoUnrelayedAlarm` stays. `bnt ask --ref` also takes a declaration info to the banto (`ask::put`,
+`message::is_declare`). Such a message is not done when read, and `answer_wait` reads only questions and finals, so
+an unrelayed ask on a declaration info that the banto read has no alarm while the banto is gone or past its rewakes.
+The comment of the flag `NO_UNRELAYED_ALARM` now says so.
+
+Options not chosen:
+
+- Keep the count in meta, as the rewake count (`ask_rewake:<id>`): it needs a new meta key name in `src/names.rs`,
+  and the asks row already holds `woke_session` for the same wake.
+- A limit above 1: the model checks 1, and after the first wake the inbox, the rewake and the alarms cover the ask.
+- Count every ask the wake notice names: an ask named only beside the one that woke would use up its limit without
+  waking the banto.
+
+Unverified:
+
+- That a real SDK banto gets a new `session_id` in `convs` for a new conversation: the test changes the row by hand.
+- A refless ask that is past its limit is not in any alarm (it cannot be relayed; it stays in the inbox until read).
+
 ## Options not chosen
 
 - Turn auto-merge off on GitHub with `disable_auto` after the error: see above.
