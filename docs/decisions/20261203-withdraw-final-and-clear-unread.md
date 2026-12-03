@@ -1,6 +1,6 @@
 # A withdrawn final makes the job active; a new banto conversation is told of unread messages
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #36
 
 ## Context
 
