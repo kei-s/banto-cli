@@ -69,8 +69,7 @@ JobLife JobLifeReopenDone invariant:TransitionsAreTheTable
 JobLife JobLifeCloseNoRecount invariant:NoCloseWithUnread
 JobLife JobLifeKeepWaitOk invariant:WaitNeedsPermission
 JobLife JobLifeSlowClose invariant:ClosingLeaves
-# today: the code does not hold these yet (the fix moves the line to the broken variants)
-JobLife JobLifeTodayWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
+JobLife JobLifeWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
 
 # Approval: the approvals and the operations they let through
 Approval ApprovalBase pass
@@ -108,9 +107,8 @@ Handoff HandoffTerm pass
 Handoff HandoffSwap pass
 Handoff HandoffNoStartText invariant:NewBantoReadsWithinK
 Handoff HandoffWakeKeepsMark invariant:NoteGivenOnce
-# today: the code does not hold these yet (the fix moves the line to the broken variants)
-Handoff HandoffTodayClearSilent invariant:NewBantoReadsWithinK
-Handoff HandoffTodaySwapSilent invariant:NewBantoReadsWithinK
+Handoff HandoffClearSilent invariant:NewBantoReadsWithinK
+Handoff HandoffSwapSilent invariant:NewBantoReadsWithinK
 
 # Slots: the VERIFY slots, their queue, the steps, the load gate, pause and a land that runs its verify
 Slots SlotsBase pass
