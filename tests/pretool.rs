@@ -925,6 +925,10 @@ fn lead_banto_wait_in_background_is_denied_with_run_in_background() {
         ),
         ("bnt wait &".to_string(), "bnt wait".to_string()),
         (
+            "bnt land --timeout 1800 &".to_string(),
+            "bnt land --timeout 1800".to_string(),
+        ),
+        (
             format!("{home}/.local/share/banto/bin/bnt wait --verify t1 &"),
             format!("{home}/.local/share/banto/bin/bnt wait --verify t1"),
         ),
@@ -952,6 +956,7 @@ fn lead_banto_wait_in_background_is_denied_with_run_in_background() {
         "~/.local/share/banto/bin/bnt wait --timeout 1800",
         "bnt wait && echo x",
         "bnt wait --timeout 60 2>&1 | tail",
+        "bnt land --timeout 1800",
         "bnt wait &> /dev/null",
         "sleep 10 &",
         "bnt status &",
