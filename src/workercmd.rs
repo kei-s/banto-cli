@@ -1564,10 +1564,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             ))
         }
         Some(Came::Sending) => {
-            out.push(
-                "Not yet: a delivery is sending your unread messages to this terminal now (they come as a new prompt)"
-                    .to_string(),
-            );
+            out.push(format!("Not yet: {SENDING_NOW}"));
             out.extend(hand(format!(
                 "read them with {BIN} inbox, then {BIN} wait again"
             )));
@@ -1760,6 +1757,11 @@ fn run_joined(c: &mut std::process::Command) -> Res<(i32, String)> {
         text,
     ))
 }
+
+/// What bnt wait and bnt land print after `Not yet: ` when a delivery shared the wait lock as they began
+/// ([`Came::Sending`], [`wait::Begin::Sending`]).
+pub(crate) const SENDING_NOW: &str =
+    "a delivery is sending your unread messages to this terminal now (they come as a new prompt)";
 
 /// Writes the reason of wait to stdout and flushes it. When it cannot be written (a pipe with no reader, …), returns
 /// exit 13 with the first line of the reason (it does not end with 0 silently and does not panic).
