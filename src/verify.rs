@@ -866,7 +866,8 @@ pub fn result_fail(task: &str, d: &Done, log: &Path) -> Option<Fail> {
             Code::Later,
             line,
             format!(
-                "join the VERIFY slot queue with {BIN} wait {wait}, then {BIN} verify {arg} again once the reservation is taken (usage: {BIN} status)"
+                "join the VERIFY slot queue ({}), then {BIN} verify {arg} again once the reservation is taken (usage: {BIN} status)",
+                crate::wait::bg_step(&wait)
             ),
         ));
     }

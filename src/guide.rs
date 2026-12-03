@@ -183,9 +183,10 @@ pub fn help_phase(name: &str) -> String {
     let state = format!("~/{}", names::STATE_ROOT_REL);
     let status = names::STATUS_FILE;
     let bg = wait::BG_TIMEOUT_S;
-    let fg = wait::TIMEOUT_S;
     let land = names::LAND_CMD;
     let stopped = names::STOPPED_MARK;
+    let wv = wait::bg_step("--verify <task>");
+    let wi = wait::bg_step("--integration");
     let amax = crate::workers::ANSWER_MAX;
     let ops = names::JOB_OPS_FILE;
     let ops_line = names::OPS_LINE_FORM;
@@ -264,7 +265,7 @@ lead:
 3. Put tasks that touch the same files or depend on results in a later wave: the brief's WAVE line or {BIN} task <task> --wave N. next also counts briefs before worker and holds final-ready. If not needed, {BIN} task drop <task> --why '<why>'
 4. Wait: run {BIN} {land} --timeout {bg} once with Bash run_in_background (it waits as {BIN} wait does, runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
    and returns with {stopped}<why> where you decide). When it returns (the done notice wakes you), read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
-   (do not run next or inbox again). In the foreground, leave out --timeout (default {fg} seconds, inside the Bash tool limit); exit 16 means run it again
+   (do not run next or inbox again)
 5. Do not answer a wait for permission (next's phase blocked; if it needs Yes, ask the banto with a question). See the screen with hc read <terminal>;
    if it is destructive you may cancel with hc interrupt <terminal> (same as Esc = No). For a worker, tell what to avoid and redo with
    cat instructions.md | {BIN} post rework <task> (follow-up instructions use the same way; after a report it counts as a rework).
@@ -281,7 +282,7 @@ worker:
         "verify" => format!(
             "\
 1. Do not trust the report; {BIN} {land} runs it again as {BIN} verify <task> ({BIN} runs the brief's VERIFY. Do not copy it)
-2. By hand, if it takes long it returns once with exit 16; wait for the rest with {BIN} wait --verify <task>. With uncommitted changes in the worktree it does not run,
+2. By hand, if it takes long it returns once with exit 16; wait for the rest: {wv}. With uncommitted changes in the worktree it does not run,
    and if the worktree gets dirty while running it does not write verify_head. Both show the dirty paths (the first few of git status --porcelain and the count of the rest)
 3. See the touched paths in the summary at the end of {BIN} verify ({m_rc}, {m_diff} stat, {m_out}, {m_fb}, {m_un}).
    Read the diff only when {m_out} or {m_fb} lists paths. Check {m_un} (text outside the paths: of SCOPE and FORBIDDEN) by eye
@@ -291,7 +292,7 @@ worker:
    cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {BIN} post question)
    Do not send rework for style or naming preferences
 6. When all are merged, {BIN} {land} checks the integration with {BIN} verify --integration (by hand, if long it returns once with exit 16;
-   wait for the rest with {BIN} wait --integration. Same when {BIN} sync returns)
+   wait for the rest: {wi}. Same when {BIN} sync returns)
 "
         ),
         "reviewer" => format!(
@@ -1015,8 +1016,8 @@ fn changes_requested_step(n: u64) -> String {
 /// The step for new reviews and comments.
 fn feedback_step(n: u64) -> String {
     format!(
-        "a new review or comment on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); to ask something, cat question.md | {BIN} post question; if nothing is needed, run {BIN} wait --pr --message --timeout {} once with Bash run_in_background and go back to waiting",
-        wait::BG_TIMEOUT_S
+        "a new review or comment on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); to ask something, cat question.md | {BIN} post question; if nothing is needed, {} and go back to waiting",
+        wait::bg_step("--pr --message")
     )
 }
 
@@ -1026,8 +1027,8 @@ fn feedback_step(n: u64) -> String {
 fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let wait_cmd = format!(
-        "run {BIN} wait --pr --message --timeout {} once with Bash run_in_background and wait for PR changes and message (when it returns, follow the next step of the output)",
-        wait::BG_TIMEOUT_S
+        "{} and wait for PR changes and message (when it returns, follow the next step of the output)",
+        wait::bg_step("--pr --message")
     );
     let pr = format!("PR #{}", p.number);
     let Some(v) = &p.view else {
@@ -2099,8 +2100,8 @@ fn step_of(t: &TaskView, wave: i64, kind: Option<JobKind>) -> Step {
 /// [`crate::wait::GateWatch`]).
 fn gate_wait_step(worker_cmd: &str) -> String {
     format!(
-        "run {BIN} wait --timeout {} once with Bash run_in_background (when the gate opens, wait runs {worker_cmd} again and keeps waiting once it starts)",
-        wait::BG_TIMEOUT_S
+        "{} (when the gate opens, wait runs {worker_cmd} again and keeps waiting once it starts)",
+        wait::bg_step("")
     )
 }
 
@@ -2142,7 +2143,7 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
         ),
         Step::Verifying => (
             "verify is running".to_string(),
-            Some(format!("{BIN} wait --verify {task}")),
+            Some(wait::bg_step(&format!("--verify {task}"))),
         ),
         Step::Rework(why) => (
             format!("{why} (rework {rework}/{REWORK_MAX})"),
@@ -2782,7 +2783,8 @@ fn lead_step(
         .help("finish")
         .act(Act::Integrate { local: false });
         n.lines.push(format!(
-            "If the integration verify or {BIN} sync takes long and returns with exit 16, wait for the rest with {BIN} wait --integration"
+            "If the integration verify or {BIN} sync takes long and returns with exit 16, wait for the rest: {}",
+            wait::bg_step("--integration")
         ));
         if let Some(url) = &r.pr_url {
             n.lines.push(format!("PR: {url}"));

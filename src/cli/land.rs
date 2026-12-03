@@ -104,7 +104,7 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
         Some(t) => Some(
             t.parse::<f64>()
                 .ok()
-                .filter(|n| *n > 0.0 && *n <= wait::LEAD_MAX_S)
+                .filter(|n| *n > 0.0 && *n <= wait::LONG_MAX_S)
                 .ok_or_else(|| Fail::usage("--timeout takes positive seconds", usage.clone()))?,
         ),
         None => None,
@@ -112,7 +112,7 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     // the same reading as the lead's bnt wait: BG_TIMEOUT_S and above is the background form with the long limit
     let long = given.is_some_and(|t| t >= f64::from(wait::BG_TIMEOUT_S));
     let secs = match given {
-        _ if long => wait::LEAD_MAX_S,
+        _ if long => wait::LONG_MAX_S,
         Some(t) => t,
         None => wait::TIMEOUT_S,
     };

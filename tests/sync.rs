@@ -1509,7 +1509,7 @@ fn carry_requires_verify_on_last_head() {
 
 // ---------------------------------------------------------------- the wait hint when sync returns
 
-/// The arguments of `<BIN> wait …` in a hint (after `<BIN>`, the words that are wait or options)
+/// The arguments of `<BIN> wait …` in a hint (after `<BIN>`, the words that are wait, options or numbers)
 fn wait_hint(out: &str) -> Vec<String> {
     let head = format!("{} wait ", names::BIN);
     let at = out
@@ -1517,7 +1517,9 @@ fn wait_hint(out: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("no hint {head}: {out}"));
     out[at + names::BIN.len()..]
         .split_whitespace()
-        .take_while(|w| *w == "wait" || w.starts_with("--"))
+        .take_while(|w| {
+            *w == "wait" || w.starts_with("--") || w.bytes().all(|b| b.is_ascii_digit())
+        })
         .map(|w| w.trim_end_matches([',', ';', '.', ')']).to_string())
         .collect()
 }
@@ -1545,8 +1547,13 @@ fn sync_returned_hint_is_wait_integration_and_waits() {
         last = o.stderr;
     }
     let mut args = wait_hint(&last);
-    assert_eq!(args, ["wait", "--integration"], "{last}");
-    args.extend(["--timeout".to_string(), "60".to_string()]);
+    assert_eq!(
+        args,
+        ["wait", "--integration", "--timeout", "1800"],
+        "{last}"
+    );
+    // a shorter limit, so that a fault does not hang the test
+    args[3] = "60".to_string();
     r.release_verify();
     let o = run(r.lead().args(&args), None);
     o.ok();

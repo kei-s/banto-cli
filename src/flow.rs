@@ -477,7 +477,8 @@ fn unread_gate(l: &mut Ledger, job: &str, task: &str) -> Res<()> {
             crate::guide::UNREAD_WHY
         ),
         format!(
-            "wait for the worker to read, fix and report again ({BIN} wait. Report → {BIN} verify {task}, then {BIN} merge {task}. If the instruction is not needed, {BIN} withdraw <ID>)"
+            "wait for the worker to read, fix and report again ({}. Report → {BIN} verify {task}, then {BIN} merge {task}. If the instruction is not needed, {BIN} withdraw <ID>)",
+            crate::wait::bg_step("")
         ),
     ))
 }
