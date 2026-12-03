@@ -1,6 +1,6 @@
 # Fix the code behind Today lines of the models
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #28
 
 ## Context
 
