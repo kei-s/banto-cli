@@ -214,11 +214,20 @@ WHERE result IN ",
         backup: true,
     },
     // 1.10: every session a terminal has had (terms.session_id keeps only the current one); the current sessions are
-    // copied in, with the terminal's last status time as the time first seen
+    // copied in, with the terminal's last status time as the time first seen. An older bnt sets terms.session_id without
+    // a row here; then this step runs once more on the next open and copies the current session in
     MinorStep {
         to: 10,
-        done: |c| has_table(c, "term_sessions"),
-        sql: "CREATE TABLE term_sessions(term TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, job TEXT, at INTEGER NOT NULL,
+        done: |c| {
+            Ok(has_table(c, "term_sessions")?
+                && c.query_row(
+                    "SELECT count(*) FROM terms t WHERE t.session_id IS NOT NULL AND NOT EXISTS
+  (SELECT 1 FROM term_sessions s WHERE s.term = t.name AND s.session_id = t.session_id)",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )? == 0)
+        },
+        sql: "CREATE TABLE IF NOT EXISTS term_sessions(term TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, job TEXT, at INTEGER NOT NULL,
   PRIMARY KEY(term, session_id));
 INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
   SELECT name, session_id, role, job, coalesce(status_at, 0) FROM terms WHERE session_id IS NOT NULL;",

@@ -272,3 +272,20 @@ fn upgrade_from_1_9_keeps_the_current_session() {
     assert_eq!(w["sessions"], json!(1), "{w}");
     assert_eq!(w["misses"], json!(1), "{w}");
 }
+
+/// A 1.9 `bnt` that binds a 1.10 ledger's worker terminal to a new session sets terms.session_id but adds no
+/// term_sessions row; the next open by this `bnt` adds it, so `--cache` counts both sessions
+#[test]
+fn session_written_by_1_9_into_1_10_is_counted() {
+    let s = Sandbox::seeded();
+    s.bind(JOB, "worker", Some("a"), "bind-w", Some("sid-a"));
+    s.db()
+        .execute_batch("UPDATE terms SET session_id='sid-b' WHERE bind='bind-w';")
+        .unwrap();
+    one_miss_log(&s, "sid-a");
+    one_miss_log(&s, "sid-b");
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    let w = cache_worker(&s);
+    assert_eq!(w["sessions"], json!(2), "{w}");
+    assert_eq!(w["misses"], json!(2), "{w}");
+}
