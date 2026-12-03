@@ -24,7 +24,7 @@
 // | Die(x) | the process ends: a waiter's flock goes (no seat kept), a slot's flock goes, a running step keeps its dead owner (with CHILD_OUTLIVES, the command of the slot runs on) |
 // | Expire(x) | time: a reservation (RESERVE_MS) or a kept seat (KEEP_MS) runs out (advance removes it) |
 // | Abandon(x) | the agent does not run its command again (the lead ignores the wait's return, a worker gives up) |
-// | LoadUp, LoadDown | the load average crosses the threshold of loadgate::load_max |
+// | LoadUp, LoadDown | the load average crosses the threshold of loadgate::load_max (only when one is set; with none there is no load gate and load stays false, as with LOADS = 0) |
 // | Pause, Resume | pause::cmd_pause, cmd_resume |
 // | Start | cli/start.rs: pause::refuse_start |
 //
@@ -41,7 +41,9 @@ module Slots {
   const KINDS: Set[str]
   // the slots (verify_slots; 0, no limit, uses no slot and no queue)
   const N: int
-  // deaths, the agent's own choices (WaitLimit, Abandon, a reservation left unused), load and pause changes, starts
+  // deaths, the agent's own choices (WaitLimit, Abandon, a reservation left unused), load and pause changes, starts.
+  // LOADS = 0 is also the default with no load gate threshold set (the load never closes the gate); every run of it is
+  // a run of LOADS = 1 where the load does not rise
   const DEATHS: int
   const MISS: int
   const LOADS: int
