@@ -23,7 +23,7 @@
 // | FinishClose(j, e) | lifecycle::finish_close, step (3) (FinishClose with the unread counted again, T8) |
 // | Reopen(j) | lifecycle::reopen (Reopen { live }, T9, T10, T11) |
 // | Close(j) | lifecycle::close (Close, T13) |
-// | TermDie(j) | the lead's terminal ends |
+// | TermDie(j) | the lead's terminal ends, or its agent quits and only the shell is left (hc::presence; reopen stops that terminal) |
 //
 // What the model assumes: the lead may take its steps in any order and read instead of finishing, but a lead with a
 // live terminal keeps taking steps (the steps CanStep says are owed); ClosingLeaves rests on it.
@@ -63,7 +63,7 @@ module JobLife {
   var ansFinal: int -> bool
   // the lead's final that is not done or withdrawn
   var finalOpen: int -> bool
-  // the lead's terminal is live
+  // the lead's agent runs in its terminal (a terminal with only the shell left is not live)
   var live: int -> bool
   // the step of bnt finish while closing: 0 (none), 1 (closing written), 2 (workers stopped); the unread at step 1;
   // the refusals of SLOW_CLOSE

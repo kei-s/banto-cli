@@ -12,7 +12,7 @@ FORBIDDEN: Paths: <globs you must not touch,…> (leave the line empty if none. 
 NOTES: <background, reference files, what is decided. The lead summarizes the project's goals, conventions and related pitfalls>
 REVIEW: yes | no (yes only when you want eyes on it, such as auth, data or concurrency)
 MODEL: <sonnet|opus|…> (optional. If omitted, the default in the user's config; the `Default models: ` line of `~/.local/share/banto/bin/bnt doctor`)
-WAVE: <wave number> (optional)
+WAVE: <wave number, an integer 1 or more> (optional. No WAVE: is wave 0)
 ```
 
 - The place is `~/.local/state/banto/jobs/<job>/briefs/<task>.md` (task is lowercase letters, digits and -). `~/.local/share/banto/bin/bnt worker <task>` reads it and copies VERIFY, SETUP, REVIEW and WAVE to the ledger (SCOPE to allow). bnt worker refuses a format violation with a fix

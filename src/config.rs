@@ -1493,6 +1493,8 @@ Removing external publish, data delete or main merge (★) makes {BIN} doctor wa
             when_removed_for(a, role)
         ));
     }
+    s.push('\n');
+    s.push_str(&crate::message::flow_approvals_help());
     s.push_str("\nThe list composed from the current config:\n");
     s.push_str(&cfg.ask_block_for(role));
     s

@@ -681,6 +681,11 @@ impl Sandbox {
         swap_in(&self.dir.join("hc-suggest"), term, text);
     }
 
+    /// What `hc read` shows for a terminal (in place of Claude Code with an empty input box).
+    pub fn set_screen(&self, term: &str, screen: &str) {
+        swap_in(&self.dir.join("hc-screen"), term, screen);
+    }
+
     /// The text now in a terminal's input box (None when there is none).
     pub fn input(&self, term: &str) -> Option<String> {
         std::fs::read_to_string(self.dir.join("hc-input").join(term)).ok()

@@ -8,6 +8,8 @@
 # trust screen), nostatus and starting (live with a null status), unreported (reported false), reportedidle
 # (reported true, idle). get's labels come from hc-labels/<terminal> (JSON, default {}; run writes its --label
 # values there). Every call goes to hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
+# read shows hc-screen/<terminal>, else Claude Code with a suggestion or a typed text, else (a live terminal) Claude
+# Code with an empty input box.
 # While hc-send-hold exists, send writes hc-send-hold.ready and waits until the file goes (up to 60 s) before it types.
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
@@ -148,6 +150,9 @@ case $cmd in
     elif [ -f "$D/hc-input/$1" ]; then
       # the bottom of the Claude Code screen (the input box is the ❯ line between two rules)
       printf '⏺ ok\n\n─────────────\n❯ %s\n─────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n' "$(cat "$D/hc-input/$1")"
+    elif [ -f "$D/hc-status/$1" ] && [ "$(st "$1")" != finished ]; then
+      # a live terminal shows Claude Code with an empty input box (hc-screen/<terminal> replaces it: a shell, a prompt)
+      printf '⏺ ok\n\n─────────────\n❯ \n─────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n'
     fi
     echo '' ;;
   keys)

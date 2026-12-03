@@ -106,6 +106,23 @@ fn no_file_means_defaults() {
     }
 }
 
+// help ask-rules says when each flow approval of post answer --approve is needed (issue #18: discard was missing)
+#[test]
+fn help_ask_rules_lists_every_flow_approval() {
+    let s = Sandbox::new();
+    let h = run(s.cmd().args(["help", names::HELP_ASK_RULES]), None);
+    h.ok();
+    for name in ["pr", "merge", "discard", "install"] {
+        assert!(
+            h.stdout
+                .lines()
+                .any(|l| l.starts_with(&format!("- {name} ("))),
+            "{name}: {}",
+            h.stdout
+        );
+    }
+}
+
 // (2) removing one ID keeps the other IDs and the other keys
 #[test]
 fn removing_one_id_keeps_other_ids_and_keys() {
