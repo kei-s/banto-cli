@@ -753,13 +753,13 @@ module Mail {
   // one step of recipient r that takes action a (the tests use it to pick the action)
   action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, surf' = surf }
 
-  // DeliverEnd does not count on the clocks: it ends the delivery step before it (one step before the delivery lock was
-  // kept across a push), so the bounds keep their meaning
+  // DeliverEnd does not count on the clocks (the tell clocks too): it ends the delivery step before it (one step before
+  // the delivery lock was kept across a push), so the bounds keep their meaning
   action step = {
     nondet r = R.oneOf()
     any {
       all { system(r), tick(r), rcpt' = rcpt, surf' = surf },
-      all { DeliverEnd(r), age' = age, wage' = wage, rcpt' = rcpt, surf' = surf },
+      all { DeliverEnd(r), age' = age, wage' = wage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, surf' = surf },
     }
   }
 
@@ -1377,7 +1377,7 @@ module MailIdleInCall {
 // a wait at its limit waits for a delivery that pushes (the code before the send lock)
 module MailWaitOnSend {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1464,6 +1464,7 @@ module MailDeadSentSilent {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
     SEND_GAP = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = true,
@@ -1488,6 +1489,7 @@ module MailNoBlockedAlarm {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
     SEND_GAP = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
