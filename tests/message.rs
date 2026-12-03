@@ -290,6 +290,45 @@ fn final_guards_unread_rerun_and_state() {
 }
 
 #[test]
+fn withdrawing_the_live_final_makes_the_job_active_again() {
+    let s = Sandbox::seeded();
+    run(
+        s.banto().args(["post", "request", JOB, "--wait-ok"]),
+        Some("you may wait"),
+    )
+    .ok();
+    lead_inbox(&s);
+    let f1 = post_lead(&s, "final", &decisions_body(1, true)).message_id();
+    assert_eq!(s.state(JOB), "awaiting_final");
+    // withdrawing another message (an info) leaves the job awaiting its final
+    let info = post_lead(&s, "info", "a note").message_id();
+    run(s.lead().args(["withdraw", &info.to_string()]), None).ok();
+    assert_eq!(s.state(JOB), "awaiting_final");
+    // withdrawing the final makes the job active, and a new final is taken
+    run(s.lead().args(["withdraw", &f1.to_string()]), None).ok();
+    assert_eq!(s.state(JOB), "active");
+    let f2 = post_lead(&s, "final", &decisions_body(2, true));
+    f2.ok();
+    assert_ne!(f2.message_id(), f1);
+    assert_eq!(s.state(JOB), "awaiting_final");
+    // withdrawing the first final again changes nothing
+    run(s.lead().args(["withdraw", &f1.to_string()]), None).ok();
+    assert_eq!(s.state(JOB), "awaiting_final");
+    // after withdrawing the second one, the lead can wait
+    run(
+        s.lead().args(["withdraw", &f2.message_id().to_string()]),
+        None,
+    )
+    .ok();
+    run(
+        s.lead().args(["finish", "wait"]),
+        Some("waiting for the PR"),
+    )
+    .ok();
+    assert_eq!(s.state(JOB), "waiting");
+}
+
+#[test]
 fn request_supersedes_final_t4_prime_and_answer_then_is_exit_7() {
     let s = Sandbox::seeded();
     let fid = post_lead(&s, "final", &decisions_body(1, true)).message_id();

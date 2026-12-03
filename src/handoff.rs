@@ -11,7 +11,8 @@
 //! - `bnt hook session-start` (the banto waking up again, [`wake`]): with the mark and a source of clear or startup, it
 //!   removes the mark, registers the same way as `bnt banto register`, and returns the note, `bnt status --brief` and
 //!   the unread counts as additionalContext. For a terminal banto it also places the kick mark (meta
-//!   [`names::BANTO_KICK_META`]), and the watcher wakes it once with exit 2
+//!   [`names::BANTO_KICK_META`]), and the watcher wakes it once with exit 2. A /clear of the terminal banto without
+//!   the mark gets the same only when messages are unread: their counts and the kick mark
 //!
 //! The mark per conversation is meta `banto_handoff:<session_id>` (JSON `{"next", "memo", "ctx_k"}`). Writing the mark of
 //! a new conversation removes the marks of the others.
@@ -439,8 +440,9 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
 
 /// The banto waking up again (`bnt hook session-start`; an agent without BANTO_ROLE). With the wake mark
 /// ([`names::HANDOFF_PENDING_FILE`]), a source of clear or startup, and an agent that is the banto's, it removes the mark
-/// (once only), registers the same way as `bnt banto register`, and returns the text for additionalContext. None without
-/// the mark or when it is not the banto.
+/// (once only), registers the same way as `bnt banto register`, and returns the text for additionalContext. Without
+/// the mark, a /clear of the terminal banto gets only the unread counts ([`clear_without_note`]). None otherwise or
+/// when it is not the banto.
 ///
 /// How the banto is told apart:
 /// - SDK (`BANTO_SURFACE=sdk`): convs has an open banto row with the same session_id (the terminal is that row's term)
@@ -467,15 +469,24 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     };
     let dir = memo_dir(&root);
     let pending = dir.join(names::HANDOFF_PENDING_FILE);
+    let sdk = env.banto(names::SURFACE) == Some(limits::SURFACE_SDK);
     if !pending.exists() {
-        return Ok(None);
+        // without a note only a /clear of the terminal banto is told something (of the unread messages). Every claude
+        // with the plugin runs this hook: one that is not in a terminal is left before the ledger is opened, and a
+        // failure here is not the note's, so it gives nothing (the caller's fallback tells to register and read a note)
+        let me = env.get(crate::env::HC_TERMINAL_VAR);
+        return Ok(match me {
+            Some(me) if source == "clear" && !sdk => {
+                clear_without_note(&root, env, me, sid).unwrap_or(None)
+            }
+            _ => None,
+        });
     }
     let Some(mut l) = Ledger::open_existing(&root)? else {
         return Ok(None);
     };
     l.space_guard = false;
     let pid = crate::agent::caller_pid(crate::agent::running(env), env);
-    let sdk = env.banto(names::SURFACE) == Some(limits::SURFACE_SDK);
     let term = l.read(|tx| banto_term_for(tx, env, sid, source, pid, sdk))?;
     let Some(term) = term else {
         return Ok(None);
@@ -505,10 +516,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
             &json!({"op": OP_WAKE, "source": source, "surface": surface_name(sdk)}),
         )?;
         let s = crate::report::summary_scoped(tx, None, 0, None)?;
-        let unread = message::unread_count(tx, ACTOR, None)?;
-        // answered ledger asks that are unread (the answers are in the ledger; the note need not copy them)
-        let asks = crate::ask::answered_open(tx, false)?.len();
-        Ok((s, (unread, asks)))
+        Ok((s, unread_counts(tx)?))
     })?;
     let (unread, asks) = unread;
     let mut out = format!(
@@ -519,14 +527,62 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     );
     out.push_str(&format!("\n{BIN} status --brief:\n"));
     out.push_str(&crate::report::render_status(&s, true));
-    out.push_str(&format!(
-        "Unread for the banto: {unread}; answered asks not yet seen: {asks} (read them with {BIN} inbox)"
-    ));
+    out.push_str(&unread_text(unread, asks));
     // the terminal banto's agent is started by the user
     if !sdk && let Some(w) = str_of("cwd").and_then(|c| home::cwd_warning(&root, Path::new(c))) {
         out.push_str(&format!("\n{w}"));
     }
     Ok(Some(out))
+}
+
+/// A /clear of the terminal banto with no handoff note ([`wake`]): when the banto has unread messages, the new
+/// conversation is told how many and the kick mark is placed (the messages delivered to the old conversation wake
+/// nobody again). None when nothing is unread or the agent is not the registered banto's. The watcher of the same
+/// SessionStart moves the registration to the new session.
+fn clear_without_note(root: &Path, env: &Env, me: &str, sid: &str) -> Res<Option<String>> {
+    let Some(mut l) = Ledger::open_existing(root)? else {
+        return Ok(None);
+    };
+    l.space_guard = false;
+    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
+    let text = l.read(|tx| {
+        if pid.is_none()
+            || context::banto_term(tx)?.as_deref() != Some(me)
+            || context::banto_pid(tx)? != pid
+        {
+            return Ok(None);
+        }
+        unread_notice(tx)
+    })?;
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    l.write_quiet(|tx| crate::ledger::meta_put(tx, names::BANTO_KICK_META, sid))?;
+    Ok(Some(format!(
+        "{BIN} wake: this conversation started after /clear with no handoff memo. {text}"
+    )))
+}
+
+/// The unread messages to the banto, and the answered ledger asks among the unread (the answers are in the ledger; a
+/// note need not copy them).
+fn unread_counts(conn: &Connection) -> Res<(i64, usize)> {
+    Ok((
+        message::unread_count(conn, ACTOR, None)?,
+        crate::ask::answered_open(conn, false)?.len(),
+    ))
+}
+
+fn unread_text(unread: i64, asks: usize) -> String {
+    format!(
+        "Unread for the banto: {unread}; answered asks not yet seen: {asks} (read them with {BIN} inbox)"
+    )
+}
+
+/// What a new banto conversation that gets no handoff note is told of the messages it has not read (a /clear without
+/// a note, a take-over). None when nothing is unread.
+pub fn unread_notice(conn: &Connection) -> Res<Option<String>> {
+    let (unread, asks) = unread_counts(conn)?;
+    Ok((unread > 0).then(|| unread_text(unread, asks)))
 }
 
 /// The terminal of the agent that woke up again, when it is the banto ([`wake`] tells it apart).
