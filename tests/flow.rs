@@ -4122,6 +4122,28 @@ fn land_returns_on_a_message_while_the_integration_verify_runs() {
     assert!(r.s.wait_until(std::time::Duration::from_secs(30), || !running()));
 }
 
+/// A delivery shares the wait lock (it pushes now) when land begins: land returns at once (exit 16), as bnt wait does,
+/// and does not return the message the delivery pushes
+#[test]
+fn land_returns_at_once_while_a_delivery_pushes() {
+    let r = Repo::new();
+    r.task("t1", "t1.txt", "1\n");
+    let id =
+        r.s.insert_message("request", "banto", "lead", "a request from the banto\n");
+    let root = r.s.root();
+    let hold = banto_cli::wait::share_wait_lock(&root, JOB, "lead").unwrap();
+    assert!(matches!(hold, banto_cli::wait::WaitLook::Shared(_)));
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.fails(16);
+    assert!(o.stdout.contains("a delivery is sending"), "{}", o.stdout);
+    assert!(
+        !o.stdout.contains("a request from the banto"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(read_at(&r, id), None);
+}
+
 /// The readers of the JSON version cannot be compared (the base of the job is not a ref): land stops before sync and
 /// the PR, and shows why
 #[test]

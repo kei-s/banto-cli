@@ -33,7 +33,7 @@ use crate::slotq;
 use crate::sync;
 use crate::verify;
 use crate::wait::{self, Came};
-use crate::workercmd::{emit_lead_messages, emit_reason};
+use crate::workercmd::{SENDING_NOW, emit_lead_messages, emit_reason};
 use crate::workers::{self, INTEGRATION};
 
 /// Where land stopped (exit 17).
@@ -68,6 +68,9 @@ enum End {
     NotYet(String),
     /// in the base: the Next of next (install, installed, base-merged)
     Merged,
+    /// a delivery shared the wait lock as land began or waited (it pushes the messages now): it returns at once and
+    /// leaves them to the push, as bnt wait does ([`Came::Sending`])
+    Sending,
 }
 
 /// One run of land.
@@ -126,8 +129,13 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     ctx.require_role(&[RoleKind::Lead], &format!("{BIN} {}", names::LAND_CMD))?;
     let job = ctx.job_name()?.to_string();
     let root = l.root.clone();
-    // held while it runs, as the lead's wait holds it: delivery does not hc send, land returns on the message
-    let _hold = wait::try_wait_lock(&root, &job, &Role::Lead.addr())?;
+    // held while it runs, as the lead's wait holds it: delivery does not hc send, land returns on the message. As bnt
+    // wait: another wait holds it (that wait returns with the messages), or a delivery shares it (land returns at once)
+    let (_hold, sending) = match wait::begin_wait(&root, &job, &Role::Lead.addr())? {
+        wait::Begin::Held(w) => (Some(w), false),
+        wait::Begin::Other => (None, false),
+        wait::Begin::Sending => (None, true),
+    };
     let mut land = Land {
         env,
         log: workers::reports_dir(&root, &job).join(names::LAND_LOG),
@@ -147,7 +155,11 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
         syncs: 0,
     };
     land.log_line(&format!("# {BIN} {} {}", names::LAND_CMD, rest.join(" ")));
-    let end = land.run(&mut l);
+    let end = if sending {
+        Ok(End::Sending)
+    } else {
+        land.run(&mut l)
+    };
     land.finish(&mut l, end)
 }
 
@@ -223,6 +235,25 @@ impl Land<'_> {
                     match self.wait_workers(l)? {
                         None => {
                             return Ok(End::NotYet("the workers are working; nothing came".into()));
+                        }
+                        Some(Came::Sending) => return Ok(End::Sending),
+                        // the wait returns once for this stop (it records it told), and the Next has no step for a
+                        // reviewer: land stops here with the wait's notice, or the lead would never see it
+                        Some(Came::Stopped(wait::Party::Reviewer(task), term, p)) => {
+                            let who = wait::Party::Reviewer(task.clone());
+                            let n = wait::stopped_notice(
+                                &who,
+                                &term,
+                                p,
+                                wait::worker_idle_after(self.env),
+                            );
+                            let mut s = Stop::new(
+                                land_why::WORKER_STOPPED,
+                                format!("the reviewer of {task} stopped without a report"),
+                            );
+                            s.lines = vec![n.came];
+                            s.next = Some(n.hand);
+                            return Ok(End::Stop(s));
                         }
                         Some(Came::Message(u))
                             if u.iter().any(|(_, k, ..)| *k != MessageKind::Report) =>
@@ -906,6 +937,7 @@ impl Land<'_> {
         };
         // the next step in place of next's (Some(None): next's own)
         let mut next: Option<Option<String>> = None;
+        let sending = matches!(end, Ok(End::Sending));
         let res = match end {
             Ok(End::Draft(lines)) => {
                 out.extend(lines);
@@ -923,6 +955,14 @@ impl Land<'_> {
                     Code::Later,
                     format!("land did not end: {what}"),
                     fix,
+                ))
+            }
+            Ok(End::Sending) => {
+                out.push(format!("{NOT_YET_MARK}{SENDING_NOW}"));
+                Err(Fail::new(
+                    Code::Later,
+                    "a delivery was sending messages when the land began",
+                    format!("{BIN} inbox"),
                 ))
             }
             Ok(End::Stop(s)) => {
@@ -948,7 +988,8 @@ impl Land<'_> {
         for x in &out {
             self.log_line(x);
         }
-        if wait::take_unread(l, &lead, Some(&job), &[])?.is_some() {
+        // the push of a delivery has the messages (Sending): land does not return them too
+        if !sending && wait::take_unread(l, &lead, Some(&job), &[])?.is_some() {
             emit_lead_messages(l, &self.ctx, &mut out)?;
         }
         if let Some(over) = next {

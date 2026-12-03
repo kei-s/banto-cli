@@ -1256,11 +1256,11 @@ pub enum WorkerStop {
 pub type StoppedWorkers = BTreeMap<String, WorkerStop>;
 
 /// From the states of the worker and reviewer terminals (`hc get`, 1-second limit each): (1) workers that stopped while
-/// awaiting a report ([`wait::unreported_workers`]; the terminal ended, or stayed idle past the threshold) and (2)
-/// workers and reviewers waiting for a permission (blocked). Whether and since when it stopped is
-/// [`wait::worker_stopped_since`] (terms.status_at for hc's idle, done and error; the last Stop hook when hc gives no
-/// state; neither goes back before the last rework or answer to that task). Without hc, or when it does not answer, it
-/// counts as neither (still working).
+/// awaiting a report ([`wait::unreported_workers`], reviewers too under `<task>-reviewer`; the terminal ended, or stayed
+/// idle past the threshold) and (2) workers and reviewers waiting for a permission (blocked). Whether and since when it
+/// stopped is [`wait::worker_stopped_since`] (terms.status_at for hc's idle, done and error; the last Stop hook when hc
+/// gives no state; neither goes back before the start of the span that owes the report). Without hc, or when it does
+/// not answer, it counts as neither (still working).
 fn worker_peers(
     l: &mut crate::ledger::Ledger,
     env: &Env,
@@ -1275,7 +1275,7 @@ fn worker_peers(
     let mut stopped = BTreeMap::new();
     let mut blocked = BTreeMap::new();
     for (key, term) in workers {
-        let awaiting = unreported.get(&key) == Some(&term);
+        let awaited = unreported.get(&key).filter(|a| a.term == term);
         // for a conversation of an Agent SDK host, the state from convs (the host writes terms.status)
         let sdk_peer = l.read(|tx| crate::sdk::conv_peer(tx, &term))?;
         let peer = sdk_peer.or_else(|| hc::get_peer(&path, &term));
@@ -1284,16 +1284,16 @@ fn worker_peers(
             let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p));
         }
         match peer {
-            Some(Peer::Gone) if awaiting => {
+            Some(Peer::Gone) if awaited.is_some() => {
                 stopped.insert(key, WorkerStop::Gone);
             }
             Some(Peer::Blocked) => {
                 blocked.insert(key, term);
             }
             // The one judgment of a stopped worker (wait::worker_stopped_since)
-            Some(p) if awaiting => {
+            Some(p) if let Some(a) = awaited => {
                 if let Some(from) =
-                    l.read(|tx| wait::worker_stopped_since(tx, job, &key, &term, p))?
+                    l.read(|tx| wait::worker_stopped_since(tx, &term, p, a.since))?
                 {
                     let since = timefmt::now_ms() - from;
                     if since >= idle_ms {
