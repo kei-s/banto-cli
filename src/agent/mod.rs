@@ -221,6 +221,10 @@ pub const PLUGIN_DIR_REL: &str = claude::PLUGIN_DIR_REL;
 pub struct TrustPrompt {
     pub mark: &'static str,
     pub keys: &'static [&'static str],
+    /// A text the agent leaves on the screen when it quits at the prompt (the "no" choice), when known.
+    pub quit_mark: Option<&'static str>,
+    /// How a person trusts the folder by hand (said in the failure when the prompt could not be passed).
+    pub by_hand: &'static str,
 }
 
 /// The files the agent reads by itself from the folder it starts in (the banto home writes `main`; bnt never writes

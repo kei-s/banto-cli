@@ -975,6 +975,24 @@ pub fn record_boot_pending(
     Ok(true)
 }
 
+/// Writes [`names::OP_BOOT_STUCK`]: what a launch last saw when it stopped at a prompt (exit 5).
+pub fn record_boot_stuck(
+    conn: &Connection,
+    job: &str,
+    role: RoleKind,
+    term: &str,
+    bind: &str,
+    seen: &crate::workers::LastSeen,
+) -> Res<()> {
+    event(
+        conn,
+        Some(job),
+        role.as_str(),
+        &serde_json::json!({"op": names::OP_BOOT_STUCK, "term": term, "bind": bind, "seen": seen.kind.as_str(),
+            "state": seen.state, "msg": seen.msg, "tail": seen.tail}),
+    )
+}
+
 /// The banto's session (`CLAUDE_CODE_SESSION_ID` at `bnt banto register`; the watcher matches with it).
 pub fn banto_session(conn: &Connection) -> Res<Option<String>> {
     Ok(latest_term(conn, "banto", None)?.and_then(|t| t.session_id))

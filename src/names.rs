@@ -479,6 +479,11 @@ pub const OP_WORKER_STOP: &str = "worker-stop";
 /// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the agent
 /// started (no SessionStart binding yet, the terminal live and not at a prompt). The command returned 0.
 pub const OP_BOOT_PENDING: &str = "boot-pending";
+/// The op of the events row (ev `term`) when a launch stopped with exit 5 at a prompt (the trust prompt it could not
+/// pass, or the agent quit at it): data `{"op", "term", "bind", "seen", "state", "msg", "tail"}`, `seen` is a
+/// [`crate::workers::Seen`] word, `state` and `msg` the last hc status (`none` when it had none) and `tail` the end of
+/// the screen on one line.
+pub const OP_BOOT_STUCK: &str = "boot-stuck";
 /// The op of the events row (ev `term`) written when the SessionStart binding comes after a [`OP_BOOT_PENDING`].
 pub const OP_BOOT_CONFIRMED: &str = "boot-confirmed";
 
