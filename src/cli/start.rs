@@ -368,7 +368,6 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
     let r = l.read(|tx| message::resolve_job(tx, target))?;
     let term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
     let hc_path = hc::check(&mut l, env)?.path;
-    let live = hc::is_live(&hc_path, &term);
     let agent = crate::config::Config::load(env).agent_kind(env)?;
     let job_use = l.read(|tx| {
         Ok(crate::agent::JobUse {
@@ -377,12 +376,29 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
             artifact: records::allowed(tx, &r.name, records::JobFlag::Artifact)?,
         })
     })?;
+    // live means the agent runs: a terminal with only the shell left is rebuilt. An Agent SDK host has no input box on
+    // its screen, so for it a live terminal is live
+    let seen = if job_use.sdk {
+        hc::is_live(&hc_path, &term).map(|up| {
+            if up {
+                hc::Presence::Agent
+            } else {
+                hc::Presence::Gone
+            }
+        })
+    } else {
+        hc::presence(&hc_path, &term, agent)
+    };
+    let live = seen.map(|p| p == hc::Presence::Agent);
     crate::agent::may_run(agent, job_use)?;
     crate::agent::bin(agent, env)?;
     crate::agent::gate_ready(agent, env)?;
     let bind = launch::new_bind()?;
     let out =
         l.write(|tx| lifecycle::reopen_tx(tx, &ctx, &r.name, live, body.as_deref(), &bind))?;
+    if seen == Some(hc::Presence::Shell) {
+        hc::kill_and_rm(&hc_path, &term)?;
+    }
     let dir = launch::make_job_dir(&l.root, &out.job.name)?;
     let cwd = out
         .job
