@@ -484,11 +484,13 @@ pub const OP_STRAY_PROC: &str = "stray-proc";
 /// `cleanup --stray` writes another ev, `stray_cleanup`.
 pub const OP_WORKER_STOP: &str = "worker-stop";
 /// The events note `op` when `bnt worker` launched (or relaunched) a worker (data `{"op", "task", "term", "model",
-/// "brief_sha", "wt", "branch"}`). A relaunch keeps the terminal name, so this row tells the launches apart.
+/// "brief_sha", "wt", "branch"}`).
 pub const OP_WORKER_LAUNCH: &str = "worker";
-/// The events note `op` when a lead's `bnt wait` told that an awaiting worker's terminal ended (data `{"op", "task",
-/// "term"}`). The wait does not tell the same launch again ([`OP_WORKER_LAUNCH`] after it starts a new one).
-pub const OP_GONE_TOLD: &str = "gone-told";
+/// The events note `op` when a lead's `bnt wait` without a name returned for a stop of an awaiting worker or reviewer
+/// (it went idle, its turn ended or its terminal ended; data `{"op", "term", "since"}`, `since` the stop time from
+/// `wait::worker_stopped_since`). The wait does not return for the same terminal and time again; a new stop (a new
+/// state, turn end, rework or relaunch) has a new time.
+pub const OP_STOP_TOLD: &str = "stop-told";
 /// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the agent
 /// started (no SessionStart binding yet, the terminal live and not at a prompt). The command returned 0.
 pub const OP_BOOT_PENDING: &str = "boot-pending";
