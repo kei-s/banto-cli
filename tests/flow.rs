@@ -1285,6 +1285,99 @@ fn cleanup_repo_task_verified_but_unmerged_is_refused() {
 
 // ---------------------------------------------------------------- pr create
 
+/// A job started with `--branch fix/x` pushes fix/x and opens the PR with it as the head (not `banto/<theme>`).
+#[test]
+fn pr_create_pushes_the_branch_given_to_start() {
+    let r = Repo::new();
+    r.s.fake_claude();
+    let mut c = r.s.banto();
+    r.s.with_claude(&mut c).env("PATH", path_with_git()).args([
+        "start",
+        "--project",
+        "proj",
+        "--branch",
+        "fix/x",
+        r.repo().to_str().unwrap(),
+        "fixx",
+        "fix-x",
+    ]);
+    run(&mut c, Some("job")).ok();
+    let job = r.s.job_name("fix-x");
+    r.s.bind(&job, "lead", None, "bind-fix-1", Some("session-fix-1"));
+    r.s.db()
+        .execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at) VALUES (?1, 'answer', 'banto', 'lead', 'go ahead', 'pr', ?2)",
+            rusqlite::params![job, banto_cli::timefmt::now_ms()],
+        )
+        .unwrap();
+    // one task of the job, verified, taken in with bnt merge (it makes the integration branch from the base)
+    let lead = || {
+        let mut c = r.s.lead_with(&job, "bind-fix-1", "session-fix-1");
+        c.env("PATH", path_with_git())
+            .env(names::env_var("HC_BIN"), r.s.dir.join("hc-flow"))
+            .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"));
+        c
+    };
+    let wt = r.dir().join("wt-fix-t1");
+    let tb = "banto/fix-x--t1";
+    r.git(
+        &r.repo(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            tb,
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(wt.join("t1.txt"), "x\n").unwrap();
+    r.git(&wt, &["add", "."]);
+    r.git(&wt, &["commit", "-q", "-m", "change of t1"]);
+    let head = r.git(&wt, &["rev-parse", "HEAD"]);
+    r.s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, worker, wt, branch, verify_rc, verify_head) VALUES (?1, 't1', 'true', 0, 'bnt-fixx-t1', ?2, ?3, 0, ?4)",
+            rusqlite::params![job, wt.display().to_string(), tb, head],
+        )
+        .unwrap();
+    r.s.set_job_term("bnt-fixx-t1", &job, "idle");
+    run(lead().args(["merge", "t1"]), None).ok();
+    let body = r.s.dir.join("pr-body.md");
+    std::fs::write(&body, "## Summary\ntest\n").unwrap();
+    run(
+        lead().args([
+            "pr",
+            "create",
+            "--title",
+            "Title",
+            "--file",
+            body.to_str().unwrap(),
+        ]),
+        None,
+    )
+    .ok();
+    let origin = r.dir().join("origin.git");
+    assert_eq!(
+        r.git(&origin, &["rev-parse", "refs/heads/fix/x"]),
+        r.git(&r.repo(), &["rev-parse", "refs/heads/fix/x"])
+    );
+    assert!(!r.git_ok(
+        &origin,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/banto/fix-x"]
+    ));
+    let create = r
+        .gh_calls()
+        .into_iter()
+        .find(|c| c.starts_with("pr create"))
+        .unwrap();
+    assert!(
+        create.contains("--base main --head fix/x --title Title"),
+        "{create}"
+    );
+}
+
 #[test]
 fn pr_create_needs_approval_then_pushes_and_records() {
     let r = Repo::new();
@@ -4058,12 +4151,30 @@ fn land_merges_reported_tasks_and_creates_the_pr() {
     r.task("t2", "t2.txt", "2\n");
     let a = report(&r, "t1", "STATUS: DONE\nreport body of t1\n");
     let b = report(&r, "t2", "STATUS: DONE\nreport body of t2\n");
-    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    let body = r.dir().join("body.md");
+    std::fs::write(&body, "what and why\n").unwrap();
+    let f = body.display().to_string();
+    let o = run(
+        &mut land(
+            &r,
+            &[
+                "--timeout",
+                "90",
+                "--title",
+                "feat: add t1 and t2",
+                "--file",
+                &f,
+            ],
+        ),
+        None,
+    );
     o.ok();
     assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
     assert!(r.task_col("t2", "merged_at").is_some(), "{}", o.stdout);
     assert!(
-        r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        r.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr create") && c.contains("--title feat: add t1 and t2")),
         "{:?}",
         r.gh_calls()
     );
@@ -4084,6 +4195,25 @@ fn land_merges_reported_tasks_and_creates_the_pr() {
         assert!(o.stdout.contains(body), "{}", o.stdout);
         assert!(read_at(&r, id).is_some());
     }
+}
+
+/// Without --title and --file, land runs up to the PR and stops (exit 17) there: it does not create a PR with a title or
+/// body of its own (the lead writes them to the target repository's rules)
+#[test]
+fn land_stops_before_the_pr_without_title_and_file() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"pr-create\"]\n");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.fails(17);
+    assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_url"), None);
 }
 
 /// A task whose VERIFY fails: land stops (exit 17) with the rework as the next step and does not merge it
@@ -4163,7 +4293,7 @@ fn land_returns_at_once_while_a_delivery_pushes() {
     assert!(matches!(hold, banto_cli::wait::WaitLook::Shared(_)));
     let o = run(&mut land(&r, &["--timeout", "90"]), None);
     o.fails(16);
-    assert!(o.stdout.contains("a delivery is sending"), "{}", o.stdout);
+    assert!(o.stdout.contains("a delivery was handling"), "{}", o.stdout);
     assert!(
         !o.stdout.contains("a request from the banto"),
         "{}",

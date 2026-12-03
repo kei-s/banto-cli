@@ -36,6 +36,8 @@ pub(crate) struct StartArgs {
     pub(crate) short: String,
     pub(crate) theme: String,
     pub(crate) base: Option<String>,
+    /// `--branch`: the name of the integration branch (None: [`names::BRANCH_PREFIX`]`<theme>`). Only kind repo and machine take it.
+    pub(crate) branch: Option<BranchName>,
     pub(crate) wait_ok: bool,
     pub(crate) declare: Option<Declare>,
     /// `--mcp`, `--web` and `--artifact`.
@@ -50,8 +52,11 @@ pub(crate) struct StartArgs {
 
 pub(crate) fn start_usage() -> String {
     let args = start_args_rules();
+    let chars = BRANCH_CHARS;
+    let prefix = names::BRANCH_PREFIX;
+    let mains = crate::pretool::MAIN_BRANCHES.join(" or ");
     format!(
-        "{BIN} start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--surface sdk|term] [--rollback '<how to undo>'] [--external-file <path>] [--force] [<repo>] <short> <theme> (job text on stdin. {args}. --external-file: text the user pasted (wrapped as external text and appended after the job text). repo only for kind repo and machine. --rollback is required for machine and external. --mcp: the job uses MCP. --web: the job reads the web (WebFetch for lead, worker and reviewer). --artifact: a making job (Artifact and Claude Docs tools for the lead only). --surface: where the lead runs (sdk: the Agent SDK host, term: a terminal. Default: config [launch] surface, else term. Workers and reviewers stay in terminals). --force passes the load and free space gates) | {BIN} start --from-queue <ID> [--force]"
+        "{BIN} start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--branch <name>] [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--surface sdk|term] [--rollback '<how to undo>'] [--external-file <path>] [--force] [<repo>] <short> <theme> (job text on stdin. {args}. --external-file: text the user pasted (wrapped as external text and appended after the job text). repo only for kind repo and machine. --rollback is required for machine and external. --mcp: the job uses MCP. --web: the job reads the web (WebFetch for lead, worker and reviewer). --artifact: a making job (Artifact and Claude Docs tools for the lead only). --surface: where the lead runs (sdk: the Agent SDK host, term: a terminal. Default: config [launch] surface, else term. Workers and reviewers stay in terminals). --branch: the name of the integration branch that bnt pushes as the PR head (default {prefix}<theme>; repo and machine only; a valid git branch name of {chars}, not under {prefix}, not the base or {mains}, and not the branch of another job not done in the same repo). --force passes the load and free space gates) | {BIN} start --from-queue <ID> [--force]"
     )
 }
 
@@ -65,6 +70,7 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
             "kind",
             "model",
             "base",
+            "branch",
             "paths",
             "shared",
             names::ROLLBACK_FLAG,
@@ -172,6 +178,19 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
             theme_fix(&theme),
         ));
     }
+    let branch = a
+        .val("branch")
+        .map(|b| {
+            if !needs_repo {
+                return Err(Fail::usage(
+                    format!("kind {kind} has no integration branch, so it takes no --branch"),
+                    usage.clone(),
+                ));
+            }
+            BranchName::parse(b)
+                .map_err(|why| Fail::usage(format!("bad --branch {b}: {why}"), usage.clone()))
+        })
+        .transpose()?;
     let paths = split_list(a.val("paths"));
     let shared = split_list(a.val("shared"));
     let declare = if paths.is_empty() && shared.is_empty() {
@@ -192,6 +211,7 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         short,
         theme,
         base: a.val("base").map(str::to_string),
+        branch,
         wait_ok: a.has("wait-ok"),
         declare,
         allow: crate::records::Allow {
@@ -203,6 +223,62 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
         surface,
         external: None,
     })
+}
+
+/// The characters a `--branch` name may have (a subset of what git allows, so the name is also safe in a shell word and a
+/// URL).
+const BRANCH_CHARS: &str = "a-z, A-Z, 0-9, '-', '_', '.' and '/'";
+
+/// The name of a job's integration branch given with `--branch`, checked once where it enters: the rules of
+/// `git check-ref-format --branch` on the characters of [`BRANCH_CHARS`], and not under [`names::BRANCH_PREFIX`] (that
+/// namespace is for the names bnt makes itself: the default integration branch and the task branches).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchName(String);
+
+impl BranchName {
+    /// Checks `s`; the error says which rule it breaks.
+    pub fn parse(s: &str) -> Result<BranchName, String> {
+        if s.is_empty() {
+            return Err("empty".into());
+        }
+        if !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        {
+            return Err(format!("use only {BRANCH_CHARS}"));
+        }
+        if s.starts_with('-') {
+            return Err("it starts with '-'".into());
+        }
+        if s == "HEAD" {
+            return Err("HEAD is not a branch name".into());
+        }
+        if s.contains("..") {
+            return Err("it has '..'".into());
+        }
+        if s.ends_with('.') {
+            return Err("it ends with '.'".into());
+        }
+        if s.split('/').any(str::is_empty) {
+            return Err("it starts or ends with '/', or has '//'".into());
+        }
+        if s.split('/')
+            .any(|c| c.starts_with('.') || c.ends_with(".lock"))
+        {
+            return Err("a part between '/' starts with '.' or ends with '.lock'".into());
+        }
+        if s.starts_with(names::BRANCH_PREFIX) {
+            return Err(format!(
+                "names under {} are for the branches bnt makes itself; leave out --branch for the default",
+                names::BRANCH_PREFIX
+            ));
+        }
+        Ok(BranchName(s.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// The rules of the positional arguments of start (the usage, `bnt help` and `bnt help start` print the same text; the
