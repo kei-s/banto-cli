@@ -10,6 +10,9 @@
 # values there). Every call goes to hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
 # read shows hc-screen/<terminal>, else Claude Code with a suggestion or a typed text, else (a live terminal) Claude
 # Code with an empty input box.
+# A trust screen (one with "Yes, I trust this folder") has a selection, in hc-trust-sel/<terminal> (no file = "No,
+# exit", where the real one starts): read marks the selected choice with "❯ ", down moves it (wrapping), and enter
+# on "Yes" trusts while enter on "No, exit" quits to the shell with Claude Code's words (status null).
 # While hc-send-hold exists, send writes hc-send-hold.ready and waits until the file goes (up to 60 s) before it types.
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
@@ -143,7 +146,14 @@ case $cmd in
   read)
     [ "$1" = --json ] && shift
     if [ -f "$D/hc-screen/$1" ]; then
-      cat "$D/hc-screen/$1"
+      # mark the selected choice of a trust screen ("❯ " in place of the two spaces before it)
+      if ! grep -q 'Yes, I trust this folder' "$D/hc-screen/$1"; then
+        cat "$D/hc-screen/$1"
+      elif [ "$(cat "$D/hc-trust-sel/$1" 2>/dev/null)" = yes ]; then
+        sed -e 's/❯ No, exit/  No, exit/' -e 's/  Yes, I trust this folder/❯ Yes, I trust this folder/' "$D/hc-screen/$1"
+      else
+        sed -e 's/❯ Yes, I trust this folder/  Yes, I trust this folder/' -e 's/  No, exit/❯ No, exit/' "$D/hc-screen/$1"
+      fi
     elif [ -f "$D/hc-suggest/$1" ]; then
       # a Claude Code suggestion (dim text); hc read shows it after ❯ like typed text
       printf '⏺ ok\n\n─────────────\n❯ %s\n─────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n' "$(cat "$D/hc-suggest/$1")"
@@ -160,23 +170,40 @@ case $cmd in
     t=$1; shift
     # ctrl+u clears the input box and keeps the status, like the real one
     [ "$*" = ctrl+u ] && [ -f "$D/hc-input/$t" ] && put "$D/hc-input/$t" ""
-    # answer a confirmation screen (trust, added folder) with down enter: show the next screen (hc-screen2/<terminal>)
-    # with a null status (starting) when there is one, else clear the screen and go idle. hc-keys-ignore holds a
-    # count of answers to drop first (keys that arrived before the screen took input); one less each time, removed at 0
-    ign=0
-    if [ "$*" = "down enter" ] && [ -f "$D/hc-keys-ignore" ]; then
-      n=$(cat "$D/hc-keys-ignore"); n=${n:-1}
-      if [ "${n}" -gt 1 ]; then put "$D/hc-keys-ignore" "$((n - 1))"; else rm -f "$D/hc-keys-ignore"; fi
-      ign=1
-    fi
-    if [ "$*" = "down enter" ] && [ "${ign}" = 0 ] &&
-      grep -q -e 'trust this folder' -e 'Adding a new directory:' "$D/hc-screen/$t" 2>/dev/null; then
-      if [ -f "$D/hc-screen2/$t" ]; then
-        mv -f "$D/hc-screen2/$t" "$D/hc-screen/$t"; put "$D/hc-status/$t" starting
-      else
-        rm -f "$D/hc-screen/$t"; put "$D/hc-status/$t" idle
-      fi
-    fi
+    # The keys one by one, on a confirmation screen (trust, added folder). Enter on the answer ("Yes" on the trust
+    # screen; any on the added-folder screen, whose down is not modeled) shows the next screen (hc-screen2/<terminal>)
+    # with a null status (starting) when there is one, else clears the screen and goes idle. hc-keys-ignore holds a
+    # count of enters to drop first (keys that arrived before the screen took input; a down still moves the selection,
+    # as measured with Claude Code 2.1.335); one less each time, removed at 0
+    for k in "$@"; do
+      scr="$D/hc-screen/$t"
+      if grep -q 'Adding a new directory:' "$scr" 2>/dev/null; then kind=add
+      elif grep -q 'Yes, I trust this folder' "$scr" 2>/dev/null; then kind=trust
+      else continue; fi
+      sel=$(cat "$D/hc-trust-sel/$t" 2>/dev/null || echo no)
+      case $k in
+        down)
+          [ "${kind}" = trust ] || continue
+          mkdir -p "$D/hc-trust-sel"
+          if [ "${sel}" = yes ]; then put "$D/hc-trust-sel/$t" no; else put "$D/hc-trust-sel/$t" yes; fi ;;
+        enter)
+          if [ -f "$D/hc-keys-ignore" ]; then
+            n=$(cat "$D/hc-keys-ignore"); n=${n:-1}
+            if [ "${n}" -gt 1 ]; then put "$D/hc-keys-ignore" "$((n - 1))"; else rm -f "$D/hc-keys-ignore"; fi
+            continue
+          fi
+          rm -f "$D/hc-trust-sel/$t"
+          if [ "${kind}" = trust ] && [ "${sel}" != yes ]; then
+            put "${scr}" "Claude Code didn't start because this folder isn't trusted.
+% "
+            put "$D/hc-status/$t" nostatus
+          elif [ -f "$D/hc-screen2/$t" ]; then
+            mv -f "$D/hc-screen2/$t" "${scr}"; put "$D/hc-status/$t" starting
+          else
+            rm -f "${scr}"; put "$D/hc-status/$t" idle
+          fi ;;
+      esac
+    done
     echo '{}' ;;
   rm)
     [ "$1" = --json ] && shift

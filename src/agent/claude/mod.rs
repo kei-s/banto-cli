@@ -23,10 +23,13 @@ use crate::names;
 use super::InputBox;
 
 /// The trust prompt ("Do you trust the files in this folder?" and "Yes, I trust this folder"), answered with the
-/// second choice.
+/// second choice. Measured with 2.1.335: "No, exit" comes first and has the cursor (`❯ `), down wraps, and number keys do
+/// nothing; an enter right after the prompt shows can be lost while a down is not.
 pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "trust this folder",
-    keys: &["down", "enter"],
+    answer: super::TrustAnswer::Select {
+        selected: "❯ Yes, I trust this folder",
+    },
     // the words a user saw after Claude Code quit at the prompt (issue #18; the full line is unverified)
     quit_mark: Some("isn't trusted"),
     by_hand: "run claude in that folder, choose \"Yes, I trust this folder\" and quit it",
