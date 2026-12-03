@@ -1,6 +1,6 @@
 # bnt branch-rule finds the branch rule of a repository
 
-Date: 2026-12-04. PR: #?
+Date: 2026-12-04. PR: #58
 
 ## Context
 
