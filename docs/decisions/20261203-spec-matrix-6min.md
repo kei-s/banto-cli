@@ -1,6 +1,6 @@
 # Re-split the spec verify matrix toward 6 minutes
 
-Date: 2026-12-03. PR: #?
+Date: 2026-12-03. PR: #27
 
 ## Context
 
