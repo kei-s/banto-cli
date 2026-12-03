@@ -4163,7 +4163,7 @@ fn land_returns_at_once_while_a_delivery_pushes() {
     assert!(matches!(hold, banto_cli::wait::WaitLook::Shared(_)));
     let o = run(&mut land(&r, &["--timeout", "90"]), None);
     o.fails(16);
-    assert!(o.stdout.contains("a delivery is sending"), "{}", o.stdout);
+    assert!(o.stdout.contains("a delivery was handling"), "{}", o.stdout);
     assert!(
         !o.stdout.contains("a request from the banto"),
         "{}",
