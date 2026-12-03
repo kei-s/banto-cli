@@ -132,7 +132,8 @@ pub enum JobEvent {
         result: Outcome,
         unread: bool,
     },
-    /// `bnt reopen` (T9, T10, T11). `live`: whether the lead's terminal is live (None: hc did not answer)
+    /// `bnt reopen` (T9, T10, T11). `live`: whether the agent runs in the lead's terminal (a terminal with only the
+    /// shell left is not live; None: hc did not answer)
     Reopen { live: Option<bool> },
     /// `bnt close` of a held job (T13), always with [`CLOSE_RESULT`]
     Close,

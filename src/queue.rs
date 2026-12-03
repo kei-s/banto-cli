@@ -706,11 +706,11 @@ fn woken(conn: &Connection) -> Res<Option<String>> {
 }
 
 /// Decides whether to wake. Quiet when new starts are paused, nothing can start (the same rule as queue next; held items
-/// are skipped), the ledger count has no room, the load average is at or above the watcher's limit
-/// ([`crate::loadgate::wake_load_max`]: the threshold minus the margin), or the same pair was woken already.
-/// GateClosed when the resource gate stops it ([`crate::loadgate::judge`]: the load average at or above the threshold, or
-/// the worktree free space below its threshold). When the load or the free space cannot be read, it leans to not waking
-/// (GateClosed).
+/// are skipped), the ledger count has no room, with a load gate the load average is at or above the watcher's limit
+/// ([`crate::loadgate::load_lets_wake`]: the threshold minus the margin), or the same pair was woken already.
+/// GateClosed when the resource gate stops it ([`crate::loadgate::judge`]: the load average at or above the threshold of
+/// a load gate, or the worktree free space below its threshold). When the load (with a load gate) or the free space
+/// cannot be read, it leans to not waking (GateClosed).
 pub fn wake_check(conn: &Connection, env: &Env, root: &Path) -> Res<WakeCheck> {
     if crate::pause::get(conn)?.is_some() {
         return Ok(WakeCheck::Quiet);
@@ -730,10 +730,7 @@ pub fn wake_check(conn: &Connection, env: &Env, root: &Path) -> Res<WakeCheck> {
         });
     }
     // a little below the gate threshold (within the margin), neither wake nor remove the mark
-    if gate
-        .load
-        .is_none_or(|x| x >= crate::loadgate::wake_load_max(env))
-    {
+    if !crate::loadgate::load_lets_wake(env, gate.load) {
         return Ok(WakeCheck::Quiet);
     }
     let key = format!("{}:{}/{}", q.id, p.running, limit);

@@ -784,10 +784,10 @@ mod tests {
         include_str!("../../../share/plugin/hooks/hooks.json").replace("@HOME@", HOME)
     }
 
-    /// The bnt handlers of the plugin's hooks.json are the seven that bnt runs: session-start, watch, pre-tool, ask-answer,
-    /// user-prompt and stop.
+    /// The bnt handlers of the plugin's hooks.json are the eight that bnt runs: session-start, watch, pre-tool, ask-answer,
+    /// user-prompt, stop and stop-failure.
     #[test]
-    fn plugin_hooks_are_the_seven_bnt_handlers() {
+    fn plugin_hooks_are_the_eight_bnt_handlers() {
         let J::Obj(top) = parse(&plugin_hooks(), "plugin").unwrap() else {
             panic!("not an object")
         };
@@ -809,6 +809,7 @@ mod tests {
             ("UserPromptSubmit", "", "user-prompt"),
             ("Stop", "", "stop"),
             ("Stop", "", "watch"),
+            ("StopFailure", "", "stop-failure"),
         ]
         .iter()
         .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
