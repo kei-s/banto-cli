@@ -1067,7 +1067,7 @@ module Mail {
 // ---- the instances (spec/expect.txt lists what each gives) ----
 // The bounds start from stage 20a, 5.3: two recipients, three messages, one death, two turns an agent starts by
 // itself, two waits. The clocks count the steps of one recipient, so the bounded properties are checked with one
-// recipient at a time, one clock at a time (MailLeadRead, MailLeadWait, MailWorkerRead, MailWorkerWait); K = -1
+// recipient at a time, one clock at a time (MailLeadRead*, MailLeadWait, MailWorkerRead*, MailWorkerWait); K = -1
 // turns a clock off. K_WAIT is the smallest bound that passes (10 breaks): an SDK host's wait now holds delivery off
 // too, so the longest wait is shorter than before (it was 14), and MailSlowWait keeps its one step over the bound.
 // The parties (P), the stalls (STALLS) and the other new parts are checked in small instances of their own; the
@@ -1274,7 +1274,10 @@ module MailBase {
 }
 
 // every state with one recipient and one clock: the bounded properties
-module MailLeadRead {
+// The surface of the recipient (term or sdk) is chosen at init and never changes, so the states of one recipient are
+// those of its terminal and those of its SDK host: each is its own search (one took too long,
+// docs/decisions/20261204-spec-split-heavy-instances.md)
+module MailLeadReadTerm {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
@@ -1298,8 +1301,40 @@ module MailLeadRead {
     NO_CAP = false,
     NO_CAP_TELL = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false) as L
+  action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "term"))
+  action step = L::step
+  val Bounded = L::Bounded
+}
 
+module MailLeadReadSdk {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false) as L
+  action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "sdk"))
+  action step = L::step
+  val Bounded = L::Bounded
 }
 
 module MailLeadWait {
@@ -1330,7 +1365,7 @@ module MailLeadWait {
 
 }
 
-module MailWorkerRead {
+module MailWorkerReadTerm {
   import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
@@ -1354,8 +1389,40 @@ module MailWorkerRead {
     NO_CAP = false,
     NO_CAP_TELL = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false) as L
+  action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "term"))
+  action step = L::step
+  val Bounded = L::Bounded
+}
 
+module MailWorkerReadSdk {
+  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false) as L
+  action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "sdk"))
+  action step = L::step
+  val Bounded = L::Bounded
 }
 
 module MailWorkerWait {
