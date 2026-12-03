@@ -1,6 +1,6 @@
 # Copy in sessions that an older bnt wrote into a 1.10 ledger
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #40
 
 ## Context
 
