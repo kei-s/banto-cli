@@ -1,5 +1,5 @@
-//! `bnt hook session-start|stop|watch|pre-tool|ask-answer|user-prompt` (called by Claude Code's hooks; people do not run
-//! them), and the internal `bnt hook redeliver` (the redelivery child process).
+//! `bnt hook session-start|stop|watch|pre-tool|ask-answer|user-prompt|stop-failure` (called by Claude Code's hooks;
+//! people do not run them), and the internal `bnt hook redeliver` (the redelivery child process).
 //!
 //! The hook rules: the entry catches panics, exits 0 and writes one `incident` line in events (nothing when it cannot).
 //! A session without a bnt role, or a root without a ledger, does nothing (exit 0, no output). No ledger is made at a root
@@ -32,6 +32,7 @@ use crate::wake::{self, WakeReason};
 use crate::workers;
 
 pub mod hcstatus;
+pub mod limited;
 
 /// How long stop waits for the ledger lock in all (the hook returns within 100 ms).
 pub const STOP_BUSY_MS: u64 = 50;
@@ -112,6 +113,7 @@ enum Hook {
     PreTool,
     AskAnswer,
     UserPrompt,
+    StopFailure,
     Redeliver,
     HeldPr,
 }
@@ -125,6 +127,7 @@ impl Hook {
             names::HOOK_PRE_TOOL => Self::PreTool,
             names::HOOK_ASK_ANSWER => Self::AskAnswer,
             names::HOOK_USER_PROMPT => Self::UserPrompt,
+            names::HOOK_STOP_FAILURE => Self::StopFailure,
             "redeliver" => Self::Redeliver,
             names::HOOK_HELD_PR => Self::HeldPr,
             _ => return None,
@@ -136,7 +139,7 @@ impl Hook {
     /// ask answer record), so the incident line of their failure waits [`STOP_BUSY_MS`] from the failure.
     fn shares_deadline(self) -> bool {
         match self {
-            Self::Stop | Self::PreTool | Self::UserPrompt => true,
+            Self::Stop | Self::PreTool | Self::UserPrompt | Self::StopFailure => true,
             Self::SessionStart | Self::Watch | Self::AskAnswer | Self::Redeliver | Self::HeldPr => {
                 false
             }
@@ -214,14 +217,18 @@ fn dispatch(
             crate::apprledger::ask_answer(env, &read_input()).map(|()| HookOut::silent())
         }
         Some(Hook::UserPrompt) => user_prompt(env, &read_input(), deadline),
+        Some(Hook::StopFailure) => {
+            limited::record(env, &read_input(), deadline).map(|()| HookOut::silent())
+        }
         Some(Hook::Redeliver) => redeliver(env, rest),
         Some(Hook::HeldPr) => held_pr(env),
         None => Err(Fail::usage(
             format!("unknown hook: {name}"),
             format!(
-                "{BIN} hook session-start|stop|watch|pre-tool|{}|{}",
+                "{BIN} hook session-start|stop|watch|pre-tool|{}|{}|{}",
                 names::HOOK_ASK_ANSWER,
-                names::HOOK_USER_PROMPT
+                names::HOOK_USER_PROMPT,
+                names::HOOK_STOP_FAILURE
             ),
         )),
     }
@@ -271,6 +278,18 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// `env` with the hook input's session ID in the agent's session variable (as is without either), so that
+/// `context::resolve` finds the binding.
+fn with_session(env: &Env, session_id: Option<&str>) -> Env {
+    match (
+        session_id,
+        crate::agent::profile(crate::agent::running(env)).session_id_var,
+    ) {
+        (Some(sid), Some(var)) => env.with(var, sid),
+        _ => env.clone(),
+    }
+}
+
 // ---- session-start -------------------------------------------------------------------------
 
 /// UserPromptSubmit: keeps the banto's words in the approval records (`apprledger::user_prompt`) and, when the registered
@@ -281,6 +300,8 @@ fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A lead's, worker's or reviewer's agent that does not report its status to hc: write working
     hcstatus::turn_on(env, deadline);
+    // a normal turn: the usage-limit mark goes (best-effort)
+    let _ = limited::clear(env, input_str(input, "session_id"), deadline);
     crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
         return Ok(HookOut::silent());
@@ -720,6 +741,8 @@ pub(crate) fn stop_key(bind: &str) -> String {
 /// to-worker messages it sent (handed to a child process, no wait). hc is not called. A worker or reviewer without unread
 /// messages that owes a report gets [`unreported`] (one block per span).
 fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
+    // a turn that ended normally: the usage-limit mark goes (best-effort)
+    let _ = limited::clear(env, input_str(input, "session_id"), deadline);
     // The ledger decides whether this is the banto (`context::is_banto_stop`), not the absence of BANTO_ROLE: then
     // measure the context and ask for a handoff memo (src/handoff.rs), have the approval line written
     // (src/apprnotice.rs), and name unrelayed asks (src/askrelay.rs), in one block
@@ -729,13 +752,7 @@ fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     let Some(bind) = env.banto("BIND") else {
         return Ok(HookOut::silent());
     };
-    let env = match (
-        input_str(input, "session_id"),
-        crate::agent::profile(crate::agent::running(env)).session_id_var,
-    ) {
-        (Some(sid), Some(var)) => env.with(var, sid),
-        _ => env.clone(),
-    };
+    let env = with_session(env, input_str(input, "session_id"));
     let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
         return Ok(HookOut::silent());
     };

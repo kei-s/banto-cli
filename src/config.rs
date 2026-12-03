@@ -82,6 +82,10 @@ pub const WORKTREE_MIN_FREE_MB_DEFAULT: u64 = 2048;
 /// The ceiling (MB) of the default total size of ledger backups. The default is the smaller of the ledger size ×
 /// `limits::BACKUP_MAX_LEDGER_FACTOR` and this.
 pub const BACKUP_MAX_MB_DEFAULT: u64 = 300;
+/// The default of `[limits] answer_wait_min`: 4 hours (chosen with this alarm; the owner may change it).
+pub const ANSWER_WAIT_MIN_DEFAULT: u64 = 4 * 60;
+/// The default of `[limits] agent_blocked_min`: 30 minutes (chosen with this alarm; the owner may change it).
+pub const AGENT_BLOCKED_MIN_DEFAULT: u64 = 30;
 /// The default context threshold (thousand tokens) of one banto conversation; a Stop past it asks for a handoff note.
 pub const BANTO_CONTEXT_K_DEFAULT: u64 = 150;
 
@@ -283,6 +287,10 @@ pub struct Config {
     gh_timeout_s: Option<u64>,
     /// `[limits] sdk_claim_grace_ms` (the grace in ms before an SDK banto claims)
     sdk_claim_grace_ms: Option<u64>,
+    /// `[limits] answer_wait_min` (minutes before the answer-wait alarm)
+    answer_wait_min: Option<u64>,
+    /// `[limits] agent_blocked_min` (minutes before the agent-blocked alarm)
+    agent_blocked_min: Option<u64>,
     /// `[banto] subscriptions` (the subscription kinds allowed for an SDK banto; empty: no limit)
     banto_subscriptions: Option<Vec<String>>,
     /// `[mcp] required` (the servers checked for an --mcp job; all servers in the log when absent)
@@ -482,6 +490,8 @@ impl Config {
             git_timeout_s: None,
             gh_timeout_s: None,
             sdk_claim_grace_ms: None,
+            answer_wait_min: None,
+            agent_blocked_min: None,
             banto_subscriptions: None,
             mcp_required: None,
             mcp_wait_s: None,
@@ -634,6 +644,8 @@ impl Config {
                         names::LIMITS_KEY_SDK_CLAIM_GRACE_MS => {
                             c.sdk_claim_grace_ms = r.int(k, v, 0)
                         }
+                        names::LIMITS_KEY_ANSWER_WAIT_MIN => c.answer_wait_min = r.int(k, v, 1),
+                        names::LIMITS_KEY_AGENT_BLOCKED_MIN => c.agent_blocked_min = r.int(k, v, 1),
                         _ => return false,
                     }
                     true
@@ -1241,6 +1253,24 @@ impl Config {
             .unwrap_or(crate::limits::CLAIM_GRACE_MS)
     }
 
+    /// How long (minutes, 1 or more) a question or final to the banto waits before the answer-wait alarm:
+    /// `BANTO_ANSWER_WAIT_MIN` → `[limits] answer_wait_min` → [`ANSWER_WAIT_MIN_DEFAULT`].
+    pub fn answer_wait_min(&self, env: &Env) -> u64 {
+        env.banto_num::<u64>(names::ANSWER_WAIT_MIN)
+            .filter(|n| *n > 0)
+            .or(self.answer_wait_min)
+            .unwrap_or(ANSWER_WAIT_MIN_DEFAULT)
+    }
+
+    /// How long (minutes, 1 or more) a lead, worker or reviewer stays blocked before the agent-blocked alarm:
+    /// `BANTO_AGENT_BLOCKED_MIN` → `[limits] agent_blocked_min` → [`AGENT_BLOCKED_MIN_DEFAULT`].
+    pub fn agent_blocked_min(&self, env: &Env) -> u64 {
+        env.banto_num::<u64>(names::AGENT_BLOCKED_MIN)
+            .filter(|n| *n > 0)
+            .or(self.agent_blocked_min)
+            .unwrap_or(AGENT_BLOCKED_MIN_DEFAULT)
+    }
+
     /// The subscription kinds allowed for an SDK banto: `BANTO_SUBSCRIPTIONS` (comma-separated) → `[banto] subscriptions` →
     /// empty. Empty means no limit (the host only checks that subscriptionType is not empty).
     pub fn banto_subscriptions(&self, env: &Env) -> Vec<String> {
@@ -1645,6 +1675,8 @@ schema = {SCHEMA}
 # {k_git} = {git_default}         # limit of one git run (seconds, push included) ({env}{git_var})
 # {k_gh} = {gh_default}           # limit of one gh run (seconds) ({env}{gh_var})
 # {k_grace} = {grace_default}  # grace until the SDK banto claims (milliseconds). After it, lost ({env}{grace_var})
+# {k_aw} = {aw_default}      # a question or final to the banto with no answer for this many minutes shows the alarm answer-wait in status ({env}{aw_var})
+# {k_ab} = {ab_default}      # a lead, worker or reviewer blocked (permission prompt, or a worker's BLOCKED report with no answer) this many minutes shows the alarm agent-blocked ({env}{ab_var})
 # banto_context_k = {BANTO_CONTEXT_K_DEFAULT}       # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note ({env}CONTEXT_K)
 {ties}
 [banto]
@@ -1738,6 +1770,12 @@ schema = {SCHEMA}
         k_gh = names::LIMITS_KEY_GH_TIMEOUT_S,
         gh_default = crate::limits::GH_TIMEOUT.as_secs(),
         gh_var = names::GH_TIMEOUT_S,
+        k_aw = names::LIMITS_KEY_ANSWER_WAIT_MIN,
+        aw_default = ANSWER_WAIT_MIN_DEFAULT,
+        aw_var = names::ANSWER_WAIT_MIN,
+        k_ab = names::LIMITS_KEY_AGENT_BLOCKED_MIN,
+        ab_default = AGENT_BLOCKED_MIN_DEFAULT,
+        ab_var = names::AGENT_BLOCKED_MIN,
         k_grace = names::LIMITS_KEY_SDK_CLAIM_GRACE_MS,
         grace_default = crate::limits::CLAIM_GRACE_MS,
         grace_var = names::SDK_CLAIM_GRACE_MS,
