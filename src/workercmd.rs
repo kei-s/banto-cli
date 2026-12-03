@@ -184,6 +184,8 @@ fn held_worker_key(conn: &rusqlite::Connection, job: &str, task: &str) -> Res<Op
 /// The body of `bnt worker <task>` (the caller takes the lock).
 fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) -> Res<()> {
     let (r, term) = l.read(|tx| workers::worker_precheck(tx, ctx, task, false))?;
+    // a name held by another live (job, role) is refused before hc is asked about it (not reported as this worker)
+    l.read(|tx| context::refuse_held_name(tx, &term, &r.name, &Role::Worker(task.clone())))?;
     let root = l.root.clone();
     let cfg = Config::load(env);
     cfg.require_sound("worker")?;
@@ -423,6 +425,8 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     };
     let (mut l, ctx) = open_ctx(env)?;
     let (r, term) = l.read(|tx| workers::worker_precheck(tx, &ctx, task, true))?;
+    // a name held by another live (job, role) is refused before its terminal can be stopped
+    l.read(|tx| context::refuse_held_name(tx, &term, &r.name, &Role::Reviewer(task.clone())))?;
     let t = l.read(|tx| workers::reviewer_task(tx, &r.name, task))?;
     let cfg = Config::load(env);
     cfg.require_sound("reviewer")?;
