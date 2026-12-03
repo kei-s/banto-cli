@@ -747,6 +747,8 @@ module Wake {
     // a held PR reason given was marked, until it went away; it went away at most once per wake
     HR.forall(r => hgiven.get(r) <= hcleared.get(r) + (if (hwoken.get(r)) 1 else 0)),
     HR.forall(r => hcleared.get(r) <= hgiven.get(r)),
+    // each held PR wake counts in hwakes
+    HR.forall(r => hgiven.get(r) <= hwakes),
   }
 
   val Ind = TypeOK and Lemmas and Safety
