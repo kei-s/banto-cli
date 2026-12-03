@@ -43,7 +43,7 @@
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
 // | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record); for a permission prompt, hook::prompt::record posts one waking info to the banto (its once-per-prompt mark) |
-// | Resume(r) | no code yet: the agent is started again after its usage limit ended |
+// | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Term and Came::Gate (a lead's wait returns for a party) |
@@ -140,10 +140,7 @@ module Mail {
   // hook::limited do)
   const NO_BLOCKED_ALARM: bool
 
-  // Today: each puts in the behavior of the code today (or the missing code), which breaks a property of the fixed
-  // design (spec/expect.txt, under "today")
-  // nothing starts an agent again after its usage limit ended (no code yet)
-  const NO_LIMIT_RESUME: bool
+  // Broken variants that were Today lines before their fix (spec/expect.txt, broken variants)
   // a lead's wait returns for a stopped worker only, not for a stopped reviewer (fixed when
   // wait::unreported_workers took in reviewers)
   const WAIT_WORKER_ONLY: bool
@@ -775,8 +772,9 @@ module Mail {
   action Unblock(r: str): bool = moveOn(r, "blocked", "working")
   // the usage limit ends (the environment)
   action LimitLift(r: str): bool = moveOn(r, "limited", "lifted")
-  // the agent is started again after its limit ended (no code yet)
-  action Resume(r: str): bool = all { not(NO_LIMIT_RESUME), moveOn(r, "lifted", "working") }
+  // the agent goes on after its limit ended (the environment: Claude Code's automatic continue, or a person who types
+  // to it, as BantoResume in spec/Wake.qnt); bnt does not start it, and its alarm stays until then
+  action Resume(r: str): bool = moveOn(r, "lifted", "working")
 
   // the banto is told that the agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited)
   action Alarm(r: str): bool = all {
@@ -855,7 +853,6 @@ module Mail {
     or (hostq.get(r) and ag == "idle")
     or (not(WAIT_DEATH_UNSEEN) and lostWait(r) != Set())
     or (not(NO_BLOCKED_ALARM) and Stalled.contains(ag) and not(alarmed.get(r)))
-    or (not(NO_LIMIT_RESUME) and ag == "lifted")
   })
   val Stuck = not(CanStep)
 
@@ -988,10 +985,9 @@ module Mail {
   // 8. the banto is told of an unread message whose recipient is gone, also when it was sent: within K_TELL steps of
   // its recipient (the clock follows message 1), and the run does not stop before
   val DeadRecipientIsTold = (K_TELL < 0 or tellAge <= K_TELL) and not(Stuck and M.exists(m => deadUntold(m)))
-  // 9. the banto is told of an agent that is blocked or limited, and an agent whose limit ended is started again (the
-  // run does not stop before)
-  val StuckAgentIsTold = not(Stuck and R.exists(r =>
-    (Stalled.contains(agent.get(r)) and not(alarmed.get(r))) or agent.get(r) == "lifted"))
+  // 9. the banto is told of an agent that is blocked or limited, also after its limit ended until it works again (the
+  // run does not stop before); the start after a limit is the environment's (Resume)
+  val StuckAgentIsTold = not(Stuck and R.exists(r => Stalled.contains(agent.get(r)) and not(alarmed.get(r))))
   // 12. an agent blocked or limited with a message unread is told to the banto (the alarm) within K_TELL steps of the
   // agent, and the run does not stop before
   val StuckAgentToldWithinK = K_TELL < 0 or R.forall(r => stuckAge.get(r) <= K_TELL and not(stuckUntold(r) and Stuck))
@@ -1132,7 +1128,6 @@ module MailBase {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1350,7 +1345,6 @@ module MailLeadReadTerm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1381,7 +1375,6 @@ module MailLeadReadSdk {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1412,7 +1405,6 @@ module MailLeadWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1441,7 +1433,6 @@ module MailWorkerReadTerm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1472,7 +1463,6 @@ module MailWorkerReadSdk {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1503,7 +1493,6 @@ module MailWorkerWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1533,7 +1522,6 @@ module MailLandWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1565,7 +1553,6 @@ module MailLandAfter {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1596,7 +1583,6 @@ module MailLeadStop {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1625,7 +1611,6 @@ module MailReadBeforePrint {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1654,7 +1639,6 @@ module MailUnlockBeforeReread {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1683,7 +1667,6 @@ module MailBgWaitDies {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1712,7 +1695,6 @@ module MailDeliverNoReread {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1741,7 +1723,6 @@ module MailKeptDeferred {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1770,7 +1751,6 @@ module MailNoHandBack {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1799,7 +1779,6 @@ module MailLateSend {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1828,7 +1807,6 @@ module MailSlowWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1858,7 +1836,6 @@ module MailWaitSkipsSent {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1887,7 +1864,6 @@ module MailIdleInCall {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1916,7 +1892,6 @@ module MailWaitOnSend {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1946,7 +1921,6 @@ module MailLandBlocksOnSync {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1976,7 +1950,6 @@ module MailLandPrBlocks {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2006,7 +1979,6 @@ module MailLandMarksEarly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2036,7 +2008,6 @@ module MailWaitWorkerOnly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = true,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2065,7 +2036,6 @@ module MailSendGap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2094,7 +2064,6 @@ module MailSdkIgnoresWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2124,7 +2093,6 @@ module MailStaleGone {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2153,7 +2121,6 @@ module MailBgWaitFound {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2183,7 +2150,6 @@ module MailStalls {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2212,7 +2178,6 @@ module MailDeadSentSilent {
     DEAD_SENT_SILENT = true,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2241,7 +2206,6 @@ module MailNoBlockedAlarm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = true,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2272,7 +2236,6 @@ module MailPushCap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2301,7 +2264,6 @@ module MailNoCap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = true,
     NO_CAP_TELL = false,
@@ -2330,7 +2292,6 @@ module MailNoCapTell {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = true,
@@ -2359,7 +2320,6 @@ module MailTellNoMark {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2388,38 +2348,6 @@ module MailBgWaitLost {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = true,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    NO_CAP = false,
-    NO_CAP_TELL = false,
-    TELL_NO_MARK = false,
-    STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
-}
-
-// today: the code does not hold these yet (each flag puts in the code today; the fix moves the instance to the broken
-// variants)
-// nothing starts an agent again after its limit ended
-module MailTodayNoLimitResume {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 5,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = true,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
