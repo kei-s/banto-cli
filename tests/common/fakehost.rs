@@ -162,7 +162,8 @@ impl FakeHost {
                         let hold = ih2.lock().unwrap().clone();
                         if let Some(hold) = hold.filter(|h| h.exists()) {
                             let _ = std::fs::write(hold.with_extension("ready"), "");
-                            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                            let end =
+                                std::time::Instant::now() + std::time::Duration::from_secs(60);
                             while hold.exists() && std::time::Instant::now() < end {
                                 std::thread::sleep(std::time::Duration::from_millis(20));
                             }

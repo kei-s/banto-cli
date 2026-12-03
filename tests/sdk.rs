@@ -2345,5 +2345,8 @@ fn sdk_lead_wait_at_its_limit_does_not_wait_for_an_input_in_progress() {
     let inputs = h.inputs();
     assert_eq!(inputs.len(), 1, "{inputs:?}");
     let text = inputs[0]["text"].as_str().unwrap();
-    assert!(text.contains(&format!("request {}", p.message_id())), "{text}");
+    assert!(
+        text.contains(&format!("request {}", p.message_id())),
+        "{text}"
+    );
 }
