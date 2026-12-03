@@ -2047,6 +2047,29 @@ fn watch_does_not_kick_after_the_turn_already_ran() {
     );
 }
 
+/// A /clear with no handoff note: with nothing unread the new conversation gets nothing; with an unread message it
+/// gets a start context and the SessionStart watcher wakes it once
+#[test]
+fn banto_clear_without_note_tells_of_unread() {
+    let s = Sandbox::new();
+    s.hc();
+    s.seed_job(JOB, "active");
+    s.bind(JOB, "lead", None, BIND, Some(SID));
+    let mut c = s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+        .args(["banto", "register"]);
+    run(&mut c, None).ok();
+    assert_eq!(context_of(&banto_session_start(&s, "EMPTY", "clear")), None);
+
+    run(s.lead().args(["post", "info"]), Some("notice")).ok();
+    assert!(context_of(&banto_session_start(&s, "NEW", "clear")).is_some());
+    let o = banto_watch(&s, "SessionStart", Some("clear"))
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes again");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
+
 /// Waking again: while the registered banto's claude (this test process) is alive, the startup of another claude does
 /// not overwrite the registration and returns a failure warning
 #[test]
