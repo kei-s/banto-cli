@@ -1635,8 +1635,8 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             });
             Ok(())
         }
-        Some(Came::Stopped(task, term, p)) => {
-            let n = wait::stopped_notice(&task, &term, p, idle);
+        Some(Came::Stopped(who, term, p)) => {
+            let n = wait::stopped_notice(&who, &term, p, idle);
             out.push(n.came);
             out.push(if lead {
                 format!("For this worker: {}", n.hand)
