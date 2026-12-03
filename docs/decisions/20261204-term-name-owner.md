@@ -1,6 +1,6 @@
 # One live (job, role) per terminal name
 
-Date: 2026-12-04. PR: #?
+Date: 2026-12-04. PR: #52
 
 ## Context
 
