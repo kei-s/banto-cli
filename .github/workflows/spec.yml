@@ -90,12 +90,13 @@ jobs:
           - args: SlotsBase ApprovalQuestions JobLife
           - args: MailLeadWait ApprovalAllPrPr ApprovalAllPrNone
           - args: MailWorkerWait MailLeadStop MailLandBlocksOnSync MailBase
-          - args: Approval -ApprovalAllNoPr -ApprovalAllPrNone -ApprovalAllPrPr -ApprovalAllPrMerge -ApprovalQuestions -ApprovalBase
+          - args: Approval -ApprovalAllNoPr -ApprovalAllPrNone -ApprovalAllPrPr -ApprovalAllPrMerge -ApprovalQuestions -ApprovalBase -ApprovalLandSkipsGate
           - args: Wake
           - args: Handoff ApprovalBase
           - args: Slots -SlotsTwoBase -SlotsBase MailBgWaitFound MailStalls
           - args: MailBgWaitDies MailDeliverNoReread MailKeptDeferred MailNoHandBack MailLateSend MailWaitSkipsSent MailIdleInCall MailLandMarksEarly MailWaitWorkerOnly MailWaitOnSend
-          - args: Mail -MailLandWait -MailLeadReadSdk -MailWorkerReadSdk -MailLeadReadTerm -MailWorkerReadTerm -MailSlowWait -MailLeadWait -MailWorkerWait -MailLeadStop -MailLandBlocksOnSync -MailBase -MailBgWaitFound -MailStalls -MailReadBeforePrint -MailUnlockBeforeReread -MailBgWaitDies -MailDeliverNoReread -MailKeptDeferred -MailNoHandBack -MailLateSend -MailWaitSkipsSent -MailIdleInCall -MailLandMarksEarly -MailWaitWorkerOnly -MailWaitOnSend
+          - args: MailLandAfter MailLandPrBlocks ApprovalLandSkipsGate
+          - args: Mail -MailLandWait -MailLeadReadSdk -MailWorkerReadSdk -MailLeadReadTerm -MailWorkerReadTerm -MailSlowWait -MailLeadWait -MailWorkerWait -MailLeadStop -MailLandBlocksOnSync -MailBase -MailBgWaitFound -MailStalls -MailReadBeforePrint -MailUnlockBeforeReread -MailBgWaitDies -MailDeliverNoReread -MailKeptDeferred -MailNoHandBack -MailLateSend -MailWaitSkipsSent -MailIdleInCall -MailLandMarksEarly -MailWaitWorkerOnly -MailWaitOnSend -MailLandAfter -MailLandPrBlocks
     name: verify ${{ matrix.args }}
     steps:
       - name: the cache folder of the job
