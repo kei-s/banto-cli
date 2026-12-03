@@ -529,12 +529,14 @@ module Mail {
   }
 
   // ---- bnt land (a lead's): it holds the wait lock, acts on the reports and returns on any other message ----
+  // like WaitStart, it does not get the wait lock while a delivery that pushes shares it
   action LandStart(r: str): bool = all {
     LAND,
     r == "lead",
     agent.get(r) == "working",
     wph.get(r) == "none",
     not(wlock.get(r)),
+    not(sending.get(r)),
     waits < WAITS,
     wph' = wph.set(r, "land"),
     wset' = wset.set(r, Set()),
