@@ -340,6 +340,12 @@ fn is_rule(line: &str) -> bool {
     t.chars().count() >= 3 && t.chars().all(|c| c == '─')
 }
 
+/// Whether a part of Claude Code's frame is on the screen: a rule (the input box has one above and below) or the mode line
+/// under the input box (`⏵⏵`).
+pub fn shows_frame(screen: &str) -> bool {
+    screen.lines().any(|l| is_rule(l) || l.contains("⏵⏵"))
+}
+
 /// Reads the input box from Claude Code's screen (between the last two rules, its first line starting with `❯`). Wrapped
 /// lines are joined with their spaces squeezed.
 pub fn input_box_state(screen: &str) -> InputBox {

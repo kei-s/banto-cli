@@ -562,9 +562,10 @@ pub enum Presence {
 }
 
 /// Whether the agent of `kind` runs in the terminal, read from `hc get` and the screen (`hc read`). None when hc does not
-/// answer. A live terminal is [`Presence::Shell`] when its screen has no input box of the agent and either shows the
-/// words the agent leaves when it quits at the trust prompt, or hc says neither working nor blocked and the trust prompt
-/// is not up (a permission prompt hides the input box, and hc says blocked then).
+/// answer. A live terminal is [`Presence::Shell`] only when the screen shows a shell: it has no input box of the agent
+/// and either shows the words the agent leaves when it quits at the trust prompt, or its last line is a shell prompt
+/// ([`is_shell_prompt`]) and no frame of the agent is on it. Any other screen without an input box (a panel, a prompt,
+/// the screen right after start) is [`Presence::Agent`]: it is not stopped by guess.
 pub fn presence(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Option<Presence> {
     use crate::agent::InputBox;
     let peer = get_peer(path, term)?;
@@ -572,19 +573,27 @@ pub fn presence(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Optio
         return Some(Presence::Gone);
     }
     let screen = read_screen(path, term)?;
-    let prompt = crate::agent::profile(kind).trust_prompt;
+    let quit = crate::agent::profile(kind).trust_prompt.quit_mark;
     Some(match crate::agent::input_box(kind, &screen) {
         InputBox::Text(_) | InputBox::Unreadable(_) | InputBox::NotRead => Presence::Agent,
-        InputBox::Missing if prompt.quit_mark.is_some_and(|m| screen.contains(m)) => {
+        InputBox::Missing if quit.is_some_and(|m| screen.contains(m)) => Presence::Shell,
+        InputBox::Missing
+            if is_shell_prompt(&screen) && !crate::agent::shows_frame(kind, &screen) =>
+        {
             Presence::Shell
         }
-        InputBox::Missing
-            if matches!(peer, Peer::Working | Peer::Blocked) || screen.contains(prompt.mark) =>
-        {
-            Presence::Agent
-        }
-        InputBox::Missing => Presence::Shell,
+        InputBox::Missing => Presence::Agent,
     })
+}
+
+/// Whether the last non-empty line of a screen is a shell prompt: it ends with `$`, `%` or `#` (hc may drop the space
+/// after it), or it is zsh's spelling question (`[nyae]?`).
+fn is_shell_prompt(screen: &str) -> bool {
+    screen
+        .lines()
+        .map(str::trim_end)
+        .rfind(|l| !l.is_empty())
+        .is_some_and(|l| l.ends_with(['$', '%', '#']) || l.ends_with("[nyae]?"))
 }
 
 /// The names of the live terminals of `hc ls --json --label <k=v>` (exit 13 when hc does not answer).

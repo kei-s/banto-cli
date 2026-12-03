@@ -500,6 +500,15 @@ pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
     }
 }
 
+/// Whether the agent's own frame is on the screen (for claude: a rule of its input box or its `⏵⏵` mode line); a kind
+/// whose screen is not read has none.
+pub fn shows_frame(kind: AgentKind, screen: &str) -> bool {
+    match kind {
+        AgentKind::Claude => claude::shows_frame(screen),
+        AgentKind::Codex => false,
+    }
+}
+
 /// The root of the agent's conversation records.
 pub fn projects_dir(kind: AgentKind, env: &Env) -> Res<PathBuf> {
     match kind {
