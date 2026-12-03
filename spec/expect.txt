@@ -19,6 +19,7 @@ Mail MailSlowWait invariant:WaitReturnsOnMail
 Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailWaitOnSend invariant:NoWaitOnSend
+Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
@@ -29,7 +30,6 @@ Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
 Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold
 Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
 Mail MailTodayWaitWorkerOnly invariant:WaitReturnsOnStop
-Mail MailTodayStaleGone invariant:NoReturnForOldStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
