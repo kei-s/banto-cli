@@ -20,6 +20,7 @@ functions for the decisions.
 | workers | `bnt worker`, `bnt reviewer`, `bnt report`, `bnt verify`, `bnt wait` | lead, worker, reviewer | `src/workercmd.rs`, `src/workers.rs`, `src/verify.rs`, `src/wait.rs` |
 | VERIFY slots | `bnt slot` | anyone | `src/slot.rs`, `src/slotq.rs` |
 | integration and PR | `bnt merge`, `bnt cleanup`, `bnt pr`, `bnt automerge`, `bnt sync` | lead (cleanup --stray and --sweep-done: banto) | `src/flowcmd.rs`, `src/flow.rs`, `src/sync.rs` |
+| branch rule | `bnt branch-rule` (read-only: the branch rule lines of a repository's docs and the branch name patterns of its GitHub rulesets) | anyone (the banto before `bnt start --branch`) | `src/cli/branchrule.rs`, `src/branchrule.rs` |
 | MCP check | `bnt mcp check` | lead | `src/mcpcheck.rs` |
 | delete request | `bnt ask-delete` | lead, worker | `src/askdel.rs` |
 | banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff`, `bnt banto home` | banto (home: anyone; `bnt self install` runs it) | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs`, `src/handoff/home.rs` |
