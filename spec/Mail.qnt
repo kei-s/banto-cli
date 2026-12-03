@@ -34,7 +34,7 @@
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
-// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (agent-limited, no code yet) |
+// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record) |
 // | Resume(r) | no code yet: the agent is started again after its usage limit ended |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs gone_unseen, loadgate::pending_refusals) |
@@ -611,7 +611,7 @@ module Mail {
   // the agent is started again after its limit ended (no code yet)
   action Resume(r: str): bool = all { not(NO_LIMIT_RESUME), moveOn(r, "lifted", "working") }
 
-  // the banto is told that the agent is blocked or limited (no code yet)
+  // the banto is told that the agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited)
   action Alarm(r: str): bool = all {
     not(NO_BLOCKED_ALARM),
     Stalled.contains(agent.get(r)),
