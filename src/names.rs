@@ -1130,8 +1130,20 @@ pub mod land_why {
     pub const MESSAGE: &str = "message";
     /// the PR step was reached without `--title` and `--file` (the lead writes them to the target repository's rules)
     pub const PR_TEXT: &str = "pr-text";
-    /// a phase or step that land does not run (the lead's own step, or after the merge approval)
+    /// a phase or step that land does not run (the lead's own step), or a step that did not move
     pub const PHASE: &str = "phase";
+    /// GitHub shows the PR conflicts with the base (DIRTY)
+    pub const PR_CONFLICT: &str = "pr-conflict";
+    /// a required check of the PR failed or was cancelled
+    pub const CHECKS_FAILED: &str = "checks-failed";
+    /// the PR was closed without merging
+    pub const PR_CLOSED: &str = "pr-closed";
+    /// auto-merge of the PR was turned off
+    pub const AUTO_OFF: &str = "auto-off";
+    /// a new review or comment on the PR
+    pub const PR_FEEDBACK: &str = "pr-feedback";
+    /// auto-merge is on and the PR did not merge within the land: hand the wait over to `bnt finish hold`
+    pub const HOLD: &str = "hold";
 }
 
 /// The form of one line of the project record pitfalls.md (next names it in phases final-ready and awaiting-final;
