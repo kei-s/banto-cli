@@ -1,6 +1,6 @@
 # bnt land stops before the PR without a title and body from the lead
 
-Date: 2026-12-04. PR: #<n>
+Date: 2026-12-04. PR: #47
 
 ## Context
 
