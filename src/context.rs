@@ -722,7 +722,9 @@ pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind
 /// (job, role), so two live owners of one name would share deliveries and fight over the row. [`JobTerm::name`] can give
 /// the same name to two roles (short `conv` with worker `cursor` and short `conv-cursor`; worker `x-reviewer` and
 /// reviewer `x`). The same (job, role) may register again (reopen, a restart), and a done job's name is free.
-fn refuse_held_name(conn: &Connection, name: &str, job: &str, role: &Role) -> Res<()> {
+/// [`register_term`] runs it as the last check in its transaction; worker and reviewer also run it before they look at or
+/// stop the terminal, so that they never stop or report on another role's terminal.
+pub fn refuse_held_name(conn: &Connection, name: &str, job: &str, role: &Role) -> Res<()> {
     let held: Option<(String, Role, Option<crate::records::JobState>)> = conn
         .query_row(
             "SELECT t.job, t.role, j.state FROM terms t LEFT JOIN jobs j ON j.name = t.job

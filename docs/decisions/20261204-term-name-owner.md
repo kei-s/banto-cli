@@ -29,6 +29,13 @@ same (job, role) is safe: its wait lock is the same.
   is overwritten as before (start lets a done job's short be used again).
 - Every caller registers inside its ledger write transaction before it starts a terminal, so a refusal rolls the
   transaction back and no terminal is started.
+- `bnt worker` and `bnt reviewer` also run the same check (`context::refuse_held_name`, public) right after their
+  precheck, before they ask hc about the terminal. Without it, `bnt reviewer --again` (or a reviewer of an earlier
+  round) would stop and remove the other role's live terminal before the refusal, and `bnt worker` would report the
+  other role's live terminal as "Already awake". The check in `register_term` stays as the last check inside the
+  transaction.
+- `bnt start` and `bnt reopen` need no early check: start only asks hc whether the name is live (and refuses when it
+  is), and reopen stops a terminal only after its transaction, where `register_term` already refused.
 - The form of the terminal names does not change.
 
 ## Options not chosen
@@ -42,8 +49,10 @@ same (job, role) is safe: its wait lock is the same.
 
 ## Unverified
 
-- No race was reproduced in a test (there is no hook to order the two sides); the test checks that the clashing name
-  is refused, starts no terminal and leaves the row with its owner.
+- No race was reproduced in a test (there is no hook to order the two sides); the tests check that the clashing name
+  is refused, starts no terminal, stops no terminal (reviewer) and leaves the row with its owner.
+- The early check of `bnt worker` has no test of its own (it only stops a wrong "Already awake"); the reviewer test
+  covers the shared function.
 - Ledgers that already hold a shared name from before this change are not repaired; the next registration of the
   other role is refused until the holder's job is done.
 - A `terms` row whose job is missing from `jobs` is treated as free.
