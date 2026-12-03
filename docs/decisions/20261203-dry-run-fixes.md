@@ -1,6 +1,6 @@
 # Fixes for five problems of a dry run (issue #18)
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #26
 
 ## Context
 
