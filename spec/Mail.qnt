@@ -34,7 +34,7 @@
 // | AgentStopAgain(r) | hook::stop in the turn after a block (stop_hook_active) with no newer unread: the turn ends with the messages unread, and deliver::hand_back makes the delivered ones undelivered again |
 // | AgentTurn(r) | a turn the recipient starts by itself (a person types, a background task ends) |
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
-// | AgentDie(r) | the recipient's terminal or host ends |
+// | AgentDie(r) | the recipient's terminal or host ends, or its agent quits and only the shell is left (deliver::send then finds no input box and sends nothing) |
 // | DeliverSend(r) | SEND_GAP only: the hc send of deliver_inner, after its look at the wait lock and hc get |
 // | DeadWaitFound(r) | no code yet (src/wake.rs would hold it): a recipient that is idle with sent messages unread and no wait gets them handed back |
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message no code yet |

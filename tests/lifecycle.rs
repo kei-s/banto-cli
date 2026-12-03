@@ -1337,6 +1337,43 @@ fn reopen_needs_terminal_not_live_t9_t10() {
     run(fore(&s).args(["reopen", JOB]), None).fails(13);
 }
 
+/// A lead terminal where the agent quit and only the shell is left is rebuilt: the old terminal is stopped and the lead
+/// is launched again under the same name.
+#[test]
+fn reopen_rebuilds_a_terminal_with_only_a_shell() {
+    let s = seeded_lc("none");
+    s.set_status(LEAD_TERM, "done");
+    s.set_screen(LEAD_TERM, "user@host ~ % \n");
+    run(fore(&s).args(["reopen", JOB]), None).ok();
+    assert_eq!(run_name(&s), LEAD_TERM);
+    assert!(
+        s.hc_calls()
+            .iter()
+            .any(|c| c == &format!("kill --json {LEAD_TERM}")),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
+/// A Claude Code that is alive but hides its input box (a panel such as /model) is not taken for a shell: reopen refuses
+/// it and stops nothing.
+#[test]
+fn reopen_refuses_a_live_agent_without_an_input_box() {
+    let s = seeded_lc("none");
+    s.set_screen(
+        LEAD_TERM,
+        "⏺ ok\n\n─────────────\n Select model\n ❯ 1. Default\n   2. Opus\n\n Enter to confirm · Esc to exit\n",
+    );
+    run(fore(&s).args(["reopen", JOB]), None).fails(4);
+    assert!(
+        !s.hc_calls()
+            .iter()
+            .any(|c| c.starts_with("kill") || c.starts_with("rm")),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
 #[test]
 fn reopen_closing_t11_stays_closing_and_done_is_exit_6() {
     let s = seeded_lc("none");
@@ -1904,6 +1941,53 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
     let o = start_trust(&s, &["--kind", "scratch"], "sc", "sc-x");
     o.ok();
     assert_trust_answered(&s, &o, "bnt-sc");
+}
+
+/// The `boot-stuck` events rows of a terminal: (seen, hc state)
+fn boot_stuck_rows(s: &Sandbox, term: &str) -> Vec<(String, String)> {
+    let db = s.db();
+    let mut q = db
+        .prepare(
+            "SELECT json_extract(data,'$.seen'), json_extract(data,'$.state') FROM events
+               WHERE ev='term' AND json_extract(data,'$.op')=?1 AND json_extract(data,'$.term')=?2",
+        )
+        .unwrap();
+    q.query_map([names::OP_BOOT_STUCK, term], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn start_stuck_at_trust_dialog_records_what_it_saw() {
+    // the dialog stays (every answer is dropped): exit 5 and the last state is in events
+    let s = lc();
+    trust_screen_reported(&s);
+    std::fs::write(s.dir.join("hc-keys-ignore"), "1000").unwrap();
+    start_trust(&s, &["--kind", "scratch"], "sc", "sc-x").fails(5);
+    assert_eq!(
+        boot_stuck_rows(&s, "bnt-sc"),
+        vec![("trust-dialog".to_string(), "blocked".to_string())]
+    );
+    // Claude Code quit at the dialog and only the shell is left (no status, its last words on the screen): exit 5 at
+    // once, nothing is typed into the shell, and the row says the agent is gone
+    let s = lc();
+    std::fs::write(s.dir.join("hc-run-status"), "nostatus").unwrap();
+    std::fs::write(
+        s.dir.join("hc-run-screen"),
+        format!("{REAL_TRUST_SCREEN}\nthis folder isn't trusted\n% \n"),
+    )
+    .unwrap();
+    start_trust(&s, &["--kind", "scratch"], "sg", "sg-x").fails(5);
+    assert_eq!(
+        boot_stuck_rows(&s, "bnt-sg"),
+        vec![("agent-gone".to_string(), "none".to_string())]
+    );
+    assert!(
+        !s.hc_calls().iter().any(|l| l.starts_with("keys bnt-sg")),
+        "{:?}",
+        s.hc_calls()
+    );
 }
 
 #[test]

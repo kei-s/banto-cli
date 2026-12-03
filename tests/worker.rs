@@ -1813,6 +1813,18 @@ fn verify_failure_is_exit_5_and_worker_can_verify_own_task() {
     run(d.args(["verify"]), None).ok();
 }
 
+/// A scratch job has no worktree: the worker writes its output to the job's reports/, and a relative path in VERIFY
+/// means the same file for the worker and the lead
+#[test]
+fn scratch_verify_reads_relative_path_from_job_folder() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("test -s reports/foo.md", "none", "no", None)).ok();
+    fs::write(job_dir(&s).join("reports/foo.md"), "result\n").unwrap();
+    run(herd(&s).args(["verify", T]), None).ok();
+    let mut d = bound_worker(&s, T, WORKER_SID);
+    run(d.args(["verify", "--again"]), None).ok();
+}
+
 // ---------------------------------------------------------------- the summary at the end of verify (out of scope)
 
 /// A brief with SCOPE and FORBIDDEN replaced
