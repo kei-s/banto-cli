@@ -16,9 +16,8 @@
 //!   take-in with a resolved conflict, for example), it still carries if the approved head is an ancestor, the current
 //!   head was pushed by sync and passed VERIFY, and the changed lines of the PR (+/- lines from the merge-base) are the
 //!   same as at approval
-//! - The check of `bnt automerge enable`: when the base requires up-to-date branches (strict) and the head is behind
-//!   it, it does not turn it on and points to sync (exit 5). It turns it on even when another job in the same repo is on auto-merge (GitHub's strict mode and required
-//!   checks keep the merge order)
+//! - `bnt automerge enable` turns it on even when the head is behind the base or another job in the same repo is on
+//!   auto-merge (GitHub's branch rules decide and keep the merge order; a wait returns BEHIND when GitHub shows it)
 
 use std::path::Path;
 use std::time::Duration;
@@ -31,7 +30,6 @@ use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
-use crate::ext::proc::{gh_timeout, run_ext};
 use crate::flow::{self, short};
 use crate::ledger::Ledger;
 use crate::names::{self, BIN};
@@ -98,7 +96,7 @@ pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Re
     // a serial merge wait has no auto-merge on GitHub, so nothing is turned off and on; after the push the wait is cleared
     // (bnt automerge enable carries the approval and waits again)
     let watch = l.read(|tx| flow::watch_of(tx, &job))?;
-    let serial_on = matches!(watch, flow::Watch::Serial(..));
+    let serial_on = watch == flow::Watch::Serial;
     let auto_on = watch == flow::Watch::Auto;
     let iwt = flow::integration_wt(&l.root, &r, false)?;
     flow::enable_rerere(&repo)?;
@@ -589,41 +587,6 @@ fn passed_at(l: &mut Ledger, job: &str, head: &str) -> Res<bool> {
     Ok(last.and_then(|x| x.done).is_some_and(|d| {
         d.rc == Some(0) && !d.timed_out && !d.dirty && d.head.as_deref() == Some(head)
     }))
-}
-
-/// Does not turn it on (exit 5) when the head is behind the base (behind_by of GitHub's compare is not 0), or when that
-/// cannot be read.
-pub fn refuse_behind(gh: &Path, cwd: &Path, repo: &str, base: &str, head: &str) -> Res<()> {
-    let path = format!("repos/{repo}/compare/{base}...{head}");
-    let o = run_ext(gh, &["api", &path], cwd, gh_timeout())?;
-    let behind = o
-        .ok()
-        .then(|| serde_json::from_str::<Value>(o.stdout.trim()).ok())
-        .flatten()
-        .and_then(|v| v.get("behind_by").and_then(Value::as_u64));
-    let fix = format!(
-        "merge in {REMOTE}/{base} and push with {BIN} sync, then {BIN} automerge enable (if only merged in, the approval carries over; if not, ask again at final)"
-    );
-    match behind {
-        Some(0) => Ok(()),
-        Some(n) => Err(Fail::new(
-            Code::Guard,
-            format!(
-                "not enabling auto-merge: head {} is {n} commits behind {base} (strict required checks would block it)",
-                short(head)
-            ),
-            fix,
-        )),
-        None => Err(Fail::new(
-            Code::Guard,
-            format!(
-                "not enabling auto-merge: cannot check whether head {} is behind {base} (gh api {path}: {})",
-                short(head),
-                o.why()
-            ),
-            format!("check gh auth status and the network, then run it again. If behind, {fix}"),
-        )),
-    }
 }
 
 /// The most steps a carry follows (a longer chain does not carry).

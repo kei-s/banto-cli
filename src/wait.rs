@@ -25,11 +25,12 @@
 //!   delivery that may push (to a terminal or an Agent SDK host) shares the lock (a shared flock, [`SendHold`]) from its
 //!   look until it ends; a wait that finds it shared returns at once ([`Came::Sending`])
 //! - PR (`--pr`, after the lead turned on auto-merge): every `BANTO_WAIT_PR_POLL_MS` (60000 by default) it reads
-//!   `gh pr view` and returns when [`crate::ext::gh::PrView::change`] reports a change (merged, closed, behind,
-//!   conflict, a failed check, a review requesting changes, auto-merge off) or there is a new review or comment
-//!   ([`crate::ext::gh::PrView::new_feedback`]). The IDs of reviews requesting changes, reviews and comments it told are
-//!   written in the events pr-seen, so the same ones never return twice (bodies are not shown). Running wait --pr again
-//!   after it told writes pr-ack (which closes the "read" step of next). When gh fails or the JSON cannot be read, it
+//!   `gh pr view` and `gh pr checks --required` ([`crate::ext::gh::pr_watch`]) and returns when
+//!   [`crate::ext::gh::PrView::change_in`] reports a change (merged, closed, behind, conflict, a failed required check,
+//!   auto-merge off, mergeable on a serial wait) or there is a new review or comment
+//!   ([`crate::ext::gh::PrView::new_feedback`]). The IDs of the reviews and comments it told are written in the events
+//!   pr-seen, so the same ones never return twice (bodies are not shown). Running wait --pr again after it told writes
+//!   pr-ack (which closes the "read" step of next). When gh fails or the JSON cannot be read, it
 //!   tries again next round (until the limit)
 //! - Gate (a lead's wait without a name, [`GateWatch`]): returns when the gate opens for a worker step that the gate
 //!   refused (load exit 12, space exit 11) and that was not run again yet ([`loadgate::pending_refusals`]),
@@ -288,9 +289,8 @@ pub fn stopped_notice(who: &Party, term: &str, peer: Peer, idle: Duration) -> St
     StoppedNotice { came, hand }
 }
 
-/// The change returned from a PR read. Reviews requesting changes and new reviews and comments are returned only when
-/// not in pr-seen; when returned, the IDs told (for reviews requesting changes also a key per head) are written in
-/// pr-seen, so the same ones never return twice.
+/// The change returned from a PR read ([`crate::ext::gh::PrView::change_in`]). New reviews and comments are returned
+/// only when not in pr-seen; when returned, the IDs told are written in pr-seen, so the same ones never return twice.
 fn pr_came(
     l: &mut Ledger,
     job: &str,
@@ -298,27 +298,18 @@ fn pr_came(
     login: Option<&str>,
 ) -> Res<Option<PrChange>> {
     let watch = l.read(|tx| flow::watch_of(tx, job))?;
+    if let Some(c) = v.change_in(&watch) {
+        return Ok(Some(c));
+    }
     let seen = l.read(|tx| flow::pr_seen_ids(tx, job, v.number))?;
     let fresh = v.new_feedback(&seen, login);
-    let mut ids: Vec<String> = fresh.iter().map(|(id, _)| id.clone()).collect();
-    let counts = flow::feedback_counts(fresh.iter().map(|(_, k)| *k));
-    let came = match v.change_in(&watch) {
-        Some(PrChange::ChangesRequested(n)) => {
-            let key = v.changes_requested_key();
-            if seen.contains(&key) {
-                (!fresh.is_empty()).then(|| PrChange::Feedback(n, counts.clone()))
-            } else {
-                ids.push(key);
-                Some(PrChange::ChangesRequested(n))
-            }
-        }
-        Some(c) => return Ok(Some(c)),
-        None => (!fresh.is_empty()).then(|| PrChange::Feedback(v.number, counts.clone())),
-    };
-    if came.is_some() {
-        l.write(|tx| flow::record_pr_seen(tx, job, v.number, &ids, &counts))?;
+    if fresh.is_empty() {
+        return Ok(None);
     }
-    Ok(came)
+    let ids: Vec<String> = fresh.iter().map(|(id, _)| id.clone()).collect();
+    let counts = flow::feedback_counts(fresh.iter().map(|(_, k)| *k));
+    l.write(|tx| flow::record_pr_seen(tx, job, v.number, &ids, &counts))?;
+    Ok(Some(PrChange::Feedback(v.number, counts)))
 }
 
 /// Unread messages (recipient, job; with job None, the banto: all of them).
@@ -930,7 +921,7 @@ pub fn wait(
             if pr_read.is_none_or(|t| t.elapsed() >= w.poll) {
                 pr_read = Some(Instant::now());
                 // a gh failure or unreadable JSON: try again next round
-                if let Ok(v) = crate::ext::gh::pr_view_with(&w.gh, &w.cwd, w.number, &mut bots) {
+                if let Ok(v) = crate::ext::gh::pr_watch(&w.gh, &w.cwd, w.number, &mut bots) {
                     let login = if v.needs_login() {
                         login.get_or_init(|| crate::ext::gh::gh_login(&w.gh, &w.cwd))
                     } else {
