@@ -1090,8 +1090,9 @@ pub const STOPPED_MARK: &str = "Stopped: ";
 pub const NOT_YET_MARK: &str = "Not yet: ";
 /// The log of `bnt land` in the job's reports folder (one line per write; the output of the commands it ran).
 pub const LAND_LOG: &str = "land.log";
-/// The PR body `bnt land` writes in the job's reports folder when no `--file` is given.
-pub const LAND_PR_BODY: &str = "land-pr-body.md";
+/// The files of a target repository where its rules for PRs, commits and branches usually are (the lead reads them
+/// before it writes a PR title and body).
+pub const REPO_RULE_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"];
 
 /// The why words of `Stopped: <why>` of `bnt land` (docs/contributing/i18n-glossary.md).
 pub mod land_why {
@@ -1127,6 +1128,8 @@ pub mod land_why {
     pub const SYNC_MAX: &str = "sync-max";
     /// a message to the lead that is not a report arrived
     pub const MESSAGE: &str = "message";
+    /// the PR step was reached without `--title` and `--file` (the lead writes them to the target repository's rules)
+    pub const PR_TEXT: &str = "pr-text";
     /// a phase or step that land does not run (the lead's own step, or after the merge approval)
     pub const PHASE: &str = "phase";
 }
