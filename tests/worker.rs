@@ -4396,6 +4396,41 @@ fn lead_wait_at_its_limit_does_not_wait_for_a_send_in_progress() {
     assert_eq!(to_lead.len(), 1, "{to_lead:?}");
 }
 
+/// A wait that begins after a delivery looked at the wait lock, while that delivery is in its hc send, does not take
+/// the message too: it returns at once with nothing, and the message reaches the lead once, through the send.
+#[test]
+fn lead_wait_begun_during_a_send_does_not_return_the_sent_message() {
+    let s = lab("scratch");
+    let hold = s.dir.join("hc-send-hold");
+    fs::write(&hold, "").unwrap();
+    let mut b = s.banto();
+    s.wire(&mut b);
+    let mut post = Bg::spawn(b.args(["post", "request", JOB]), "in the send");
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the delivery is in its hc send"
+    );
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "100")
+        .args(["wait", "--timeout", "5"]);
+    let o = run(&mut c, None);
+    assert_eq!(o.code, 16, "{}\n{}", o.stdout, o.stderr);
+    assert!(!o.stdout.contains("in the send"), "{}", o.stdout);
+    assert!(hold.exists());
+    fs::remove_file(&hold).unwrap();
+    let p = post
+        .wait_for(Duration::from_secs(10))
+        .expect("the post ends");
+    assert_eq!(p.code, 0, "{}\n{}", p.stdout, p.stderr);
+    let to_lead: Vec<_> = s
+        .sent()
+        .into_iter()
+        .filter(|(t, _)| t == LEAD_TERM)
+        .collect();
+    assert_eq!(to_lead.len(), 1, "{to_lead:?}");
+}
+
 #[test]
 fn report_to_idle_lead_without_wait_is_sent_by_hc() {
     let s = lab("scratch");
