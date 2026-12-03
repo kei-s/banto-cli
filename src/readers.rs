@@ -51,7 +51,7 @@ pub struct ReaderResult {
 }
 
 impl ReaderResult {
-    fn failing(&self) -> bool {
+    pub fn failing(&self) -> bool {
         !matches!(self.verdict, Verdict::Ok(_))
     }
 }

@@ -1069,6 +1069,58 @@ pub const NEXT_MARK: &str = "Next: ";
 /// The head of the first line of `bnt next` (the phase name follows). tests/e2e reads it.
 pub const PHASE_MARK: &str = "Phase: ";
 
+/// `bnt land` (lead): runs the lead's fixed steps (verify, reviewer, merge, cleanup, the integration verify, sync, the
+/// PR) and returns with the final draft or where the lead must decide (src/cli/land.rs).
+pub const LAND_CMD: &str = "land";
+/// The head of the line of a step that `bnt land` ran (what it ran and the result follow).
+pub const RAN_MARK: &str = "Ran: ";
+/// The head of the line where `bnt land` stopped (the why word of [`land_why`] follows; exit 17).
+pub const STOPPED_MARK: &str = "Stopped: ";
+/// The head of the line where `bnt land` ran out of time (exit 16).
+pub const NOT_YET_MARK: &str = "Not yet: ";
+/// The log of `bnt land` in the job's reports folder (one line per write; the output of the commands it ran).
+pub const LAND_LOG: &str = "land.log";
+/// The PR body `bnt land` writes in the job's reports folder when no `--file` is given.
+pub const LAND_PR_BODY: &str = "land-pr-body.md";
+
+/// The why words of `Stopped: <why>` of `bnt land` (docs/contributing/i18n-glossary.md).
+pub mod land_why {
+    /// verify of a task failed (a rework is left)
+    pub const REWORK: &str = "rework";
+    /// verify failed or the reviewer asks for fixes, and rework reached its limit
+    pub const REWORK_MAX: &str = "rework-max";
+    /// the worker asks (BLOCKED, NEEDS_CONTEXT) or its report has no STATUS line
+    pub const WORKER_ASKS: &str = "worker-asks";
+    /// the worker stopped without a report
+    pub const WORKER_STOPPED: &str = "worker-stopped";
+    /// a worker or reviewer waits for a permission
+    pub const BLOCKED: &str = "blocked";
+    /// the reviewer asks for fixes (VERDICT: NEEDS_FIX)
+    pub const REVIEWER_FIX: &str = "reviewer-fix";
+    /// the reviewer's report has no VERDICT line
+    pub const REVIEWER_UNREAD: &str = "reviewer-unread";
+    /// land launched a reviewer in the foreground (its report comes later)
+    pub const REVIEWER_LAUNCHED: &str = "reviewer-launched";
+    /// merging a task into the integration branch conflicted
+    pub const MERGE_CONFLICT: &str = "merge-conflict";
+    /// a task has no worker yet (land does not launch workers)
+    pub const LATER_WAVE: &str = "later-wave";
+    /// `bnt worker` of a task was refused at the gate (load or free space)
+    pub const GATE_WAIT: &str = "gate-wait";
+    /// the integration verify failed (also the VERIFY of sync)
+    pub const INTEGRATION_FAILED: &str = "integration-failed";
+    /// the integration verify found readers of the JSON version that do not read the new version
+    pub const READERS: &str = "readers";
+    /// merging the base in with sync conflicted
+    pub const SYNC_CONFLICT: &str = "sync-conflict";
+    /// sync ran its limit in one land and has not settled
+    pub const SYNC_MAX: &str = "sync-max";
+    /// a message to the lead that is not a report arrived
+    pub const MESSAGE: &str = "message";
+    /// a phase or step that land does not run (the lead's own step, or after the merge approval)
+    pub const PHASE: &str = "phase";
+}
+
 /// The form of one line of the project record pitfalls.md (next names it in phases final-ready and awaiting-final;
 /// the same form as the fix of src/recordcheck.rs).
 pub const PITFALL_LINE_FORM: &str = "`- <symptom> — cause: <…> — avoid: <…>`";

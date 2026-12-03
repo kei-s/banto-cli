@@ -4036,6 +4036,36 @@ fn wait_returns_once_when_reviewer_stops_without_report() {
     assert!(!o.stdout.contains("t1-reviewer"), "{}", o.stdout);
 }
 
+/// A reviewer that stops without reporting while bnt land waits for it: land stops (exit 17) with the reviewer named,
+/// as the lead's bare wait returns once for it
+#[test]
+fn land_stops_when_reviewer_stops_without_report() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
+    report_done(&s, T);
+    run(herd(&s).arg("inbox"), None).ok();
+    verified(&s, T);
+    run(herd(&s).args(["reviewer", T]), None).ok();
+    s.set_status("bnt-demox-t1-reviewer", "done");
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .env(names::env_var(IDLE_MS), "100")
+        .args([names::LAND_CMD, "--timeout", "20"]);
+    let o = run(&mut c, None);
+    o.fails(17);
+    assert!(
+        o.stdout.contains("Got: terminal t1-reviewer "),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout
+            .contains(&format!("{} reviewer {T} --again", names::BIN)),
+        "{}",
+        o.stdout
+    );
+}
+
 #[test]
 fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     let s = lab("scratch");
@@ -4957,7 +4987,8 @@ fn nogit_machine_worker_verify_merge_next_finish() {
     run(herd(&s).args(["verify", T]), None).ok();
     let o = run(herd(&s).args(["next"]), None);
     o.ok();
-    assert!(o.stdout.contains("Next: bnt merge t1"), "{}", o.stdout);
+    assert!(o.stdout.contains("→ bnt merge t1"), "{}", o.stdout);
+    assert!(o.stdout.contains("Next: run bnt land"), "{}", o.stdout);
     assert!(o.stdout.contains("Outside git"), "{}", o.stdout);
     // merge records without integrating
     let o = run(herd(&s).args(["merge", T]), None);
