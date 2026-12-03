@@ -289,3 +289,26 @@ fn session_written_by_1_9_into_1_10_is_counted() {
     assert_eq!(w["sessions"], json!(2), "{w}");
     assert_eq!(w["misses"], json!(2), "{w}");
 }
+
+/// A 1.9 `bnt` that moves a 1.10 ledger's banto to session A and then to B (clear) leaves no term_sessions row for A
+/// and keeps only B in terms; A is in the user-prompt event its hook wrote. The next open by this `bnt` copies A in from
+/// that event, so `--cache` counts the misses of both
+#[test]
+fn banto_session_overwritten_by_1_9_is_counted() {
+    let s = Sandbox::seeded();
+    s.db()
+        .execute_batch(&format!(
+            "UPDATE terms SET session_id='sid-a' WHERE role='banto';
+             INSERT INTO events(at, job, actor, ev, data)
+               VALUES ({BASE}, NULL, 'hook:user-prompt', 'user-prompt', '{{\"session\":\"sid-a\",\"prompt\":\"x\"}}');
+             UPDATE terms SET session_id='sid-b' WHERE role='banto';"
+        ))
+        .unwrap();
+    one_miss_log(&s, "sid-a");
+    one_miss_log(&s, "sid-b");
+    run(s.cmd().args(["status", "--no-hc"]), None).ok();
+    let o = run(s.stats().args(["--cache", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    assert_eq!(v["cache"]["banto"]["misses"], json!(2), "{v}");
+}
