@@ -1,6 +1,6 @@
 # A lead's wait tells a gone worker once, and waits for the gate
 
-Date: 2026-12-03. PR: #?
+Date: 2026-12-03. PR: #29
 
 ## Context
 
