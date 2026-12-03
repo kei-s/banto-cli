@@ -25,10 +25,18 @@ again and again (`MailTodayStaleGone` broke `NoReturnForOldStop`).
   terminal and that time), and later waits do not return for the same terminal and time. A new stop (a new state, a
   new turn end, a rework or a relaunch) has a new time and returns again. A wait that names the task (`--worker`) still
   returns for the current stop.
+- This one mark also does the work of `op=gone-told` from `docs/decisions/20261203-lead-wait-gone-once.md` (main
+  added it while this branch was open; the merge keeps one way to record and check a told stop, not two). The rule of
+  that record stays: an ended worker is told once, again after a relaunch that ends too (the relaunch gives the
+  terminal a new status time, so the stop has a new time and no launch row is needed), and not while the gate holds
+  the relaunch of that worker (`loadgate::pending_refusals`; the wait waits for the gate). `wait::stop_unseen` holds
+  both checks, and `wait::tell_stop` checks again inside the write that records the mark, so two waits at the same
+  time do not both return. The events op is `names::OP_STOP_TOLD` (data `term` and `since`); `OP_GONE_TOLD` is gone.
 - The threshold stays `BANTO_WORKER_IDLE_MS` (5 minutes by default) for reviewers too. A reviewer that is still reading
   is working in hc and does not count as stopped.
 - In the model, `WaitReturnsOnStop` gets a bound `K_STOP` (10, the smallest that passes; checked in `MailLeadStop`), and
-  the two "today" instances become the broken variants `MailWaitWorkerOnly` and `MailStaleGone`.
+  the two "today" instances become the broken variants `MailWaitWorkerOnly` and `MailStaleGone` (main moved
+  `MailStaleGone` too; the merged model has one line for it, with main's `PartyGated` and `K_TELL`).
 
 ## Options not chosen
 
@@ -36,6 +44,9 @@ again and again (`MailTodayStaleGone` broke `NoReturnForOldStop`).
 - Returning for an ended worker each time (as before, to remind the lead to restart it): `bnt next` keeps showing
   the stopped worker, so the lead is not left without the step, and a background wait that returns at once each time
   only wakes the lead with the same news.
+- Keeping main's `op=gone-told` (keyed to the last launch of the task) for ended workers beside `op=stop-told` for
+  the rest: two marks for one question ("was this stop told"), and a launch row does not tell apart two idle stops
+  of one launch.
 - Remembering the told stops inside the wait process only: each `bnt wait` is a new process, so it would not stop the
   next wait from returning for the same stop.
 

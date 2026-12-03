@@ -550,6 +550,52 @@ fn is_live_within(path: &Path, term: &str, timeout: Duration) -> Option<bool> {
     get_peer_within(path, term, timeout).map(|p| p != Peer::Gone)
 }
 
+/// What runs in a terminal ([`presence`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// the terminal ended or hc does not know it
+    Gone,
+    /// the terminal is live but the agent is not running in it (only the shell is left)
+    Shell,
+    /// the agent runs in the terminal (or it is at its own prompt, or its screen is not read)
+    Agent,
+}
+
+/// Whether the agent of `kind` runs in the terminal, read from `hc get` and the screen (`hc read`). None when hc does not
+/// answer. A live terminal is [`Presence::Shell`] only when the screen shows a shell: it has no input box of the agent
+/// and either shows the words the agent leaves when it quits at the trust prompt, or its last line is a shell prompt
+/// ([`is_shell_prompt`]) and no frame of the agent is on it. Any other screen without an input box (a panel, a prompt,
+/// the screen right after start) is [`Presence::Agent`]: it is not stopped by guess.
+pub fn presence(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Option<Presence> {
+    use crate::agent::InputBox;
+    let peer = get_peer(path, term)?;
+    if peer == Peer::Gone {
+        return Some(Presence::Gone);
+    }
+    let screen = read_screen(path, term)?;
+    let quit = crate::agent::profile(kind).trust_prompt.quit_mark;
+    Some(match crate::agent::input_box(kind, &screen) {
+        InputBox::Text(_) | InputBox::Unreadable(_) | InputBox::NotRead => Presence::Agent,
+        InputBox::Missing if quit.is_some_and(|m| screen.contains(m)) => Presence::Shell,
+        InputBox::Missing
+            if is_shell_prompt(&screen) && !crate::agent::shows_frame(kind, &screen) =>
+        {
+            Presence::Shell
+        }
+        InputBox::Missing => Presence::Agent,
+    })
+}
+
+/// Whether the last non-empty line of a screen is a shell prompt: it ends with `$`, `%` or `#` (hc may drop the space
+/// after it), or it is zsh's spelling question (`[nyae]?`).
+fn is_shell_prompt(screen: &str) -> bool {
+    screen
+        .lines()
+        .map(str::trim_end)
+        .rfind(|l| !l.is_empty())
+        .is_some_and(|l| l.ends_with(['$', '%', '#']) || l.ends_with("[nyae]?"))
+}
+
 /// The names of the live terminals of `hc ls --json --label <k=v>` (exit 13 when hc does not answer).
 pub fn live_with_label(path: &Path, label: &str) -> Res<Vec<String>> {
     let c = call(path, &["ls", "--json", "--label", label], GET_TIMEOUT)?;

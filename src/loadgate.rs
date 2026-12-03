@@ -2,16 +2,16 @@
 //!
 //! - The watcher's "a slot is free" ([`crate::queue::wake_check`]) and the entries that make new terminals or worktrees
 //!   (`start`, `start --from-queue`, `queue next`, `worker`) use the same rule, [`judge`]
-//! - A load average at or above the threshold ([`load_max`]: `BANTO_LOAD_MAX` > `[limits] load_max` > CPUs ×
-//!   [`crate::limits::LOAD_PER_CPU`]) fails with exit 12; free space below `worktree_min_free_mb` with exit 11 (load is
-//!   checked first)
+//! - The load gate acts only when a threshold is set ([`load_max`]: `BANTO_LOAD_MAX` > `[limits] load_max`; by default
+//!   there is none). A load average at or above it fails with exit 12; free space below `worktree_min_free_mb` with
+//!   exit 11 (load is checked first)
 //! - When a value cannot be read, the caller decides with [`OnUnknown`]: the watcher does not wake
 //!   ([`OnUnknown::Refuse`]); start and worker let it through ([`OnUnknown::Pass`]; also when statvfs fails, the same as
 //!   `workers::check_worktree_space`)
 //! - The entries can pass with `--force`. Then one events note (op=gate-force, cmd, why, load, free space, threshold) is
 //!   written ([`Reading::forced_event`], inside the caller's transaction)
-//! - The watcher wakes only when the load average is below [`wake_load_max`] (the threshold minus a margin; by default a
-//!   tenth of the threshold). When the watcher sees the gate closed (at or above the threshold), or start --from-queue or
+//! - With a load gate, the watcher wakes only when the load average is below [`wake_load_max`] (the threshold minus a
+//!   margin; by default a tenth of the threshold); with none, the load never holds a wake back. When the watcher sees the gate closed (at or above the threshold), or start --from-queue or
 //!   queue next is refused by the gate, the wake mark (`queue::WAKE_KEY`) is removed
 
 use std::path::Path;
@@ -44,7 +44,8 @@ pub enum OnUnknown {
 pub struct Reading {
     /// the 1-minute load average (None when it cannot be read)
     pub load: Option<f64>,
-    pub load_max: f64,
+    /// the load gate threshold (None: no load gate)
+    pub load_max: Option<f64>,
     /// the free space of the file system of `at` (MB; None when it cannot be read)
     pub free_mb: Option<u64>,
     /// the free space a worktree needs (MB)
@@ -73,6 +74,11 @@ impl Why {
 }
 
 impl Reading {
+    /// The threshold as shown in a line (`off` when there is no load gate).
+    fn limit_text(&self) -> String {
+        self.load_max.map_or("off".into(), |m| m.to_string())
+    }
+
     /// The line printed on stdout when `--force` passes the gate.
     pub fn forced_line(&self, why: Why) -> String {
         let load = self.load.map_or("unreadable".into(), |x| format!("{x:.2}"));
@@ -85,7 +91,8 @@ impl Reading {
         };
         format!(
             "Passed the gate with --force ({what}. Load average {load}, limit {}; free {free}, need {} MB). Recorded in events",
-            self.load_max, self.need_mb
+            self.limit_text(),
+            self.need_mb
         )
     }
 
@@ -373,23 +380,32 @@ pub fn release_turn(l: &mut Ledger, me: &GateWait) -> Res<()> {
 }
 
 /// Whether a waiter takes the gate as open: it passes the resource gate (unreadable counts as closed) and the load
-/// average is below the wake limit ([`wake_load_max`], so that it does not wake and get refused over and over around
-/// the threshold).
+/// average is low enough to wake ([`load_lets_wake`]).
 pub fn wake_open(env: &Env, at: &Path) -> bool {
     let r = read(env, at);
-    judge(&r, OnUnknown::Refuse).is_none() && r.load.is_some_and(|x| x < wake_load_max(env))
+    judge(&r, OnUnknown::Refuse).is_none() && load_lets_wake(env, r.load)
 }
 
-/// The load average threshold (`BANTO_LOAD_MAX` > `[limits] load_max` > from the CPU count; [`Config::load_max`]).
-pub fn load_max(env: &Env) -> f64 {
-    Config::load(env).load_max(env).0
+/// The load gate threshold (`BANTO_LOAD_MAX` > `[limits] load_max`; [`Config::load_max`]). None: no load gate.
+pub fn load_max(env: &Env) -> Option<f64> {
+    Config::load(env).load_max(env)
 }
 
 /// The load average below which the watcher wakes for "a slot is free" ([`load_max`] minus the margin
-/// [`Config::wake_load_margin`]).
-pub fn wake_load_max(env: &Env) -> f64 {
+/// [`Config::wake_load_margin`]). None: no load gate.
+pub fn wake_load_max(env: &Env) -> Option<f64> {
     let cfg = Config::load(env);
-    cfg.load_max(env).0 - cfg.wake_load_margin(env).0
+    let (margin, _) = cfg.wake_load_margin(env)?;
+    cfg.load_max(env).map(|max| max - margin)
+}
+
+/// Whether the load average `load` lets the watcher wake: with no load gate always; with one, only a readable load
+/// below [`wake_load_max`] (so that it does not wake and get refused over and over around the threshold).
+pub fn load_lets_wake(env: &Env, load: Option<f64>) -> bool {
+    match wake_load_max(env) {
+        None => true,
+        Some(w) => load.is_some_and(|x| x < w),
+    }
 }
 
 /// Reads the load average and the free space of `at` (or its nearest existing parent).
@@ -402,10 +418,14 @@ pub fn read(env: &Env, at: &Path) -> Reading {
     }
 }
 
-/// Why it stops (load first); None when it passes.
+/// Why it stops (load first, only with a load gate); None when it passes.
 pub fn judge(r: &Reading, unknown: OnUnknown) -> Option<Why> {
     let refuse_unknown = unknown == OnUnknown::Refuse;
-    if r.load.map_or(refuse_unknown, |x| x >= r.load_max) {
+    let load_high = match r.load_max {
+        None => false,
+        Some(max) => r.load.map_or(refuse_unknown, |x| x >= max),
+    };
+    if load_high {
         return Some(Why::Load);
     }
     if r.free_mb.map_or(refuse_unknown, |f| f < r.need_mb) {
@@ -440,7 +460,7 @@ fn fail(r: &Reading, why: Why, at: &Path, cmd: &str) -> Fail {
             format!(
                 "the 1-minute load average {} is at or over the limit {} (no terminal or worktree created)",
                 r.load.map_or("(unreadable)".into(), |x| format!("{x:.2}")),
-                r.load_max
+                r.limit_text()
             ),
             format!(
                 "wait for the load to go down (see what runs with {bin} status. Limit: {} or [limits] {}), or if urgent, {cmd} --force (recorded in events)",
@@ -482,7 +502,7 @@ mod tests {
     fn r(load: Option<f64>, free_mb: Option<u64>) -> Reading {
         Reading {
             load,
-            load_max: 20.0,
+            load_max: Some(20.0),
             free_mb,
             need_mb: 100,
         }
@@ -561,5 +581,15 @@ mod tests {
             judge(&r(Some(1.0), None), OnUnknown::Refuse),
             Some(Why::Space)
         );
+        // with no load gate, the load (high or unreadable) never stops it; the free space still does
+        let off = |load, free_mb| Reading {
+            load_max: None,
+            ..r(load, free_mb)
+        };
+        for u in [OnUnknown::Pass, OnUnknown::Refuse] {
+            assert_eq!(judge(&off(Some(1000.0), Some(100)), u), None);
+            assert_eq!(judge(&off(None, Some(100)), u), None);
+            assert_eq!(judge(&off(Some(1000.0), Some(99)), u), Some(Why::Space));
+        }
     }
 }
