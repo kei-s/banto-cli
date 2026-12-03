@@ -8,6 +8,7 @@ Mail MailLeadRead pass
 Mail MailLeadWait pass
 Mail MailWorkerRead pass
 Mail MailWorkerWait pass
+Mail MailLeadStop pass
 Mail MailReadBeforePrint invariant:ReadIsDelivered
 Mail MailUnlockBeforeReread invariant:NoSendWhileWaiting
 Mail MailBgWaitDies invariant:SentMeansSomeoneWillRead
@@ -18,6 +19,7 @@ Mail MailLateSend invariant:UnreadReadWithinK
 Mail MailSlowWait invariant:WaitReturnsOnMail
 Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
+Mail MailWaitWorkerOnly invariant:WaitReturnsOnStop
 Mail MailWaitOnSend invariant:NoWaitOnSend
 Mail MailSendGap invariant:NoSendWhileWaiting
 Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
@@ -29,7 +31,6 @@ Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
 Mail MailBgWaitLost invariant:UnreadReadWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
-Mail MailTodayWaitWorkerOnly invariant:WaitReturnsOnStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
