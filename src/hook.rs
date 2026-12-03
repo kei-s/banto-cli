@@ -1310,10 +1310,10 @@ impl Watch {
                 self.spawned.insert(*id, wake::Handed { at: now, attempts });
             }
         }
-        Ok(!self
+        Ok(self
             .l
-            .read(|tx| deliver::stale_due(tx, now, minute))?
-            .is_empty())
+            .read(|tx| deliver::stale_wake(tx, now, minute))?
+            .is_some())
     }
 
     /// Spawn `bnt hook held-pr` when a held job waits on auto-merge and the last child has ended. No target, no child
@@ -1589,10 +1589,13 @@ pub fn wake_reason(unread: &[(i64, crate::message::MessageKind)]) -> String {
 
 /// The wake text for "undelivered 30 minutes" (per message: ID, kind, recipient, job). Messages whose recipient's terminal
 /// has ended (the last attempt was gone) get their own lines that say they cannot be delivered and the lead's next step
-/// (restart it, or discard the task), per message.
+/// (restart it, or discard the task), per message. Messages pushed `deliver::REDELIVER_MAX` times get their own line
+/// that says the pushes stopped.
 pub fn stale_reason(stale: &[deliver::Pending]) -> Vec<String> {
+    let (capped, stale): (Vec<&deliver::Pending>, Vec<&deliver::Pending>) =
+        stale.iter().partition(|p| p.capped());
     let (gone, waiting): (Vec<&deliver::Pending>, Vec<&deliver::Pending>) =
-        stale.iter().partition(|p| p.recipient_gone());
+        stale.into_iter().partition(|p| p.recipient_gone());
     let more = |n: usize| {
         if n > REASON_LIST_MAX {
             format!(", {} more", n - REASON_LIST_MAX)
@@ -1634,6 +1637,29 @@ pub fn stale_reason(stale: &[deliver::Pending]) -> Vec<String> {
             "{BIN} undelivered (the recipient's terminal has ended, so it cannot arrive): {}{}. Tell the lead",
             list.join(", "),
             more(gone.len())
+        ));
+    }
+    if !capped.is_empty() {
+        let list: Vec<String> = capped
+            .iter()
+            .take(REASON_LIST_MAX)
+            .map(|p| {
+                format!(
+                    "{} {} → {} ({}. Lead's step if the recipient is stuck: {}. If only the message is not needed, {BIN} withdraw {})",
+                    p.id,
+                    p.kind,
+                    p.recipient,
+                    p.job,
+                    deliver::gone_fix(&p.job, &p.recipient),
+                    p.id
+                )
+            })
+            .collect();
+        out.push(format!(
+            "{BIN} stopped redelivering after {} pushes, still unread (it stays in the recipient's {BIN} inbox): {}{}. Read the job with {BIN} status and tell the lead",
+            deliver::REDELIVER_MAX,
+            list.join(", "),
+            more(capped.len())
         ));
     }
     out
