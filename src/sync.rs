@@ -124,7 +124,8 @@ pub fn sync(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<SyncOut> {
                 verify::log_path(&l.root, &r.name, INTEGRATION).display()
             ),
             format!(
-                "wait for it to end with {BIN} wait --integration, then {BIN} sync again (if an earlier merge-in is still in the integration branch, it merges in again on top or pushes)"
+                "wait for it to end ({}), then {BIN} sync again (if an earlier merge-in is still in the integration branch, it merges in again on top or pushes)",
+                crate::wait::bg_step("--integration")
             ),
         ));
     }
@@ -475,7 +476,10 @@ fn run_verify(
         return Err(Fail::new(
             Code::Later,
             format!("the integration verify is running. {left}"),
-            format!("wait for it to end with {BIN} wait --integration; {after}"),
+            format!(
+                "wait for it to end ({}); {after}",
+                crate::wait::bg_step("--integration")
+            ),
         ));
     }
     let head = workers::tree_state(iwt).map(|(h, _)| h);
@@ -507,7 +511,8 @@ fn run_verify(
             Code::Later,
             format!("no free VERIFY slot ({line}; the integration VERIFY did not run). {left}"),
             format!(
-                "join the slot queue with {BIN} wait --integration; once you have the slot, {BIN} sync again (no new merge-in)"
+                "join the slot queue ({}); once you have the slot, {BIN} sync again (no new merge-in)",
+                crate::wait::bg_step("--integration")
             ),
         ));
     }
@@ -527,13 +532,17 @@ fn run_verify(
                 max.as_secs(),
                 log.display()
             ),
-            format!("wait for it to end with {BIN} wait --integration; {after}"),
+            format!(
+                "wait for it to end ({}); {after}",
+                crate::wait::bg_step("--integration")
+            ),
         )),
         Some(d) if d.busy => Err(Fail::new(
             Code::Later,
             format!("{}. {left}", verify::result_line(INTEGRATION, &d)),
             format!(
-                "join the slot queue with {BIN} wait --integration; once you have the slot, {BIN} sync again (no new merge-in)"
+                "join the slot queue ({}); once you have the slot, {BIN} sync again (no new merge-in)",
+                crate::wait::bg_step("--integration")
             ),
         )),
         Some(d) => match verify::result_fail(INTEGRATION, &d, &log) {

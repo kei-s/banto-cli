@@ -398,7 +398,8 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
                         }
                     );
                     println!(
-                        "{NEXT_MARK}do not push. Wait with {BIN} wait --pr --message (when the checks pass, {BIN} next gives {BIN} automerge enable, which checks the approved head and merges)"
+                        "{NEXT_MARK}do not push. Wait: {} (when the checks pass, {BIN} next gives {BIN} automerge enable, which checks the approved head and merges)",
+                        crate::wait::bg_step("--pr --message")
                     );
                 }
                 return Ok(());
