@@ -22,7 +22,10 @@ src/cli/selfinstall.rs self_install release flow
 src/bundle.rs self_install
 # bnt land: its scenarios are in tests/flow.rs; the PreToolUse check of `bnt land &` in tests/pretool.rs
 src/cli/land.rs flow pretool
+# bnt branch-rule: its scenarios (a throwaway repository, a fake gh) are in tests/branch_rule.rs
+src/cli/branchrule.rs branch_rule cli
 src/cli/* cli lifecycle message json hooks
+src/branchrule.rs branch_rule
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker
 src/startargs.rs cli lifecycle message json hooks guide sdk
