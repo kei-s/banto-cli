@@ -35,13 +35,12 @@ Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
+Mail MailNoBlockedAlarm invariant:StuckAgentIsTold
 Mail MailBgWaitLost invariant:UnreadReadWithinK
 Mail MailPushCap pass
 Mail MailNoCap invariant:PushesWithinCap
 Mail MailNoCapTell invariant:CappedIsTold
 Mail MailTellNoMark invariant:OneTellPerStall
-# today: the code does not hold these yet (the fix moves the line to the broken variants)
-Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
@@ -55,7 +54,8 @@ Wake WakeLimited pass
 Wake WakeHeld pass
 Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
 Wake WakeRelayedRewake invariant:NoWakeForRelayed
-Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerHold
+Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerEpisode
+Wake WakeHeldNoMark invariant:HeldWakeOncePerEpisode
 Wake WakeHeldMarkDeferred invariant:WokenIsReceived
 Wake WakeNoUnrelayedAlarm invariant:UnrelayedIsAlarmedWithinK
 Wake WakeRewakeNamesDue invariant:EveryAnsweredAskNamed
@@ -65,7 +65,6 @@ Wake WakeAnswerBeforeRelay invariant:NoLostAskAnswer
 Wake WakeStopEveryTurn invariant:StopBlocksOncePerAsk
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
-Wake WakeTodayHeldReasonAgain invariant:HeldWakeOncePerHold
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
