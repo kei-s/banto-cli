@@ -2598,6 +2598,15 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
             close_old(tx)?;
         }
         start(tx, &conv)?;
+        // a take-over carries nothing from the old conversation: messages delivered to it and unread wake nobody again,
+        // so the new conversation gets a start text with their counts (passed at the idle after the claim)
+        if take_over && let Some(t) = crate::handoff::unread_notice(tx)? {
+            ledger::meta_put(
+                tx,
+                &prompt_key(&sid),
+                &format!("{BIN} notice: this conversation took over from the previous banto. {t}"),
+            )?;
+        }
         // taking over from another live banto: the registration moves to the new terminal now (the claim writes the pid; until
         // then the old banto has no role). The same function as register --take-over: events get take_over and prev_pid, and the
         // old banto gets the notice mark
@@ -2622,6 +2631,7 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
         // a conversation that never started is made lost (no wait for the claim)
         let _ = l.write(|tx| {
             transition::lose(tx, &conv, Lost::LaunchFailed)?;
+            ledger::meta_del(tx, &prompt_key(&sid))?;
             // put the take-over registration back to the old banto (the notice mark goes too)
             if take_live && let (Some(pt), ps, pp) = &prev_reg {
                 context::register_banto(tx, pt, ps.as_deref(), *pp, false)?;

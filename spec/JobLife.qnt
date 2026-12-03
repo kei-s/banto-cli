@@ -4,8 +4,8 @@
 // Every change of jobs.state is decided by the one pure function jobstate::next (src/jobstate.rs) and written by
 // message::transition_note. The commands read the guards (the lead's unread messages, wait_ok, whether the lead's
 // terminal is live) and ask next. This module writes next once (next below), and each command as one action that
-// calls it. The table the property TransitionsAreTheTable checks is written apart from next, from the rules T1 to T13
-// and T4' of the decision record of stage 20b2. This module is the code after stage 20b (fc6fe3d).
+// calls it. The table the property TransitionsAreTheTable checks is written apart from next, from the rules T1 to T14
+// and T4' (T1 to T13 and T4' from the decision record of stage 20b2). This module is the code after stage 20b (fc6fe3d).
 //
 // Actions and the Rust functions they stand for (docs/decisions/20261126-quint-spec.md):
 //
@@ -15,7 +15,7 @@
 // | FirstCall(j) | lifecycle.rs, the bound lead's first call (FirstCall, T2) |
 // | PostToLead(j) | message::post_to_lead and post_answer (require_open refuses a held or done job) |
 // | PostFinal(j) | message::post_as_lead of a final (PostFinal, T3) |
-// | WithdrawFinal(j) | message::withdraw of the lead's open final (bnt withdraw; WithdrawFinal, T14: no code yet, today the state stays) |
+// | WithdrawFinal(j) | message::withdraw of the lead's live final (bnt withdraw; WithdrawFinal, T14) |
 // | LeadRead(j, k) | message::inbox_mark -> lead_read_effects (Read(Request / AnswerToFinal / Answer / Other); T4, T4', T6, T12), and wait_ok from --wait-ok |
 // | FinishWait(j) | lifecycle::finish_wait (FinishWait, T5) |
 // | FinishBegin(j) | lifecycle::finish_begin, step (1) of bnt finish (FinishBegin, T7) |
@@ -48,7 +48,6 @@ module JobLife {
   // step (3) of finish is refused once more before it closes
   const SLOW_CLOSE: bool
 
-  // The code today (each breaks a property; the fix moves its instance to the broken variants)
   // the lead withdraws its final and the job stays awaiting_final: no new final (Already) and no wait (NoRule) until a
   // request comes or the lead finishes (message.rs withdraw writes no jobstate event)
   const WITHDRAW_KEEPS_AWAITING: bool
@@ -85,7 +84,7 @@ module JobLife {
   // "reopen"), or a refusal ("!NoRule", "!Already", "!Unread", "!NoWaitOk", "!Closed", "!Live", "!LiveUnknown",
   // "!NoJob"). ev: "Start", "FirstCall", "PostFinal", "ReadRequest", "ReadAnswerToFinal", "ReadAnswer", "ReadOther",
   // "FinishWait", "FinishBegin", "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
-  // "Close", "WithdrawFinal" (the fix; no code yet). The guards: unread (u), wait_ok (w)
+  // "Close", "WithdrawFinal". The guards: unread (u), wait_ok (w)
   pure def nextOf(s: str, ev: str, u: bool, w: bool): (str, str, str) =
     if (s == "none") (if (ev == "Start") ("starting", "T1", "keep") else ("", "!NoJob", ""))
     else if (ev == "Start") ("", "!NoJob", "")
@@ -145,7 +144,7 @@ module JobLife {
     ("closing", "closing", "T11"),
     ("closing", "active", "T12"),
     ("held", "done", "T13"),
-    // the fix: the lead withdraws its final (no code yet)
+    // the lead withdraws its live final
     ("awaiting_final", "active", "T14"),
   )
 
@@ -207,8 +206,8 @@ module JobLife {
     live' = live, keepFin, keepRest,
   }
 
-  // the lead withdraws its open final (bnt withdraw) while the job awaits it. The fix moves the job back to active; the
-  // code today keeps the state. (A withdrawal in another state changes no state and is left out.)
+  // the lead withdraws its live final (bnt withdraw) while the job awaits it: the job goes back to active (T14). (A
+  // withdrawal in another state, or of another message, changes no state and is left out.)
   action WithdrawFinal(j: int): bool = {
     val t = nextOf(job.get(j), "WithdrawFinal", false, false)
     all {
@@ -505,8 +504,8 @@ module JobLifeSlowClose {
     REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = true, WITHDRAW_KEEPS_AWAITING = false).*
 }
 
-// the code today: each breaks a property (the fix makes its instance a broken variant)
-module JobLifeTodayWithdrawKeepsAwaiting {
+// the withdrawal of the final keeps the job awaiting it
+module JobLifeWithdrawKeepsAwaiting {
   import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = 1,
     REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = true).*
 }

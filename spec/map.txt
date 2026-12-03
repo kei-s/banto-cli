@@ -34,6 +34,8 @@ src/jobstate.rs spec/JobLife.qnt
 src/lifecycle.rs spec/JobLife.qnt
 src/cli/finish.rs spec/JobLife.qnt
 src/records.rs spec/JobLife.qnt
+# the withdrawal of the lead's live final (T14)
+src/message.rs spec/JobLife.qnt
 
 # Approvals and the operations they let through
 src/approval.rs spec/Approval.qnt
