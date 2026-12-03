@@ -503,6 +503,12 @@ fn deliver_inner(
     // it lets the lock go, so when the lock is free here, the reread below sees wait's record; a wait at its limit reads
     // once more and records inside this delivery lock, before it lets its lock go)
     let waiting = conv.is_none() && wait::waiting_for_message(&l.root, job, recipient);
+    // a delivery that may push holds the send lock until it ends, so a wait at its limit does not wait for it
+    let _sending = if waiting {
+        None
+    } else {
+        Some(wait::send_lock(&l.root, job, recipient)?)
+    };
     // do not send messages that were read or delivered while waiting for the lock (after the previous delivery sent and
     // recorded them)
     let messages: Vec<(i64, MessageKind)> = l.read(|tx| {
