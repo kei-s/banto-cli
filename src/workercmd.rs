@@ -1359,6 +1359,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             }),
             _ => None,
         },
+        pass: Vec::new(),
     };
     if let (Some(r), Some(t)) = (&job, &verify_t)
         && l.read(|tx| verify::last_run(tx, r, t))?.is_none()
@@ -1570,10 +1571,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             ))
         }
         Some(Came::Sending) => {
-            out.push(
-                "Not yet: a delivery is sending your unread messages to this terminal now (they come as a new prompt)"
-                    .to_string(),
-            );
+            out.push(format!("Not yet: {SENDING_NOW}"));
             out.extend(hand(format!(
                 "read them with {BIN} inbox, then {BIN} wait again"
             )));
@@ -1590,27 +1588,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 .collect();
             out.push(format!("Got: {} unread ({})", u.len(), items.join(", ")));
             if lead {
-                // marked read only after the bodies were written: when stdout fails, the messages stay unread for the
-                // next inbox, Stop and delivery. One that came after the peek is not marked (it was not shown)
-                let mut res = l.read(|tx| message::inbox_peek(tx, &ctx))?;
-                out.push(format!(
-                    "Message bodies (same as {BIN} inbox; marked as read):"
-                ));
-                out.push(inbox_bodies(&res).trim_end().to_string());
-                emit_reason(&out)?;
-                out.clear();
-                match l.write(|tx| message::inbox_mark(tx, &ctx, &res.shown)) {
-                    Ok(t) => {
-                        res.transitions = t;
-                        res.read_unrecorded = false;
-                    }
-                    Err(f) if f.code == Code::Full => {}
-                    Err(f) => return Err(f),
-                }
-                let tail = inbox_tail(&res, false);
-                if !tail.is_empty() {
-                    out.push(tail.trim_end().to_string());
-                }
+                emit_lead_messages(&mut l, &ctx, &mut out)?;
             }
             out.extend(hand(format!("read it with {BIN} inbox")));
             Ok(())
@@ -1710,6 +1688,33 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
     res
 }
 
+/// Writes `out` and the bodies of the unread messages to the lead as inbox shows them, then marks them read, and leaves
+/// in `out` (cleared first) the lines of what marking changed. Marked read only after the bodies were written: when
+/// stdout fails, the messages stay unread for the next inbox, Stop and delivery. One that came after the peek is not
+/// marked (it was not shown). The lead's wait and `bnt land` end with it.
+pub(crate) fn emit_lead_messages(l: &mut Ledger, ctx: &Ctx, out: &mut Vec<String>) -> Res<()> {
+    let mut res = l.read(|tx| message::inbox_peek(tx, ctx))?;
+    out.push(format!(
+        "Message bodies (same as {BIN} inbox; marked as read):"
+    ));
+    out.push(inbox_bodies(&res).trim_end().to_string());
+    emit_reason(out)?;
+    out.clear();
+    match l.write(|tx| message::inbox_mark(tx, ctx, &res.shown)) {
+        Ok(t) => {
+            res.transitions = t;
+            res.read_unrecorded = false;
+        }
+        Err(f) if f.code == Code::Full => {}
+        Err(f) => return Err(f),
+    }
+    let tail = inbox_tail(&res, false);
+    if !tail.is_empty() {
+        out.push(tail.trim_end().to_string());
+    }
+    Ok(())
+}
+
 /// Adds the phase and next step that bnt next shows to the end of a lead's wait output (or one line that says it cannot).
 fn push_lead_next(out: &mut Vec<String>, l: &mut Ledger, env: &Env, ctx: &Ctx) {
     match crate::guide::lead_next_text(l, env, ctx) {
@@ -1760,9 +1765,14 @@ fn run_joined(c: &mut std::process::Command) -> Res<(i32, String)> {
     ))
 }
 
+/// What bnt wait and bnt land print after `Not yet: ` when a delivery shared the wait lock as they began
+/// ([`Came::Sending`], [`wait::Begin::Sending`]).
+pub(crate) const SENDING_NOW: &str =
+    "a delivery is sending your unread messages to this terminal now (they come as a new prompt)";
+
 /// Writes the reason of wait to stdout and flushes it. When it cannot be written (a pipe with no reader, …), returns
 /// exit 13 with the first line of the reason (it does not end with 0 silently and does not panic).
-fn emit_reason(lines: &[String]) -> Res<()> {
+pub(crate) fn emit_reason(lines: &[String]) -> Res<()> {
     use std::io::Write;
     let mut text = lines.join("\n");
     text.push('\n');

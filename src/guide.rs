@@ -183,6 +183,9 @@ pub fn help_phase(name: &str) -> String {
     let state = format!("~/{}", names::STATE_ROOT_REL);
     let status = names::STATUS_FILE;
     let bg = wait::BG_TIMEOUT_S;
+    let land = names::LAND_CMD;
+    let land_bg = wait::bg_form(land);
+    let stopped = names::STOPPED_MARK;
     let wv = wait::bg_step("--verify <task>");
     let wi = wait::bg_step("--integration");
     let amax = crate::workers::ANSWER_MAX;
@@ -261,9 +264,9 @@ lead:
 2. Launch a worker: {BIN} worker <task> (copies VERIFY, SETUP, REVIEW and WAVE of the brief to the task table (SCOPE to allow) and makes a worktree. How many run in one wave: the default line of {BIN} next --full).
    If there is no integration branch, git fetch and make it from the tip of origin/<base> (the local base does not move. If the local base is ahead or diverged, or fetch fails, it is made from the local base with a warning)
 3. Put tasks that touch the same files or depend on results in a later wave: the brief's WAVE line or {BIN} task <task> --wave N. next also counts briefs before worker and holds final-ready. If not needed, {BIN} task drop <task> --why '<why>'
-4. Wait: run {BIN} wait --timeout {bg} once with Bash run_in_background (it returns on a report, message, verify done, waiting for permission or a worker down,
-   and does not return while nothing comes). When it returns (the done notice wakes you), read the output and follow the next step it shows (it carries the message body and next's phase;
-   do not run next or inbox again)
+4. Wait: run {land_bg} (it waits as {BIN} wait does, runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
+   and returns with {stopped}<why> where you decide). When it returns (the done notice wakes you), read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
+   (do not run next or inbox again)
 5. Do not answer a wait for permission (next's phase blocked; if it needs Yes, ask the banto with a question). See the screen with hc read <terminal>;
    if it is destructive you may cancel with hc interrupt <terminal> (same as Esc = No). For a worker, tell what to avoid and redo with
    cat instructions.md | {BIN} post rework <task> (follow-up instructions use the same way; after a report it counts as a rework).
@@ -279,25 +282,25 @@ worker:
         ),
         "verify" => format!(
             "\
-1. Do not trust the report; run it again: {BIN} verify <task> ({BIN} runs the brief's VERIFY. Do not copy it)
-2. If it takes long it returns once with exit 16; wait for the rest: {wv}. With uncommitted changes in the worktree it does not run,
+1. Do not trust the report; {BIN} {land} runs it again as {BIN} verify <task> ({BIN} runs the brief's VERIFY. Do not copy it)
+2. By hand, if it takes long it returns once with exit 16; wait for the rest: {wv}. With uncommitted changes in the worktree it does not run,
    and if the worktree gets dirty while running it does not write verify_head. Both show the dirty paths (the first few of git status --porcelain and the count of the rest)
 3. See the touched paths in the summary at the end of {BIN} verify ({m_rc}, {m_diff} stat, {m_out}, {m_fb}, {m_un}).
    Read the diff only when {m_out} or {m_fb} lists paths. Check {m_un} (text outside the paths: of SCOPE and FORBIDDEN) by eye
-4. If it passed: with REVIEW: yes, {BIN} reviewer <task>; otherwise {BIN} merge <task>
+4. If it passed, {BIN} {land} goes on: with REVIEW: yes, {BIN} reviewer <task>; otherwise {BIN} merge <task>
    Jobs with no integration branch (scratch, external) do not merge. When all are verified, look at the output in reports/ and post final
-5. If it failed: send rework that says which ACCEPTANCE is not met, with a concrete input and result:
+5. If it failed ({stopped}rework): send rework that says which ACCEPTANCE is not met, with a concrete input and result:
    cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {BIN} post question)
    Do not send rework for style or naming preferences
-6. When all are merged, check the integration: {BIN} verify --integration (if long it returns once with exit 16;
+6. When all are merged, {BIN} {land} checks the integration with {BIN} verify --integration (by hand, if long it returns once with exit 16;
    wait for the rest: {wi}. Same when {BIN} sync returns)
 "
         ),
         "reviewer" => format!(
             "\
-1. Only REVIEW: yes tasks. After verify passes, {BIN} reviewer <task>
+1. Only REVIEW: yes tasks. After verify passes, {BIN} {land} runs {BIN} reviewer <task> and waits for its report
 2. The reviewer is read-only. The first line of the result is VERDICT: OK or {fix_line}, delivered with {BIN} report
-3. If OK, {BIN} merge <task>. If it needs fixes, send the findings as rework: cat findings.md | {BIN} post rework <task>
+3. If OK, {BIN} {land} goes on to {BIN} merge <task>. If it needs fixes ({stopped}reviewer-fix), send the findings as rework: cat findings.md | {BIN} post rework <task>
    Findings may only be bugs, unmet ACCEPTANCE, FORBIDDEN violations and additions nobody asked for
 4. After a rework, again: report → {BIN} verify <task> → {BIN} reviewer <task> ({BIN} stops the reviewer terminal of the previous round and
    relaunches it, even if it is working. A working reviewer that is not of an earlier round is left alone). For a cancelled or stopped reviewer, {BIN} reviewer <task> --again
@@ -309,13 +312,13 @@ worker:
         "merge" => format!(
             "\
 1. Only verified tasks can merge (the last verify passed and its head is the branch's current head).
-   With REVIEW: yes, after the reviewer's VERDICT: OK: {BIN} merge <task> (if the reviewer's latest report is not OK, or is before
+   With REVIEW: yes, after the reviewer's VERDICT: OK: {BIN} merge <task>, which {BIN} {land} runs (if the reviewer's latest report is not OK, or is before
    the worker's latest report or the last verify, {BIN} merge refuses. Have the reviewer check again with {BIN} reviewer <task>)
 2. On a conflict {BIN} aborts and restores. Ask the worker to merge it in with the fixed text it shows ({BIN} post rework <task>)
-3. After merging, clean up: {BIN} cleanup <task> (all at once: {BIN} cleanup --merged)
+3. After merging, {BIN} {land} cleans up with {BIN} cleanup <task> (by hand all at once: {BIN} cleanup --merged)
    For kind external, {BIN} cleanup <task> of a verified task needs a line with the job name in the workspace {ops} (jobs/<job>/{ops})
    (`- <date time> <job> <operation> {ops_line}`); without it, it does not clean up and exits 5. --discard only warns
-4. When all are merged, {BIN} verify --integration (when it returns with exit 16, {wi}) → {BIN} help pr, {BIN} help finish
+4. When all are merged, {BIN} {land} runs {BIN} verify --integration, sync and the PR ({BIN} help pr) and ends with the final draft ({BIN} help finish)
 5. If merging in with {BIN} sync conflicts, have the worker resolve it with git merge origin/<base> in the task worktree
    (no rebase), pass verify, then {BIN} merge <task> → {BIN} sync again.
    After the merge approval, the resolved and merged head keeps the approval if the PR's changed lines are the same as at approval. If not, ask
@@ -330,11 +333,11 @@ worker:
         ),
         "pr" => format!(
             "\
-1. After the integration verify ({BIN} verify --integration) passes. Before final, {BIN} sync (merges origin/<base> in,
+1. {BIN} {land} runs 1 to 3. After the integration verify ({BIN} verify --integration) passes. Before final, {BIN} sync (merges origin/<base> in,
    runs VERIFY again and pushes. No rebase or force push. Does nothing if not behind. Conflicts: {BIN} help merge)
 2. If always-ask ({BIN} help ask-rules) has pr-create, ask in final whether to create the PR too and wait for a --approve pr answer.
    If not, create it first, tell the URL with info, then ask the rest (merge, hold, discard) in final
-3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto)
+3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file, or the theme)
 4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} automerge enable [--method m]
    (m is merge|squash|rebase. Without it, the same as the last merged PR; if unreadable, merge; if not allowed, the first allowed).
    If the base requires up-to-date branches (strict) and the head is behind, it does not enable ({BIN} sync first).
@@ -421,7 +424,7 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
         ),
         "finish" => format!(
             "\
-1. When all are merged and the last verify ({BIN} verify --integration) passed, post final:
+1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0). Fill in its decisions and post it:
    cat final.md | {BIN} post final (decision format. For the PR, {BIN} help pr)
    A decision that needs approvals may have \"- Approval: merge, install\" (\"{none}\" if none; without it, taken from the options' --approve X. Unknown values: exit 2)
    A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
@@ -491,6 +494,32 @@ pub struct Next {
     pub docs: Vec<&'static str>,
     /// the next step
     pub next: String,
+    /// the lead's next step as a type, chosen in the same place as [`Next::next`] (bnt next prints only the text; a
+    /// command that runs the lead's steps reads this one)
+    pub act: Act,
+}
+
+/// The lead's next step as a type ([`Next::act`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Act {
+    /// a step only the lead takes (reading messages, writing a brief, answering, the final, closing, …)
+    #[default]
+    Lead,
+    /// the step of a task in the current wave (the one [`priority`] chose; [`Next::next`] is its text)
+    Task(Step, String),
+    /// no task has a step: wait in the background for reports, messages and verify done
+    WaitWorkers,
+    /// everything merged, before the approval (phase final-ready): the integration verify, then (with a remote) sync and
+    /// the PR, then the final. `local` is a repo without a remote (no sync or PR; `bnt merge --to-base` after the approval)
+    Integrate { local: bool },
+    /// a merge approval and no auto-merge yet (phase approved): `bnt automerge enable`
+    Enable,
+    /// waiting for the PR to merge (phase merge-wait)
+    PrWait,
+    /// a repo without a remote with a merge approval (phase merge-base): `bnt merge --to-base`
+    ToBase,
+    /// in the base (phases install, installed, base-merged)
+    Merged,
 }
 
 impl Next {
@@ -505,6 +534,11 @@ impl Next {
 
     fn help(mut self, h: &'static str) -> Next {
         self.help = Some(h);
+        self
+    }
+
+    fn act(mut self, a: Act) -> Next {
+        self.act = a;
         self
     }
 }
@@ -542,7 +576,7 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
             let limit = cfg.max_leads(env);
             l.read(|tx| banto_next(tx, limit))?
         }
-        Role::Lead => lead_next_of(&mut l, env, &ctx, &cfg, full)?,
+        Role::Lead => lead_next_of(&mut l, env, &ctx, &cfg, full, Reports::Count)?,
         Role::Worker(task) => {
             let job = ctx.job_name()?.to_string();
             l.read(|tx| worker_next(tx, &root, &job, task))?
@@ -557,20 +591,31 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
     Ok(())
 }
 
+/// Whether the lead's Next counts the unread reports ([`lead_next_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reports {
+    /// an unread report is phase message, as any unread message (bnt next, the lead's bnt wait)
+    Count,
+    /// unread reports are passed: the step is chosen as if they were read (`bnt land` acts on them and leaves them
+    /// unread until it prints them)
+    Pass,
+}
+
 /// The lead's Next (bnt next and the return of the lead's bnt wait print the same).
-fn lead_next_of(
+pub(crate) fn lead_next_of(
     l: &mut crate::ledger::Ledger,
     env: &Env,
     ctx: &Ctx,
     cfg: &Config,
     full: bool,
+    reports: Reports,
 ) -> Res<Next> {
     let wave_parallel = cfg.wave_parallel(env);
     let root = l.root.clone();
     let job = ctx.job_name()?.to_string();
     let (stopped, blocked, install) = lead_inputs(l, env, cfg, &job)?;
-    let mut n =
-        l.read(|tx| lead_next(tx, &root, &job, wave_parallel, &stopped, &blocked, &install))?;
+    let peers = (&stopped, &blocked, &install);
+    let mut n = l.read(|tx| lead_next(tx, &root, &job, wave_parallel, peers, reports))?;
     // building waves (the start phase) depends on the parallel count, so start keeps the default lines even though they
     // moved to --full
     if n.phase == "start" && !full {
@@ -603,7 +648,7 @@ fn writes_user_text(n: &Next) -> bool {
 /// it returns).
 pub fn lead_next_text(l: &mut crate::ledger::Ledger, env: &Env, ctx: &Ctx) -> Res<String> {
     let cfg = Config::load(env);
-    let n = lead_next_of(l, env, ctx, &cfg, false)?;
+    let n = lead_next_of(l, env, ctx, &cfg, false, Reports::Count)?;
     Ok(render(&n, ctx, &cfg, env, false))
 }
 
@@ -994,7 +1039,8 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             format!("waiting for auto-merge of {pr}. Cannot read the PR state (gh)"),
             wait_cmd,
         )
-        .help("merge-wait");
+        .help("merge-wait")
+        .act(Act::PrWait);
         n.lines.push(format!("PR: {}", p.url));
         n.lines.push(format!(
             "gh pr view {} could not read it ({BIN} wait --pr reads again until it can. If it goes on, check gh auth status)",
@@ -1054,7 +1100,9 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
         // the caller looks at MERGED first (the install phase or base-merged)
         Some(flow::PrChange::Merged) => wait_cmd,
     };
-    let mut n = Next::new("merge-wait", why, next).help("merge-wait");
+    let mut n = Next::new("merge-wait", why, next)
+        .help("merge-wait")
+        .act(Act::PrWait);
     n.lines.push(format!("PR: {}", p.url));
     let ms = if v.merge_state.is_empty() {
         "-"
@@ -2144,6 +2192,37 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
     (what, cmd)
 }
 
+/// Whether `bnt land` runs the step of a task (the fixed steps; the others are the lead's own).
+fn lands(s: &Step) -> bool {
+    match s {
+        Step::Verify | Step::Verifying | Step::Reviewer | Step::Merge => true,
+        Step::Merged
+        | Step::Later(_)
+        | Step::Worker
+        | Step::Wait(_)
+        | Step::WorkerStopped(_)
+        | Step::Unread
+        | Step::Rework(_)
+        | Step::Ask(_)
+        | Step::Answer(_)
+        | Step::StatusUnknown
+        | Step::ReviewerUnread(_)
+        | Step::Removed
+        | Step::Checked(_) => false,
+    }
+}
+
+/// The lead's Next that runs `bnt land` in the background. `by_hand` is the one command of the step, for when land
+/// stopped with `phase`.
+fn land_next(by_hand: &str) -> String {
+    format!(
+        "run {} (it runs the fixed steps up to the final draft, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
+        wait::bg_form(names::LAND_CMD),
+        names::STOPPED_MARK,
+        names::land_why::PHASE
+    )
+}
+
 /// The priority of the next step (smaller first).
 pub fn priority(s: &Step) -> u8 {
     match s {
@@ -2216,11 +2295,10 @@ fn lead_next(
     root: &Path,
     job: &str,
     wave_parallel: u32,
-    stopped: &StoppedWorkers,
-    blocked: &BlockedWorkers,
-    install: &Install,
+    peers: (&StoppedWorkers, &BlockedWorkers, &Install),
+    reports: Reports,
 ) -> Res<Next> {
-    let mut n = lead_step(conn, root, job, wave_parallel, stopped, blocked, install)?;
+    let mut n = lead_step(conn, root, job, wave_parallel, peers, reports)?;
     let r = records::must_job_full(conn, job)?;
     n.docs = lead_docs(&n.phase, &r);
     if let Some(line) = project_records_line(&n.phase, &r, root) {
@@ -2292,7 +2370,8 @@ fn to_base_next(
             ),
             format!("{BIN} cleanup --merged → cat notice.md | {BIN} finish done --result success"),
         )
-        .help("finish"),
+        .help("finish")
+        .act(Act::Merged),
         (None, ap) if ap.is_some() || !ask => Next::new(
             "merge-base",
             match ap {
@@ -2303,15 +2382,18 @@ fn to_base_next(
                 "{BIN} merge --to-base (checks the integration verify and the approval, then git merge --no-ff into {base}. If refused, follow the fix shown)"
             ),
         )
-        .help("merge"),
+        .help("merge")
+        .act(Act::ToBase),
         (None, _) => Next::new(
             "final-ready",
             why,
             format!(
-                "run {BIN} verify --integration, and when it passes ask for the merge approval (--approve merge) with cat final.md | {BIN} post final. After the answer, {BIN} merge --to-base"
+                "{} After the answer (--approve merge), {BIN} merge --to-base",
+                land_next(&format!("{BIN} verify --integration"))
             ),
         )
-        .help("finish"),
+        .help("finish")
+        .act(Act::Integrate { local: true }),
     };
     n.lines.push(line);
     Ok(n)
@@ -2410,17 +2492,20 @@ fn lead_step(
     root: &Path,
     job: &str,
     wave_parallel: u32,
-    stopped: &StoppedWorkers,
-    blocked: &BlockedWorkers,
-    install: &Install,
+    (stopped, blocked, install): (&StoppedWorkers, &BlockedWorkers, &Install),
+    reports: Reports,
 ) -> Res<Next> {
     let r = records::must_job_full(conn, job)?;
     if r.state.is_closed() {
         return Ok(closed_next(&r));
     }
-    // unread (job, answer, report, stop)
+    // unread (job, answer, report, stop); the reports are left out when they are passed
+    let pass = match reports {
+        Reports::Count => "",
+        Reports::Pass => " AND m.kind <> 'report'",
+    };
     let mut st = conn.prepare(&format!(
-        "SELECT id, kind, sender FROM messages m WHERE job=?1 AND recipient='lead' AND {}
+        "SELECT id, kind, sender FROM messages m WHERE job=?1 AND recipient='lead' AND {}{pass}
          ORDER BY id LIMIT 6",
         crate::message::UNREAD_WHERE
     ))?;
@@ -2428,19 +2513,25 @@ fn lead_step(
         .query_map(params![job], |x| {
             Ok((
                 x.get::<_, i64>(0)?,
-                x.get::<_, String>(1)?,
+                x.get::<_, MessageKind>(1)?,
                 x.get::<_, String>(2)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if !unread.is_empty() {
         let total = message::unread_count(conn, "lead", Some(job))?;
-        let mut n = Next::new(
-            "message",
-            format!("unread {total}"),
-            format!("read the full text with {BIN} inbox (reading marks it done)"),
-        )
-        .help("worker");
+        // only reports: land acts on them and shows them at its end
+        let reports = usize::try_from(total).is_ok_and(|t| t == unread.len())
+            && unread
+                .iter()
+                .all(|(_, kind, _)| *kind == MessageKind::Report);
+        let read = format!("{BIN} inbox");
+        let next = if reports {
+            land_next(&read)
+        } else {
+            format!("read the full text with {read} (reading marks it done)")
+        };
+        let mut n = Next::new("message", format!("unread {total}"), next).help("worker");
         for (id, kind, sender) in unread.iter().take(5) {
             n.lines.push(format!("- {id} {kind} (from {sender})"));
         }
@@ -2647,17 +2738,18 @@ fn lead_step(
     }
     let Some(wave) = wave else {
         if let Some(m) = install.merged.as_ref().filter(|_| !install.banto) {
-            return Ok(pr_merged_next(m));
+            return Ok(pr_merged_next(m).act(Act::Merged));
         }
         if let Some(m) = &install.merged {
-            return install_next(
+            return Ok(install_next(
                 conn,
                 &r,
                 m,
                 install.ask,
                 install.history.as_ref(),
                 install.skip.as_ref(),
-            );
+            )?
+            .act(Act::Merged));
         }
         if let Some(p) = &install.waiting {
             return merge_wait_next(conn, &r, p);
@@ -2679,16 +2771,18 @@ fn lead_step(
                     "{BIN} automerge enable (checks the change since the approval head and enables auto-merge. If refused, follow the fix shown)"
                 ),
             )
-            .help("pr");
+            .help("pr")
+            .act(Act::Enable);
             n.lines.push(format!("PR: {url}"));
             return Ok(n);
         }
         let mut n = Next::new(
             "final-ready",
             why,
-            format!("run {BIN} verify --integration, and when it passes, cat final.md | {BIN} post final"),
+            land_next(&format!("{BIN} verify --integration")),
         )
-        .help("finish");
+        .help("finish")
+        .act(Act::Integrate { local: false });
         n.lines.push(format!(
             "If the integration verify or {BIN} sync takes long and returns with exit 16, wait for the rest: {}",
             wait::bg_step("--integration")
@@ -2715,7 +2809,7 @@ fn lead_step(
     let busy = crate::num::count_u32(busy);
     let mut slots = wave_parallel.saturating_sub(busy);
     let mut lines = Vec::new();
-    let mut best: Option<(u8, String, &'static str)> = None;
+    let mut best: Option<(u8, String, &'static str, Step, &str)> = None;
     let mut counts = [0usize; 3]; // merged, act, wait
     // the worker steps the gate (load exit 12, space exit 11) refused and that were not run again (task → refusal). The
     // lead's next step is the background wait (it runs them again once the gate opens)
@@ -2763,7 +2857,8 @@ fn lead_step(
         if let Some(c) = cmd {
             let p = priority(&s);
             if best.as_ref().is_none_or(|b| p < b.0) {
-                best = Some((p, c, help_of(&s)));
+                let h = help_of(&s);
+                best = Some((p, c, h, s, &t.row.task));
             }
         }
     }
@@ -2780,16 +2875,15 @@ fn lead_step(
         counts[2]
     );
     let mut n = match best {
-        Some((_, c, h)) => Next::new("workers", why, c).help(h),
-        None => Next::new(
-            "workers",
-            why,
-            format!(
-                "{} and wait for reports, message and verify done (when it returns, follow the next step of the output)",
-                wait::bg_step("")
-            ),
-        )
-        .help("worker"),
+        Some((_, c, h, s, task)) => {
+            let c = if lands(&s) { land_next(&c) } else { c };
+            Next::new("workers", why, c)
+                .help(h)
+                .act(Act::Task(s, task.to_string()))
+        }
+        None => Next::new("workers", why, land_next(&wait::bg_form("wait")))
+            .help("worker")
+            .act(Act::WaitWorkers),
     };
     n.lines = lines;
     n.lines.extend(bad_lines);
