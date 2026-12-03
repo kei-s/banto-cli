@@ -1158,3 +1158,15 @@ pub const POSTED_MARK: &str = "Posted: ";
 /// The head of a delegation line in the banto's inbox (`Delegation: <name> (until <deadline>): bnt post answer …`;
 /// tests read the line by this mark).
 pub const DELEGATE_MARK: &str = "Delegation: ";
+
+/// `bnt branch-rule <repo>` (anyone, read-only): the branch naming rule of a target repository from its docs and its
+/// GitHub rulesets, in fixed lines (src/cli/branchrule.rs).
+pub const BRANCH_RULE_CMD: &str = "branch-rule";
+/// The head of the line that names where a rule line was found (`<file>:<line>`; the `Rule: ` line follows).
+pub const RULE_SOURCE_MARK: &str = "Rule-source: ";
+/// The head of a rule line found in the docs (or `none`).
+pub const RULE_MARK: &str = "Rule: ";
+/// The head of a branch name pattern of the GitHub rulesets (or `none`, or `unknown (<reason>)`).
+pub const PATTERN_MARK: &str = "Pattern: ";
+/// The head of the name `bnt start` gives without `--branch`.
+pub const DEFAULT_MARK: &str = "Default: ";
