@@ -1816,15 +1816,10 @@ fn start_succeeds_without_herdr_app_or_when_the_tab_never_shows() {
 
 // ---------------------------------------------------------------- the trust dialog (start, reopen)
 
-/// A fake hc whose new terminal stops at the trust dialog (only the marks the worker tests use; the real layout is
-/// unverified)
+/// A fake hc whose new terminal stops at the trust dialog before hc gets a status (null)
 fn trust_screen(s: &Sandbox) {
     std::fs::write(s.dir.join("hc-run-status"), "starting").unwrap();
-    std::fs::write(
-        s.dir.join("hc-run-screen"),
-        "(fake screen)\nDo you trust the files in this folder?\nYes, I trust this folder\n",
-    )
-    .unwrap();
+    std::fs::write(s.dir.join("hc-run-screen"), REAL_TRUST_SCREEN).unwrap();
 }
 
 fn fast_trust(c: &mut Command) -> &mut Command {
@@ -1846,12 +1841,12 @@ fn reopen_answers_trust_dialog_for_scratch_and_machine() {
         "{}",
         o.stdout
     );
-    assert!(
-        s.hc_calls()
-            .iter()
-            .any(|l| l == &format!("keys {LEAD_TERM} down enter")),
-        "{:?}",
-        s.hc_calls()
+    assert_eq!(
+        trust_keys(&s, LEAD_TERM),
+        vec![
+            format!("keys {LEAD_TERM} down"),
+            format!("keys {LEAD_TERM} enter")
+        ]
     );
     // the reopen of a machine job answers the trust dialog reported as blocked too
     {
@@ -1874,7 +1869,7 @@ fn reopen_answers_trust_dialog_for_scratch_and_machine() {
     }
 }
 
-/// The trust dialog of the real Claude Code 2.1.326 (No comes first and the cursor is on No; `down enter` is Yes).
+/// The trust dialog of the real Claude Code 2.1.326 (No comes first and the cursor is on No; down selects Yes).
 /// While it shows, Claude Code reports blocked to hc (msg "trust this folder"; `trustblocked` in the fake hc)
 const REAL_TRUST_SCREEN: &str = "Accessing workspace:\n\n/x\n\nQuick safety check: Is this a project you created or one you trust?\n\n❯ No, exit\n  Yes, I trust this folder\n\nEnter to confirm · Esc to cancel\n";
 
@@ -1883,18 +1878,25 @@ fn trust_screen_reported(s: &Sandbox) {
     std::fs::write(s.dir.join("hc-run-screen"), REAL_TRUST_SCREEN).unwrap();
 }
 
+/// The keys calls of the fake hc to a terminal, in order
+fn trust_keys(s: &Sandbox, term: &str) -> Vec<String> {
+    let pre = format!("keys {term} ");
+    s.hc_calls()
+        .into_iter()
+        .filter(|l| l.starts_with(&pre) || l == &format!("keys {term}"))
+        .collect()
+}
+
 fn assert_trust_answered(s: &Sandbox, o: &Out, term: &str) {
     assert!(
         o.stdout.contains("Answered the trust prompt"),
         "{}",
         o.stdout
     );
-    assert!(
-        s.hc_calls()
-            .iter()
-            .any(|l| l == &format!("keys {term} down enter")),
-        "{:?}",
-        s.hc_calls()
+    // down moves the cursor from "No, exit" to "Yes", then enter alone (once the screen shows it selected)
+    assert_eq!(
+        trust_keys(s, term),
+        vec![format!("keys {term} down"), format!("keys {term} enter")]
     );
     // after the answer it is running (the fake hc makes it idle on keys)
     assert_eq!(
@@ -1979,6 +1981,41 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
     let o = start_trust(&s, &["--kind", "scratch"], "sc", "sc-x");
     o.ok();
     assert_trust_answered(&s, &o, "bnt-sc");
+}
+
+/// The first enter or the first down on the trust dialog is lost (it came right after the dialog showed, as measured
+/// with Claude Code 2.1.335). Enter goes alone and only when "Yes" shows selected, so the folder is trusted (`down
+/// enter` would quit at "No, exit": a lost down leaves the enter on it, and a resend moves the cursor back to it)
+#[test]
+fn start_passes_trust_dialog_when_the_first_key_is_lost() {
+    let s = lc();
+    trust_screen_reported(&s);
+    std::fs::write(s.dir.join("hc-keys-ignore"), "1").unwrap();
+    let o = start_trust(&s, &["--kind", "scratch"], "sc", "sc-x");
+    o.ok();
+    assert_eq!(
+        trust_keys(&s, "bnt-sc"),
+        vec!["keys bnt-sc down", "keys bnt-sc enter", "keys bnt-sc enter"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("hc-status").join("bnt-sc")).unwrap(),
+        "idle"
+    );
+    assert!(boot_stuck_rows(&s, "bnt-sc").is_empty());
+    // the first down is lost: no enter while "No, exit" is selected; down again, then enter
+    let s = lc();
+    trust_screen_reported(&s);
+    std::fs::write(s.dir.join("hc-down-ignore"), "1").unwrap();
+    let o = start_trust(&s, &["--kind", "scratch"], "sd", "sd-x");
+    o.ok();
+    assert_eq!(
+        trust_keys(&s, "bnt-sd"),
+        vec!["keys bnt-sd down", "keys bnt-sd down", "keys bnt-sd enter"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("hc-status").join("bnt-sd")).unwrap(),
+        "idle"
+    );
 }
 
 /// The `boot-stuck` events rows of a terminal: (seen, hc state)

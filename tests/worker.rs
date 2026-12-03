@@ -605,27 +605,18 @@ fn worker_low_space_for_worktree_is_exit_11_and_makes_nothing() {
     assert_eq!(n, 0);
 }
 
-/// Answers the trust dialog with down enter: both before a state shows (starting), and when hc shows blocked (msg
-/// "trust this folder") during the dialog as the real Claude Code 2.1.326 reports
+/// Answers the trust dialog with down, then enter once "Yes" shows selected: both before a state shows (starting), and
+/// when hc shows blocked (msg "trust this folder") during the dialog as the real Claude Code 2.1.326 reports
 #[test]
-fn worker_answers_trust_dialog_with_down_enter() {
+fn worker_answers_trust_dialog_with_down_then_enter() {
     let s = lab("machine");
-    for (task, status, screen) in [
-        // a fake screen; the real order of the options is unverified (earlier measurements chose trust with down
-        // enter on seeing "trust this folder"). Only the marked words match
-        (
-            "a",
-            "starting",
-            "(fake screen; the real order is unverified)\nDo you trust this folder?\n",
-        ),
-        (
-            "b",
-            "trustblocked",
-            "Accessing workspace:\n\n❯ No, exit\n  Yes, I trust this folder\n",
-        ),
-    ] {
+    for (task, status) in [("a", "starting"), ("b", "trustblocked")] {
         fs::write(s.dir.join("hc-run-status"), status).unwrap();
-        fs::write(s.dir.join("hc-run-screen"), screen).unwrap();
+        fs::write(
+            s.dir.join("hc-run-screen"),
+            "Accessing workspace:\n\n❯ No, exit\n  Yes, I trust this folder\n",
+        )
+        .unwrap();
         let o = start_worker(&s, task, &brief("true", "none", "no", None));
         o.ok();
         assert!(
@@ -633,8 +624,17 @@ fn worker_answers_trust_dialog_with_down_enter() {
             "{status}: {}",
             o.stdout
         );
-        let key = format!("keys bnt-demox-{task} down enter");
-        assert!(s.hc_calls().contains(&key), "{status}: {:?}", s.hc_calls());
+        let pre = format!("keys bnt-demox-{task}");
+        let keys: Vec<String> = s
+            .hc_calls()
+            .into_iter()
+            .filter(|l| l.starts_with(&pre))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![format!("{pre} down"), format!("{pre} enter")],
+            "{status}"
+        );
     }
 }
 
@@ -686,13 +686,18 @@ fn worker_answers_trust_then_add_dir_dialog() {
         "{}",
         o.stdout
     );
-    assert_eq!(keys_calls(&s), 2, "{:?}", s.hc_calls());
+    let keys: Vec<String> = s
+        .hc_calls()
+        .into_iter()
+        .filter(|l| l.starts_with("keys"))
+        .collect();
     assert_eq!(
-        s.hc_calls()
-            .iter()
-            .filter(|l| *l == "keys bnt-demox-t1 down enter")
-            .count(),
-        2
+        keys,
+        vec![
+            "keys bnt-demox-t1 down",
+            "keys bnt-demox-t1 enter",
+            "keys bnt-demox-t1 down enter"
+        ]
     );
 }
 
@@ -757,7 +762,8 @@ fn worker_resends_answer_after_it_was_dropped() {
         "{}",
         o.stdout
     );
-    assert_eq!(keys_of("b"), 2, "{:?}", s.hc_calls());
+    // down, the enter that was dropped, and enter again
+    assert_eq!(keys_of("b"), 3, "{:?}", s.hc_calls());
 }
 
 /// The number of events (ev term) of an op (for that bind)
