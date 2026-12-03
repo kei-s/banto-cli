@@ -1106,6 +1106,8 @@ fn finish_removes_free_lock_files_of_the_job() {
         format!("deliver-{LEAD_TERM}"),
         format!("wait-{JOB}-lead"),
         format!("wait-{JOB}-worker_t1"),
+        format!("wait-{JOB}-lead.mark"),
+        format!("wait-{JOB}-worker_t1.mark"),
     ];
     for f in &free {
         std::fs::write(locks.join(f), "").unwrap();
