@@ -21,7 +21,9 @@
 //!   Delivery ([`deliver::deliver_to`]) does not hc send while the lock is held ([`waiting_for_message`]): when the lead
 //!   runs wait with run_in_background and is idle, the hc send and the wait's completion would wake it twice. When the
 //!   wait finds an unread message, it records it as delivered (deliveries result='sent') while still holding the lock,
-//!   then returns; a later redelivery (the sender's Stop hook, the watcher) sees the record and does not send
+//!   then returns; a later redelivery (the sender's Stop hook, the watcher) sees the record and does not send. A
+//!   delivery that may push (to a terminal or an Agent SDK host) shares the lock (a shared flock, [`SendHold`]) from its
+//!   look until it ends; a wait that finds it shared returns at once ([`Came::Sending`])
 //! - PR (`--pr`, after the lead turned on auto-merge): every `BANTO_WAIT_PR_POLL_MS` (60000 by default) it reads
 //!   `gh pr view` and returns when [`crate::ext::gh::PrView::change`] reports a change (merged, closed, behind,
 //!   conflict, a failed check, a review requesting changes, auto-merge off) or there is a new review or comment
@@ -192,6 +194,9 @@ pub enum Came {
     Stopped(Party, String, Peer),
     /// the gate opened for a worker step it refused (a wait that will run it again has taken the token)
     Gate(loadgate::GateWait),
+    /// at its start, a delivery that looked at the wait lock before this wait was pushing messages to the recipient
+    /// (they come as a new prompt; returning keeps this wait from getting them a second time)
+    Sending,
 }
 
 /// The lead's hand for a worker that stopped idle without reporting (bnt next and bnt wait show it).
@@ -404,15 +409,6 @@ pub fn unreported_workers(conn: &Connection, job: &str) -> Res<BTreeMap<String, 
 /// The path of the lock of a wait for messages (characters in job and recipient other than letters, digits, `-` and `_`
 /// become `_`).
 pub fn wait_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
-    lock_path(root, "wait", job, addr)
-}
-
-/// The path of the send lock of (job, recipient), named like [`wait_lock_path`].
-fn send_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
-    lock_path(root, "send", job, addr)
-}
-
-fn lock_path(root: &Path, kind: &str, job: &str, addr: &str) -> PathBuf {
     let safe: String = format!("{job}-{addr}")
         .chars()
         .map(|c| {
@@ -423,16 +419,17 @@ fn lock_path(root: &Path, kind: &str, job: &str, addr: &str) -> PathBuf {
             }
         })
         .collect();
-    root.join(names::LOCKS_DIR).join(format!("{kind}-{safe}"))
+    root.join(names::LOCKS_DIR).join(format!("wait-{safe}"))
 }
 
 /// The held lock of a wait for messages (job, recipient): while it lives, delivery leaves new messages to the wait
-/// ([`waiting_for_message`]) instead of waking the recipient. Taken by [`try_wait_lock`]; dropping it lets it go.
+/// ([`waiting_for_message`]) instead of waking the recipient. Taken by [`begin_wait`] and [`try_wait_lock`]; dropping it
+/// lets it go.
 #[derive(Debug)]
 pub struct WaitLock(#[expect(dead_code, reason = "held for its flock until dropped")] File);
 
 /// Free -> held: takes the lock of a wait for messages without waiting. None when another wait holds it (that wait
-/// returns).
+/// returns) or a delivery shares it.
 pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<WaitLock>> {
     let path = wait_lock_path(root, job, addr);
     if let Some(d) = path.parent() {
@@ -450,52 +447,70 @@ pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<WaitLock>
     }
 }
 
-/// Whether the recipient (job, recipient) is waiting for messages in `bnt wait` now (the lock is held). False when the
-/// lock file is missing or cannot be opened.
+/// How a wait for messages begins ([`begin_wait`]).
+#[derive(Debug)]
+pub enum Begin {
+    /// it holds the wait lock: delivery leaves new messages to it
+    Held(WaitLock),
+    /// another wait holds the wait lock (that wait returns with the messages); this one waits without it
+    Other,
+    /// a delivery shares the wait lock ([`SendHold`]): it looked before this wait began and pushes now
+    Sending,
+}
+
+/// Takes the lock of a wait for messages without waiting, and tells apart who holds it when it is held: another wait
+/// holds it alone, a delivery that pushes shares it.
+pub fn begin_wait(root: &Path, job: &str, addr: &str) -> Res<Begin> {
+    let f = crate::sys::open_lock(&wait_lock_path(root, job, addr))?;
+    if crate::sys::try_lock(&f)? {
+        return Ok(Begin::Held(WaitLock(f)));
+    }
+    match f.try_lock_shared() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(Begin::Other),
+        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+    }
+    // no wait holds it: deliveries share it (or let it go meanwhile). Turn the share into the lock, or leave
+    Ok(if crate::sys::try_lock(&f)? {
+        Begin::Held(WaitLock(f))
+    } else {
+        Begin::Sending
+    })
+}
+
+/// Whether the recipient (job, recipient) is waiting for messages in `bnt wait` now (a wait holds the lock). False when
+/// the lock file is missing or cannot be opened, and while only deliveries share it.
 pub fn waiting_for_message(root: &Path, job: &str, addr: &str) -> bool {
     let path = wait_lock_path(root, job, addr);
     let Ok(f) = fs::OpenOptions::new().write(true).open(&path) else {
         return false;
     };
-    matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
+    matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
 }
 
-/// The held send lock of (job, recipient): a delivery holds it inside the recipient's delivery lock from the moment it
-/// decides to push (it saw no wait, or the recipient is an Agent SDK host) until it ends, so it left nothing to a wait.
-/// A wait at its limit that finds the delivery lock held returns without waiting for such a delivery ([`sending`]).
-/// Dropping it removes the file, then lets the lock go.
+/// A delivery's share of the wait lock of (job, recipient) (a shared flock). The look at the wait lock takes it, and the
+/// delivery holds it inside the recipient's delivery lock until it ends, so no wait begins between the look and the
+/// push ([`begin_wait`] returns [`Begin::Sending`] meanwhile). Dropping it lets it go.
 #[derive(Debug)]
-pub struct SendLock {
-    file: File,
-    path: PathBuf,
+pub struct SendHold(#[expect(dead_code, reason = "held for its flock until dropped")] File);
+
+/// What a delivery found at the wait lock of its recipient ([`share_wait_lock`]).
+#[derive(Debug)]
+pub enum WaitLook {
+    /// a wait holds it: leave the messages to that wait
+    Waiting,
+    /// no wait holds it: the delivery shares it until it ends
+    Shared(SendHold),
 }
 
-impl Drop for SendLock {
-    fn drop(&mut self) {
-        // removed while held, so no file is left behind; a wait that opened it before sees it free once the lock goes
-        let _ = fs::remove_file(&self.path);
-        let _ = self.file.unlock();
+/// Looks at the wait lock of (job, recipient) and shares it in the same flock call when no wait holds it.
+pub fn share_wait_lock(root: &Path, job: &str, addr: &str) -> Res<WaitLook> {
+    let f = crate::sys::open_lock(&wait_lock_path(root, job, addr))?;
+    match f.try_lock_shared() {
+        Ok(()) => Ok(WaitLook::Shared(SendHold(f))),
+        Err(fs::TryLockError::WouldBlock) => Ok(WaitLook::Waiting),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
-}
-
-/// Takes the send lock of (job, recipient). Only a delivery holding the recipient's delivery lock takes it, so the only
-/// other holder is a wait's short look ([`sending`]).
-pub fn send_lock(root: &Path, job: &str, addr: &str) -> Res<SendLock> {
-    let path = send_lock_path(root, job, addr);
-    let file = crate::sys::open_lock(&path)?;
-    file.lock()?;
-    Ok(SendLock { file, path })
-}
-
-/// Whether a delivery to (job, recipient) holds the send lock now. False when the file is missing or cannot be opened.
-fn sending(root: &Path, job: &str, addr: &str) -> bool {
-    let Ok(f) = fs::OpenOptions::new()
-        .write(true)
-        .open(send_lock_path(root, job, addr))
-    else {
-        return false;
-    };
-    matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
 }
 
 fn stored_peer(conn: &Connection, term: &str) -> Option<Peer> {
@@ -706,9 +721,14 @@ pub fn wait(
 ) -> Res<Option<Came>> {
     let start = Instant::now();
     let watch_message = want.message || want.any;
-    // hold the lock while waiting for messages (delivery does not hc send; held until return)
+    // hold the lock while waiting for messages (delivery does not hc send; held until return). A delivery that shares
+    // it looked before this wait and pushes now: return at once, so that the push is not made while this wait waits
     let lock = match job {
-        Some(r) if watch_message => try_wait_lock(&l.root, r, addr)?,
+        Some(r) if watch_message => match begin_wait(&l.root, r, addr)? {
+            Begin::Held(w) => Some(w),
+            Begin::Other => None,
+            Begin::Sending => return Ok(Some(Came::Sending)),
+        },
         _ => None,
     };
     // back to wait --pr after reviews or comments were told (closes the "read" step of next)
@@ -894,21 +914,13 @@ pub fn wait(
             // after them: a delivery that saw the wait lock held has ended before this read (its message is seen), one
             // that comes during it finds the delivery lock held and sends nothing (the wait's return makes the
             // recipient read), and one after it sees the sent record when it reads again.
-            // When the delivery lock is held by a delivery that pushes (it holds the send lock), return without the
-            // read and do not wait for its send: it saw no wait lock, so it took the delivery lock before this wait
-            // took the wait lock and has held it since; no delivery left a message to this wait, and what it pushes is
-            // not returned here
+            // No delivery to this recipient pushes while this wait holds its lock (a delivery that pushes shares it),
+            // so the delivery lock is held here only by deliveries that leave the message to this wait and other short
+            // holders
             let _deliver = match (&lock, job) {
                 (Some(_), Some(r)) => {
                     match l.read(|tx| crate::context::latest_term(tx, addr, Some(r)))? {
-                        Some(t) => match deliver::try_deliver_lock(&l.root, &t.name)? {
-                            Some(f) => Some(f),
-                            None if sending(&l.root, r, addr) => {
-                                drop(lock);
-                                return Ok(None);
-                            }
-                            None => Some(deliver::deliver_lock(&l.root, &t.name)?),
-                        },
+                        Some(t) => Some(deliver::deliver_lock(&l.root, &t.name)?),
                         None => None,
                     }
                 }
