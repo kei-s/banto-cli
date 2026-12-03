@@ -34,7 +34,7 @@ const ONE_LINE: &[&str] = &["VERIFY", "NONZERO", "SETUP", "REVIEW", "MODEL", "WA
 /// How to fix the format (the fix of exit 5).
 pub fn format_fix() -> String {
     format!(
-        "write each heading once at the start of a line: GOAL:, SCOPE: (first line {PATHS_LABEL}: <glob>, …), ACCEPTANCE:, VERIFY: (one line), NONZERO: failure|artifact (optional), SETUP: (one line; none if nothing), FORBIDDEN: (first line {PATHS_LABEL}: <glob>, …), NOTES:, REVIEW: yes|no, MODEL: (optional), WAVE: an integer 1 or more (optional) (template: ~/{}/{})",
+        "write each heading once at the start of a line: GOAL:, SCOPE: (first line {PATHS_LABEL}: <glob>, …), ACCEPTANCE:, VERIFY: (one line), NONZERO: failure|artifact (optional), SETUP: (one line; none if nothing), FORBIDDEN: (first line {PATHS_LABEL}: <glob>, …), NOTES:, REVIEW: yes|no, MODEL: (optional), WAVE: an integer 1 or more (optional; no WAVE: is wave 0) (template: ~/{}/{})",
         names::DOCS_DIR_REL,
         names::BRIEF_DOC
     )
@@ -188,7 +188,9 @@ pub fn parse(text: &str) -> Result<Brief, Vec<String>> {
         Some(v) => match first_word(&v).parse::<i64>() {
             Ok(n) if n >= 1 => Some(n),
             _ => {
-                errs.push(format!("WAVE: takes an integer 1 or more ({v})"));
+                errs.push(format!(
+                    "WAVE: takes an integer 1 or more ({v}); no WAVE: is wave 0"
+                ));
                 None
             }
         },

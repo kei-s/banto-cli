@@ -221,6 +221,10 @@ pub const PLUGIN_DIR_REL: &str = claude::PLUGIN_DIR_REL;
 pub struct TrustPrompt {
     pub mark: &'static str,
     pub keys: &'static [&'static str],
+    /// A text the agent leaves on the screen when it quits at the prompt (the "no" choice), when known.
+    pub quit_mark: Option<&'static str>,
+    /// How a person trusts the folder by hand (said in the failure when the prompt could not be passed).
+    pub by_hand: &'static str,
 }
 
 /// The files the agent reads by itself from the folder it starts in (the banto home writes `main`; bnt never writes
@@ -282,6 +286,8 @@ pub enum InputBox {
     Text(String),
     /// the input box holds something that cannot be read as text (a shell mode, …); it holds the raw text
     Unreadable(String),
+    /// the kind's screen is not read (codex): whether its input box is up is not known
+    NotRead,
 }
 
 /// The MCP state of one server in a session ([`mcp_states`]).
@@ -491,6 +497,15 @@ pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
     match kind {
         AgentKind::Claude => claude::input_box_state(screen),
         AgentKind::Codex => codex::input_box(screen),
+    }
+}
+
+/// Whether the agent's own frame is on the screen (for claude: a rule of its input box or its `⏵⏵` mode line); a kind
+/// whose screen is not read has none.
+pub fn shows_frame(kind: AgentKind, screen: &str) -> bool {
+    match kind {
+        AgentKind::Claude => claude::shows_frame(screen),
+        AgentKind::Codex => false,
     }
 }
 

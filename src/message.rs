@@ -1087,15 +1087,75 @@ pub fn parse_choice(s: &str) -> Res<BTreeMap<u32, u32>> {
     Ok(out)
 }
 
+/// A flow approval: the `--approve` value, the always-ask item that makes the commands require it (None: always
+/// required) and what it lets through (`bnt help ask-rules` lists them from here).
+pub struct FlowApproval {
+    pub name: &'static str,
+    pub ask: Option<&'static str>,
+    /// the `bnt` commands that check it (without the binary name)
+    pub cmds: &'static [&'static str],
+    /// what it lets through
+    pub what: &'static str,
+}
+
 /// The flow approvals (make, merge, discard, install). install is the production install after the PR is merged.
-const FLOW_APPROVALS: [&str; 4] = ["pr", "merge", "discard", "install"];
+pub const FLOW_APPROVALS: [FlowApproval; 4] = [
+    FlowApproval {
+        name: "pr",
+        ask: Some(crate::flow::ASK_PR),
+        cmds: &["pr create"],
+        what: "creating the PR",
+    },
+    FlowApproval {
+        name: "merge",
+        ask: Some(crate::flow::ASK_MERGE),
+        cmds: &["automerge enable", "merge --to-base"],
+        what: "merging into the base",
+    },
+    FlowApproval {
+        name: "discard",
+        ask: Some(crate::flow::ASK_DISCARD),
+        cmds: &["cleanup --discard"],
+        what: "throwing away a task that is not merged; it cannot go with other approvals",
+    },
+    FlowApproval {
+        name: "install",
+        ask: None,
+        cmds: &["self install"],
+        what: "the production install after the PR is merged",
+    },
+];
+
+/// The lines of `bnt help ask-rules` that say when each flow approval is needed (from [`FLOW_APPROVALS`]).
+pub fn flow_approvals_help() -> String {
+    let mut s = String::from(
+        "Approvals (an answer with --approve <name>; a text answer is not an approval):\n",
+    );
+    for a in &FLOW_APPROVALS {
+        let when = match a.ask {
+            Some(ask) => format!("when {ask} is in the always-ask list"),
+            None => "always".to_string(),
+        };
+        let cmds = a
+            .cmds
+            .iter()
+            .map(|c| format!("{BIN} {c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        s.push_str(&format!(
+            "- {} ({when}): {}. Checked by {cmds}\n",
+            a.name, a.what
+        ));
+    }
+    s
+}
 
 /// The table of the flow approvals followed by the always-ask category names (in the order of `config::ASK_ITEMS`).
 const APPROVAL_LIST: [&str; FLOW_APPROVALS.len() + crate::config::ASK_ITEMS.len()] = {
     let mut out = [""; FLOW_APPROVALS.len() + crate::config::ASK_ITEMS.len()];
     let mut i = 0;
     while i < FLOW_APPROVALS.len() {
-        out[i] = FLOW_APPROVALS[i];
+        out[i] = FLOW_APPROVALS[i].name;
         i += 1;
     }
     let mut j = 0;

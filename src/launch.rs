@@ -50,6 +50,7 @@ impl Launch {
             term: &self.term,
             bind: &self.bind,
             agent: self.agent,
+            cwd: &self.cwd,
         }
     }
 }

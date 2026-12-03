@@ -256,6 +256,16 @@ pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
     })
 }
 
+/// Where a task's VERIFY runs (for the worker and the lead alike). A git job runs it in the task's worktree `wt`. A job
+/// without one (scratch, external) gets only an empty folder there and writes its output to the job's reports/, so it runs
+/// in the job folder, and a relative path such as `reports/<file>` means the same file for everyone.
+pub fn verify_dir(root: &Path, r: &JobFull, wt: PathBuf) -> PathBuf {
+    match r.kind {
+        JobKind::Repo | JobKind::Machine => wt,
+        JobKind::Scratch | JobKind::External => crate::launch::job_dir(root, &r.name),
+    }
+}
+
 /// Copies the untracked files matched by `.worktreeinclude` (`.env` and the like) into the worktree. Returns how many.
 pub fn copy_worktreeinclude(repo: &Path, wt: &Path) -> Res<usize> {
     let inc = repo.join(".worktreeinclude");
@@ -537,6 +547,39 @@ fn should_answer(last: &mut Option<(Option<PathBuf>, u32)>, key: Option<PathBuf>
     }
 }
 
+crate::word::word_enum! {
+    /// What a launch last saw when it stopped with exit 5 (events [`names::OP_BOOT_STUCK`], `seen`).
+    pub enum Seen {
+        /// the trust prompt was still up
+        TrustDialog => "trust-dialog",
+        /// the agent quit at the trust prompt and only the shell is left
+        AgentGone => "agent-gone",
+        /// another prompt (an added-folder prompt bnt does not answer)
+        Other => "other",
+    }
+}
+
+/// What a launch last saw: the kind, the last hc status (`none` when it had none) and the end of the screen.
+#[derive(Debug)]
+pub struct LastSeen {
+    pub kind: Seen,
+    pub state: String,
+    pub msg: String,
+    /// the last non-empty lines of the screen on one line (short; the full screen is in `hc read`)
+    pub tail: String,
+}
+
+/// The last non-empty lines of a screen joined with ` | `, cut to a few hundred characters.
+fn tail_line(scr: &str) -> String {
+    let lines: Vec<&str> = scr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let joined = lines[lines.len().saturating_sub(5)..].join(" | ");
+    joined.chars().take(300).collect()
+}
+
 /// The terminal being launched, for [`wait_started`] (the job, the role kind, the terminal and the bind that the
 /// SessionStart hook binds)
 pub struct Boot<'a> {
@@ -546,6 +589,8 @@ pub struct Boot<'a> {
     pub bind: &'a str,
     /// the agent in the terminal (its trust prompt, and whether it needs the SessionStart mark)
     pub agent: crate::agent::AgentKind,
+    /// the folder the agent starts in (the one its trust prompt asks about)
+    pub cwd: &'a Path,
 }
 
 impl Boot<'_> {
@@ -562,7 +607,9 @@ impl Boot<'_> {
 /// prompt is up (state null), it answers with `down enter` only when the folder on the screen is one of the `add_dirs`
 /// bnt passed (the path is checked on every send; any other is not answered and is told about at the timeout). An
 /// answered screen that stays is answered again (`should_answer`). When it cannot be confirmed within the limit:
-/// stopped at a prompt is exit 5 (with the end of the screen), an ended terminal is exit 13, and otherwise (the
+/// stopped at a prompt is exit 5 (with the end of the screen; the events row [`names::OP_BOOT_STUCK`] keeps the last hc
+/// status and the end of the screen; the agent's quit words on the screen end it at once with exit 5, as nothing more
+/// should be typed into the shell left), an ended terminal is exit 13, and otherwise (the
 /// terminal lives and shows no prompt; usually just slow under load) it is not a failure: it returns a `pending` line
 /// and writes [`names::OP_BOOT_PENDING`] in events (when it binds later, `bind_session` writes
 /// [`names::OP_BOOT_CONFIRMED`]). An agent that needs the SessionStart mark ([`Boot::needs_mark`]) counts as started
@@ -596,10 +643,50 @@ pub fn wait_started(
     let mut answered = Answered::default();
     // the last screen answered (kind and path) and the rereads since the answer
     let mut last: Option<(Option<PathBuf>, u32)> = None;
+    // the last hc status seen (state, msg; `none` when it had none)
+    let mut status: (String, String);
+    // writes what was seen in events and gives the failure (exit 5)
+    let stuck = |l: &mut Ledger,
+                 kind: Seen,
+                 status: &(String, String),
+                 scr: &str,
+                 what: String,
+                 fix: String| {
+        let seen = LastSeen {
+            kind,
+            state: status.0.clone(),
+            msg: status.1.clone(),
+            tail: tail_line(scr),
+        };
+        l.write(|tx| {
+            crate::context::record_boot_stuck(tx, boot.job, boot.role, term, boot.bind, &seen)
+        })?;
+        Ok::<_, Fail>(Fail::new(
+            Code::Guard,
+            format!("{what} (end of the screen):\n{}", tail(scr, 10)),
+            fix,
+        ))
+    };
+    let by_hand = || {
+        let again = match boot.role {
+            crate::context::RoleKind::Lead => format!("run {BIN} reopen {}", boot.job),
+            crate::context::RoleKind::Worker
+            | crate::context::RoleKind::Reviewer
+            | crate::context::RoleKind::Banto
+            | crate::context::RoleKind::Ui => "run the same command again".to_string(),
+        };
+        format!(
+            "trust the folder by hand: {} ({}). Then stop the terminal (hc kill {term}) and {again} (it is written in the ledger: {BIN} show {} --full)",
+            prompt.by_hand,
+            boot.cwd.display(),
+            boot.job
+        )
+    };
     loop {
         // a state shows during the trust prompt too (blocked); that does not count as running
         let (scr, dialog) = match status_state(path, term) {
             Some(Ok(st)) => {
+                status = (st.state.clone(), st.msg.clone());
                 if st.state != "blocked" {
                     if !boot.needs_mark() || bound(l) {
                         return Ok(answered);
@@ -627,24 +714,45 @@ pub fn wait_started(
             // SessionStart came after the trust and added-folder prompts: the agent started
             _ if bound(l) => return Ok(answered),
             None => {
+                status = (String::from("none"), String::new());
                 let scr = screen(path, term);
                 let d = dialog_of(&scr, false, prompt.mark);
                 (scr, d)
             }
         };
+        // the agent quit at the trust prompt (the words it leaves are on the screen): only the shell is left, so do not
+        // type anything more into it
+        if prompt.quit_mark.is_some_and(|m| scr.contains(m)) {
+            return Err(stuck(
+                l,
+                Seen::AgentGone,
+                &status,
+                &scr,
+                format!(
+                    "the agent in terminal {term} quit at the trust prompt (the folder is not trusted); only the shell is left"
+                ),
+                by_hand(),
+            )?);
+        }
         let mut refused = None;
         let at_prompt = dialog.is_some();
+        let trust_up = matches!(dialog, Some(Dialog::Trust));
         match dialog {
             Some(Dialog::Trust) => {
                 if !allow_trust {
-                    return Err(Fail::new(
-                        Code::Guard,
+                    return Err(stuck(
+                        l,
+                        Seen::TrustDialog,
+                        &status,
+                        &scr,
                         format!(
-                            "terminal {term} is stuck at the trust prompt (a folder outside the workspace):\n{}",
-                            tail(&scr, 10)
+                            "terminal {term} is stuck at the trust prompt (a folder outside the workspace)"
                         ),
-                        format!("a person checks the screen and answers (hc keys {term} …)"),
-                    ));
+                        format!(
+                            "a person checks the screen and answers (hc keys {term} …), or {}",
+                            by_hand()
+                        ),
+                    )?);
                 }
                 if should_answer(&mut last, None) {
                     let _ = hc::keys(path, term, prompt.keys);
@@ -694,22 +802,36 @@ pub fn wait_started(
                 }
                 return Ok(answered);
             }
-            let why = refused.map_or_else(String::new, |d| {
-                format!(
-                    "\nThe added-folder prompt ({d}) was not answered: it is not a folder bnt passed to --add-dir"
-                )
-            });
-            return Err(Fail::new(
-                Code::Guard,
-                format!(
-                    "cannot confirm in {} s that terminal {term} started (end of the screen):\n{}{why}",
-                    max.as_secs(),
-                    tail(&scr, 10)
-                ),
-                format!(
-                    "look at the screen with hc read {term} and deal with it (it is written in the ledger)"
-                ),
-            ));
+            let secs = max.as_secs();
+            let fail = if trust_up {
+                stuck(
+                    l,
+                    Seen::TrustDialog,
+                    &status,
+                    &scr,
+                    format!(
+                        "cannot confirm in {secs} s that terminal {term} started: the trust prompt is still up (hc state {}; the answer {} did not take)",
+                        status.0,
+                        prompt.keys.join(" ")
+                    ),
+                    by_hand(),
+                )?
+            } else {
+                let why = refused.map_or_else(String::new, |d| {
+                    format!(": the added-folder prompt ({d}) was not answered, it is not a folder bnt passed to --add-dir")
+                });
+                stuck(
+                    l,
+                    Seen::Other,
+                    &status,
+                    &scr,
+                    format!("cannot confirm in {secs} s that terminal {term} started{why}"),
+                    format!(
+                        "look at the screen with hc read {term} and deal with it (it is written in the ledger)"
+                    ),
+                )?
+            };
+            return Err(fail);
         }
         std::thread::sleep(poll);
     }
@@ -812,7 +934,7 @@ pub fn worker_tx(
         Some(&r.name),
         "lead",
         "note",
-        &json!({"op": "worker", "task": task, "term": term, "model": model, "brief_sha": brief_sha,
+        &json!({"op": names::OP_WORKER_LAUNCH, "task": task, "term": term, "model": model, "brief_sha": brief_sha,
                "wt": wt.path.display().to_string(), "branch": wt.branch}),
     )?;
     Ok(())
