@@ -1,6 +1,6 @@
 # The load gate is off unless a threshold is set
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #24
 
 ## Context
 
