@@ -10,7 +10,10 @@
 //!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
 //!   it waits for a permission, or it went down; without a name, when one waits for a permission (now) or went down after
 //!   the wait began. An awaiting worker ([`unreported_workers`]) returns without a name even when it was already down at
-//!   the start (to restart it). When an awaiting worker's terminal stays stopped ([`worker_stopped_since`]) for
+//!   the start (to restart it), once per launch: the return is written in the ledger ([`names::OP_GONE_TOLD`]) and a
+//!   later wait does not return on the same launch again ([`gone_unseen`]); nor while the gate holds the relaunch of
+//!   that task (a worker step it refused, [`loadgate::pending_refusals`]; the wait waits for the gate instead). bnt next
+//!   still shows the worker. When an awaiting worker's terminal stays stopped ([`worker_stopped_since`]) for
 //!   `BANTO_WORKER_IDLE_MS` ([`WORKER_IDLE_MS`] by default), it returns without a name and with `--worker`
 //!   ([`Came::Stopped`]; the time is counted within the call)
 //! - A wait for messages (`--message` or no name, within a job) holds `locks/wait-<job>-<recipient>` while it waits.
@@ -36,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
+use serde_json::json;
 
 use crate::deliver;
 use crate::env::Env;
@@ -495,6 +499,46 @@ fn worker_own_verify(conn: &Connection, job: &str, task: &str, run: i64) -> Res<
     Ok(unreported_workers(conn, job)?.contains_key(task))
 }
 
+/// Whether a wait should tell that the awaiting worker `task` (terminal `term`) ended: not when a wait already told it
+/// for the same launch (a note [`names::OP_GONE_TOLD`] after the last [`names::OP_WORKER_LAUNCH`] of the task; a
+/// relaunch keeps the terminal name, so the launch row tells them apart), and not when the gate refused the worker step
+/// of the task and it was not run again yet (the wait waits for the gate, [`Came::Gate`]).
+fn gone_unseen(conn: &Connection, job: &str, task: &str, term: &str) -> Res<bool> {
+    let told: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events g WHERE g.job=?1 AND g.ev='note' AND json_extract(g.data, '$.op')=?4
+           AND json_extract(g.data, '$.task')=?2 AND json_extract(g.data, '$.term')=?3
+           AND g.seq > coalesce((SELECT max(w.seq) FROM events w WHERE w.job=?1 AND w.ev='note'
+                                 AND json_extract(w.data, '$.op')=?5 AND json_extract(w.data, '$.task')=?2), 0))",
+        params![job, task, term, names::OP_GONE_TOLD, names::OP_WORKER_LAUNCH],
+        |r| r.get(0),
+    )?;
+    if told {
+        return Ok(false);
+    }
+    let gated = loadgate::pending_refusals(conn, Some(job))?
+        .iter()
+        .any(|w| w.cmd == loadgate::CMD_WORKER && w.task == task);
+    Ok(!gated)
+}
+
+/// Unseen -> told: writes that `addr`'s wait told that the worker `task` (terminal `term`) ended, when no wait did
+/// yet ([`gone_unseen`], read again inside the write). False when another wait told it first.
+fn tell_gone(l: &mut Ledger, addr: &str, job: &str, task: &str, term: &str) -> Res<bool> {
+    l.write_quiet(|tx| {
+        if !gone_unseen(tx, job, task, term)? {
+            return Ok(false);
+        }
+        crate::message::event(
+            tx,
+            Some(job),
+            addr,
+            "note",
+            &json!({"op": names::OP_GONE_TOLD, "task": task, "term": term}),
+        )?;
+        Ok(true)
+    })
+}
+
 /// Returns the oldest worker step of the job that the gate refused, when the gate is open for it. A wait that will run
 /// it again returns only when it gets the token.
 fn gate_opened(l: &mut Ledger, g: &GateWatch, job: &str) -> Res<Option<loadgate::GateWait>> {
@@ -691,12 +735,15 @@ pub fn wait(
                 }
                 _ => false,
             };
-            // an awaiting worker: ended (even if already at the start), or stopped past the threshold
-            match now {
-                Some(Peer::Gone) if awaiting => {
-                    return Ok(Some(Came::Stopped(k.clone(), t.clone(), Peer::Gone)));
+            // an awaiting worker: ended (even if already at the start; once per launch, not while the gate holds its
+            // relaunch), or stopped past the threshold
+            match (now, job) {
+                (Some(Peer::Gone), Some(r)) if awaiting => {
+                    if l.read(|tx| gone_unseen(tx, r, k, t))? && tell_gone(l, addr, r, k, t)? {
+                        return Ok(Some(Came::Stopped(k.clone(), t.clone(), Peer::Gone)));
+                    }
                 }
-                Some(p) if stopped => {
+                (Some(p), _) if stopped => {
                     let since = *idle_since.entry(k.clone()).or_insert_with(Instant::now);
                     if since.elapsed() >= idle {
                         return Ok(Some(Came::Stopped(k.clone(), t.clone(), p)));
