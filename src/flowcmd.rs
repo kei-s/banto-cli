@@ -379,7 +379,7 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
             if o.way == flow::Way::Serial {
                 if o.merged {
                     println!(
-                        "Merged serially: PR {} (head {}, {}; the checks to wait for had passed)",
+                        "Merged serially: PR {} (head {}, {}; GitHub showed it mergeable)",
                         o.number,
                         flow::short(&o.head),
                         o.method
@@ -387,29 +387,24 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
                     println!("{NEXT_MARK}{BIN} next (install and cleanup after the merge)");
                 } else {
                     println!(
-                        "Queued for serial merge: PR {} (head {}, {}, unfinished checks: {})",
+                        "Queued for serial merge: PR {} (head {}, {}, GitHub shows: {})",
                         o.number,
                         flow::short(&o.head),
                         o.method,
-                        if o.waiting.is_empty() {
-                            "-".to_string()
-                        } else {
-                            o.waiting.join(",")
-                        }
+                        o.waiting
                     );
                     println!(
-                        "{NEXT_MARK}do not push. Wait: {} (when the checks pass, {BIN} next gives {BIN} automerge enable, which checks the approved head and merges)",
+                        "{NEXT_MARK}do not push. Wait: {} (when GitHub shows it mergeable, {BIN} next gives {BIN} automerge enable, which checks the approved head and merges)",
                         crate::wait::bg_step("--pr --message")
                     );
                 }
                 return Ok(());
             }
             println!(
-                "Enabled auto-merge: PR {} (head {}, {}, required checks: {})",
+                "Enabled auto-merge: PR {} (head {}, {})",
                 o.number,
                 flow::short(&o.head),
-                o.method,
-                o.checks
+                o.method
             );
             if let Some(how) = &o.how {
                 println!(
@@ -418,7 +413,7 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
                 );
             }
             println!(
-                "{NEXT_MARK}do not push. {BIN} finish hold --result success (first line of the body: waiting for auto-merge). Do not wait with {BIN} wait --pr: while held, bnt watches the PR: on merged it reopens the job itself, and it wakes the banto on closed without merge, a failed required check or auto-merge off; the reopen brings you back to {BIN} next"
+                "{NEXT_MARK}do not push. {BIN} finish hold --result success (first line of the body: waiting for auto-merge). Do not wait with {BIN} wait --pr: while held, bnt watches the PR: on merged it reopens the job itself, and it wakes the banto on closed without merge, behind, conflict, a failed required check or auto-merge off; the reopen brings you back to {BIN} next"
             );
             Ok(())
         }

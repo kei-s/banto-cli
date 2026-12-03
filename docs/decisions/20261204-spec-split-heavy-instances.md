@@ -135,6 +135,20 @@ module is still named whole by one job, so a new line goes there.
 
 With `models` and `spec`, a run has 18 jobs, under the 20 jobs a free plan runs at once.
 
+### After the second merge of main
+
+Main added `LandPr` with the constants `LAND_AFTER` and `LAND_PR_BLOCKS` to `Mail`, `LandEnable` with
+`LAND_SKIPS_GATE` to `Approval`, and the lines MailLandAfter, MailLandPrBlocks and ApprovalLandSkipsGate. The parts
+give the new constants `false`, as main's other instances do, and `stepPlan` has `LandEnable`, so `step` is still
+`stepPlan` with `GRANTS` for every answer. `LandPr` keeps `surf' = surf` (it changes only `lsync`), so the Mail
+partition still holds. The eight parts were run again on this Mac: the same states and depths as above.
+
+The three new lines took 43, 42 and 11 s in one CI run of main (47177801963), where MailLandBlocksOnSync took 39 s of
+its max 57 s; scaled the same way, about 63, 62 and 16 s. The `Mail -...` job (276 s, and MailTellNoMark of the first
+merge) and the `Approval -...` job (267 s) have no room for them, so they get a job of their own, `MailLandAfter
+MailLandPrBlocks ApprovalLandSkipsGate` (about 141 s), and the two jobs leave them out. Seventeen jobs run the 120
+lines; with `models` and `spec`, a run has 19 jobs.
+
 ## Options not chosen
 
 - Smaller bounds (for example `K_MAIL` below 29 for MailLeadRead): a smaller K that still passes proves more, and it

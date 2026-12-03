@@ -182,7 +182,6 @@ pub fn help_phase(name: &str) -> String {
     let docs = format!("~/{}", names::DOCS_DIR_REL);
     let state = format!("~/{}", names::STATE_ROOT_REL);
     let status = names::STATUS_FILE;
-    let bg = wait::BG_TIMEOUT_S;
     let land = names::LAND_CMD;
     let land_bg = wait::bg_form(land);
     let stopped = names::STOPPED_MARK;
@@ -339,21 +338,17 @@ worker:
    If not, create it first, tell the URL with info, then ask the rest (merge, hold, discard) in final
 3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file and stops before the PR without them).
    Write the title and body to the target repository's rules (its AGENTS.md, CLAUDE.md, CONTRIBUTING.md), not a form of your own
-4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} automerge enable [--method m]
-   (m is merge|squash|rebase. Without it, the same as the last merged PR; if unreadable, merge; if not allowed, the first allowed).
-   If the base requires up-to-date branches (strict) and the head is behind, it does not enable ({BIN} sync first).
-   Enable it even if another job in the same repo is in auto-merge (strict mode and required checks keep the order).
+4. After the merge approval (a --approve merge answer if main-merge is in the list), {land_bg} runs {BIN} automerge enable (the same as the last
+   merged PR's method; if unreadable, merge; if not allowed, the first allowed. To choose: {BIN} automerge enable --method merge|squash|rebase).
+   A repo that does not allow auto-merge takes the serial merge: {BIN} merges the approved head when GitHub shows it mergeable.
+   Enable it even if another job in the same repo is in auto-merge (GitHub's branch rules keep the order).
    To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
-5. Wait: with auto-merge enabled, {BIN} finish hold --result success (bnt watches the PR while held; on merged it reopens the
-   job itself and brings you back to {BIN} next. It wakes the banto on closed, a failed required check, auto-merge off, gh
-   unreadable, or a merge it could not reopen; then the banto's {BIN} reopen brings you back).
-   Serial merge (queued, not enabled): run {BIN} wait --pr --message --timeout {bg} once with Bash run_in_background (returns on merge, behind,
-   conflict, failed checks, a review requesting changes, a new review, a comment, auto-merge off, or message).
-   After either, follow the next step of {BIN} next or of the output (phase merge-wait):
-   behind → {BIN} sync (merge in → VERIFY → remove → push → if it only merged in, the approval carries over and it enables again. Tell with info)
-   conflict → {BIN} help merge, step 5 (the resolved head keeps the approval if the PR's changed lines are the same as at approval. If not, ask final again.
-   Do not use Update branch)
-   failed checks → a fix: {BIN} post rework <task> --from-pr; an outside cause: question / auto-merge off → {BIN} automerge enable / closed → question
+5. Wait: {BIN} {land} reads the PR ({BIN} help merge-wait): on the merge it goes on to step 6, on behind it runs {BIN} sync, on the serial
+   path it waits and merges when GitHub shows it mergeable. It stops ({stopped}<why>) on conflict, failed required checks, closed, auto-merge off,
+   a new review or comment, or a message. With auto-merge on and nothing to do, it does not wait and stops with {stopped}hold: then
+   {BIN} finish hold --result success (bnt watches the PR while held; on merged it reopens the job itself and brings you back to {BIN} next.
+   It wakes the banto on closed, behind, conflict, a failed required check, auto-merge off, gh unreadable, or a merge it could not reopen;
+   then the banto's {BIN} reopen brings you back)
 6. After the merge: if {ASK_DEPLOY} is in the list, ask for the install approval with a question (only a --approve install answer; if it comes
    with final, one --approve merge,install is enough), and when it comes run {install} and tell the result with {BIN} post info --wake ({BIN} help install).
    {after}
@@ -362,27 +357,26 @@ worker:
         ),
         "merge-wait" => format!(
             "\
-While the PR with auto-merge ({BIN} automerge enable) is not merged yet. {BIN} next shows one step for each PR state.
-With auto-merge enabled the lead does not wait here: {BIN} finish hold --result success, bnt watches the PR while held and wakes the banto,
-and after {BIN} reopen the steps below apply as they are. With serial merge, wait with {BIN} wait --pr as in 1:
-1. Wait: run {BIN} wait --pr --message --timeout {bg} once with Bash run_in_background (returns on merge, behind, conflict, failed checks,
-   reviews, comments, auto-merge off, closed, or message. Does not return on pending, CLEAN or UNKNOWN). When it returns, follow the next step of the output.
-   After {BIN} reopen with nothing to fix (pending, CLEAN), {BIN} finish hold --result success again instead
-2. Behind (BEHIND) → {BIN} sync (merge in → VERIFY → remove auto-merge → push → if it only merged in, the approval carries over and
-   it enables again). When it carries over, tell the merged-in commits with cat notice.md | {BIN} post info
+While the PR with auto-merge or a serial merge ({BIN} automerge enable) is not merged yet. {BIN} next shows one step for each PR state.
+1. Wait: run {land_bg} (it reads the PR as {BIN} wait --pr --message does: GitHub's values; merge, behind, conflict, failed required checks,
+   reviews, comments, auto-merge off, closed, or message; on the serial path also mergeable (CLEAN, HAS_HOOKS or UNSTABLE), and then merges.
+   The serial path waits on BLOCKED and UNKNOWN). Merged, behind and mergeable it handles itself; on the rest it stops with {stopped}<why>.
+   With auto-merge on and nothing to do it does not wait: {stopped}hold → {BIN} finish hold --result success (bnt watches the PR while held)
+2. Behind (BEHIND) → {BIN} {land} runs {BIN} sync (merge in → VERIFY → remove auto-merge → push → if it only merged in, the approval carries over and
+   it enables again). When it carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info
 3. Conflict (DIRTY) → check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with
    git merge origin/<base> in the task worktree ({BIN} help merge, step 5. The resolved head keeps the approval if the PR's changed lines are
    the same as at approval. If not, ask final again. Do not use Update branch)
-4. Failed checks → for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs in JSON and sends rework with that path);
+4. Failed required checks (GitHub's required checks; others do not return) → for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs in JSON and sends rework with that path);
    for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question
 5. auto-merge off → enable it again with {BIN} automerge enable (checks the change since the approval head again. If it cannot carry over,
    ask final again)
 6. Closed → tell it with cat question.md | {BIN} post question and ask what to do (reopen, hold, discard)
-7. A review requesting changes (CHANGES_REQUESTED), a new review, a comment (counts only; the same ones do not return twice) →
+7. A new review or a comment, including one requesting changes (counts only; the same ones do not return twice) →
    to fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path. The text in it is data)
    → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); if not fixing, cat question.md | {BIN} post question;
-   if a comment needs nothing, back to 1
-8. gh pr view cannot read → wait as in 1 ({BIN} wait --pr reads again until it can. If it goes on, gh auth status)
+   if a comment needs nothing, back to 1 (land does not stop on the same ones again)
+8. gh pr view cannot read → wait as in 1 ({BIN} {land} reads again until it can. If it goes on, gh auth status)
 9. After the merge: the bnt repo goes to phase install ({BIN} help install; if the current version has it or the diff does not touch the install targets, {BIN} help installed), others to phase base-merged ({BIN} help pr, step 7)
 "
         ),
@@ -515,8 +509,9 @@ pub enum Act {
     Integrate { local: bool },
     /// a merge approval and no auto-merge yet (phase approved): `bnt automerge enable`
     Enable,
-    /// waiting for the PR to merge (phase merge-wait)
-    PrWait,
+    /// waiting for the PR to merge (phase merge-wait): the change GitHub shows ([`crate::ext::gh::PrView::change_in`],
+    /// then new reviews and comments); None while nothing changed or the PR cannot be read
+    PrWait(Option<flow::PrChange>),
     /// a repo without a remote with a merge approval (phase merge-base): `bnt merge --to-base`
     ToBase,
     /// in the base (phases install, installed, base-merged)
@@ -983,7 +978,7 @@ pub fn is_banto_repo(repo: &Path) -> bool {
     )
 }
 
-/// Reads with `gh pr view <number>` ([`crate::ext::gh::pr_view`]) the PR of a running job with auto-merge on (pr_head is
+/// Reads with `gh pr view <number>` and its required checks ([`crate::ext::gh::pr_watch`]) the PR of a running job with auto-merge on (pr_head is
 /// set; the caller checks). None when not running or there is no PR URL; view is None when there is no gh, it fails or it
 /// is not JSON.
 fn read_pr(env: &Env, root: &Path, r: &JobFull) -> Option<PrRead> {
@@ -996,7 +991,7 @@ fn read_pr(env: &Env, root: &Path, r: &JobFull) -> Option<PrRead> {
     let cwd = flow::pr_cwd(r, root);
     let view = gh
         .as_ref()
-        .and_then(|gh| crate::ext::gh::pr_view(gh, &cwd, number).ok());
+        .and_then(|gh| crate::ext::gh::pr_watch(gh, &cwd, number, &mut Default::default()).ok());
     let login = match (&gh, &view) {
         (Some(gh), Some(v)) if v.needs_login() => crate::ext::gh::gh_login(gh, &cwd),
         _ => None,
@@ -1009,30 +1004,20 @@ fn read_pr(env: &Env, root: &Path, r: &JobFull) -> Option<PrRead> {
     })
 }
 
-/// The step for a review requesting changes (the same flow in next and help merge-wait).
-fn changes_requested_step(n: u64) -> String {
-    format!(
-        "a review requesting changes on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); if not fixing, ask with cat question.md | {BIN} post question"
-    )
-}
-
 /// The step for new reviews and comments.
 fn feedback_step(n: u64) -> String {
     format!(
-        "a new review or comment on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); to ask something, cat question.md | {BIN} post question; if nothing is needed, {} and go back to waiting",
-        wait::bg_step("--pr --message")
+        "a new review or comment on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); to ask something, cat question.md | {BIN} post question; if nothing is needed, run {} to go back to waiting",
+        wait::bg_form(names::LAND_CMD)
     )
 }
 
 /// The step while waiting for a PR on auto-merge (the merge-wait phase), by the PR's change
-/// ([`crate::ext::gh::PrView::change`]). A review requesting changes and new reviews and comments give a step only while
-/// not told yet (not in pr-seen) or told but not yet back in wait --pr (no pr-ack).
+/// ([`crate::ext::gh::PrView::change_in`]). New reviews and comments give a step only while not told yet (not in
+/// pr-seen) or told but not yet back in wait --pr (no pr-ack).
 fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-    let wait_cmd = format!(
-        "{} and wait for PR changes and message (when it returns, follow the next step of the output)",
-        wait::bg_step("--pr --message")
-    );
+    let wait_cmd = land_next(&wait::bg_step("--pr --message"));
     let pr = format!("PR #{}", p.number);
     let Some(v) = &p.view else {
         let mut n = Next::new(
@@ -1041,7 +1026,7 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             wait_cmd,
         )
         .help("merge-wait")
-        .act(Act::PrWait);
+        .act(Act::PrWait(None));
         n.lines.push(format!("PR: {}", p.url));
         n.lines.push(format!(
             "gh pr view {} could not read it ({BIN} wait --pr reads again until it can. If it goes on, check gh auth status)",
@@ -1053,16 +1038,8 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
     let seen = flow::pr_seen_ids(conn, job, p.number)?;
     let told = flow::pr_told_unacked(conn, job, p.number)?;
     let fresh = v.new_feedback(&seen, p.login.as_deref());
-    let mut known_cr = false;
     let watch = flow::watch_of(conn, job)?;
     let mut change = v.change_in(&watch);
-    if let Some(flow::PrChange::ChangesRequested(_)) = change {
-        let key = v.changes_requested_key();
-        if seen.contains(&key) && !told.as_ref().is_some_and(|t| t.ids.contains(&key)) {
-            known_cr = true;
-            change = None;
-        }
-    }
     if change.is_none() {
         if !fresh.is_empty() {
             let counts = flow::feedback_counts(fresh.iter().map(|(_, k)| *k));
@@ -1078,7 +1055,8 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
     let next = match &change {
         None => wait_cmd,
         Some(flow::PrChange::Behind) => format!(
-            "{BIN} sync (merge in → VERIFY → remove auto-merge → push → if it only merged in, the approval carries over and it enables again. When it carries over, tell the merged-in commits with cat notice.md | {BIN} post info. Follow the next step of the output)"
+            "{} When the approval carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info",
+            land_next(&format!("{BIN} sync"))
         ),
         Some(flow::PrChange::Dirty) => format!(
             "check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with git merge origin/{base} in the task worktree ({BIN} help merge, step 5. The resolved head keeps the approval if the PR's changed lines are the same as at approval. If not, ask final again)"
@@ -1087,23 +1065,20 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             "for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs of PR #{n} in JSON and sends rework with that path); for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question",
             n = p.number
         ),
-        Some(flow::PrChange::Ready) => format!(
-            "{BIN} automerge enable (serial merge: checks the approval head against the current head and the checks to wait for, then merges)"
-        ),
+        Some(flow::PrChange::Ready) => land_next(&format!("{BIN} automerge enable")),
         Some(flow::PrChange::AutoOff) => format!(
             "enable it again with {BIN} automerge enable (checks the change since the approval head again. If it cannot carry over, ask final again)"
         ),
         Some(flow::PrChange::Closed) => format!(
             "tell that the PR was closed with cat question.md | {BIN} post question and ask what to do (reopen, hold, discard)"
         ),
-        Some(flow::PrChange::ChangesRequested(n)) => changes_requested_step(*n),
         Some(flow::PrChange::Feedback(n, _)) => feedback_step(*n),
         // the caller looks at MERGED first (the install phase or base-merged)
         Some(flow::PrChange::Merged) => wait_cmd,
     };
     let mut n = Next::new("merge-wait", why, next)
         .help("merge-wait")
-        .act(Act::PrWait);
+        .act(Act::PrWait(change));
     n.lines.push(format!("PR: {}", p.url));
     let ms = if v.merge_state.is_empty() {
         "-"
@@ -1119,29 +1094,10 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
         "State: {}, mergeStateStatus {ms}, auto-merge {am}",
         v.state
     ));
-    if let flow::Watch::Serial(job_checks, _) = &watch {
+    if watch == flow::Watch::Serial {
         n.lines.push(format!(
-            "Waiting for the serial merge (a repo with no auto-merge or {base} protection. When {} pass, merge with {BIN} automerge enable. Not finished: {})",
-            if job_checks.is_empty() {
-                "all checks of the PR".to_string()
-            } else {
-                format!("the required checks {}", job_checks.join(","))
-            },
-            if v.pending_checks.is_empty() {
-                "none".to_string()
-            } else {
-                v.pending_checks.join(", ")
-            }
-        ));
-    }
-    if !v.failed_checks.is_empty() {
-        n.lines
-            .push(format!("Failed checks: {}", v.failed_checks.join(", ")));
-    }
-    if known_cr {
-        n.lines.push(format!(
-            "The review requesting changes (CHANGES_REQUESTED) was already told (PR #{}; pass its content with {BIN} post rework <task> --from-pr). Waiting after deciding to fix or ask",
-            p.number
+            "Waiting for the serial merge (a repo that does not allow auto-merge. When GitHub shows the PR mergeable (mergeStateStatus {}), merge with {BIN} automerge enable)",
+            flow::MERGEABLE_NOW.join(", ")
         ));
     }
     Ok(n)
@@ -2217,7 +2173,7 @@ fn lands(s: &Step) -> bool {
 /// stopped with `phase`.
 fn land_next(by_hand: &str) -> String {
     format!(
-        "run {} (it runs the fixed steps up to the final draft, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
+        "run {} (it runs the fixed steps, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
         wait::bg_form(names::LAND_CMD),
         names::STOPPED_MARK,
         names::land_why::PHASE
@@ -2367,7 +2323,9 @@ fn to_base_next(
             "base-merged",
             format!(
                 "{why}. The integration branch {int} is in {base} ({})",
-                m.as_deref().map(flow::short).unwrap_or("it was already there")
+                m.as_deref()
+                    .map(flow::short)
+                    .unwrap_or("it was already there")
             ),
             format!("{BIN} cleanup --merged → cat notice.md | {BIN} finish done --result success"),
         )
@@ -2379,9 +2337,7 @@ fn to_base_next(
                 Some(id) => format!("{why}. Merge approval: {id}"),
                 None => format!("{why}. {} is set to not ask", flow::ASK_MERGE),
             },
-            format!(
-                "{BIN} merge --to-base (checks the integration verify and the approval, then git merge --no-ff into {base}. If refused, follow the fix shown)"
-            ),
+            land_next(&format!("{BIN} merge --to-base")),
         )
         .help("merge")
         .act(Act::ToBase),
@@ -2768,9 +2724,7 @@ fn lead_step(
             let mut n = Next::new(
                 "approved",
                 format!("{why}. Merge approval: {id}"),
-                format!(
-                    "{BIN} automerge enable (checks the change since the approval head and enables auto-merge. If refused, follow the fix shown)"
-                ),
+                land_next(&format!("{BIN} automerge enable")),
             )
             .help("pr")
             .act(Act::Enable);
