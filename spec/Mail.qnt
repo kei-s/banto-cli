@@ -37,6 +37,7 @@
 // | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (agent-limited, no code yet) |
 // | Resume(r) | no code yet: the agent is started again after its usage limit ended |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
+// | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs gone_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Term and Came::Gate (a lead's wait returns for a party) |
 //
 // What the model leaves out, and why (also in the decision record):
@@ -114,8 +115,8 @@ module Mail {
   // a lead's wait returns for a stopped worker only, not for a stopped reviewer (wait::wait: the stopped check is for
   // wait::unreported_workers)
   const WAIT_WORKER_ONLY: bool
-  // a lead's wait returns for an ended worker each time, also when it already returned for it (wait::wait: an awaiting
-  // worker that is gone returns even when it was gone at the start)
+  // a lead's wait returns for an ended worker each time, also when it already returned for it or the gate holds its
+  // relaunch (the code before wait::gone_unseen: an awaiting worker that is gone returned on every wait)
   const STALE_GONE: bool
 
   // Broken variants: each puts back a fault or adds a wait, to show that a property catches it (spec/expect.txt)
@@ -240,8 +241,9 @@ module Mail {
   def deadUntold(m: int): bool = st.get(m) == "unread" and not(alive(rcpt.get(m))) and not(told.get(m))
   // agent r is blocked or limited with a message unread, and the banto was not told
   def stuckUntold(r: str): bool = Stalled.contains(agent.get(r)) and unreadTo(r) != Set() and not(alarmed.get(r))
-  // a lead's wait sees party p: a new stop or end (WAIT_WORKER_ONLY: of the worker only), an old end (STALE_GONE),
-  // an event that needs no hand (IDLE_IN_CALL)
+  // a lead's wait sees party p: a new stop or end (WAIT_WORKER_ONLY: of the worker only; an end is told once per
+  // launch, wait::gone_unseen), an old end or one whose relaunch the gate holds (STALE_GONE), an event that needs no
+  // hand (IDLE_IN_CALL)
   def watches(r: str): bool = r == "lead"
   def sees(p: str): bool = (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)))
     or (STALE_GONE and p == "worker" and pst.get(p) == "gone")
@@ -639,10 +641,21 @@ module Mail {
   action PartyCall(p: str): bool = partyStep(p, Set("run"), "call", false)
   // the call ends, or the lead started it again after the wait returned for its stop
   action PartyRun(p: str): bool = all { not(pnew.get(p)), partyStep(p, Set("call", "stop"), "run", false) }
+  // the lead runs bnt worker again for the ended worker (it read next) and the gate refuses it: the end is no longer
+  // new, and the wait waits for the gate (GateWait in spec/Slots.qnt) instead of returning for the end. It stays
+  // gone; at most once per end, so it is not a counted event
+  action PartyGated(p: str): bool = all {
+    p == "worker",
+    pst.get(p) == "gone",
+    pnew.get(p),
+    pnew' = pnew.set(p, false),
+    pst' = pst, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
+    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+  }
 
   action partySteps: bool = {
     nondet p = P.oneOf()
-    any { PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) }
+    any { PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p), PartyGated(p) }
   }
 
   // nothing is left to do: every message is posted, delivered by its post, and not unread for a live recipient (the
@@ -1002,6 +1015,26 @@ module MailBase {
       .expect(wph.get("lead") == "none" and not(pnew.get("reviewer")) and Safety)
       .then(by("lead", WaitStart("lead")))
       .expect(not(P.exists(p => sees(p))))
+
+  // a lead's wait returns once for an ended worker; the next wait does not return for the same end, nor for an end
+  // whose relaunch the gate refused
+  run waitReturnsOnceForGoneTest =
+    initWith(toLead, terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", WaitStart("lead")))
+      .then(by("lead", PartyGone("worker")))
+      .then(by("lead", WaitStop("lead")))
+      .expect(not(pnew.get("worker")) and Safety)
+      .then(by("lead", WaitStart("lead")))
+      .expect(not(P.exists(p => sees(p))))
+
+  run gatedGoneIsNotSeenTest =
+    initWith(toLead, terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", PartyGone("worker")))
+      .then(by("lead", PartyGated("worker")))
+      .then(by("lead", WaitStart("lead")))
+      .expect(not(P.exists(p => sees(p))) and Safety)
 
   // a blocked agent is told to the banto, and a person's answer starts it again
   run blockedAgentIsToldTest =
@@ -1451,6 +1484,31 @@ module MailSdkIgnoresWait {
     STALE_GONE = false).*
 }
 
+// a lead's wait returns for an ended worker each time (the code before wait::gone_unseen)
+module MailStaleGone {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    STALE_GONE = true).*
+}
+
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
 module MailBgWaitFound {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
@@ -1677,29 +1735,4 @@ module MailTodayWaitWorkerOnly {
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = true,
     STALE_GONE = false).*
-}
-
-// a lead's wait returns for an ended worker each time
-module MailTodayStaleGone {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    STALE_GONE = true).*
 }

@@ -3989,6 +3989,84 @@ fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     run(&mut c, None).fails(16);
 }
 
+/// A bare lead wait (short limit) that returns. None when nothing came (exit 16)
+fn bare_wait(s: &Sandbox, gate: Option<&str>) -> Option<String> {
+    let mut c = herd(s);
+    if let Some(load) = gate {
+        gate_env(&mut c, load, "0");
+    }
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .args(["wait", "--timeout", "0.5"]);
+    let o = run(&mut c, None);
+    if o.code == 16 {
+        assert!(o.stdout.contains("Not yet: nothing came"), "{}", o.stdout);
+        return None;
+    }
+    o.ok();
+    Some(o.stdout)
+}
+
+fn is_gone_notice(out: &str) -> bool {
+    out.contains("Got: terminal t1 ended or is gone")
+}
+
+/// A lead wait tells a gone worker once; a later wait goes on waiting for other things, and next still shows it
+#[test]
+fn wait_tells_gone_worker_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "finished");
+    let out = bare_wait(&s, None).expect("the first wait returns");
+    assert!(is_gone_notice(&out), "{out}");
+    assert_eq!(bare_wait(&s, None), None);
+    // next still shows it
+    let (out, last) = next_last(&s);
+    assert!(out.contains("- t1: the worker is down"), "{out}");
+    assert_eq!(last, format!("Next: {} worker {T}", names::BIN), "{out}");
+    // a message still returns
+    let mut b = s.banto();
+    s.wire(&mut b);
+    run(b.args(["post", "request", JOB]), Some("a note")).ok();
+    let out = bare_wait(&s, None).expect("the message returns");
+    assert!(out.starts_with("Got: 1 unread"), "{out}");
+}
+
+/// After a relaunch (the same terminal name, a new launch) that ends too, the wait tells it again
+#[test]
+fn wait_tells_gone_worker_again_after_relaunch() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "finished");
+    assert!(is_gone_notice(&bare_wait(&s, None).unwrap_or_default()));
+    run(herd(&s).args(["worker", T]), None).ok();
+    assert_eq!(bare_wait(&s, None), None);
+    s.set_status("bnt-demox-t1", "finished");
+    let out = bare_wait(&s, None).expect("the relaunched worker that ended returns");
+    assert!(is_gone_notice(&out), "{out}");
+    assert_eq!(bare_wait(&s, None), None);
+}
+
+/// A gone worker whose relaunch the gate refused: the wait waits for the gate, not on the gone worker
+#[test]
+fn wait_does_not_tell_gone_worker_while_gate_holds_its_relaunch() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "finished");
+    let mut c = herd(&s);
+    gate_env(&mut c, "30.0", "0").args(["worker", T]);
+    run(&mut c, None).fails(12);
+    assert_eq!(bare_wait(&s, Some("30.0")), None);
+    // the gate opens: the foreground wait returns on the gate
+    let out = bare_wait(&s, Some("0.5")).expect("the gate opens");
+    assert!(
+        out.starts_with(&format!(
+            "Got: the gate opened for {} worker {T}",
+            names::BIN
+        )),
+        "{out}"
+    );
+}
+
 #[test]
 fn next_counts_idle_from_rework_not_from_old_status_at() {
     let s = lab("repo");
