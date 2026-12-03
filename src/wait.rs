@@ -10,9 +10,9 @@
 //!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
 //!   it waits for a permission, or it went down; without a name, when one waits for a permission (now) or went down after
 //!   the wait began. An awaiting worker or reviewer ([`unreported_workers`]) returns without a name even when it was
-//!   already down at the start (to restart it), once per stop: the return is written in the ledger
-//!   ([`names::OP_STOP_TOLD`], the terminal and the stop time) and a later wait does not return for the same stop again
-//!   ([`stop_unseen`]); nor while the gate holds the relaunch of that worker (a worker step it refused,
+//!   already down at the start (to restart it), once per stop, also with two waits at once: the return is written in
+//!   the ledger ([`names::OP_STOP_TOLD`], the terminal and the stop time) and a later wait does not return for the same
+//!   stop again ([`stop_unseen`]), not even as a change of its terminal ([`Came::Term`]); nor while the gate holds the relaunch of that worker (a worker step it refused,
 //!   [`loadgate::pending_refusals`]; the wait waits for the gate instead). bnt next still shows it. When its terminal
 //!   stays stopped ([`worker_stopped_since`]) for `BANTO_WORKER_IDLE_MS` ([`WORKER_IDLE_MS`] by default), it returns
 //!   without a name (once per stop, as above) and with `--worker` ([`Came::Stopped`]; the time is counted within the
@@ -777,6 +777,7 @@ pub fn wait(
     ready: Option<&Path>,
     timeout_hold: Option<&Path>,
     reread_hold: Option<&Path>,
+    tell_hold: Option<&Path>,
     idle: Duration,
 ) -> Res<Option<Came>> {
     let start = Instant::now();
@@ -924,18 +925,24 @@ pub fn wait(
             // an awaiting worker or reviewer: ended (even if already at the start), or stopped past the threshold
             if let Some((r, a, p, since)) = stop {
                 let at = *idle_since.entry(k.clone()).or_insert_with(Instant::now);
-                if (p == Peer::Gone || at.elapsed() >= idle)
-                    && (tell_stop(l, addr, r, &a.party, t, since, p)? || explicit)
-                {
-                    return Ok(Some(Came::Stopped(a.party.clone(), t.clone(), p)));
+                if p == Peer::Gone || at.elapsed() >= idle {
+                    // the test door between the read of the stop and the write of its note (`BANTO_DEV_WAIT_TELL_HOLD`)
+                    if let Some(h) = tell_hold {
+                        crate::sys::dev_hold(h);
+                    }
+                    if tell_stop(l, addr, r, &a.party, t, since, p)? || explicit {
+                        return Ok(Some(Came::Stopped(a.party.clone(), t.clone(), p)));
+                    }
                 }
             } else {
                 // working, waiting for a permission, state unknown, reported or told: count again
                 idle_since.remove(k);
             }
+            // an awaiting worker or reviewer that went down is told only by the stop judgment above (once per stop,
+            // [`tell_stop`]): a wait that lost the note to another wait does not tell it again here
             let came = match now {
                 Some(Peer::Blocked) => true,
-                Some(Peer::Gone) => explicit || was != Some(Peer::Gone),
+                Some(Peer::Gone) => explicit || (was != Some(Peer::Gone) && awaited.is_none()),
                 Some(p) => explicit && was.is_some() && was != Some(p),
                 None => false,
             };
