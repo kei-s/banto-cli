@@ -25,6 +25,12 @@ const IMPORTS_FROM: &str = "CLAUDE.md";
 /// A line is picked when it, or a heading it is under, holds this word (in any case).
 const RULE_WORD: &str = "branch";
 
+/// Among the picked lines, a line that holds one of these words (whole word, any case) may name the branch naming rule.
+const NAMING_WORDS: &[&str] = &["name", "names", "named", "naming", "prefix", "prefixes"];
+
+/// The mark of a code span (a branch-shaped example is one, [`has_example`]).
+const CODE_MARK: char = '`';
+
 /// A file read for the rule: its path relative to the repository and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleFile {
@@ -136,6 +142,42 @@ pub fn rule_lines(file: &RuleFile) -> Vec<RuleLine> {
         }
     }
     out
+}
+
+/// The lines of `rules` that name the branch naming rule, in order: the lines with a branch-shaped example
+/// ([`has_example`]) when there are any, else the lines with a naming word ([`has_naming_word`]), else all of `rules`,
+/// so a rule such as "work on a feature branch" is still shown.
+pub fn naming_lines(rules: Vec<RuleLine>) -> Vec<RuleLine> {
+    for naming in [has_example, has_naming_word] {
+        if rules.iter().any(|r| naming(&r.text)) {
+            return rules.into_iter().filter(|r| naming(&r.text)).collect();
+        }
+    }
+    rules
+}
+
+/// Whether a line holds one of [`NAMING_WORDS`] as a whole word (any case).
+fn has_naming_word(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|w| NAMING_WORDS.contains(&w.to_lowercase().as_str()))
+}
+
+/// Whether a line holds a code span shaped like a branch name: one word with a `/` right after a letter, a digit or
+/// the `>` of a placeholder (`<type>/<topic>`, `feat/...`, `banto/`), and no file extension (a `.` other than `...`),
+/// so a path such as `src/names.rs` is not one.
+fn has_example(text: &str) -> bool {
+    text.split(CODE_MARK).skip(1).step_by(2).any(|span| {
+        let slash_after_word = span.char_indices().any(|(i, c)| {
+            c == '/'
+                && span[..i]
+                    .chars()
+                    .last()
+                    .is_some_and(|p| p.is_alphanumeric() || p == '>')
+        });
+        slash_after_word
+            && !span.contains(char::is_whitespace)
+            && !span.replace("...", "").contains('.')
+    })
 }
 
 /// The owner and name of a GitHub repository.
@@ -329,6 +371,19 @@ mod tests {
             ruleset_ids(r#"[{"id":3,"name":"a"},{"id":9}]"#).unwrap(),
             vec![3, 9]
         );
+    }
+
+    #[test]
+    fn naming_words_and_examples() {
+        assert!(has_naming_word("Branch names are short."));
+        assert!(has_naming_word("Use the PREFIX of the job."));
+        assert!(!has_naming_word("Rename the username branch."));
+        assert!(has_example("Branches look like `feat/login`."));
+        assert!(has_example("Name it `<type>/<topic>` or `banto/...`."));
+        assert!(!has_example(
+            "Pin it in `.github/workflows/actions.lock` or `src/names.rs`."
+        ));
+        assert!(!has_example("Never push to `main` or `/tmp`."));
     }
 
     #[test]

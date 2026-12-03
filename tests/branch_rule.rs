@@ -170,3 +170,43 @@ fn a_failing_gh_is_pattern_unknown_and_exit_0() {
         "{l:?}"
     );
 }
+
+#[test]
+fn only_the_naming_lines_are_shown_when_there_are_some() {
+    let agents = "# Repo\n\n## Branches, commits and pull requests\n\n- Work on a branch, never on `main`. Name it `<type>/<short-topic>` in kebab case.\n- Commit messages follow Conventional Commits: `<type>: <summary>`.\n- Commit with your GitHub noreply address.\n- One topic per PR.\n- `main` only takes changes through PRs whose CI passes.\n\n## Tests\n\nRun them.\n";
+    let (s, repo) = repo_with(&[("AGENTS.md", agents)], None);
+    let o = branch_rule(&s, &repo);
+    o.ok();
+    let rules: Vec<String> = lines(&o)
+        .into_iter()
+        .filter(|l| l.starts_with("Rule"))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "Rule-source: AGENTS.md:5",
+            "Rule: - Work on a branch, never on `main`. Name it `<type>/<short-topic>` in kebab case."
+        ]
+    );
+}
+
+#[test]
+fn every_candidate_is_shown_when_none_is_a_naming_line() {
+    let agents = "# Repo\n\n## Branches\n\n- Work on a feature branch.\n- Rebase before merging.\n";
+    let (s, repo) = repo_with(&[("AGENTS.md", agents)], None);
+    let o = branch_rule(&s, &repo);
+    o.ok();
+    let rules: Vec<String> = lines(&o)
+        .into_iter()
+        .filter(|l| l.starts_with("Rule"))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "Rule-source: AGENTS.md:5",
+            "Rule: - Work on a feature branch.",
+            "Rule-source: AGENTS.md:6",
+            "Rule: - Rebase before merging."
+        ]
+    );
+}

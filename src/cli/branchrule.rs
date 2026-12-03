@@ -24,7 +24,7 @@ pub(super) fn cmd_branch_rule(rest: &[String], env: &Env) -> Res<()> {
         ));
     }
     let files = branchrule::files_to_read(|p| std::fs::read_to_string(repo.join(p)).ok());
-    let rules: Vec<_> = files.iter().flat_map(branchrule::rule_lines).collect();
+    let rules = branchrule::naming_lines(files.iter().flat_map(branchrule::rule_lines).collect());
     let patterns = match read_patterns(&repo, env) {
         Ok(ps) => Patterns::Read(ps),
         Err(why) => Patterns::Unknown(why),
