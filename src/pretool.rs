@@ -24,6 +24,9 @@
 //!   ([`Checker::checkout_files`])
 //! - A lead's (the lead's agent pid in the ledger, matched the same way as workers and reviewers) `bnt wait … &` is
 //!   stopped with run_in_background as the fix ([`lead_bg_wait`])
+//! - A lead's Bash that writes a file with an output redirection (`>`, `>>`, `&>`, `>|`; `cat > f <<'EOF'` included; not
+//!   `/dev/…` nor `2>&1`) is stopped with the Write tool as the fix, so the lead does not stop on a permission prompt
+//!   ([`lead_file_write`])
 //! - For a lead and the banto (the banto's agent pid in the ledger, matched the same way; the nearer role wins), merges
 //!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a force push,
 //!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
@@ -257,6 +260,12 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         && is_lead(env)?
     {
         return Ok(Some(deny_bg_wait_json(&w)));
+    }
+    // a lead's file write by a shell redirection (Claude Code asks permission for it and the lead stops)
+    if let Some(target) = lead_file_write(cmd)
+        && is_lead(env)?
+    {
+        return Ok(Some(deny_file_write_json(&target)));
     }
     // merges into main and publishing by a lead or the banto that do not go through bnt (deny for the lead, ask for the
     // banto)
@@ -560,6 +569,17 @@ fn deny_bg_wait_json(wait: &str) -> Value {
     )
 }
 
+fn deny_file_write_json(target: &str) -> Value {
+    gate_json(
+        Decision::Deny,
+        format!(
+            "The lead cannot write a file with a shell redirection or here document ({target}; it stops on a permission prompt). \
+                 Fix: write the file with the Write tool, then run the {bin} command with its path",
+            bin = names::BIN,
+        ),
+    )
+}
+
 /// Whether the agent that called the hook is a worker or reviewer in the ledger (matched by `CLAUDE_PID`, then the
 /// ancestors).
 pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
@@ -688,6 +708,20 @@ pub fn lead_bg_wait(cmd: &str) -> Option<String> {
         }
         let sub = words[i + 1..].iter().find(|a| !a.starts_with('-'))?;
         (sub == "wait").then(|| words[i..].join(" "))
+    })
+}
+
+/// When a simple command writes a file with an output redirection (`>`, `>>`, `&>`, `>|`, …), returns the first such
+/// destination. Destinations under `/dev/` and duplications such as `2>&1` and `>&2` do not count; a here document alone
+/// is input, not a write.
+pub fn lead_file_write(cmd: &str) -> Option<String> {
+    split_strict(cmd).into_iter().find_map(|i| match i {
+        Item::Strict(c) => c
+            .redirs
+            .into_iter()
+            .find(|r| r.writes() && !r.target.text.starts_with("/dev/"))
+            .map(|r| r.target.text),
+        Item::Cmd(_) | Item::Open | Item::Close | Item::Bg | Item::Unreadable(_) => None,
     })
 }
 
@@ -3301,6 +3335,40 @@ mod tests {
             Some("~/p/bnt wait --timeout 9")
         );
         assert_eq!(lead_bg_wait("bnt wait && bnt status &"), None);
+    }
+
+    #[test]
+    fn lead_file_write_finds_output_redirections_to_files() {
+        for (cmd, target) in [
+            (
+                "cat > \"$DIR/brief.md\" <<'EOF'\nhello\nEOF",
+                "$DIR/brief.md",
+            ),
+            (
+                "cat <<EOF > reports/q.md\nhello\nEOF\nbnt post question reports/q.md",
+                "reports/q.md",
+            ),
+            ("echo a >> log.txt", "log.txt"),
+            ("make &> build.log", "build.log"),
+            ("echo a >| out", "out"),
+            ("ls | tee x > y.txt", "y.txt"),
+            ("true; echo a > b", "b"),
+            ("true && echo a 2>/dev/null > c", "c"),
+            ("(echo a > d)", "d"),
+        ] {
+            assert_eq!(lead_file_write(cmd).as_deref(), Some(target), "{cmd}");
+        }
+        for cmd in [
+            "make 2>&1 | tail",
+            "echo a >&2",
+            "echo a >/dev/null",
+            "ls 2>/dev/null",
+            "bnt post question <<'EOF'\nhello\nEOF",
+            "bnt status",
+            "grep a < in.txt",
+        ] {
+            assert_eq!(lead_file_write(cmd), None, "{cmd}");
+        }
     }
 
     #[test]
