@@ -146,10 +146,10 @@ Commands:
                                       turn on auto-merge for the PR at the approved head, or turn it off (lead)
   sync                                merge origin/<base> into the integration branch, rerun VERIFY and push (lead)
   land [--title T] [--file F] [--timeout <sec>]
-                                      run the fixed steps up to the final in one command (lead): verify, reviewer, merge,
-                                      cleanup, verify --integration, sync and pr create, then the final draft (exit 0). Where
-                                      you must decide it prints Stopped: <why>, the options and the next step (exit 17). In the
-                                      background: --timeout 1800 once with run_in_background (without it, 100 seconds, then exit 16)
+                                      run the lead's fixed steps in one command: verify, reviewer, merge, cleanup, verify --integration, sync,
+                                      pr create, then the final draft (exit 0); after the merge approval automerge enable, the serial PR wait and
+                                      merge, sync of a behind PR, then exit 0 after the merge or Stopped: hold (hand over with finish hold). Where you
+                                      decide: Stopped: <why>, options, next step (exit 17). Background: --timeout 1800 once (else 100 s, then exit 16)
   inbox [--full]                      read your unread messages (--full also shows the standard lines: counts and the always-ask note)
   done <ID>…                          mark messages as processed (an info whose first line is a declaration goes after its answer)
   done --digest                       mark the info bundled in the inbox as processed (banto)

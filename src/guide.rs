@@ -342,9 +342,9 @@ worker:
    A repo that does not allow auto-merge takes the serial merge: {BIN} merges the approved head when GitHub shows it mergeable.
    Enable it even if another job in the same repo is in auto-merge (GitHub's branch rules keep the order).
    To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
-5. Wait: {BIN} {land} waits for the PR ({BIN} help merge-wait): on the merge it goes on to step 6, on behind it runs {BIN} sync, on the serial
-   path it merges when GitHub shows it mergeable. It stops ({stopped}<why>) on conflict, failed required checks, closed, auto-merge off,
-   a new review or comment, or a message. With auto-merge on and no merge by its limit, it stops with {stopped}hold: then
+5. Wait: {BIN} {land} reads the PR ({BIN} help merge-wait): on the merge it goes on to step 6, on behind it runs {BIN} sync, on the serial
+   path it waits and merges when GitHub shows it mergeable. It stops ({stopped}<why>) on conflict, failed required checks, closed, auto-merge off,
+   a new review or comment, or a message. With auto-merge on and nothing to do, it does not wait and stops with {stopped}hold: then
    {BIN} finish hold --result success (bnt watches the PR while held; on merged it reopens the job itself and brings you back to {BIN} next.
    It wakes the banto on closed, behind, conflict, a failed required check, auto-merge off, gh unreadable, or a merge it could not reopen;
    then the banto's {BIN} reopen brings you back)
@@ -357,10 +357,10 @@ worker:
         "merge-wait" => format!(
             "\
 While the PR with auto-merge or a serial merge ({BIN} automerge enable) is not merged yet. {BIN} next shows one step for each PR state.
-1. Wait: run {land_bg} (it waits as {BIN} wait --pr --message does: it reads GitHub's values, and returns on merge, behind, conflict, failed
-   required checks, reviews, comments, auto-merge off, closed, or message; on the serial path also when GitHub shows it mergeable (CLEAN,
-   HAS_HOOKS or UNSTABLE), and then merges. It waits on BLOCKED and UNKNOWN). Merged, behind and mergeable it handles itself; on the rest it stops
-   with {stopped}<why>. With auto-merge on and no merge by its limit, {stopped}hold: {BIN} finish hold --result success (bnt watches the PR while held)
+1. Wait: run {land_bg} (it reads the PR as {BIN} wait --pr --message does: GitHub's values; merge, behind, conflict, failed required checks,
+   reviews, comments, auto-merge off, closed, or message; on the serial path also mergeable (CLEAN, HAS_HOOKS or UNSTABLE), and then merges.
+   The serial path waits on BLOCKED and UNKNOWN). Merged, behind and mergeable it handles itself; on the rest it stops with {stopped}<why>.
+   With auto-merge on and nothing to do it does not wait: {stopped}hold → {BIN} finish hold --result success (bnt watches the PR while held)
 2. Behind (BEHIND) → {BIN} {land} runs {BIN} sync (merge in → VERIFY → remove auto-merge → push → if it only merged in, the approval carries over and
    it enables again). When it carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info
 3. Conflict (DIRTY) → check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with

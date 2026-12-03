@@ -20,8 +20,10 @@ GitHub's values only (`PrView::change_in`), so the step for each PR state is now
   - merge-base (`Act::ToBase`, a repo without a remote): `flow::merge_to_base`, the same function as the command.
   - merge-wait (`Act::PrWait(change)`): `Act::PrWait` now carries the change `merge_wait_next` chose (GitHub's change
     from `PrView::change_in`, then a new review or comment; None while nothing changed or the PR cannot be read).
-    - None (and a review or comment): land waits as `bnt wait --pr --message` does (`wait::wait` with the same
-      `PrWatch` as `wait --pr`; the reports passed as before). The wait returns on a change of the PR or a message.
+    - None (and a review or comment): land reads the PR and the messages as `bnt wait --pr --message` does
+      (`wait::wait` with the same `PrWatch` as `wait --pr`; the reports passed as before). On the serial path (bnt
+      merges) it waits up to its limit and returns on a change of the PR or a message. With auto-merge on (GitHub
+      merges) it reads once and does not wait (timeout zero): nothing new is the hand-over to hold below.
       A review or comment it tells is recorded told (pr-seen) by the wait, and the PR wait of the next land acks
       it at its start (`wait::wait`, `flow::ack_pr_seen`), as the next `wait --pr` did: running land again is "nothing to do, go back to waiting".
     - Merged: the next round reads `Act::Merged` and land ends with the Next of next (install, base-merged).
@@ -31,16 +33,17 @@ GitHub's values only (`PrView::change_in`), so the step for each PR state is now
     - Dirty, ChecksFailed, Closed, AutoOff and a new review or comment are the lead's to decide: `Stopped: <why>`
       with the new words `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off` and `pr-feedback`
       (`names::land_why`), exit 17, and the Next of next (the step for that change).
-- The hand-over to hold: land does not run `bnt finish hold`. With auto-merge on and no change by the limit of the
-  background form (`--timeout 1800`), land stops with `Stopped: hold`; its first option is the Next
-  `cat notice.md | bnt finish hold --result success` (the second is land again, to wait longer). Why it stops:
+- The hand-over to hold: land does not run `bnt finish hold`. With auto-merge on and nothing for land to do on that
+  one read (right after automerge enable, after a sync, or after a reopen), land stops at once with `Stopped: hold`;
+  its first option is the Next `cat notice.md | bnt finish hold --result success`, as the enable output said before.
+  No new limit was made. Why it stops:
   `finish hold` closes the job and the lead's own terminal (the land that runs it would be killed with it, and its
   output never read), the notice to the banto is the lead's text, and finish warns on records not written, which the
   lead writes. On the serial path there is no hold (nothing on GitHub merges the PR), so the limit is `Not yet:` and
   exit 16 as before. A land without `--timeout` (100 s) also ends with `Not yet:`.
-- Waiting for the merge inside land before the hold: a PR whose checks finish within the land's limit merges without
-  the reopen (a turn of the banto and a new lead session, which `20261202-lead-land.md` found heavier than one
-  command). After the limit the wait goes to the held-PR wake as before.
+- The lead's slot: land holds no lead slot for an auto-merge PR. The running count of leads is the live lead
+  terminals (`src/lifecycle.rs` LeadProbe), so a lead that waits keeps a queued job from starting; `finish hold` closes
+  the terminal at once and the held-PR wake watches the PR, as before this change.
 - Not changed: `bnt automerge enable`, `bnt sync`, `bnt wait --pr` and `bnt finish hold` as commands, the
   `--approve merge` gate, the approved head and `--match-head-commit`. The Next of a job with no merge approval is
   final-ready, so land stops before the approval as before (it ends with the final draft).
@@ -101,8 +104,11 @@ at the next read of the PR (`BANTO_WAIT_PR_POLL_MS`, 60 s, as `wait --pr`), so a
 
 - land runs `bnt finish hold` itself: it closes the lead's terminal and the job, and the notice and the records are
   the lead's; a land that killed its own caller would leave no output to read.
-- Hold at once after automerge enable (as the enable output says): every PR, also one whose checks end in minutes,
-  would go through the held-PR wake and a reopen.
+- Wait inside land for the auto-merge PR up to the limit of the background form, then hold (the first version of
+  this change): a PR whose checks end in minutes would merge without the reopen, but the background limit is
+  `wait::LONG_MAX_S` (24 hours), and for that long the lead's terminal stays live and takes a lead slot, so the jobs of
+  the queue do not start and no free-slot wake comes. It also adds waiting (AGENTS.md "Do not add waiting"). A
+  shorter limit of its own would be a new constant to tune; the held-PR wake already watches the PR.
 - land runs `bnt wait --pr --message` as a child: the reports land passes and the wait lock it already holds would
   need one more way through; `wait::wait` is called in the process as the workers' wait is.
 - Stop on auto-merge off and run `automerge enable` again by itself: the brief keeps AutoOff the lead's (someone turned

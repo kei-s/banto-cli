@@ -2,7 +2,7 @@
 
 Read this in the final-ready (a job of kind repo or machine with an integration branch), approved (after the merge approval; automerge enable) and merge-wait phases of `~/.local/share/banto/bin/bnt next`. The core is `~/.local/share/banto/lead.md`.
 
-Before the merge approval, `~/.local/share/banto/bin/bnt land` runs the integration verify, sync and the PR, and ends with the final draft. After it, the same land runs automerge enable (or merge --to-base), waits for the PR, syncs a behind PR, and stops with `Stopped: <why>` where you decide (`hold`: hand the wait over with `bnt finish hold`). The steps follow `~/.local/share/banto/bin/bnt next`, `~/.local/share/banto/bin/bnt help pr`, `~/.local/share/banto/bin/bnt help merge` and `~/.local/share/banto/bin/bnt help merge-wait` (bnt holds the source of truth for the steps).
+Before the merge approval, `~/.local/share/banto/bin/bnt land` runs the integration verify, sync and the PR, and ends with the final draft. After it, the same land runs automerge enable (or merge --to-base), waits for the PR, syncs a behind PR, and stops with `Stopped: <why>` where you decide (`hold`: auto-merge is on and nothing is left to do; hand the wait over with `bnt finish hold`). The steps follow `~/.local/share/banto/bin/bnt next`, `~/.local/share/banto/bin/bnt help pr`, `~/.local/share/banto/bin/bnt help merge` and `~/.local/share/banto/bin/bnt help merge-wait` (bnt holds the source of truth for the steps).
 
 ## Rules kept as the lead's judgment
 - Even if declarations overlap with other jobs, go on without stopping. The side that gets into main later merges the other in

@@ -4160,10 +4160,11 @@ fn land_pr(r: &Repo, args: &[&str]) -> Command {
     c
 }
 
-/// After the merge approval, land turns auto-merge on at the approved head, waits for the PR, and goes on to the step
-/// after the merge when GitHub merges it
+/// After the merge approval, land turns auto-merge on at the approved head and, with the PR not merged yet, hands the
+/// wait over to hold at once (it does not wait in the lead's slot). Once GitHub merged it, land goes on to the step after
+/// the merge
 #[test]
-fn land_after_approval_enables_auto_merge_and_follows_the_merge() {
+fn land_after_approval_enables_auto_merge_and_hands_over_to_hold() {
     let r = Repo::new();
     r.with_pr();
     r.gh_ready();
@@ -4171,31 +4172,37 @@ fn land_after_approval_enables_auto_merge_and_follows_the_merge() {
     let head = r.git(&r.repo(), &["rev-parse", INT]);
     set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_PENDING);
     read_all(&r);
-    let mut bg = Bg::spawn(&mut land_pr(&r, &["--timeout", "90"]), "");
-    let enable = format!("pr merge 7 --auto --match-head-commit {head} --squash");
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
     assert!(
-        r.s.wait_until(std::time::Duration::from_secs(30), || r
-            .gh_calls()
-            .contains(&enable)),
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::HOLD)),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        r.gh_calls().contains(&format!(
+            "pr merge 7 --auto --match-head-commit {head} --squash"
+        )),
         "{:?}",
         r.gh_calls()
     );
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
     r.gh_file(
         "pr.json",
         &format!(
             r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"headRefOid":"{head}","mergeCommit":{{"oid":"{head}"}},"statusCheckRollup":[]}}"#
         ),
     );
-    let o = bg
-        .wait_for(std::time::Duration::from_secs(30))
-        .expect("land returns after the merge");
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("Phase: base-merged"), "{}", o.stdout);
-    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
 }
 
 /// A PR that is behind the base: land runs sync (merges the base in, VERIFY, pushes; auto-merge goes on again at the
-/// new head) and waits again
+/// new head), then hands the wait over to hold
 #[test]
 fn land_syncs_a_behind_pr() {
     let r = Repo::new();
@@ -4210,7 +4217,7 @@ fn land_syncs_a_behind_pr() {
     r.gh_file("merge-auto-on", "");
     read_all(&r);
     let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
-    assert_eq!(o.code, 16, "{}\n{}", o.stdout, o.stderr);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
     let pushed = r.git(
         &r.dir().join("origin.git"),
         &["rev-parse", "refs/heads/banto/demo-x"],

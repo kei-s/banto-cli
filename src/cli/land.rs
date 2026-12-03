@@ -15,8 +15,8 @@
 //! - After the approval it waits for the PR as `bnt wait --pr --message` does ([`wait::wait`] with a [`wait::PrWatch`]):
 //!   GitHub's change picks the step ([`crate::ext::gh::PrView::change_in`]): merged and behind (sync) and mergeable on
 //!   the serial path (automerge enable) go on; conflict, failed required checks, closed, auto-merge off and new reviews or
-//!   comments stop. With auto-merge on and nothing changed by its limit, it stops with `hold` (the lead hands the wait
-//!   over with `bnt finish hold`, which closes the lead's terminal)
+//!   comments stop. With auto-merge on it reads the PR once and does not wait: nothing changed stops with `hold` (the
+//!   lead hands the wait over with `bnt finish hold`, which closes the lead's terminal and frees its slot)
 //! - It stops with `Stopped: <why>` (exit 17) where the lead must decide, and with `Not yet: ` (exit 16) at its limit
 
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ struct Stop {
     lines: Vec<String>,
     /// the next step in place of the Next of next (the fix of a merge or sync conflict, …)
     next: Option<String>,
-    /// the hand-over to `bnt finish hold` is the first option (land again only keeps waiting)
+    /// the hand-over to `bnt finish hold` is the first option (land again would stop the same way)
     hold: bool,
 }
 
@@ -309,8 +309,10 @@ impl Land<'_> {
                     };
                     if wait {
                         did = None;
-                        match self.wait_pr(l)? {
-                            None => return self.pr_limit(l),
+                        let job = self.job.clone();
+                        let watch = l.read(|tx| flow::watch_of(tx, &job))?;
+                        match self.wait_pr(l, &watch)? {
+                            None => return Ok(pr_quiet(&watch)),
                             Some(Came::Sending) => return Ok(End::Sending),
                             Some(Came::Pr(PrChange::Feedback(n, counts))) => {
                                 let mut s = Stop::new(
@@ -677,8 +679,10 @@ impl Land<'_> {
         }
     }
 
-    /// Waits as `bnt wait --pr --message` does (the reports passed): a change of the PR or a message.
-    fn wait_pr(&mut self, l: &mut Ledger) -> Res<Option<Came>> {
+    /// Waits as `bnt wait --pr --message` does (the reports passed): a change of the PR or a message. With auto-merge on
+    /// (GitHub merges by itself) it reads the PR and the messages once and does not wait: the lead hands the wait over to
+    /// `bnt finish hold` and frees its slot; on the serial path (bnt merges) it waits up to the limit.
+    fn wait_pr(&mut self, l: &mut Ledger, watch: &flow::Watch) -> Res<Option<Came>> {
         let job = self.job.clone();
         let lead = Role::Lead.addr();
         let pass: Vec<i64> = l
@@ -700,39 +704,16 @@ impl Land<'_> {
             &lead,
             Some(&job),
             &want,
-            self.left(),
+            match watch {
+                flow::Watch::Auto => Duration::ZERO,
+                flow::Watch::Serial | flow::Watch::Off => self.left(),
+            },
             self.poll,
             None,
             None,
             None,
             wait::worker_idle_after(self.env),
         )
-    }
-
-    /// The PR wait ran out: with auto-merge on (GitHub merges it by itself), the background form hands the wait over to
-    /// `bnt finish hold` (bnt watches the PR while held); otherwise `Not yet: `.
-    fn pr_limit(&mut self, l: &mut Ledger) -> Res<End> {
-        let job = self.job.clone();
-        let watch = l.read(|tx| flow::watch_of(tx, &job))?;
-        match watch {
-            flow::Watch::Auto if self.long => {
-                let mut s = Stop::new(
-                    land_why::HOLD,
-                    "auto-merge is on and GitHub has not merged the PR yet",
-                );
-                s.lines = vec![format!(
-                    "While held, {BIN} watches the PR: on the merge it reopens the job; on closed, behind, conflict, a failed required check or auto-merge off it wakes the banto"
-                )];
-                s.next = Some(format!(
-                    "cat notice.md | {BIN} finish hold --result success (first line of the body: waiting for auto-merge; this closes your terminal)"
-                ));
-                s.hold = true;
-                Ok(End::Stop(s))
-            }
-            flow::Watch::Auto | flow::Watch::Serial | flow::Watch::Off => Ok(End::NotYet(
-                "the PR is not merged yet; nothing changed".into(),
-            )),
-        }
     }
 
     /// Everything merged: the integration verify, the readers, then (with a remote) sync and the PR, then the draft.
@@ -1141,13 +1122,11 @@ impl Land<'_> {
                 out.push("Options:".into());
                 if s.hold {
                     out.push(format!("1) the Next below (hand the wait over to {BIN})"));
-                    out.push(format!("2) {again} to wait longer"));
                 } else {
                     out.push(format!("1) the Next below, then {again}"));
                 }
                 out.push(format!(
-                    "{}) ask the banto with cat question.md | {BIN} post question",
-                    if s.hold { 3 } else { 2 }
+                    "2) ask the banto with cat question.md | {BIN} post question"
                 ));
                 next = Some(s.next);
                 Err(Fail::new(
@@ -1183,6 +1162,30 @@ impl Land<'_> {
             emit_reason(&out)?;
         }
         res
+    }
+}
+
+/// The PR wait returned with nothing: with auto-merge on, hand the wait over to `bnt finish hold` (bnt watches the PR
+/// while held); on the serial path the limit ran out (`Not yet: `).
+fn pr_quiet(watch: &flow::Watch) -> End {
+    match watch {
+        flow::Watch::Auto => {
+            let mut s = Stop::new(
+                land_why::HOLD,
+                "auto-merge is on and GitHub has not merged the PR yet",
+            );
+            s.lines = vec![format!(
+                "While held, {BIN} watches the PR: on the merge it reopens the job; on closed, behind, conflict, a failed required check or auto-merge off it wakes the banto"
+            )];
+            s.next = Some(format!(
+                "cat notice.md | {BIN} finish hold --result success (first line of the body: waiting for auto-merge; this closes your terminal)"
+            ));
+            s.hold = true;
+            End::Stop(s)
+        }
+        flow::Watch::Serial | flow::Watch::Off => {
+            End::NotYet("the PR is not merged yet; nothing changed".into())
+        }
     }
 }
 

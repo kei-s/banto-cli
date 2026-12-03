@@ -169,7 +169,7 @@ The one exception is `show a<N>` (a ledger question): it reads only but exits `1
 | `pr-closed` | after the approval | the PR was closed without merging |
 | `auto-off` | after the approval | auto-merge of the PR was turned off |
 | `pr-feedback` | after the approval | a new review or comment on the PR (each one stops land once) |
-| `hold` | after the approval | auto-merge is on and the PR did not merge within the background land: hand the wait over with `bnt finish hold` |
+| `hold` | after the approval | auto-merge is on and the PR has nothing for land to do (land does not wait for it): hand the wait over with `bnt finish hold` |
 
 ## Job `outcome`
 
