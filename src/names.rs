@@ -653,10 +653,20 @@ pub const HOOK_USER_PROMPT: &str = "user-prompt";
 /// StopFailure; people do not run it). The mark is meta [`AGENT_LIMITED_META`].
 pub const HOOK_STOP_FAILURE: &str = "stop-failure";
 
+/// The hook that tells the banto once when a bound lead, worker or reviewer waits on a Claude Code permission prompt
+/// (`bnt hook <this>`; Claude Code's Notification, matcher `permission_prompt`; people do not run it). The mark is meta
+/// [`AGENT_PROMPT_META`].
+pub const HOOK_NOTIFICATION: &str = "notification";
+
 /// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on a usage limit or an API error.
 /// The value is JSON `{"at", "role", "job", "error"}`; a later Stop or UserPromptSubmit of the same role removes it, and
 /// `alarm::collect` shows [`ALARM_AGENT_LIMITED`] while it is there.
 pub const AGENT_LIMITED_META: &str = "agent_limited";
+
+/// The head of the meta key `<this>:<role addr>:<job>` of a role whose agent waits on a permission prompt and the banto
+/// was told of it. The value is JSON `{"at", "role", "job", "message"}` (the ID of the waking info); the next tool call,
+/// Stop or UserPromptSubmit of the same role removes it, so the next prompt is told again.
+pub const AGENT_PROMPT_META: &str = "agent_prompt";
 
 /// The events `ev` of a button answer of the banto (data `{"session","tool_use_id","answers":[{"question","answer"}]}`).
 pub const ASK_ANSWER_EVENT: &str = "ask-answer";
