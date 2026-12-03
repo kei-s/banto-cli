@@ -5,7 +5,8 @@
 #   L1: the banto's `bnt post request` -> the lead's `bnt wait` returns
 #   L2: a bound worker's `bnt report` -> the lead's `bnt wait` returns
 #   L4: the lead's `bnt post question` to the banto -> the banto's watcher (`bnt hook watch`) ends with exit 2
-# Prints one line per run (the post or report itself, and post to return, in ms), then for L1, L2 and L4 the median and
+#   L5: the banto's `bnt post request` -> the lead's `bnt land`, which watches the integration verify, returns
+# Prints one line per run (the post or report itself, and post to return, in ms), then for L1, L2, L4 and L5 the median and
 # the 90th percentile of "post to return". Exit 0, or 2 on a usage error or when bnt fails.
 # - Each run uses a throwaway HOME and BANTO_ROOT (removed at the end). No terminal host: the delivery sees the wait
 #   lock and leaves the message to the wait (deliveries result `waiting`), so no real terminal or service is touched
@@ -14,6 +15,9 @@
 # - L4 starts the watcher with its default poll and settle times (and a lifetime of 30 s instead of a day) (no hc events, so it notices the post by reading the
 #   ledger again); the post goes 0.3 s after the watcher's lock holds its pid. The banto registers with this script's
 #   pid as its agent pid (BANTO_DEV_CLAUDE_PID), and the watcher gets the same pid
+# - L5 makes a small git repo (no remote) with one merged task whose VERIFY waits for a signal file. `bnt land` runs
+#   the integration verify and polls the ledger; the post goes 0.3 s after the VERIFY wrote its start mark, then the
+#   signal file lets the VERIFY end. Needs sqlite3 and git. Land uses its default poll (the same as wait)
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
   echo "Usage: scripts/latency <bnt binary> [runs]" >&2
@@ -179,6 +183,73 @@ l4() {
   echo "$((t1 - t0)) $(($(cat "${dir}/end") - t0))"
 }
 
+# Runs git in the directory $1 with only HOME and PATH
+gitc() {
+  gdir="$1"
+  shift
+  env -i HOME="${dir}/home" PATH="${gp}" GIT_CONFIG_NOSYSTEM=1 git -C "${gdir}" "$@" >>"${dir}/git.out" 2>&1
+}
+
+# One L5 run: prints "post_ms total_ms"
+l5() {
+  setup
+  gp="$(dirname "$(command -v git)"):/usr/bin:/bin"
+  repo="${dir}/repo"
+  wt="${dir}/root/jobs/${job}/wt/t1"
+  mkdir -p "${repo}" "${dir}/root/jobs/${job}/wt"
+  gitc "${repo}" init -q -b main
+  gitc "${repo}" config user.name latency
+  gitc "${repo}" config user.email latency@example.invalid
+  echo 1 >"${repo}/a.txt"
+  gitc "${repo}" add .
+  gitc "${repo}" commit -q -m init
+  gitc "${repo}" branch banto/demo-x main
+  gitc "${repo}" worktree add -q -b banto/demo-x--t1 "${wt}" banto/demo-x
+  echo 1 >"${wt}/t1.txt"
+  gitc "${wt}" add .
+  gitc "${wt}" commit -q -m "change of t1"
+  head=$(env -i HOME="${dir}/home" PATH="${gp}" git -C "${wt}" rev-parse HEAD)
+  go="${dir}/go"
+  started="${dir}/started"
+  vcmd="touch \"${started}\"; while [ ! -e \"${go}\" ]; do [ -d \"${dir}\" ] || exit 1; sleep 0.05; done"
+  sqlite3 "${dir}/root/banto.db" "UPDATE jobs SET kind='repo', repo='${repo}', branch='banto/demo-x', base='main' WHERE name='${job}';
+    INSERT INTO tasks(job, task, verify, review, worker, wt, branch, verify_rc, verify_head)
+    VALUES ('${job}', 't1', '${vcmd}', 0, 'bnt-demox-t1', '${wt}', 'banto/demo-x--t1', 0, '${head}');"
+  must "merge t1" sb PATH="${gp}" GIT_CONFIG_NOSYSTEM=1 BANTO_SHELL=/bin/bash BANTO_ROLE=lead BANTO_JOB="${job}" \
+    BANTO_BIND=bind-lead-0001 CLAUDE_CODE_SESSION_ID=session-lead-1 "${bnt}" merge t1
+  (
+    sb PATH="${gp}" GIT_CONFIG_NOSYSTEM=1 BANTO_SHELL=/bin/bash BANTO_ROLE=lead BANTO_JOB="${job}" \
+      BANTO_BIND=bind-lead-0001 CLAUDE_CODE_SESSION_ID=session-lead-1 "${bnt}" land --timeout 60 \
+      >"${dir}/land.out" 2>&1 || true
+    ms >"${dir}/end"
+  ) &
+  wpid=$!
+  n=0
+  while [ ! -e "${started}" ]; do
+    n=$((n + 1))
+    if [ "${n}" -gt 1500 ]; then
+      echo "the integration verify did not start:" >&2
+      cat "${dir}/land.out" >&2
+      exit 2
+    fi
+    nap 0.02
+  done
+  nap 0.3
+  t0=$(ms)
+  echo "please do x" | sb HC_TERMINAL_ID=term-banto-1 CLAUDE_CODE_SESSION_ID=session-banto-1 \
+    "${bnt}" post request "${job}" >"${dir}/post.out" 2>&1 || true
+  t1=$(ms)
+  wait "${wpid}" || true
+  wpid=""
+  : >"${go}"
+  if ! grep -q '^Stopped: message' "${dir}/land.out"; then
+    echo "land did not return on the message:" >&2
+    cat "${dir}/land.out" "${dir}/post.out" >&2
+    exit 2
+  fi
+  echo "$((t1 - t0)) $(($(cat "${dir}/end") - t0))"
+}
+
 # The median and the 90th percentile (nearest rank) of the numbers in file $1
 stats() {
   sort -n "$1" | awk '{ v[NR] = $1 } END {
@@ -188,7 +259,7 @@ stats() {
   }'
 }
 
-for name in l1 l2 l4; do
+for name in l1 l2 l4 l5; do
   : >"${tmp}/${name}"
   i=1
   while [ "${i}" -le "${runs}" ]; do
@@ -201,3 +272,4 @@ done
 echo "L1 (post request -> lead wait returns): $(stats "${tmp}/l1")"
 echo "L2 (worker report -> lead wait returns): $(stats "${tmp}/l2")"
 echo "L4 (question to the banto -> watcher exit 2): $(stats "${tmp}/l4")"
+echo "L5 (banto request -> land returns, integration verify running): $(stats "${tmp}/l5")"
