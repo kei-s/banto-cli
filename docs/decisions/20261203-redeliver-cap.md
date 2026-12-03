@@ -1,6 +1,6 @@
 # Timed redelivery stops after 6 pushes of one message
 
-Date: 2026-12-03. PR: #?
+Date: 2026-12-03. PR: #35
 
 ## Context
 
