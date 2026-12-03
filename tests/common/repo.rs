@@ -212,9 +212,5 @@ impl Repo {
             "api_repos_o_r.json",
             r#"{"allow_auto_merge":true,"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":false}"#,
         );
-        self.gh_file(
-            "api_repos_o_r_rules_branches_main.json",
-            r#"[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]"#,
-        );
     }
 }

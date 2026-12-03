@@ -1,3 +1,5 @@
+Superseded by 20261204-pr-wait-follows-github.md
+
 # automerge enable refuses a behind head only when the base is strict
 
 Date: 2026-12-02. PR: #17

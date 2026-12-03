@@ -10,6 +10,7 @@ Mail MailWorkerRead pass
 Mail MailWorkerWait pass
 Mail MailLeadStop pass
 Mail MailLandWait pass
+Mail MailLandAfter pass
 Mail MailReadBeforePrint invariant:ReadIsDelivered
 Mail MailUnlockBeforeReread invariant:NoSendWhileWaiting
 Mail MailBgWaitDies invariant:SentMeansSomeoneWillRead
@@ -22,6 +23,7 @@ Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
 Mail MailLandMarksEarly invariant:ReadIsDelivered
+Mail MailLandPrBlocks invariant:WaitReturnsOnMail
 Mail MailWaitWorkerOnly invariant:WaitReturnsOnStop
 Mail MailWaitOnSend invariant:NoWaitOnSend
 Mail MailSendGap invariant:NoSendWhileWaiting
@@ -90,6 +92,7 @@ Approval ApprovalMergeUnseen invariant:MergeIsWhatWasSeen
 Approval ApprovalTextNoRecord invariant:UserApprovalHasRecord
 Approval ApprovalDelegNoRecheck invariant:DelegatedCarryInScope
 Approval ApprovalEnableErrorLost invariant:LedgerKnowsMerge
+Approval ApprovalLandSkipsGate invariant:NoOutsideOpWithoutApproval
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Approval ApprovalTodayHeadByAnswerTime invariant:MergeIsWhatFinalShowed
 Approval ApprovalTodayExtraKinds invariant:GrantsWereAsked

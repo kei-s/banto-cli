@@ -18,7 +18,7 @@ use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::gh::{FEEDBACK_KINDS, PrState, PrView, gh_bin, gh_json, gh_ok, pr_view};
 use crate::ext::git::{branch_head, git, git_ok, is_ancestor, is_git, same_sha};
-use crate::ext::proc::{Ran, gh_timeout, run_ext};
+use crate::ext::proc::{gh_timeout, run_ext};
 use crate::launch;
 use crate::ledger::Ledger;
 use crate::message;
@@ -2128,7 +2128,6 @@ pub struct Precheck {
     pub method: String,
     /// how bnt picked the method when it did (None with --method, or when only one method is allowed)
     pub how: Option<String>,
-    pub checks: String,
 }
 
 /// The default method (when the recent PRs do not decide it; the main of this repository has the merge commit form).
@@ -2254,33 +2253,33 @@ fn not_enabled(why: impl Into<String>) -> Fail {
 /// The merge path ([`probe`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Way {
-    /// the repo allows auto-merge and the base has required checks: `gh pr merge --auto` (GitHub waits for the checks)
+    /// the repo allows auto-merge: `gh pr merge --auto` (GitHub merges when its rules let it; gh merges at once a PR that
+    /// GitHub already shows mergeable)
     Auto,
-    /// one of them is missing: bnt waits for the checks to pass, checks the head SHA and merges
+    /// the repo does not allow auto-merge: bnt merges once GitHub shows the PR mergeable ([`PrView::change_in`] with
+    /// [`Watch::Serial`]), at the approved head
     Serial,
 }
 
 /// The mode value in events for the serial path.
 pub const SERIAL: &str = "serial";
 
-/// The result of looking at the repo and the base ([`probe`]).
+/// The mergeStateStatus values with which GitHub shows the PR can merge now (the serial path merges; gh also takes
+/// these as mergeable at once).
+pub const MERGEABLE_NOW: &[&str] = &["CLEAN", "HAS_HOOKS", "UNSTABLE"];
+
+/// The result of looking at the repo ([`probe`]).
 #[derive(Debug, Clone)]
 pub struct Probe {
     pub pc: Precheck,
     pub way: Way,
-    /// the required checks of the base (empty when none; the serial path then waits for all the PR's checks)
-    pub required: Vec<String>,
-    /// Whether the base requires the branch to be up to date (strict) for those checks. None when it cannot be told
-    /// (no required checks, or not read). The held-PR wake wakes for BEHIND only when Some(true).
-    pub strict: Option<bool>,
     /// one line with what it saw and the path it chose
     pub line: String,
 }
 
-/// Decides the path from the repo (allow_auto_merge, allowed methods) and the protection of the base (required checks):
-/// [`Way::Auto`] when auto-merge is allowed and there are required checks, [`Way::Serial`] when either is missing. When
-/// the protection cannot be read (for example a 403 on a free private repo), serial too (bnt waits, so the guard does not
-/// get weaker). exit 5 or 13 when the repo or the methods cannot be read.
+/// Decides the path from the repo (allow_auto_merge, allowed methods): [`Way::Auto`] when auto-merge is allowed,
+/// [`Way::Serial`] when not. bnt reads no branch protection or ruleset: whether the PR may merge is GitHub's to decide.
+/// exit 5 or 13 when the repo or the methods cannot be read.
 pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Probe> {
     let v = gh_json(
         &gh_ok(
@@ -2303,10 +2302,6 @@ pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Pro
         "api repos",
     )?;
     let allow = rv.get("allow_auto_merge").and_then(Value::as_bool) == Some(true);
-    let (required, strict, unread) = match required_checks(gh, cwd, &repo, base) {
-        Ok((c, strict)) => (c, strict, None),
-        Err(f) => (Vec::new(), None, Some(f.msg)),
-    };
     let allowed: Vec<&str> = METHODS
         .iter()
         .filter(|(_, k)| rv.get(*k).and_then(Value::as_bool) == Some(true))
@@ -2335,147 +2330,35 @@ pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Pro
             }
         },
     };
-    let way = if allow && !required.is_empty() {
-        Way::Auto
+    let (way, line) = if allow {
+        (
+            Way::Auto,
+            "Merge way: auto-merge (allow_auto_merge=true)".to_string(),
+        )
     } else {
-        Way::Serial
-    };
-    let seen = format!(
-        "allow_auto_merge={allow}, required checks on {base}: {}",
-        match (&unread, required.is_empty()) {
-            (Some(why), _) => format!("cannot read ({why})"),
-            (None, true) => "none".to_string(),
-            (None, false) => required.join(","),
-        }
-    );
-    let line = match way {
-        Way::Auto => format!("Merge way: auto-merge ({seen})"),
-        Way::Serial => format!(
-            "Merge way: serial ({seen}). {BIN} waits for {} to pass, checks the head and merges",
-            if required.is_empty() {
-                "all PR checks".to_string()
-            } else {
-                format!("the required checks {}", required.join(","))
-            }
-        ),
+        (
+            Way::Serial,
+            format!(
+                "Merge way: serial (allow_auto_merge=false). {BIN} merges the approved head when GitHub shows the PR mergeable (mergeStateStatus {})",
+                MERGEABLE_NOW.join(", ")
+            ),
+        )
     };
     Ok(Probe {
-        pc: Precheck {
-            repo,
-            method,
-            how,
-            checks: required.join(","),
-        },
+        pc: Precheck { repo, method, how },
         way,
-        required,
-        strict,
         line,
     })
 }
 
-/// The check before (allow_auto_merge, the required checks of the base, exactly one method). exit 5 when it is not the
-/// auto-merge path (only places that turn auto-merge on use it, such as the re-entry of sync).
+/// The check before (allow_auto_merge, exactly one method). exit 5 when it is not the auto-merge path (only places that
+/// turn auto-merge on use it, such as the re-entry of sync).
 pub fn precheck(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Precheck> {
     let p = probe(gh, cwd, base, method)?;
     if p.way != Way::Auto {
         return Err(not_enabled(p.line));
     }
     Ok(p.pc)
-}
-
-/// The names of the required checks of the base (rulesets, else branch protection). exit 5 when they cannot be checked.
-/// With the names, whether they must be up to date with the base (rulesets `strict_required_status_checks_policy`,
-/// protection `required_status_checks.strict`; None when not stated).
-fn required_checks(
-    gh: &Path,
-    cwd: &Path,
-    repo: &str,
-    base: &str,
-) -> Res<(Vec<String>, Option<bool>)> {
-    let mut out = Vec::new();
-    let mut strict: Option<bool> = None;
-    let rules = run_ext(
-        gh,
-        &["api", &format!("repos/{repo}/rules/branches/{base}")],
-        cwd,
-        gh_timeout(),
-    )?;
-    if rules.ok() {
-        let v = gh_json(&rules, "api rules")?;
-        for rule in v.as_array().into_iter().flatten() {
-            if rule.get("type").and_then(Value::as_str) == Some("required_status_checks") {
-                if let Some(b) = rule
-                    .pointer("/parameters/strict_required_status_checks_policy")
-                    .and_then(Value::as_bool)
-                {
-                    strict = Some(strict.unwrap_or(false) || b);
-                }
-                for c in rule
-                    .pointer("/parameters/required_status_checks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(n) = c.get("context").and_then(Value::as_str) {
-                        out.push(n.to_string());
-                    }
-                }
-            }
-        }
-    } else if !is_404(&rules) {
-        return Err(not_enabled(format!(
-            "cannot read the rulesets of {base}: {}",
-            rules.why()
-        )));
-    }
-    if !out.is_empty() {
-        return Ok((out, strict));
-    }
-    strict = None;
-    let prot = run_ext(
-        gh,
-        &["api", &format!("repos/{repo}/branches/{base}/protection")],
-        cwd,
-        gh_timeout(),
-    )?;
-    if prot.ok() {
-        let v = gh_json(&prot, "api protection")?;
-        if let Some(rs) = v.get("required_status_checks") {
-            strict = rs.get("strict").and_then(Value::as_bool);
-            for c in rs
-                .get("contexts")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(n) = c.as_str() {
-                    out.push(n.to_string());
-                }
-            }
-            for c in rs
-                .get("checks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(n) = c.get("context").and_then(Value::as_str)
-                    && !out.iter().any(|o| o == n)
-                {
-                    out.push(n.to_string());
-                }
-            }
-        }
-    } else if !is_404(&prot) {
-        return Err(not_enabled(format!(
-            "cannot read the branch protection of {base}: {}",
-            prot.why()
-        )));
-    }
-    Ok((out, strict))
-}
-
-fn is_404(r: &Ran) -> bool {
-    r.stderr.contains("HTTP 404") || r.stdout.contains("\"status\":\"404\"")
 }
 
 #[derive(Debug, Clone)]
@@ -2485,15 +2368,14 @@ pub struct AutoOut {
     pub method: String,
     /// how bnt picked the method when it did
     pub how: Option<String>,
-    pub checks: String,
     /// the chosen path (auto-merge or serial)
     pub way: Way,
     /// one line with what it saw and the path it chose ([`Probe::line`])
     pub line: String,
     /// merged now on the serial path
     pub merged: bool,
-    /// the checks the serial path waits for (empty when it merged)
-    pub waiting: Vec<String>,
+    /// what the serial path waits for: what GitHub shows (mergeStateStatus, or the change it read); empty when merged
+    pub waiting: String,
 }
 
 fn pr_of(r: &JobFull) -> Res<(String, u64)> {
@@ -2534,12 +2416,14 @@ pub fn feedback_phrase(counts: &[(String, usize)]) -> String {
 }
 
 impl PrView {
-    /// A change the lead acts on (None: keep waiting) for the way of waiting `w`. Order: merged or closed → conflict →
-    /// behind → failed checks → a review requesting changes (reviewDecision=CHANGES_REQUESTED) → auto-merge off.
-    /// BLOCKED (without failures), CLEAN, UNSTABLE, HAS_HOOKS and UNKNOWN (still computing) alone are no change. Serial
-    /// ([`Watch::Serial`]) does not look at auto-merge off and gives [`PrChange::Ready`] once the checks passed (bnt
-    /// automerge enable runs again and merges). New reviews and comments need the ledger (pr-seen), so the caller looks
-    /// at them with [`PrView::new_feedback`].
+    /// The one judgment of a PR wait (`bnt wait --pr`, the merge-wait of `bnt next`, the held-PR wake and the serial
+    /// merge): a change the lead acts on for the way of waiting `w`, or None (keep waiting). It uses only what GitHub
+    /// shows; bnt keeps no rules of its own about checks, reviews or being up to date. Order: merged or closed →
+    /// conflict (DIRTY) → behind (BEHIND) → a failed or cancelled required check ([`PrView::required_failed`]) → on
+    /// auto-merge, auto-merge off (autoMergeRequest null on an open PR; a merged PR keeps it, so after merged); on a
+    /// serial wait, [`PrChange::Ready`] when an open PR is mergeable now ([`MERGEABLE_NOW`]). Anything else (BLOCKED,
+    /// UNKNOWN, CLEAN on auto-merge, a failed check that is not required) is no change. New reviews and comments need
+    /// the ledger (pr-seen), so the caller looks at them with [`PrView::new_feedback`].
     pub fn change_in(&self, w: &Watch) -> Option<PrChange> {
         match self.state {
             PrState::Merged => return Some(PrChange::Merged),
@@ -2551,41 +2435,21 @@ impl PrView {
             "BEHIND" => return Some(PrChange::Behind),
             _ => {}
         }
-        if !self.failed_checks.is_empty() {
-            return Some(PrChange::ChecksFailed(self.failed_checks.clone()));
+        if !self.required_failed.is_empty() {
+            return Some(PrChange::ChecksFailed(self.required_failed.clone()));
         }
-        if self.review_decision == "CHANGES_REQUESTED" {
-            return Some(PrChange::ChangesRequested(self.number));
-        }
+        let open = self.state == PrState::Open;
         match w {
-            Watch::Auto if self.auto_merge == Some(false) => Some(PrChange::AutoOff),
-            Watch::Serial(job, ci)
-                if self.state == PrState::Open && self.serial_ready(job, *ci) =>
-            {
+            Watch::Auto if open && self.auto_merge == Some(false) => Some(PrChange::AutoOff),
+            Watch::Serial if open && MERGEABLE_NOW.contains(&self.merge_state.as_str()) => {
                 Some(PrChange::Ready)
             }
-            _ => None,
-        }
-    }
-
-    /// Whether the serial merge can go on: all required checks `required` passed (without them, all the PR's checks ended
-    /// without a failure). With no required checks and no checks at all on the PR (right after a push, before the Actions
-    /// check runs are attached, and so on), it waits when the repo has CI (`ci`, [`base_has_ci`]); only a repo without CI
-    /// passes.
-    pub fn serial_ready(&self, required: &[String], ci: bool) -> bool {
-        if !self.failed_checks.is_empty() {
-            return false;
-        }
-        if required.is_empty() {
-            let none = self.passed_checks.is_empty() && self.pending_checks.is_empty();
-            self.pending_checks.is_empty() && !(none && ci)
-        } else {
-            required.iter().all(|r| self.passed_checks.contains(r))
+            Watch::Off | Watch::Auto | Watch::Serial => None,
         }
     }
 }
 
-/// A change of the PR ([`PrView::change`]).
+/// A change of the PR ([`PrView::change_in`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrChange {
     Merged,
@@ -2594,15 +2458,13 @@ pub enum PrChange {
     Behind,
     /// conflicts with the base (DIRTY)
     Dirty,
-    /// checks failed (names and conclusions)
+    /// required checks failed or were cancelled (names and buckets)
     ChecksFailed(Vec<String>),
-    /// a review requesting changes (reviewDecision=CHANGES_REQUESTED; the PR number)
-    ChangesRequested(u64),
     /// auto-merge was turned off (autoMergeRequest is null while pr_head is set)
     AutoOff,
     /// new reviews and comments (the PR number and the counts per kind, [`feedback_counts`])
     Feedback(u64, Vec<(String, usize)>),
-    /// the checks a serial merge waits for passed (bnt automerge enable merges)
+    /// GitHub shows the PR of a serial wait mergeable now (bnt automerge enable merges)
     Ready,
 }
 
@@ -2613,9 +2475,8 @@ pub enum Watch {
     Off,
     /// auto-merge is on
     Auto,
-    /// a serial merge wait (the names of the required checks; empty means all the PR's checks) and whether the repo has CI
-    /// ([`base_has_ci`]; without required checks, a PR without checks does not pass)
-    Serial(Vec<String>, bool),
+    /// a serial merge wait
+    Serial,
 }
 
 /// How the job's PR is waited for: Off without pr_head; with it, Serial when the mode of the last automerge enable or
@@ -2624,51 +2485,21 @@ pub fn watch_of(conn: &Connection, job: &str) -> Res<Watch> {
     if pr_head(conn, job)?.is_none() {
         return Ok(Watch::Off);
     }
-    let data: Option<String> = conn
+    let mode: Option<String> = conn
         .query_row(
-            "SELECT data FROM events WHERE job=?1 AND ev=?2
+            "SELECT json_extract(data, '$.mode') FROM events WHERE job=?1 AND ev=?2
                AND json_extract(data, '$.op') IN ('enable', 'carry')
              ORDER BY seq DESC LIMIT 1",
             params![job, EV_AUTOMERGE],
             |r| r.get(0),
         )
-        .optional()?;
-    let v: Value = data
-        .and_then(|d| serde_json::from_str(&d).ok())
-        .unwrap_or(Value::Null);
-    if v.get("mode").and_then(Value::as_str) != Some(SERIAL) {
-        return Ok(Watch::Auto);
-    }
-    let job_checks = v
-        .get("required")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
-    // no record, or unreadable: take it as having CI (lean to waiting)
-    let ci = v.get("ci").and_then(Value::as_bool).unwrap_or(true);
-    Ok(Watch::Serial(job_checks, ci))
-}
-
-/// Whether the repo has CI (for the serial path without required checks): true when the tip commit of the base has any
-/// check run (total_count of `gh api repos/<repo>/commits/<base>/check-runs`) or commit status (statuses of `…/status`).
-/// false only when both were read and are 0 (a repo without CI). true when they cannot be read (the side that does not
-/// pass a PR without checks).
-pub fn base_has_ci(gh: &Path, cwd: &Path, repo: &str, base: &str) -> bool {
-    let read = |path: String| -> Option<Value> {
-        let o = run_ext(gh, &["api", &path], cwd, gh_timeout()).ok()?;
-        if !o.ok() {
-            return None;
-        }
-        serde_json::from_str(o.stdout.trim()).ok()
-    };
-    let runs = read(format!("repos/{repo}/commits/{base}/check-runs"))
-        .and_then(|v| v.get("total_count").and_then(Value::as_u64));
-    let statuses = read(format!("repos/{repo}/commits/{base}/status"))
-        .and_then(|v| v.get("statuses").and_then(Value::as_array).map(Vec::len));
-    !matches!((runs, statuses), (Some(0), Some(0)))
+        .optional()?
+        .flatten();
+    Ok(if mode.as_deref() == Some(SERIAL) {
+        Watch::Serial
+    } else {
+        Watch::Auto
+    })
 }
 
 impl PrChange {
@@ -2679,12 +2510,9 @@ impl PrChange {
             PrChange::Closed => "the PR was closed without merging (CLOSED)".into(),
             PrChange::Behind => format!("the PR is behind {base} (BEHIND)"),
             PrChange::Dirty => format!("the PR conflicts with {base} (DIRTY)"),
-            PrChange::ChecksFailed(v) => format!("PR checks failed: {}", v.join(", ")),
+            PrChange::ChecksFailed(v) => format!("PR required checks failed: {}", v.join(", ")),
             PrChange::AutoOff => "PR auto-merge was turned off (autoMergeRequest is null)".into(),
-            PrChange::Ready => "the checks for the serial merge passed".into(),
-            PrChange::ChangesRequested(n) => format!(
-                "PR #{n} has a review requesting changes (reviewDecision is CHANGES_REQUESTED). To fix, {BIN} post rework <task> --from-pr"
-            ),
+            PrChange::Ready => "GitHub shows the PR of the serial merge mergeable".into(),
             PrChange::Feedback(n, c) => format!(
                 "PR #{n} has {}. To fix, {BIN} post rework <task> --from-pr",
                 feedback_phrase(c)
@@ -2724,8 +2552,6 @@ pub fn pr_seen_ids(conn: &Connection, job: &str, n: u64) -> Res<BTreeSet<String>
 /// The last pr-seen that has not gone back to wait --pr yet (no pr-ack after it).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrTold {
-    /// the IDs told (also the keys of reviews requesting changes)
-    pub ids: Vec<String>,
     /// the counts of reviews and comments per kind
     pub counts: Vec<(String, usize)>,
 }
@@ -2741,16 +2567,6 @@ pub fn pr_told_unacked(conn: &Connection, job: &str, n: u64) -> Res<Option<PrTol
     {
         return Ok(None);
     }
-    let ids = v
-        .get("ids")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
     let counts = v
         .get("counts")
         .and_then(Value::as_array)
@@ -2764,7 +2580,7 @@ pub fn pr_told_unacked(conn: &Connection, job: &str, n: u64) -> Res<Option<PrTol
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Some(PrTold { ids, counts }))
+    Ok(Some(PrTold { counts }))
 }
 
 /// Writes the IDs of the reviews and comments told in events (ev=note, op=pr-seen; no bodies).
@@ -2955,7 +2771,7 @@ pub fn automerge_enable(
         if !ok {
             let was = l.read(|tx| pr_head(tx, &job))?;
             // a serial wait put nothing on GitHub, so there is nothing to turn off
-            let serial = matches!(l.read(|tx| watch_of(tx, &job))?, Watch::Serial(..));
+            let serial = l.read(|tx| watch_of(tx, &job))? == Watch::Serial;
             if was.is_some() && !serial {
                 disable_auto(&gh, &iwt, n)?;
             }
@@ -3001,13 +2817,9 @@ pub fn automerge_enable(
             ));
         }
     }
-    // decide the path by whether the repo allows auto-merge and the base has required checks (serial otherwise)
+    // decide the path by whether the repo allows auto-merge (serial otherwise). Being behind is no reason to refuse:
+    // GitHub's own rules decide, and a wait returns BEHIND when GitHub shows it
     let pb = probe(&gh, &iwt, base, method)?;
-    // when the base requires branches to be up to date (strict) and the head is behind it, do not turn it on (GitHub
-    // would block it; bnt sync catches up). Otherwise behind is no reason to refuse: GitHub's own rules decide
-    if pb.strict == Some(true) {
-        crate::sync::refuse_behind(&gh, &iwt, &pb.pc.repo, base, &head)?;
-    }
     if pb.way == Way::Serial {
         return serial_merge(
             l,
@@ -3035,10 +2847,7 @@ pub fn automerge_enable(
             tx,
             &job,
             Some(&head),
-            // `required`: the base's required checks, so the held-PR wake counts only their failures; `strict`: whether
-            // they must be up to date, so it wakes for BEHIND only then (`heldpr`)
             &json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
-                   "required": pb.required, "strict": pb.strict,
                    "carried": carried.as_ref().map(crate::sync::Carry::json)}),
         )?;
         Ok(())
@@ -3057,19 +2866,19 @@ pub fn automerge_enable(
         head,
         method: pc.method,
         how: pc.how,
-        checks: pc.checks,
         way: Way::Auto,
         line: pb.line,
         merged: false,
-        waiting: Vec::new(),
+        waiting: String::new(),
     })
 }
 
-/// The serial path (a repo without auto-merge or base protection): called after the approval and head gates passed. When
-/// the checks it waits for (the required checks, else all the PR's checks) passed, it merges with
-/// `gh pr merge --match-head-commit <head>` (GitHub checks the head too); otherwise it writes pr_head and the checks to
-/// wait for in the ledger and returns (`bnt wait --pr` returns the pass as [`PrChange::Ready`], and `bnt next` runs this
-/// enable again; the approval and head checks happen every time at the head of enable).
+/// The serial path (a repo that does not allow auto-merge): called after the approval and head gates passed. When
+/// GitHub shows the PR mergeable now ([`PrChange::Ready`] of [`PrView::change_in`]), it merges with
+/// `gh pr merge --match-head-commit <head>` (GitHub checks the head too); otherwise it writes pr_head in the ledger and
+/// returns (`bnt wait --pr` returns [`PrChange::Ready`], and `bnt next` runs this enable again; the approval and head
+/// checks happen every time at the head of enable). When the merge fails, it reads the PR again and goes by the same
+/// judgment (merged, or not mergeable now: waits); gh's error text is not read. Still mergeable: the error.
 #[allow(clippy::too_many_arguments)]
 fn serial_merge(
     l: &mut Ledger,
@@ -3083,34 +2892,23 @@ fn serial_merge(
     carried: Option<&crate::sync::Carry>,
     base: &str,
 ) -> Res<AutoOut> {
-    let v = pr_view(gh, iwt, n)?;
-    if !v.head.as_deref().is_some_and(|h| same_sha(h, head)) {
-        return Err(Fail::new(
-            Code::Guard,
-            format!(
-                "the head of PR {n} changed while checking ({} → {}). Not merging",
-                short(head),
-                v.head.as_deref().map(short).unwrap_or("?")
-            ),
-            format!("check the next step with {BIN} next"),
-        ));
-    }
-    // only without required checks, look whether the repo has CI, so that a PR does not pass before checks are attached
-    let ci = pb.required.is_empty() && base_has_ci(gh, iwt, &pb.pc.repo, base);
-    let ready = v.state == PrState::Open && v.serial_ready(&pb.required, ci);
-    let waiting: Vec<String> = if pb.required.is_empty() {
-        if !ready && v.pending_checks.is_empty() && v.passed_checks.is_empty() {
-            vec!["(waiting for checks on the PR)".to_string()]
-        } else {
-            v.pending_checks.clone()
+    let read = || -> Res<PrView> {
+        let v = crate::ext::gh::pr_watch(gh, iwt, n, &mut Default::default())?;
+        if !v.head.as_deref().is_some_and(|h| same_sha(h, head)) {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "the head of PR {n} changed while checking ({} → {}). Not merging",
+                    short(head),
+                    v.head.as_deref().map(short).unwrap_or("?")
+                ),
+                format!("check the next step with {BIN} next"),
+            ));
         }
-    } else {
-        pb.required
-            .iter()
-            .filter(|r| !v.passed_checks.contains(r))
-            .cloned()
-            .collect()
+        Ok(v)
     };
+    let v = read()?;
+    let ready = v.change_in(&Watch::Serial) == Some(PrChange::Ready);
     let method = pb.pc.method.clone();
     l.write(|tx| {
         put_pr_head(
@@ -3118,7 +2916,7 @@ fn serial_merge(
             job,
             Some(head),
             &json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
-                   "how": pb.pc.how, "pr": n, "required": pb.required, "ci": ci, "ready": ready,
+                   "how": pb.pc.how, "pr": n, "ready": ready,
                    "carried": carried.map(crate::sync::Carry::json)}),
         )?;
         Ok(())
@@ -3128,8 +2926,22 @@ fn serial_merge(
             println!("{line}");
         }
     }
+    let mut seen = v;
+    let mut merged = false;
     if ready {
-        merge_head(gh, iwt, n, head, &method)?;
+        match merge_head(gh, iwt, n, head, &method) {
+            Ok(()) => merged = true,
+            Err(f) => {
+                seen = read()?;
+                match seen.change_in(&Watch::Serial) {
+                    Some(PrChange::Merged) => merged = true,
+                    Some(PrChange::Ready) => return Err(f),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if merged {
         l.write(|tx| {
             message::event(
                 tx,
@@ -3142,15 +2954,26 @@ fn serial_merge(
             .map(|_| ())
         })?;
     }
+    let waiting = match (merged, seen.change_in(&Watch::Serial)) {
+        (true, _) => String::new(),
+        (false, Some(c)) => c.line(base),
+        (false, None) => format!(
+            "mergeStateStatus {}",
+            if seen.merge_state.is_empty() {
+                "-"
+            } else {
+                seen.merge_state.as_str()
+            }
+        ),
+    };
     Ok(AutoOut {
         number: n,
         head: head.to_string(),
         method,
         how: pb.pc.how,
-        checks: pb.pc.checks,
         way: Way::Serial,
         line: pb.line,
-        merged: ready,
+        merged,
         waiting,
     })
 }
@@ -3200,7 +3023,7 @@ fn turn_off(
 ) -> Res<()> {
     let iwt = integration_wt(&l.root, r, false)?;
     let gh = gh_bin(env)?;
-    let serial = matches!(l.read(|tx| watch_of(tx, &r.name))?, Watch::Serial(..));
+    let serial = l.read(|tx| watch_of(tx, &r.name))? == Watch::Serial;
     if !serial {
         // nothing is turned off on a closed PR (MERGED, CLOSED; gh refuses with a GraphQL error); clear the stale record and end
         let state = pr_view(&gh, &iwt, n)?.state;
