@@ -107,8 +107,8 @@ description = "Tests and type check of sdk-host (TypeScript): scripts/sdk-deps p
 run = "sh scripts/sdk-deps && cd sdk-host && node --test --test-timeout=10000 && node_modules/.bin/tsc --noEmit"
 
 [tasks.spec]
-description = "The Quint models in spec/, each file: quint typecheck, quint test of the runs in its *Base module, and quint run (random runs that check the inductive invariant Ind). Needs no Java"
-run = '''for f in spec/*.qnt; do m=$(basename "$f" .qnt); quint typecheck "$f" && quint test --main="${m}Base" "$f" && quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "$f" || exit 1; done'''
+description = "The Quint models in spec/, each file: quint typecheck, quint test of the runs in its *Base module, and quint run (random runs that check the inductive invariant Ind). Needs no Java (scripts/spec-changed --all)"
+run = "sh scripts/spec-changed --all"
 
 [tasks.spec-changed]
 description = "Only the models in spec/ that the change touches ([<base>]; as test-changed): the steps of spec for each, then spec-verify of them; a change to the spec tooling runs the steps of spec for every model. --list prints the choice and runs nothing. Skipped on GitHub Actions, where spec.yml checks every model (scripts/spec-changed)"

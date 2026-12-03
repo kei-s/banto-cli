@@ -2,6 +2,7 @@
 # Checks only the parts of the Quint models in spec/ that a change touches (docs/decisions/20261203-spec-changed-rows.md).
 #
 #   scripts/spec-changed [--list] [<base>]
+#   scripts/spec-changed --all
 #
 # - base: the argument, else BANTO_VERIFY_BASE, else the target of origin/HEAD, else origin/main (as scripts/test-changed)
 # - change: from the merge base of <base> and HEAD to the working tree (commits and uncommitted changes), plus
@@ -23,15 +24,24 @@
 #   line is left to GitHub (.github/workflows/spec.yml)
 # - --list prints the models and the lines with why, and runs nothing (no quint, no Java). A run prints the same first.
 # - on GitHub Actions (GITHUB_ACTIONS=true) it checks nothing: spec.yml checks every model there
+# - --all (mise run spec) runs the steps for every model and no spec-verify, with no base and on GitHub Actions too;
+#   this is the one place that writes the steps
 # Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
 set -eu
 
 list=0
-if [ "${1:-}" = --list ]; then
-  list=1
-  shift
-fi
-if [ "${list}" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+all=0
+case "${1:-}" in
+  --list)
+    list=1
+    shift
+    ;;
+  --all)
+    all=1
+    shift
+    ;;
+esac
+if [ "${list}" -eq 0 ] && [ "${all}" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
   echo "spec-changed: skipped: spec.yml checks every model"
   exit 0
 fi
@@ -48,9 +58,13 @@ default_base() {
   esac
 }
 base="${1:-${BANTO_VERIFY_BASE:-$(default_base)}}"
+[ "${all}" -eq 0 ] || base="(none, --all)"
 
 every=""
-if mb=$(git merge-base "${base}" HEAD 2>/dev/null); then
+if [ "${all}" -eq 1 ]; then
+  every="--all"
+  changed=""
+elif mb=$(git merge-base "${base}" HEAD 2>/dev/null); then
   changed=$(
     {
       git diff --name-only "${mb}"
@@ -192,6 +206,9 @@ if [ -z "${steps}" ]; then
 fi
 # quint and Java come from mise.toml: run under mise exec when not already (QUINT_HOME comes from mise.toml)
 if [ "${list}" -eq 0 ] && [ -z "${QUINT_HOME:-}" ] && command -v mise >/dev/null 2>&1; then
+  if [ "${all}" -eq 1 ]; then
+    exec mise -C "${top}" exec -- sh "${top}/scripts/spec-changed" --all
+  fi
   exec mise -C "${top}" exec -- sh "${top}/scripts/spec-changed" "${base}"
 fi
 
@@ -214,7 +231,6 @@ for m in ${steps}; do
   # a model whose file the change deleted has nothing to check
   [ -f "${f}" ] || continue
   echo "spec-changed: ${m}: quint typecheck, test and run"
-  # the same steps as [tasks.spec] in mise.toml
   quint typecheck "${f}"
   quint test --main="${m}Base" "${f}"
   quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "${f}"
