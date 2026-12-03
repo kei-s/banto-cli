@@ -88,6 +88,12 @@
 //   mark_answered (bnt post answer) move a message that is no longer unread, and nothing here reads them apart.
 // - The clock of UnreadReadWithinK follows message 1 only. The messages are alike until they are posted (their
 //   recipient is chosen at init and they are posted in any order), so message 1 stands for any of them.
+// - Two lead waits at once (a foreground and a background one) are one wait here: WaitStop returns for a party's stop
+//   or end in one step and clears it. In the code each wait reads the stop, then writes the stop-told note in one
+//   write transaction that reads it again (wait::tell_stop), and a wait that lost the note to the other one does not
+//   return for the party's end as a change of its terminal either (Came::Term leaves an awaiting party's end to the
+//   stop judgment); tests/worker.rs holds both waits between the read and the write (BANTO_DEV_WAIT_TELL_HOLD) to check
+//   it (docs/decisions/20261204-two-lead-waits-tell-gone-once.md).
 module Mail {
   // The recipients: "lead" (its wait prints bodies and marks them read) and "worker" (its wait prints only the Got line)
   const R: Set[str]

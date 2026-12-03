@@ -4221,55 +4221,108 @@ fn wait_does_not_tell_gone_worker_while_gate_holds_its_relaunch() {
     );
 }
 
-/// Two bare lead waits at the same time tell one gone worker once: exactly one of them returns for it, and the ledger
-/// has one stop-told note for the stop. There is no start signal before the ledger opens, so the pair runs again after
-/// a relaunch each round until the two reads before the write overlap (the limit is short: the first round of a wait
-/// always looks at the worker).
-#[test]
-fn two_lead_waits_at_the_same_time_tell_gone_worker_once() {
+/// Whether a wait's output tells that t1 ended or is gone: the stop of an awaiting worker or the change of its terminal
+fn tells_gone(out: &str) -> bool {
+    is_gone_notice(out) || out.contains("Got: terminal t1 is ended or gone")
+}
+
+/// The stop-told notes of the worker's terminal in the ledger
+fn stop_told_notes(s: &Sandbox) -> i64 {
+    s.db()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE ev='note' AND json_extract(data, '$.op')=?1
+               AND json_extract(data, '$.term')='bnt-demox-t1'",
+            [names::OP_STOP_TOLD],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A bare lead wait in its own process group that stops before it writes the stop-told note while `<name>-hold` exists
+/// (`BANTO_DEV_WAIT_TELL_HOLD`) and marks when its rereads begin (`BANTO_DEV_WAIT_READY`). Returns the wait, the hold
+/// file and the mark.
+fn held_lead_wait(s: &Sandbox, name: &str, timeout: &str) -> (Bg, PathBuf, PathBuf) {
     use std::os::unix::process::CommandExt;
-    let s = lab("scratch");
-    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    let told = |s: &Sandbox| -> i64 {
-        s.db()
-            .query_row(
-                "SELECT COUNT(*) FROM events WHERE ev='note' AND json_extract(data, '$.op')=?1
-                   AND json_extract(data, '$.term')='bnt-demox-t1'",
-                [names::OP_STOP_TOLD],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
-    for round in 1..=60 {
-        if round > 1 {
-            run(herd(&s).args(["worker", T]), None).ok();
-        }
-        s.set_status("bnt-demox-t1", "finished");
-        let mut waits: Vec<Bg> = (0..2)
-            .map(|_| {
-                let mut c = herd(&s);
-                c.env(names::env_var("WAIT_POLL_MS"), "50")
-                    .args(["wait", "--timeout", "0.1"])
-                    .process_group(0);
-                Bg::spawn(&mut c, "")
-            })
-            .collect();
-        let outs: Vec<Out> = waits
-            .iter_mut()
-            .map(|w| w.wait_for(Duration::from_secs(30)).expect("the wait ends"))
-            .collect();
-        let gone: Vec<&Out> = outs.iter().filter(|o| is_gone_notice(&o.stdout)).collect();
-        let seen: Vec<(i32, &str)> = outs.iter().map(|o| (o.code, o.stdout.as_str())).collect();
-        assert_eq!(gone.len(), 1, "round {round}: {seen:?}");
-        gone[0].ok();
-        let other = outs.iter().find(|o| !is_gone_notice(&o.stdout)).unwrap();
-        other.fails(16);
-        assert_eq!(
-            told(&s),
-            round,
-            "round {round}: one stop-told note for each stop"
+    let hold = s.dir.join(format!("{name}-hold"));
+    let ready = s.dir.join(format!("{name}-ready"));
+    fs::write(&hold, "").unwrap();
+    let mut c = herd(s);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_WAIT_TELL_HOLD), &hold)
+        .env(names::env_var("DEV_WAIT_READY"), &ready)
+        .env(names::env_var("WAIT_POLL_MS"), "50")
+        .args(["wait", "--timeout", timeout])
+        .process_group(0);
+    (Bg::spawn(&mut c, ""), hold, ready)
+}
+
+/// Both waits read the stop as not told and stop before the write; then the first goes on and ends, then the second.
+/// Returns their outputs in that order.
+fn race_two_held_waits(
+    s: &Sandbox,
+    a: (Bg, PathBuf, PathBuf),
+    b: (Bg, PathBuf, PathBuf),
+) -> (Out, Out) {
+    let (mut first, first_hold, _) = a;
+    let (mut second, second_hold, _) = b;
+    for h in [&first_hold, &second_hold] {
+        let r = h.with_extension("ready");
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "a wait reached the write of the note"
         );
     }
+    fs::remove_file(&first_hold).unwrap();
+    let one = first
+        .wait_for(Duration::from_secs(30))
+        .expect("the first wait ends");
+    fs::remove_file(&second_hold).unwrap();
+    let two = second
+        .wait_for(Duration::from_secs(30))
+        .expect("the second wait ends");
+    (one, two)
+}
+
+/// Two bare lead waits at the same time tell one gone worker once: both read the stop as not told before either writes
+/// its note, and still exactly one of them returns for it; the other goes on waiting, and the ledger has one
+/// stop-told note for the stop.
+#[test]
+fn two_lead_waits_at_the_same_time_tell_gone_worker_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "finished");
+    let a = held_lead_wait(&s, "first", "0.5");
+    let b = held_lead_wait(&s, "second", "0.5");
+    let (one, two) = race_two_held_waits(&s, a, b);
+    one.ok();
+    assert!(is_gone_notice(&one.stdout), "{}", one.stdout);
+    two.fails(16);
+    assert!(!tells_gone(&two.stdout), "{}", two.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
+/// Two bare lead waits that both began while the worker was working, then it went away: exactly one of them tells it
+/// gone, the other goes on waiting, and the ledger has one stop-told note.
+#[test]
+fn two_lead_waits_begun_before_worker_is_gone_tell_it_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let a = held_lead_wait(&s, "first", "5");
+    let b = held_lead_wait(&s, "second", "5");
+    for r in [&a.2, &b.2] {
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "a wait began its rereads"
+        );
+    }
+    s.set_status("bnt-demox-t1", "finished");
+    let (one, two) = race_two_held_waits(&s, a, b);
+    one.ok();
+    assert!(is_gone_notice(&one.stdout), "{}", one.stdout);
+    two.fails(16);
+    assert!(!tells_gone(&two.stdout), "{}", two.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
 }
 
 #[test]

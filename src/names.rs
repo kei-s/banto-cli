@@ -543,6 +543,12 @@ pub const DEV_WAIT_TIMEOUT_HOLD: &str = "DEV_WAIT_TIMEOUT_HOLD";
 /// removes the file, so a test can run a delivery at that moment.
 pub const DEV_WAIT_REREAD_HOLD: &str = "DEV_WAIT_REREAD_HOLD";
 
+/// The env suffix of a hold file for `bnt wait` (test only; only with `BANTO_DEV=1`): while the file exists, a wait
+/// without a name that found an awaiting worker's stop not yet told stops before it writes the stop-told note
+/// ([`OP_STOP_TOLD`]), writes `<file>.ready` and waits until the test removes the file, so a test can bring a second
+/// wait to the same point.
+pub const DEV_WAIT_TELL_HOLD: &str = "DEV_WAIT_TELL_HOLD";
+
 /// The base the VERIFY command compares with (`BANTO_VERIFY_BASE`: the integration branch for a task,
 /// `origin/<base>` for the integration). A project's "tests for the change" entry point reads it with
 /// `git diff <base>...HEAD`.
