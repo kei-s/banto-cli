@@ -1,6 +1,6 @@
 //! scripts/spec-changed on a throwaway repository with two models: which models and which lines of spec/expect.txt a
-//! change picks (--list), and that a run with nothing to check, or on GitHub Actions, exits 0 without quint (the PATH
-//! has none).
+//! change picks (--list), that a run with nothing to check, or on GitHub Actions, exits 0 without quint (the PATH
+//! has none), and that --all runs quint for every model on GitHub Actions too.
 
 // clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -253,4 +253,53 @@ fn a_tooling_change_checks_every_model() {
     assert!(r.listed().lines.is_empty());
     let o = r.run(&["main"], &[]);
     assert_ne!(o.status.code(), Some(0), "quint ran with no quint on PATH");
+}
+
+/// --all (mise run spec) runs the spec steps of every model on GitHub Actions too: a fake quint records its calls
+#[test]
+fn all_runs_every_model_on_github() {
+    let r = Repo::new();
+    let bin = r.s.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = r.s.dir.join("quint.log");
+    let quint = bin.join("quint");
+    std::fs::write(
+        &quint,
+        format!("#!/bin/sh\necho \"$*\" >>'{}'\n", log.display()),
+    )
+    .unwrap();
+    let mut perm = std::fs::metadata(&quint).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&quint, perm).unwrap();
+    let path = format!("{}:{}", bin.display(), r.path);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/spec-changed");
+    let o = Command::new("sh")
+        .env_clear()
+        .env("HOME", &r.s.dir)
+        .env("PATH", &path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GITHUB_ACTIONS", "true")
+        .env("QUINT_HOME", r.s.dir.join("quint"))
+        .current_dir(r.repo())
+        .arg(script)
+        .arg("--all")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!out.contains("skipped"), "{out}");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let typechecks: Vec<&str> = calls
+        .lines()
+        .filter(|l| l.starts_with("typecheck "))
+        .collect();
+    assert_eq!(
+        typechecks,
+        ["typecheck spec/Mail.qnt", "typecheck spec/Slots.qnt"]
+    );
 }
