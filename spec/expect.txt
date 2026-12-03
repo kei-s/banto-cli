@@ -19,11 +19,11 @@ Mail MailSlowWait invariant:WaitReturnsOnMail
 Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailWaitOnSend invariant:NoWaitOnSend
+Mail MailSendGap invariant:NoSendWhileWaiting
+Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailBgWaitFound pass
 Mail MailStalls pass
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
-Mail MailTodaySendGap invariant:NoSendWhileWaiting
-Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailTodayDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
 Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold
