@@ -4661,6 +4661,35 @@ fn next_for_blocked_reviewer_says_reviewer_again_not_rework() {
     assert!(!last.contains("post rework"), "{out}");
 }
 
+/// The reviewer of `t1` would be `bnt-demox-t1-reviewer`, the name of the worker `t1-reviewer` of the same job. While
+/// that worker is live, `reviewer t1 --again` is refused before it touches the terminal: hc gets no kill, rm or run, and
+/// the row stays with the worker.
+#[test]
+fn reviewer_refuses_a_name_held_by_another_role_without_touching_it() {
+    let s = lab("repo");
+    start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
+    start_worker(&s, "t1-reviewer", &brief("true", "none", "no", None)).ok();
+    let n = s.hc_run_count();
+    let o = run(herd(&s).args(["reviewer", T, "--again"]), None);
+    assert!(o.code != 0, "{}\n{}", o.stdout, o.stderr);
+    assert_eq!(s.hc_run_count(), n);
+    let touched: Vec<String> = s
+        .hc_calls()
+        .into_iter()
+        .filter(|c| c.starts_with("kill") || c.starts_with("rm"))
+        .collect();
+    assert!(touched.is_empty(), "{touched:?}");
+    let role: String = s
+        .db()
+        .query_row(
+            "SELECT role FROM terms WHERE name='bnt-demox-t1-reviewer'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(role, "worker:t1-reviewer");
+}
+
 #[test]
 fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     let s = lab("repo");

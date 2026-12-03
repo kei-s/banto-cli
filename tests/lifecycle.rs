@@ -335,6 +335,57 @@ fn start_same_short_is_exit_2() {
     assert!(run_args_count(&s) == 0);
 }
 
+/// The lead of short `conv-cursor` would get `bnt-conv-cursor`, the name of the worker `cursor` of the job of short `conv`.
+/// While that job is not done, start is refused, starts no terminal and leaves the row with the worker; the same name of
+/// a done job is free.
+#[test]
+fn start_refuses_a_terminal_name_held_by_another_live_role() {
+    let s = lc();
+    let live = "20261116-conv-a";
+    let done = "20261116-old-b";
+    run(
+        s.dev().args([
+            "dev", "seed-job", live, "--short", "conv", "--state", "active",
+        ]),
+        None,
+    )
+    .ok();
+    run(
+        s.dev()
+            .args(["dev", "seed-job", done, "--short", "old", "--state", "done"]),
+        None,
+    )
+    .ok();
+    s.bind(live, "worker", Some("cursor"), "bind-w1", None);
+    s.bind(done, "worker", Some("cursor"), "bind-w2", None);
+    let o = start_scratch(&s, "conv-cursor", "conv-cursor-x", &[]);
+    assert!(o.code != 0, "{}\n{}", o.stdout, o.stderr);
+    assert_eq!(s.hc_run_count(), 0);
+    let owner: (String, String, String) = s
+        .db()
+        .query_row(
+            "SELECT job, role, bind FROM terms WHERE name='bnt-conv-cursor'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        owner,
+        (live.into(), "worker:cursor".into(), "bind-w1".into())
+    );
+    start_scratch(&s, "old-cursor", "old-cursor-x", &[]).ok();
+    let name = s.job_name("old-cursor-x");
+    let owner: (String, String) = s
+        .db()
+        .query_row(
+            "SELECT job, role FROM terms WHERE name='bnt-old-cursor'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(owner, (name, "lead".into()));
+}
+
 /// Another orchestrator on the same hc has a terminal named like the short (no bnt label). bnt's lead has a name of
 /// its own, so start is not refused.
 #[test]
