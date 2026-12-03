@@ -1345,6 +1345,7 @@ module MailLeadReadSdk {
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false) as L
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "sdk"))
@@ -1435,6 +1436,7 @@ module MailWorkerReadSdk {
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false) as L
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "sdk"))

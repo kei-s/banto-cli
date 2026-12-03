@@ -84,6 +84,12 @@ states shared); the pr part was too large, so it is split again by answer 2.
 | ApprovalAllPrPr | 99 | 947,220, 17 |
 | ApprovalAllPrMerge | 365 | 2,809,028, 20 |
 
+After main was merged in (it added the constant `TELL_NO_MARK` to `Mail`; the parts give it `false`, as the other
+instances), the four Mail parts were run again: the same states and depths as above (Term 196 s, Sdk 358 s for the
+lead; Term 79 s, Sdk 132 s for the worker), so the sums still match MailLeadRead and MailWorkerRead. The old lines were not run on the merged model; the
+partition argument above still holds there (`init` with one recipient and no land has the two `surf` choices, and
+every branch of `step` keeps `surf' = surf`).
+
 ### The CI estimate
 
 The ratio of local to CI seconds of an old line is not stable here (527 s local against 316 to 421 s on CI for
