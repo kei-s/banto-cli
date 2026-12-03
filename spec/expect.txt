@@ -51,6 +51,7 @@ Wake WakeRewakeNamesDue invariant:EveryAnsweredAskNamed
 Wake WakeAskWakeEachConversation invariant:AskWakesBounded
 Wake WakeMergeWakesOnly invariant:MergedHeldCloses
 Wake WakeAnswerBeforeRelay invariant:NoLostAskAnswer
+Wake WakeStopEveryTurn invariant:StopBlocksOncePerAsk
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
 Wake WakeTodayHeldReasonAgain invariant:HeldWakeOncePerHold
