@@ -65,7 +65,8 @@ src/basesha.rs worker guide lifecycle
 src/verify.rs worker sync guide
 src/slot.rs worker sync guide
 src/shell.rs lifecycle worker sdk hooks pretool sync guide
-src/wait.rs worker sync guide
+# wait.rs: the wait lock and its mark, read by deliveries (deliver, robust, sdk), the Stop hook (hooks) and land (flow)
+src/wait.rs worker sync guide deliver robust hooks sdk flow
 src/flow.rs flow worker sync
 src/flowcmd.rs flow worker sync
 src/sync.rs sync
