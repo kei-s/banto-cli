@@ -68,8 +68,8 @@ enum End {
     NotYet(String),
     /// in the base: the Next of next (install, installed, base-merged)
     Merged,
-    /// a delivery shared the wait lock as land began or waited (it pushes the messages now): it returns at once and
-    /// leaves them to the push, as bnt wait does ([`Came::Sending`])
+    /// a delivery shared the wait lock as land began or waited (it may push the messages, or find it should not): it
+    /// returns at once and leaves them unread in the inbox or to the push, as bnt wait does ([`Came::Sending`])
     Sending,
 }
 
@@ -952,7 +952,7 @@ impl Land<'_> {
                 out.push(format!("{NOT_YET_MARK}{SENDING_NOW}"));
                 Err(Fail::new(
                     Code::Later,
-                    "a delivery was sending messages when the land began",
+                    "a delivery was handling messages when the land began",
                     format!("{BIN} inbox"),
                 ))
             }
@@ -979,7 +979,7 @@ impl Land<'_> {
         for x in &out {
             self.log_line(x);
         }
-        // the push of a delivery has the messages (Sending): land does not return them too
+        // a delivery was handling the messages (Sending): land does not return them too (they stay for the push or inbox)
         if !sending && wait::take_unread(l, &lead, Some(&job), &[])?.is_some() {
             emit_lead_messages(l, &self.ctx, &mut out)?;
         }

@@ -1581,7 +1581,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             )));
             Err(Fail::new(
                 Code::Later,
-                "a delivery was sending messages when the wait began",
+                "a delivery was handling messages when the wait began",
                 format!("{BIN} inbox"),
             ))
         }
@@ -1770,9 +1770,10 @@ fn run_joined(c: &mut std::process::Command) -> Res<(i32, String)> {
 }
 
 /// What bnt wait and bnt land print after `Not yet: ` when a delivery shared the wait lock as they began
-/// ([`Came::Sending`], [`wait::Begin::Sending`]).
+/// ([`Came::Sending`], [`wait::Begin::Sending`]). The delivery may still not push (it finds nothing left to send, the
+/// terminal is working or has a draft, hc is unavailable), so it does not promise a new prompt.
 pub(crate) const SENDING_NOW: &str =
-    "a delivery is sending your unread messages to this terminal now (they come as a new prompt)";
+    "a delivery was handling your unread messages when this began; they are not lost";
 
 /// Writes the reason of wait to stdout and flushes it. When it cannot be written (a pipe with no reader, …), returns
 /// exit 13 with the first line of the reason (it does not end with 0 silently and does not panic).

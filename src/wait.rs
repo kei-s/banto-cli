@@ -230,8 +230,9 @@ pub enum Came {
     Stopped(Party, String, Peer),
     /// the gate opened for a worker step it refused (a wait that will run it again has taken the token)
     Gate(loadgate::GateWait),
-    /// at its start, a delivery that looked at the wait lock before this wait was pushing messages to the recipient
-    /// (they come as a new prompt; returning keeps this wait from getting them a second time)
+    /// at its start, a delivery that looked at the wait lock before this wait was handling messages for the recipient
+    /// (it may push them as a new prompt or find it should not; either way they stay in the inbox until read, and
+    /// returning keeps this wait from getting them a second time)
     Sending,
 }
 
@@ -490,7 +491,7 @@ pub enum Begin {
     Held(WaitLock),
     /// another wait holds the wait lock (that wait returns with the messages); this one waits without it
     Other,
-    /// a delivery shares the wait lock ([`SendHold`]): it looked before this wait began and pushes now
+    /// a delivery shares the wait lock ([`SendHold`]): it looked before this wait began and may push now
     Sending,
 }
 
