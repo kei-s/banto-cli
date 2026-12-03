@@ -4193,6 +4193,57 @@ fn wait_does_not_tell_gone_worker_while_gate_holds_its_relaunch() {
     );
 }
 
+/// Two bare lead waits at the same time tell one gone worker once: exactly one of them returns for it, and the ledger
+/// has one stop-told note for the stop. There is no start signal before the ledger opens, so the pair runs again after
+/// a relaunch each round until the two reads before the write overlap (the limit is short: the first round of a wait
+/// always looks at the worker).
+#[test]
+fn two_lead_waits_at_the_same_time_tell_gone_worker_once() {
+    use std::os::unix::process::CommandExt;
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let told = |s: &Sandbox| -> i64 {
+        s.db()
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE ev='note' AND json_extract(data, '$.op')=?1
+                   AND json_extract(data, '$.term')='bnt-demox-t1'",
+                [names::OP_STOP_TOLD],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    for round in 1..=60 {
+        if round > 1 {
+            run(herd(&s).args(["worker", T]), None).ok();
+        }
+        s.set_status("bnt-demox-t1", "finished");
+        let mut waits: Vec<Bg> = (0..2)
+            .map(|_| {
+                let mut c = herd(&s);
+                c.env(names::env_var("WAIT_POLL_MS"), "50")
+                    .args(["wait", "--timeout", "0.1"])
+                    .process_group(0);
+                Bg::spawn(&mut c, "")
+            })
+            .collect();
+        let outs: Vec<Out> = waits
+            .iter_mut()
+            .map(|w| w.wait_for(Duration::from_secs(30)).expect("the wait ends"))
+            .collect();
+        let gone: Vec<&Out> = outs.iter().filter(|o| is_gone_notice(&o.stdout)).collect();
+        let seen: Vec<(i32, &str)> = outs.iter().map(|o| (o.code, o.stdout.as_str())).collect();
+        assert_eq!(gone.len(), 1, "round {round}: {seen:?}");
+        gone[0].ok();
+        let other = outs.iter().find(|o| !is_gone_notice(&o.stdout)).unwrap();
+        other.fails(16);
+        assert_eq!(
+            told(&s),
+            round,
+            "round {round}: one stop-told note for each stop"
+        );
+    }
+}
+
 #[test]
 fn next_counts_idle_from_rework_not_from_old_status_at() {
     let s = lab("repo");
