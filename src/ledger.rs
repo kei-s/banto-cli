@@ -215,7 +215,11 @@ WHERE result IN ",
     },
     // 1.10: every session a terminal has had (terms.session_id keeps only the current one); the current sessions are
     // copied in, with the terminal's last status time as the time first seen. An older bnt sets terms.session_id without
-    // a row here; then this step runs once more on the next open and copies the current session in
+    // a row here; then this step runs once more on the next open and copies the current session in. A banto session that
+    // an older bnt overwrote is copied in from the events that hold it: the user-prompt and ask-answer events are written
+    // only in the banto's session (apprledger) with its session_id, and the banto's terminal at that point is the term
+    // of the last banto-register before it (only register_banto names the banto's terminal). The time first seen is
+    // the first such event. The event and op names are the values 1.9 wrote, kept here as they are
     MinorStep {
         to: 10,
         done: |c| {
@@ -230,7 +234,18 @@ WHERE result IN ",
         sql: "CREATE TABLE IF NOT EXISTS term_sessions(term TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, job TEXT, at INTEGER NOT NULL,
   PRIMARY KEY(term, session_id));
 INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
-  SELECT name, session_id, role, job, coalesce(status_at, 0) FROM terms WHERE session_id IS NOT NULL;",
+  SELECT name, session_id, role, job, coalesce(status_at, 0) FROM terms WHERE session_id IS NOT NULL;
+INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
+  SELECT term, sid, 'banto', NULL, at FROM (
+    SELECT sid, at,
+      (SELECT json_extract(r.data, '$.term') FROM events r WHERE r.actor = 'banto' AND r.ev = 'term'
+         AND json_valid(r.data) AND json_extract(r.data, '$.op') = 'banto-register' AND r.seq < first
+       ORDER BY r.seq DESC LIMIT 1) AS term
+    FROM (SELECT json_extract(data, '$.session') AS sid, min(seq) AS first, min(at) AS at FROM events
+          WHERE job IS NULL AND ev IN ('user-prompt', 'ask-answer') AND json_valid(data)
+            AND json_extract(data, '$.session') IS NOT NULL
+          GROUP BY sid))
+  WHERE term IS NOT NULL;",
         backup: false,
     },
     // 1.11: how many conversations an answered ask has woken (`ask::to_wake` stops at `limits::ASK_WAKES_MAX`); an ask
