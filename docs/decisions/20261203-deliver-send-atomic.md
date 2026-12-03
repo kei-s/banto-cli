@@ -1,6 +1,6 @@
 # A delivery shares the wait lock from its look until its push ends
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #32
 
 ## Context
 
