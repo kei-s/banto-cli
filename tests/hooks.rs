@@ -2238,9 +2238,14 @@ fn banto_stop_tells_delegate_config_change_once() {
 
 /// Posts a lead's question and puts an ask that refers to that message in the ledger (state `state`). Returns the message ID
 fn question_with_ask(s: &Sandbox, state: &str) -> i64 {
+    question_n_with_ask(s, state, 1)
+}
+
+/// [`question_with_ask`] with a question of `n` decisions (a body that differs from the other questions)
+fn question_n_with_ask(s: &Sandbox, state: &str, n: usize) -> i64 {
     let q = run(
         s.lead().args(["post", "question"]),
-        Some(&decisions_body(1, false)),
+        Some(&decisions_body(n, false)),
     );
     q.ok();
     let qid = q.message_id();
@@ -2322,6 +2327,55 @@ fn banto_stop_passes_open_asks_and_info_then_blocks_once_answered() {
         .unwrap();
     let r = block_reason(&banto_stop_plain(&s, &tr)).expect("blocks when the answer comes");
     assert!(r.contains("a1"), "{r}");
+}
+
+/// Marks the open ask on message `qid` answered by the user
+fn answer_ask(s: &Sandbox, qid: i64) {
+    s.db()
+        .execute(
+            r#"UPDATE asks SET state='answered', answers='[{"question":"q1","answer":"A"}]', answered_at=2, answered_by='ui' WHERE ref=?1"#,
+            [qid],
+        )
+        .unwrap();
+}
+
+/// One answered, unrelayed ask blocks the first normal Stop only; a second ask answered later blocks the next Stop once
+#[test]
+fn banto_stop_blocks_once_per_unrelayed_ask() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    let q1 = question_with_ask(&s, "answered");
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("the first Stop blocks");
+    assert!(r.contains(&q1.to_string()), "{r}");
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+    let q2 = question_n_with_ask(&s, "open", 2);
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+    answer_ask(&s, q2);
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("a newly answered ask blocks");
+    assert!(
+        r.contains(&q1.to_string()) && r.contains(&q2.to_string()),
+        "{r}"
+    );
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+}
+
+/// An ask with a smaller ID answered after a larger one was named still blocks the Stop once
+#[test]
+fn banto_stop_blocks_once_for_an_ask_answered_out_of_order() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    let q1 = question_with_ask(&s, "open");
+    let q2 = question_n_with_ask(&s, "answered", 2);
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("the larger ask blocks");
+    assert!(r.contains(&q2.to_string()), "{r}");
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+    answer_ask(&s, q1);
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("the smaller ask blocks");
+    assert!(
+        r.contains(&q1.to_string()) && r.contains(&q2.to_string()),
+        "{r}"
+    );
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
 }
 
 // ---- The hc status for an agent that does not report it -----------------------------------------

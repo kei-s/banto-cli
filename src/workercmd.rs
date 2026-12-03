@@ -218,7 +218,8 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     if live(&hc_path, &term)? {
         println!("Already awake: worker {term} (nothing done)");
         println!(
-            "{NEXT_MARK}{BIN} wait for the report (to ask for fixes: {BIN} post rework {task})"
+            "{NEXT_MARK}{} and wait for the report (to ask for fixes: {BIN} post rework {task})",
+            wait::bg_step("")
         );
         return Ok(());
     }
@@ -410,7 +411,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         if b.review { "yes" } else { "no" },
         b.nonzero.word()
     );
-    println!("{NEXT_MARK}{BIN} wait for the report");
+    println!("{NEXT_MARK}{} and wait for the report", wait::bg_step(""));
     Ok(())
 }
 
@@ -467,7 +468,8 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
             };
             println!("Already awake: reviewer {term} ({state}; nothing done)");
             println!(
-                "{NEXT_MARK}{BIN} wait for the reviewer report (to review again with a cancelled or stopped reviewer: {BIN} reviewer {task} --again. If it is working, do nothing)"
+                "{NEXT_MARK}{} and wait for the reviewer report (to review again with a cancelled or stopped reviewer: {BIN} reviewer {task} --again. If it is working, do nothing)",
+                wait::bg_step("")
             );
             return Ok(());
         };
@@ -521,7 +523,10 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     for x in answered.lines() {
         println!("{x}");
     }
-    println!("{NEXT_MARK}{BIN} wait for the reviewer report");
+    println!(
+        "{NEXT_MARK}{} and wait for the reviewer report",
+        wait::bg_step("")
+    );
     Ok(())
 }
 
@@ -884,7 +889,7 @@ pub fn cmd_verify(rest: &[String], env: &Env) -> Res<()> {
         steps::Guarded::Busy | steps::Guarded::Ended => Err(Fail::new(
             Code::Already,
             "someone else is running verify (the same step is running)",
-            format!("wait for it to end with {BIN} wait"),
+            format!("wait for it to end: {}", wait::bg_step("")),
         )),
     }
 }
@@ -993,7 +998,7 @@ fn verify_in(
         return Err(Fail::new(
             Code::Already,
             format!("verify {arg} is running"),
-            format!("wait for it to end with {BIN} wait {wait}"),
+            format!("wait for it to end: {}", wait::bg_step(&wait)),
         ));
     }
     let state = workers::tree_state(&cwd);
@@ -1174,7 +1179,8 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
             format!("{BIN} verify {arg}")
         };
         let fix = format!(
-            "join the VERIFY slot queue with {BIN} wait {wait}, then {again} again once the reservation is taken"
+            "join the VERIFY slot queue ({}), then {again} again once the reservation is taken",
+            wait::bg_step(&wait)
         );
         println!("Not run: {line}");
         println!("{NEXT_MARK}{fix}");
@@ -1200,14 +1206,15 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
     match verify::wait_done(l, &job.name, &task, run, max)? {
         None => {
             println!("Running: verify {arg} (run {run}). Log {}", log.display());
-            println!("{NEXT_MARK}{BIN} wait {wait} to wait for the rest");
+            let fix = format!("{} to wait for the rest", wait::bg_step(&wait));
+            println!("{NEXT_MARK}{fix}");
             Err(Fail::new(
                 Code::Later,
                 format!(
                     "verify {arg} did not end in {} seconds (still running)",
                     max.as_secs()
                 ),
-                format!("{BIN} wait {wait} to wait for the rest"),
+                fix,
             ))
         }
         Some(d) => {
@@ -1288,17 +1295,12 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
     let (mut l, ctx) = open_ctx(env)?;
     let role = ctx.require_writer()?.clone();
     let lead = role == Role::Lead;
-    // a lead's background wait (an explicit --timeout at or above the background limit BG_TIMEOUT_S) does not return when the
-    // limit passes with nothing (only the long limit stays). Without --timeout (foreground, 100 seconds by default), with a
-    // short --timeout, and with only --worker, it waits as before
-    let long = lead
-        && a.val("worker").is_none()
-        && given.is_some_and(|t| t >= f64::from(wait::BG_TIMEOUT_S));
-    let timeout = match given {
-        _ if long => wait::LEAD_MAX_S,
-        Some(t) => t,
-        None => wait::TIMEOUT_S,
-    };
+    // a background wait (an explicit --timeout at or above BG_TIMEOUT_S) of a lead without --worker, a worker or a reviewer
+    // does not return when the limit passes with nothing (only the long limit stays; wait::limit). Without --timeout
+    // (foreground, 100 seconds by default) and with a short --timeout it waits as given
+    let timeout = wait::limit(&role, a.val("worker").is_some(), given);
+    // only a lead's background wait runs a refused step again from inside the wait
+    let rerun = lead && timeout >= wait::LONG_MAX_S;
     // `--verify --integration` (the form earlier sync and verify messages suggested; now `--integration`) reads
     // `--integration` as the value of --verify; take it as the integration, not as a task name
     let verify_v = a.val("verify").filter(|v| *v != "--integration");
@@ -1352,7 +1354,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             Some(r) if any && lead => Some(wait::GateWatch {
                 env: env.clone(),
                 at: crate::launch::job_dir(&l.root, r),
-                rerun: long,
+                rerun,
                 turn_ms: crate::loadgate::GATE_TURN_MS,
             }),
             _ => None,
@@ -1471,7 +1473,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         let (Some(r), Some(Came::Verify(t, d))) = (job.as_deref(), &c) else {
             break c;
         };
-        if !long || !d.busy || crate::slot::unlimited(want.verify_slots) {
+        if !rerun || !d.busy || crate::slot::unlimited(want.verify_slots) {
             break c;
         }
         let Some(last) = l.read(|tx| verify::last_run(tx, r, t))? else {
@@ -1541,7 +1543,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 "Not yet: verify {} run from inside wait did not end in {timeout} seconds (still running)",
                 verify_arg(&t)
             ));
-            let fix = format!("{BIN} wait {} to wait for the rest", wait_arg(&t));
+            let fix = format!("{} to wait for the rest", wait::bg_step(&wait_arg(&t)));
             out.push(format!("{NEXT_MARK}{fix}"));
             emit_reason(&out)?;
             return Err(Fail::new(
@@ -1552,10 +1554,15 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         }
         None => {
             out.push(format!("Not yet: nothing came in {timeout} seconds"));
-            out.extend(hand(format!(
-                "{BIN} wait again (to wait in the background: {BIN} wait --timeout {} once with Bash run_in_background)",
-                wait::BG_TIMEOUT_S
-            )));
+            // the background form only for a role whose background wait does not return empty
+            out.extend(hand(if wait::gets_long(&role, false) {
+                format!(
+                    "{BIN} wait again (to wait in the background: {})",
+                    wait::bg_step("")
+                )
+            } else {
+                format!("{BIN} wait again")
+            }));
             Err(Fail::new(
                 Code::Later,
                 "nothing came while waiting",
@@ -1782,7 +1789,8 @@ fn pr_watch(l: &mut crate::ledger::Ledger, env: &Env, job: &str) -> Res<wait::Pr
             Code::Guard,
             format!("job {job} has no auto-merge on (no PR to wait for)"),
             format!(
-                "after the approval (--approve merge), turn it on with {BIN} automerge enable, then {BIN} wait --pr. The step for now: {BIN} next"
+                "after the approval (--approve merge), turn it on with {BIN} automerge enable, then {}. The step for now: {BIN} next",
+                wait::bg_step("--pr --message")
             ),
         ));
     }

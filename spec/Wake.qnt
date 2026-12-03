@@ -24,7 +24,7 @@
 // | BantoRead | the banto's bnt inbox (its messages read) and its post answer of an answered ask (ask::Relayed); its |
 // |   | bnt reopen of a held job it was woken for |
 // | BantoAnswer(a) | the banto's post answer to the question of an answered ask it has not read (ask::Relayed::Answered) |
-// | BantoStop | askrelay::stop (the banto's Stop check): blocks once for unrelayed asks newer than the last block |
+// | BantoStop | askrelay::stop (the banto's Stop check): blocks once for unrelayed asks no earlier block named |
 // | BantoTurn | a turn the banto starts by itself (the user types) |
 // | BantoDie | the banto's conversation ends |
 // | BantoLimit, BantoResume | the banto stops at its usage limit (or an API error) and goes on later |
@@ -109,6 +109,9 @@ module Wake {
   const REWAKE_NAMES_DUE: bool
   // an unread answered ask wakes each new conversation once, with no bound over the conversations (ask::to_wake)
   const ASK_WAKE_EACH_CONVERSATION: bool
+  // the Stop check blocks at every Stop while an unrelayed ask is left, also for asks an earlier block named (the
+  // code before docs/decisions/20261203-ask-stop-block-once.md)
+  const STOP_EVERY_TURN: bool
 
   // "term" or "sdk", chosen at init
   var surf: str
@@ -129,8 +132,8 @@ module Wake {
   var rw: int -> int
   var rwGiven: int -> int
   var rwDue: int -> bool
-  // the largest ask the Stop check named (meta ask_relay_stop)
-  var stopLast: int
+  // the asks a Stop block named (meta ask_stop_named:<ask>)
+  var stopNamed: int -> bool
   // the watcher: "off" (not running), "poll", "settle"
   var watcher: str
   var misses: int
@@ -150,6 +153,8 @@ module Wake {
   // unrelayed ask
   var lostAnswer: bool
   var unnamed: bool
+  // history: a Stop block named no ask that an earlier block had not named
+  var stopAgain: bool
   // the held job: "none", "held", "open" (reopened: its lead takes it on); how many holds; what the reader read of its
   // PR in this hold; the marks, the wakes and the wakes given in this hold; history: a held wake for no live hold
   var hold: str
@@ -212,13 +217,13 @@ module Wake {
     order
   }
 
-  action keepAsk = all { ask' = ask, rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopLast' = stopLast }
+  action keepAsk = all { ask' = ask, rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed }
   action keepMsg = all { msg' = msg, marked' = marked, wakes' = wakes }
   action keepReason = all { raised' = raised, rmark' = rmark, rgiven' = rgiven }
   action keepRest = all { misses' = misses, deaths' = deaths }
   action keepLife = all { limits' = limits, gen' = gen }
   action keepConv = all { askWoke' = askWoke, askWakes' = askWakes }
-  action keepHist = all { lostAnswer' = lostAnswer, unnamed' = unnamed }
+  action keepHist = all { lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain }
   action keepPr = all { hold' = hold, holds' = holds, prTrouble' = prTrouble, prMerged' = prMerged }
   action keepHeld = all { keepPr, hwoken' = hwoken, hwakes' = hwakes, hgiven' = hgiven, hdead' = hdead }
   action keepNew = all { keepLife, keepConv, keepHist, keepHeld }
@@ -264,7 +269,7 @@ module Wake {
       // the wake counts for the bound over conversations (only the instances with conversations count it)
       askWoke' = if (wake and GENS > 0) askWoke.set(a, true) else askWoke,
       askWakes' = if (wake and GENS > 0) askWakes.set(a, askWakes.get(a) + 1) else askWakes,
-      rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopLast' = stopLast,
+      rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed,
       watcher' = watcher, keepMsg, keepReason, keepRest, keepLife, keepHist, keepHeld,
     }
   }
@@ -274,7 +279,7 @@ module Wake {
     not(rwDue.get(a)),
     rw.get(a) < REWAKE_MAX,
     rwDue' = rwDue.set(a, true),
-    ask' = ask, rw' = rw, rwGiven' = rwGiven, stopLast' = stopLast,
+    ask' = ask, rw' = rw, rwGiven' = rwGiven, stopNamed' = stopNamed,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepReason, keepRest, keepNew,
   }
 
@@ -306,8 +311,8 @@ module Wake {
       unnamed' = (unnamed or (give.contains("rewake") and not(unrelayed.subseteq(rewakeNames)))),
       heldMark(give.contains("held") and HOLDS > 0, give.contains("held") and HOLDS > 0),
     },
-    msg' = msg, raised' = raised, ask' = ask, stopLast' = stopLast, keepRest, keepLife, keepConv,
-    lostAnswer' = lostAnswer,
+    msg' = msg, raised' = raised, ask' = ask, stopNamed' = stopNamed, keepRest, keepLife, keepConv,
+    lostAnswer' = lostAnswer, stopAgain' = stopAgain,
   }
 
   // the SDK banto's idle: its unread wakers are delivered (Posted, then the sent mark) or the host closed (nothing)
@@ -365,8 +370,8 @@ module Wake {
       deaths' = if (posted) deaths else deaths + 1,
       misses' = misses,
     },
-    raised' = raised, ask' = ask, stopLast' = stopLast, watcher' = watcher, keepMsg, keepLife, keepConv,
-    lostAnswer' = lostAnswer,
+    raised' = raised, ask' = ask, stopNamed' = stopNamed, watcher' = watcher, keepMsg, keepLife, keepConv,
+    lostAnswer' = lostAnswer, stopAgain' = stopAgain,
   }
 
   // the banto works: it reads its messages, relays the answered asks and reopens the held job it was woken for, or, up
@@ -388,7 +393,7 @@ module Wake {
     },
     woke' = false,
     marked' = marked, wakes' = wakes, banto' = banto, watcher' = watcher,
-    rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopLast' = stopLast, deaths' = deaths, keepReason,
+    rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed, deaths' = deaths, keepReason,
     keepLife, keepConv, keepHist,
     holds' = holds, hwoken' = hwoken, hwakes' = hwakes, hgiven' = hgiven, hdead' = hdead,
   }
@@ -401,24 +406,29 @@ module Wake {
     ask.get(a) == "answered",
     ask' = ask.set(a, "relayed"),
     lostAnswer' = true,
-    unnamed' = unnamed,
-    rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopLast' = stopLast,
+    unnamed' = unnamed, stopAgain' = stopAgain,
+    rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepReason, keepRest, keepLife, keepConv, keepHeld,
   }
 
-  // the Stop check blocks once for unrelayed asks newer than the last block; else the turn ends and a terminal
-  // banto's watcher starts
+  // the Stop check blocks once for unrelayed asks no earlier block named, and names (marks) every unrelayed ask; else
+  // the turn ends and a terminal banto's watcher starts
   action BantoStop: bool = {
-    val newest = unrelayed.fold(0, (s, a) => if (a > s) a else s)
+    val fresh = unrelayed.exists(a => not(stopNamed.get(a)))
     all {
       banto == "working",
       not(woke),
-      if (newest > stopLast and not(NO_STOP_BLOCK)) all { banto' = banto, stopLast' = newest, watcher' = watcher, woke' = true }
+      if ((fresh or (STOP_EVERY_TURN and unrelayed != Set())) and not(NO_STOP_BLOCK)) all {
+        banto' = banto, watcher' = watcher, woke' = true,
+        stopNamed' = A.mapBy(a => stopNamed.get(a) or unrelayed.contains(a)),
+        stopAgain' = (stopAgain or not(fresh)),
+      }
       else all {
-        banto' = "idle", stopLast' = stopLast, woke' = woke,
+        banto' = "idle", stopNamed' = stopNamed, woke' = woke, stopAgain' = stopAgain,
         watcher' = if (surf == "term") "poll" else watcher,
       },
-      ask' = ask, rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, keepMsg, keepReason, keepRest, keepNew,
+      ask' = ask, rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, keepMsg, keepReason, keepRest, keepLife, keepConv,
+      keepHeld, lostAnswer' = lostAnswer, unnamed' = unnamed,
     }
   }
 
@@ -557,7 +567,7 @@ module Wake {
     rw' = A.mapBy(a => 0),
     rwGiven' = A.mapBy(a => 0),
     rwDue' = A.mapBy(a => false),
-    stopLast' = 0,
+    stopNamed' = A.mapBy(a => false),
     watcher' = if (s == "term") "poll" else "off",
     misses' = 0,
     deaths' = 0,
@@ -570,6 +580,7 @@ module Wake {
     askWakes' = A.mapBy(a => 0),
     lostAnswer' = false,
     unnamed' = false,
+    stopAgain' = false,
     hold' = "none",
     holds' = 0,
     prTrouble' = false,
@@ -652,6 +663,8 @@ module Wake {
   val EveryAnsweredAskNamed = not(unnamed)
   // the banto relays only answers it read: it never answers a question whose ask has an answer it did not read
   val NoLostAskAnswer = not(lostAnswer)
+  // every Stop block names an ask that no earlier block named, so the Stop blocks at most once per unrelayed ask
+  val StopBlocksOncePerAsk = not(stopAgain)
   // one answered ask wakes the banto at most ASK_WAKES_MAX times, however many conversations it has
   val AskWakesBounded = A.forall(a => askWakes.get(a) <= ASK_WAKES_MAX)
   // the held PR wakes the banto only for a job that is held, and once per reason in one hold
@@ -660,7 +673,7 @@ module Wake {
   val MergedHeldCloses = not(hold == "held" and prMerged and Stuck)
 
   val Safety = OneWakePerMessage and WokenIsReceived and BothSurfacesAgree and NoWakeForRelayed
-    and EveryAnsweredAskNamed and NoLostAskAnswer and AskWakesBounded and HeldWakeOncePerHold
+    and EveryAnsweredAskNamed and NoLostAskAnswer and AskWakesBounded and HeldWakeOncePerHold and StopBlocksOncePerAsk
   val Bounded = AnsweredAskRelayedWithinK and UnrelayedIsAlarmed and UnrelayedIsAlarmedWithinK and MergedHeldCloses
 
   val TypeOK = all {
@@ -677,7 +690,7 @@ module Wake {
     rw.in(setOfMaps(A, 0.to(REWAKE_MAX))),
     rwGiven.in(setOfMaps(A, 0.to(REWAKE_MAX))),
     rwDue.in(setOfMaps(A, Set(false, true))),
-    stopLast.in(0.to(A.fold(0, (s, a) => if (a > s) a else s))),
+    stopNamed.in(setOfMaps(A, Set(false, true))),
     watcher.in(Set("off", "poll", "settle")),
     misses.in(0.to(MISS)),
     deaths.in(0.to(DEATHS)),
@@ -690,6 +703,7 @@ module Wake {
     askWakes.in(setOfMaps(A, 0.to(ASK_WAKES_MAX + 1))),
     lostAnswer.in(Set(false, true)),
     unnamed.in(Set(false, true)),
+    stopAgain.in(Set(false, true)),
     hold.in(Set("none", "held", "open")),
     holds.in(0.to(HOLDS)),
     prTrouble.in(Set(false, true)),
@@ -732,7 +746,7 @@ module WakeBase {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 
   // a terminal banto: the watcher settles, marks the message and wakes the banto once; a later read does not wake again
   run watcherWakesOnceTest =
@@ -746,6 +760,19 @@ module WakeBase {
       .then(by(BantoRead))
       .then(by(BantoStop))
       .expect(watcher == "poll" and Due == Set() and Safety)
+
+  // the Stop blocks for an answered ask and names it; an ask with a smaller ID answered later (the banto read without
+  // relaying) blocks the next Stop once more, and no block names only asks named before
+  run stopBlocksOncePerAskTest =
+    initWith("term")
+      .then(by(Answer(2)))
+      .then(by(BantoTurn))
+      .then(by(BantoStop))
+      .expect(woke and stopNamed.get(2) and not(stopNamed.get(1)))
+      .then(by(Answer(1)))
+      .then(by(BantoRead))
+      .then(by(BantoStop))
+      .expect(not(stopAgain) and (ask.get(1) == "relayed" or (woke and stopNamed.get(1))))
 
   // an SDK banto: the tick marks a reason only when the host took the input (a closed host leaves no mark)
   run sdkTickMarksAfterPostTest =
@@ -779,7 +806,7 @@ module WakeAll {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // every state with the free slot as the only time-based reason (beside the stale notice and the held PR it made the
@@ -790,7 +817,7 @@ module WakeFreeSlot {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // every state with one message, one ask, a limit and a new conversation (no time-based reason)
@@ -800,7 +827,7 @@ module WakeLimited {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // every state with one message, one ask and the held job held twice
@@ -810,7 +837,7 @@ module WakeHeld {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // broken variants: each must break its property
@@ -820,7 +847,7 @@ module WakeNoUnreadMark {
     NO_UNREAD_MARK = true, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 module WakeMarkBeforePost {
@@ -829,7 +856,7 @@ module WakeMarkBeforePost {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = true, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 module WakeSdkSkipsHeld {
@@ -838,7 +865,7 @@ module WakeSdkSkipsHeld {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = true, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // WakeAll with no rewake
@@ -848,7 +875,7 @@ module WakeNoRewake {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = true,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // one rewake and one turn the banto ends without relaying: then only the block at Stop makes it relay (the same
@@ -859,7 +886,7 @@ module WakeNoStopBlock {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = true, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 module WakeRelayedRewake {
@@ -868,7 +895,7 @@ module WakeRelayedRewake {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = true, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // WakeHeld with no look at the hold
@@ -878,7 +905,7 @@ module WakeHeldNoLiveCheck {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = true, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // WakeHeld with the held mark of a deferred input
@@ -888,7 +915,7 @@ module WakeHeldMarkDeferred {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = true,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm on
@@ -898,7 +925,18 @@ module WakeNoUnrelayedAlarm {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
+}
+
+// the Stop blocks at every Stop while an unrelayed ask is left (the code before this rule): a turn that does not relay
+// the ask meets a second block for it
+module WakeStopEveryTurn {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = true).*
 }
 
 // today: the code does not hold these yet (each instance puts in one behavior of the code today)
@@ -910,7 +948,7 @@ module WakeTodayNoUnrelayedAlarm {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
@@ -921,7 +959,7 @@ module WakeTodayMergeWakesOnly {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // a change of the PR that goes away and comes back in one hold
@@ -931,7 +969,7 @@ module WakeTodayHeldReasonAgain {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = true, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 module WakeTodayAnswerBeforeRelay {
@@ -940,7 +978,7 @@ module WakeTodayAnswerBeforeRelay {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = true,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // two asks, one rewake each
@@ -950,7 +988,7 @@ module WakeTodayRewakeNamesDue {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = true, ASK_WAKE_EACH_CONVERSATION = false).*
+    REWAKE_NAMES_DUE = true, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
 // one ask and a new conversation
@@ -960,5 +998,5 @@ module WakeTodayAskWakeEachConversation {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true).*
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true, STOP_EVERY_TURN = false).*
 }
