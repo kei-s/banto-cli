@@ -210,9 +210,8 @@ pub const ENV_PREFIX: &str = "BANTO_";
 /// The env suffix of how often (ms) `bnt wait --pr` reads the PR (default `wait::PR_POLL_MS`).
 pub const WAIT_PR_POLL_MS: &str = "WAIT_PR_POLL_MS";
 
-/// The env suffix of the load gate threshold (1-minute load average; config `[limits] load_max`; the default comes
-/// from the CPU count, `limits::derive`). The shared test setup sets it high so the machine's load does not matter;
-/// only the tests of the gate unset it.
+/// The env suffix of the load gate threshold (1-minute load average; config `[limits] load_max`). Unset by default:
+/// then there is no load gate. Only the tests of the gate set it.
 pub const LOAD_MAX: &str = "LOAD_MAX";
 
 /// The config key (`[limits]`) of [`LOAD_MAX`].
@@ -237,8 +236,8 @@ pub const GATE_TURN_LOCK: &str = "gate-turn";
 /// The meta key of the turn ticket (value `<job>/<task>:<deadline epoch ms>:<refusal seq>`; `loadgate::Turn`).
 pub const GATE_TURN_META: &str = "gate_turn";
 
-/// The env suffix of the load margin under which the watcher wakes someone because there is room. The default is the
-/// threshold × `limits::WAKE_LOAD_MARGIN_RATIO`.
+/// The env suffix of the load margin under which the watcher wakes someone because there is room (only with a load
+/// gate). The default is the threshold × `limits::WAKE_LOAD_MARGIN_RATIO`.
 pub const WAKE_LOAD_MARGIN: &str = "WAKE_LOAD_MARGIN";
 
 /// The config key (`[limits]`) of [`WAKE_LOAD_MARGIN`].
