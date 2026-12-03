@@ -1,6 +1,6 @@
 # Alarm an unrelayed ask on a declaration info
 
-Date: 2026-12-04. PR: (pending)
+Date: 2026-12-04. PR: #64
 
 ## Context
 
