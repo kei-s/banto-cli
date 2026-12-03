@@ -743,7 +743,8 @@ pub fn was_sent(conn: &Connection, id: i64) -> Res<bool> {
 
 /// The recipient ended its continued turn past the Stop block with `ids` still unread: the wake it got did not make it
 /// read them, so each delivered one gets a `returned` row and is undelivered again. It is redelivered only by time
-/// ([`Pending::at_once`]), and the stale notice names it once. Only the Stop hook of a lead, worker or reviewer calls it.
+/// ([`Pending::at_once`]), and the stale notice names it once. The Stop hook of a lead, worker or reviewer calls it, and
+/// [`hand_back_lost_waits`] for the messages of a wait that was killed.
 pub fn hand_back(conn: &Connection, ids: &[i64]) -> Res<()> {
     for id in ids {
         if was_sent(conn, *id)? {
@@ -751,6 +752,54 @@ pub fn hand_back(conn: &Connection, ids: &[i64]) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// A wait that was killed before it printed (a `bnt wait` in the background whose shell was killed; Mail.qnt
+/// DeadWaitFound): the messages it took are sent ([`wait::WAIT_PEER`]) and unread, and nothing delivers them again.
+/// Finds them (the last attempt is the wait's `sent`, at least one watcher minute ago, of a job not held) whose
+/// recipient holds no wait lock and is idle in the ledger (terms.status idle or done: its turn ended), and hands them
+/// back ([`hand_back`]). Returns their IDs for the caller to redeliver at once. A recipient that is working or waits is
+/// left alone (its print, its Stop hook or its wait reads them).
+pub fn hand_back_lost_waits(l: &mut Ledger, now: i64, minute_ms: i64) -> Res<Vec<i64>> {
+    let rows: Vec<(i64, String, String)> = l.read(|tx| {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT m.id, m.job, m.recipient FROM messages m
+              WHERE {SENT_UNREAD_WHERE}
+                AND (SELECT d.peer_status || ' ' || d.result FROM deliveries d WHERE d.message=m.id
+                      ORDER BY d.at DESC, d.rowid DESC LIMIT 1) = ?1
+                AND (SELECT max(d.at) FROM deliveries d WHERE d.message=m.id) <= ?2
+                AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.name=m.job AND r.state='{held}')
+              ORDER BY m.id",
+            held = crate::records::JobState::Held
+        ))?;
+        let v = stmt
+            .query_map(
+                params![
+                    format!("{} {}", wait::WAIT_PEER, Attempt::Sent),
+                    now - minute_ms
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    })?;
+    let mut lost = Vec::new();
+    for (id, job, recipient) in rows {
+        if wait::waiting_for_message(&l.root, &job, &recipient) {
+            continue;
+        }
+        let idle = l
+            .read(|tx| context::latest_term(tx, &recipient, Some(&job)))?
+            .and_then(|t| t.status)
+            .is_some_and(|s| matches!(s, context::TermStatus::Idle | context::TermStatus::Done));
+        if idle {
+            lost.push(id);
+        }
+    }
+    if !lost.is_empty() {
+        l.write_quiet(|tx| hand_back(tx, &lost))?;
+    }
+    Ok(lost)
 }
 
 /// An undelivered message ([`undelivered`]).

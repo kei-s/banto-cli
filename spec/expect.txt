@@ -24,10 +24,10 @@ Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
+Mail MailBgWaitLost invariant:UnreadReadWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Mail MailTodaySendGap invariant:NoSendWhileWaiting
 Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
-Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
 Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
 Mail MailTodayWaitWorkerOnly invariant:WaitReturnsOnStop
 
