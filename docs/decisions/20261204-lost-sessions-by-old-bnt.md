@@ -1,6 +1,6 @@
 # Recover banto sessions that an older bnt overwrote
 
-Date: 2026-12-04. PR: #?
+Date: 2026-12-04. PR: #50
 
 ## Context
 
