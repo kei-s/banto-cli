@@ -143,7 +143,7 @@ The one exception is `show a<N>` (a ledger question): it reads only but exits `1
 
 ## `bnt land` stop words
 
-`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is `src/names.rs` `land_why`.
+`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is the module land_why in src/names.rs.
 
 | why | where | meaning |
 |---|---|---|
