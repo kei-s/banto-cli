@@ -2,7 +2,7 @@ Superseded by 20261203-spec-changed-rows.md
 
 # Local checks run only the models a change touches
 
-Date: 2026-12-02. PR: (this PR)
+Date: 2026-12-02. PR: #20
 
 ## Context
 
