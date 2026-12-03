@@ -130,7 +130,8 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     };
     // while new starts are paused, refuse before any terminal or worktree is made (exit 12)
     l.read(|tx| crate::pause::refuse_start(tx))?;
-    // the resource gates (load average exit 12, worktree free space exit 11; unreadable values pass; going past them with
+    // the resource gates (load average exit 12 only when a load gate is set, worktree free space exit 11; unreadable
+    // values pass; going past them with
     // --force is recorded in events)
     let gate_cmd = match from_queue {
         Some(id) => format!("start --from-queue {id}"),

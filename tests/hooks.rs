@@ -1730,6 +1730,20 @@ fn watch_does_not_wake_for_queue_until_startable() {
         .wait_for(Duration::from_secs(5))
         .expect("wakes when the load goes down");
     assert!(o.stderr.contains(&wake_line(1, 6, 2, "qb")), "{}", o.stderr);
+    // with no threshold set there is no load gate: a high or unreadable load does not hold the wake back
+    for (max, load) in [(7, "1000.0"), (8, "unreadable")] {
+        let mut c = watch_cmd(&s, BANTO_TERM);
+        c.env(names::env_var("MAX_LEADS"), max.to_string());
+        gate_env(&mut c, load, "0").env_remove(names::env_var(names::LOAD_MAX));
+        let o = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None))
+            .wait_for(Duration::from_secs(5))
+            .expect("wakes with no load gate");
+        assert!(
+            o.stderr.contains(&wake_line(1, max, 2, "qb")),
+            "{}",
+            o.stderr
+        );
+    }
 
     // no lead slot
     let mut w = queue_watch(&s, "1", &[]);
