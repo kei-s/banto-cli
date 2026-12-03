@@ -271,6 +271,57 @@ fn start_repo_kind_writes_repo_branch_base() {
     .fails(2);
 }
 
+/// `bnt start` of kind repo in `repo` with extra arguments before the positionals.
+fn start_repo(s: &Sandbox, repo: &Path, extra: &[&str], short: &str, theme: &str) -> Out {
+    let mut c = fore(s);
+    c.args(["start", "--project", "proj"])
+        .args(extra)
+        .args([repo.to_str().unwrap(), short, theme]);
+    run(&mut c, Some("job"))
+}
+
+#[test]
+fn start_branch_flag_names_the_integration_branch() {
+    let s = lc();
+    let repo = s.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    start_repo(&s, &repo, &["--branch", "fix/x"], "beta", "beta-y").ok();
+    let name = s.job_name("beta-y");
+    assert_eq!(s.job_col::<String>(&name, "branch"), "fix/x");
+    assert_eq!(s.job_col::<String>(&name, "base"), "main");
+}
+
+#[test]
+fn start_branch_flag_refuses_bad_taken_and_base_names() {
+    let s = lc();
+    let repo = s.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let mine = format!("{}x", names::BRANCH_PREFIX);
+    for bad in ["fix..x", "-x", "fix/x.lock", &mine, "main", "a b"] {
+        start_repo(&s, &repo, &["--branch", bad], "beta", "beta-y").fails(2);
+    }
+    start_repo(
+        &s,
+        &repo,
+        &["--base", "dev", "--branch", "dev"],
+        "beta",
+        "beta-y",
+    )
+    .fails(2);
+    // scratch has no integration branch
+    start_scratch(&s, "beta", "beta-y", &["--branch", "fix/x"]).fails(2);
+    assert_eq!(run_args_count(&s), 0);
+    // a branch another job not done holds in the same repo
+    start_repo(&s, &repo, &["--branch", "fix/x"], "beta", "beta-y").ok();
+    let o = start_repo(&s, &repo, &["--branch", "fix/x"], "gamma", "gamma-z");
+    o.fails(2);
+    assert!(o.stderr.contains(&s.job_name("beta-y")), "{}", o.stderr);
+    // the same name in another repo is free
+    let other = s.dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    start_repo(&s, &other, &["--branch", "fix/x"], "gamma", "gamma-z").ok();
+}
+
 #[test]
 fn start_same_short_is_exit_2() {
     let s = seeded_lc("none");

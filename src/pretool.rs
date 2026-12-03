@@ -1047,7 +1047,7 @@ fn approved(env: &Env, job: &str, kind: &str) -> Res<bool> {
 const WHY_LEADER: &str = "a merge into main or a publish that does not go through bnt";
 
 /// The default branches guarded even when the job has no base.
-const MAIN_BRANCHES: &[&str] = &["main", "master"];
+pub const MAIN_BRANCHES: &[&str] = &["main", "master"];
 
 /// A lead or the banto found in the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
