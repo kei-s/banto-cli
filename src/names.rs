@@ -210,9 +210,8 @@ pub const ENV_PREFIX: &str = "BANTO_";
 /// The env suffix of how often (ms) `bnt wait --pr` reads the PR (default `wait::PR_POLL_MS`).
 pub const WAIT_PR_POLL_MS: &str = "WAIT_PR_POLL_MS";
 
-/// The env suffix of the load gate threshold (1-minute load average; config `[limits] load_max`; the default comes
-/// from the CPU count, `limits::derive`). The shared test setup sets it high so the machine's load does not matter;
-/// only the tests of the gate unset it.
+/// The env suffix of the load gate threshold (1-minute load average; config `[limits] load_max`). Unset by default:
+/// then there is no load gate. Only the tests of the gate set it.
 pub const LOAD_MAX: &str = "LOAD_MAX";
 
 /// The config key (`[limits]`) of [`LOAD_MAX`].
@@ -237,8 +236,8 @@ pub const GATE_TURN_LOCK: &str = "gate-turn";
 /// The meta key of the turn ticket (value `<job>/<task>:<deadline epoch ms>:<refusal seq>`; `loadgate::Turn`).
 pub const GATE_TURN_META: &str = "gate_turn";
 
-/// The env suffix of the load margin under which the watcher wakes someone because there is room. The default is the
-/// threshold × `limits::WAKE_LOAD_MARGIN_RATIO`.
+/// The env suffix of the load margin under which the watcher wakes someone because there is room (only with a load
+/// gate). The default is the threshold × `limits::WAKE_LOAD_MARGIN_RATIO`.
 pub const WAKE_LOAD_MARGIN: &str = "WAKE_LOAD_MARGIN";
 
 /// The config key (`[limits]`) of [`WAKE_LOAD_MARGIN`].
@@ -281,6 +280,14 @@ pub const LIMITS_KEY_GH_TIMEOUT_S: &str = "gh_timeout_s";
 /// The env suffix and the `[limits]` key of the SDK claim grace in ms (default `limits::CLAIM_GRACE_MS`).
 pub const SDK_CLAIM_GRACE_MS: &str = "SDK_CLAIM_GRACE_MS";
 pub const LIMITS_KEY_SDK_CLAIM_GRACE_MS: &str = "sdk_claim_grace_ms";
+/// The env suffix and the `[limits]` key of how long (minutes) a question or final to the banto may wait for its answer
+/// before the alarm [`ALARM_ANSWER_WAIT`] (default `config::ANSWER_WAIT_MIN_DEFAULT`).
+pub const ANSWER_WAIT_MIN: &str = "ANSWER_WAIT_MIN";
+pub const LIMITS_KEY_ANSWER_WAIT_MIN: &str = "answer_wait_min";
+/// The env suffix and the `[limits]` key of how long (minutes) a lead, worker or reviewer may stay blocked before the
+/// alarm [`ALARM_AGENT_BLOCKED`] (default `config::AGENT_BLOCKED_MIN_DEFAULT`).
+pub const AGENT_BLOCKED_MIN: &str = "AGENT_BLOCKED_MIN";
+pub const LIMITS_KEY_AGENT_BLOCKED_MIN: &str = "agent_blocked_min";
 /// The env suffix and the `[banto]` key that limit the subscription types of the banto on the SDK (comma-separated;
 /// empty or unset means no limit). The host gets it with [`SDK_HOST_SUBSCRIPTIONS_ARG`]. The env suffix has no role
 /// word, because only the banto has it and `BANTO_BANTO_…` would repeat the product prefix.
@@ -479,6 +486,11 @@ pub const OP_WORKER_STOP: &str = "worker-stop";
 /// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the agent
 /// started (no SessionStart binding yet, the terminal live and not at a prompt). The command returned 0.
 pub const OP_BOOT_PENDING: &str = "boot-pending";
+/// The op of the events row (ev `term`) when a launch stopped with exit 5 at a prompt (the trust prompt it could not
+/// pass, or the agent quit at it): data `{"op", "term", "bind", "seen", "state", "msg", "tail"}`, `seen` is a
+/// [`crate::workers::Seen`] word, `state` and `msg` the last hc status (`none` when it had none) and `tail` the end of
+/// the screen on one line.
+pub const OP_BOOT_STUCK: &str = "boot-stuck";
 /// The op of the events row (ev `term`) written when the SessionStart binding comes after a [`OP_BOOT_PENDING`].
 pub const OP_BOOT_CONFIRMED: &str = "boot-confirmed";
 
@@ -628,6 +640,15 @@ pub const HOOK_ASK_ANSWER: &str = "ask-answer";
 /// The hook that keeps what the user says to the banto in the ledger (`bnt hook <this>`; UserPromptSubmit; people do
 /// not run it).
 pub const HOOK_USER_PROMPT: &str = "user-prompt";
+
+/// The hook that marks a role whose turn ended on a usage limit or an API error (`bnt hook <this>`; Claude Code's
+/// StopFailure; people do not run it). The mark is meta [`AGENT_LIMITED_META`].
+pub const HOOK_STOP_FAILURE: &str = "stop-failure";
+
+/// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on a usage limit or an API error.
+/// The value is JSON `{"at", "role", "job", "error"}`; a later Stop or UserPromptSubmit of the same role removes it, and
+/// `alarm::collect` shows [`ALARM_AGENT_LIMITED`] while it is there.
+pub const AGENT_LIMITED_META: &str = "agent_limited";
 
 /// The events `ev` of a button answer of the banto (data `{"session","tool_use_id","answers":[{"question","answer"}]}`).
 pub const ASK_ANSWER_EVENT: &str = "ask-answer";
@@ -978,6 +999,14 @@ pub const ALARM_SPACE_LOW: &str = "space-low";
 pub const ALARM_UI_STALE: &str = "ui-stale";
 /// The ledger's `PRAGMA quick_check` is not ok.
 pub const ALARM_LEDGER_CHECK: &str = "ledger-check";
+/// A question or final to the banto has had no answer for a while.
+pub const ALARM_ANSWER_WAIT: &str = "answer-wait";
+/// Messages to the banto are unread and no banto conversation is live.
+pub const ALARM_BANTO_DOWN: &str = "banto-down";
+/// A lead, worker or reviewer has waited on a permission prompt, or a worker's BLOCKED report on its answer, for a while.
+pub const ALARM_AGENT_BLOCKED: &str = "agent-blocked";
+/// The agent of a role stopped its turn on a usage limit or an API error, and no normal turn came after it.
+pub const ALARM_AGENT_LIMITED: &str = "agent-limited";
 
 /// When the status of role ui was last read (directly under the state root; one line of epoch ms; not in the ledger).
 pub const UI_SEEN_FILE: &str = "ui-seen";

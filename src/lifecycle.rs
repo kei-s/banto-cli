@@ -835,7 +835,8 @@ pub struct ReopenOut {
     pub overlaps: Vec<records::Overlap>,
 }
 
-/// Reopen. `live` is whether the lead's terminal is live (None when hc does not answer: exit 13).
+/// Reopen. `live` is whether the agent runs in the lead's terminal (a terminal with only the shell left is not live;
+/// None when hc does not answer: exit 13).
 pub fn reopen_tx(
     conn: &Connection,
     ctx: &Ctx,
@@ -859,12 +860,16 @@ pub fn reopen_tx(
             ));
         }
         Err(Refusal::Live) => {
+            let term = term()?;
             return Err(Fail::new(
                 Code::Transition,
-                format!("lead terminal {} is live ({})", term()?, job.state.label()),
                 format!(
-                    "no need to reopen. If it is waiting or awaiting final, send with {BIN} post request {}",
-                    job.name
+                    "the agent runs in lead terminal {term} ({})",
+                    job.state.label()
+                ),
+                format!(
+                    "no need to reopen. If it is waiting or awaiting final, send with {BIN} post request {}. If it is stuck, close it with hc kill {term}, then run {BIN} reopen {} again",
+                    job.name, job.name
                 ),
             ));
         }
