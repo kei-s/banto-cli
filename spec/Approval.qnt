@@ -106,8 +106,10 @@ module Approval {
   // broken variant: when gh pr merge --auto fails after GitHub turned auto-merge on, the ledger keeps auto-merge off
   // (fixed: src/flow.rs automerge_enable and src/sync.rs reenable read the PR again and record auto-merge on)
   const ENABLE_ERROR_LOST: bool
-  // a child process of the agent (another claude it starts) runs an always-ask tool without the pre-tool gate (no code
-  // yet)
+  // broken variant: a child process of the agent (another claude it starts) runs an always-ask tool without the pre-tool
+  // gate (fixed: src/pretool.rs denies starting a child agent from Bash for every role: workers and reviewers by
+  // Checker::simple, the lead and the banto by leader_child_agent). A child the check missed (started from a script
+  // file or a string built at run time) is outside the gate: the same limit as the word match of the guard
   const CHILD_UNGATED: bool
   // broken variant: bnt land turns auto-merge on itself (gh pr merge --auto) instead of through flow::automerge_enable,
   // with no look at the merge approval
@@ -1121,7 +1123,9 @@ module ApprovalLandSkipsGate {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = true, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
-module ApprovalTodayChildUngated {
+// a child the check missed (started from a script file or a string built at run time) runs an always-ask tool outside
+// the gate: the same limit as the word match of the guard (src/pretool.rs)
+module ApprovalChildUngated {
   import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("ask")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
