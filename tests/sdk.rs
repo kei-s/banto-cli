@@ -1416,6 +1416,61 @@ fn banto_start_sdk_take_over_replaces_live_banto() {
     assert_eq!(ev["term"], term.as_str(), "{ev}");
 }
 
+/// A take-over carries nothing from the old conversation, so a message delivered to it and unread is told to the new
+/// conversation by its start text.
+#[test]
+fn banto_start_sdk_take_over_tells_the_new_conversation_of_unread() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let o = run(
+        s.lead().args(["post", "info", "--wake"]),
+        Some("before the take-over"),
+    );
+    o.ok();
+    let id = o.message_id();
+    host_state(&s, "idle", 1);
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{:?}", h.inputs());
+
+    run(start_cmd(&s).arg("--take-over"), None).ok();
+    let term: String = s
+        .db()
+        .query_row(
+            "SELECT term FROM convs WHERE role='banto' AND term<>?1",
+            [TERM],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // the socket path under the sandbox is too long for a Unix socket: the fake host listens at a short one
+    let h2 = FakeHost::start(true);
+    s.db()
+        .execute(
+            "UPDATE convs SET sock=?1 WHERE term=?2",
+            rusqlite::params![h2.path.to_string_lossy(), term],
+        )
+        .unwrap();
+    let pid = std::process::id().to_string();
+    for args in [
+        vec![
+            "sdk",
+            "claim",
+            &term,
+            "--epoch",
+            "1",
+            "--pid",
+            &pid,
+            "--cc-version",
+            "9.9.9",
+        ],
+        vec!["sdk", "state", &term, "idle", "--epoch", "1"],
+    ] {
+        run(s.cmd().args(args), None).ok();
+    }
+    let inputs = h2.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+}
+
 /// The Stop of a banto that was taken over tells the new terminal once and then no longer nags, even over the context limit.
 #[test]
 fn taken_over_banto_stop_tells_once_then_stays_quiet() {
