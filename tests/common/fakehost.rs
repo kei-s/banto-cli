@@ -48,7 +48,9 @@ pub type OnClose = Box<dyn FnMut() + Send>;
 /// /events` with `pass` sends one input_passed line (chunked) for the last input_id and closes. `POST /close` counts,
 /// calls `on_close`, answers 200 with `close_reply` (default `{"ok":true}`), removes the socket and ends. `POST /hold`
 /// keeps the body in `holds` and answers 200. With `stall`, `GET /events` sends no line and keeps the stream open until
-/// the client closes it (a host that took an input but has not passed it).
+/// the client closes it (a host that took an input but has not passed it). With `input_hold` set to a path, while that
+/// file exists `POST /input` writes `<path>.ready` and waits until the file goes (up to 60 s) before it keeps the body
+/// and answers (a slow input); the host answers nothing else meanwhile.
 pub struct FakeHost {
     pub path: PathBuf,
     pub inputs: Arc<Mutex<Vec<Value>>>,
@@ -58,6 +60,7 @@ pub struct FakeHost {
     pub busy: Arc<AtomicBool>,
     pub stall: Arc<AtomicBool>,
     pub closes: Arc<AtomicU32>,
+    pub input_hold: Arc<Mutex<Option<PathBuf>>>,
     stop: Arc<AtomicBool>,
     th: Option<std::thread::JoinHandle<()>>,
 }
@@ -89,6 +92,8 @@ impl FakeHost {
         let st2 = stall.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let closes = Arc::new(AtomicU32::new(0));
+        let input_hold = Arc::new(Mutex::new(None::<PathBuf>));
+        let ih2 = input_hold.clone();
         let (i2, p2, s2, b2, c2) = (
             inputs.clone(),
             pass.clone(),
@@ -154,6 +159,14 @@ impl FakeHost {
                         fixed(&mut c, "200 OK", r#"{"hold":null}"#);
                     }
                     ("POST", "/input") => {
+                        let hold = ih2.lock().unwrap().clone();
+                        if let Some(hold) = hold.filter(|h| h.exists()) {
+                            let _ = std::fs::write(hold.with_extension("ready"), "");
+                            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                            while hold.exists() && std::time::Instant::now() < end {
+                                std::thread::sleep(std::time::Duration::from_millis(20));
+                            }
+                        }
                         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                         let id = v["input_id"].as_str().unwrap_or("").to_string();
                         i2.lock().unwrap().push(v);
@@ -198,6 +211,7 @@ impl FakeHost {
             busy,
             stall,
             closes,
+            input_hold,
             stop,
             th: Some(th),
         }
