@@ -298,8 +298,7 @@ impl Sandbox {
         // A path that does not exist, so no test reaches a real codex on PATH (bnt self install adds the codex plugin when
         // it finds codex); the tests of codex put the fake there with Sandbox::codex
         use_tool(&mut c, Tool::Codex, self.dir.join("codex"));
-        // The load gate and the lead limit depend on the machine by default; tests of them override these
-        c.env(names::env_var(names::LOAD_MAX), "1000000");
+        // The lead limit depends on the machine by default; tests of it override this (there is no load gate unless set)
         c.env(names::env_var("MAX_LEADS"), "4");
         // The hc start check waits long, so a fake hc slowed by a busy machine does not fail the test
         c.env(names::env_var(names::HC_CHECK_TIMEOUT_MS), "30000");
@@ -682,6 +681,11 @@ impl Sandbox {
         swap_in(&self.dir.join("hc-suggest"), term, text);
     }
 
+    /// What `hc read` shows for a terminal (in place of Claude Code with an empty input box).
+    pub fn set_screen(&self, term: &str, screen: &str) {
+        swap_in(&self.dir.join("hc-screen"), term, screen);
+    }
+
     /// The text now in a terminal's input box (None when there is none).
     pub fn input(&self, term: &str) -> Option<String> {
         std::fs::read_to_string(self.dir.join("hc-input").join(term)).ok()
@@ -1017,8 +1021,7 @@ pub fn tools_of(args: &[String]) -> Vec<String> {
 }
 
 /// Fixes the load gate (load average and free space for the worktree) through the test switches. `load` is the load
-/// average (not a number = cannot be read), `need_mb` the free space a worktree needs. The limit is fixed at 20
-/// because the default comes from the CPU count.
+/// average (not a number = cannot be read), `need_mb` the free space a worktree needs. The load gate is set at 20.
 pub fn gate_env<'a>(c: &'a mut Command, load: &str, need_mb: &str) -> &'a mut Command {
     c.env(names::env_var(names::LOAD_MAX), "20")
         .env(names::env_var(names::DEV), "1")

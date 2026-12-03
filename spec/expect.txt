@@ -22,6 +22,8 @@ Mail MailWaitOnSend invariant:NoWaitOnSend
 Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
+Mail MailDeadSentSilent invariant:DeadRecipientIsTold
+Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Mail MailTodaySendGap invariant:NoSendWhileWaiting
 Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
@@ -45,6 +47,7 @@ Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
 Wake WakeRelayedRewake invariant:NoWakeForRelayed
 Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerHold
 Wake WakeHeldMarkDeferred invariant:WokenIsReceived
+Wake WakeNoUnrelayedAlarm invariant:UnrelayedIsAlarmedWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
 Wake WakeTodayMergeWakesOnly invariant:MergedHeldCloses

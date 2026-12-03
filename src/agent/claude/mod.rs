@@ -27,6 +27,9 @@ use super::InputBox;
 pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "trust this folder",
     keys: &["down", "enter"],
+    // the words a user saw after Claude Code quit at the prompt (issue #18; the full line is unverified)
+    quit_mark: Some("isn't trusted"),
+    by_hand: "run claude in that folder, choose \"Yes, I trust this folder\" and quit it",
 };
 /// The project memory files Claude Code loads from the folder it starts in (`CLAUDE.md`, and `CLAUDE.local.md` for the
 /// user's own additions), and its import form (`@<file>`). Claude Code does not load an import of a file outside the
@@ -335,6 +338,12 @@ pub fn write_targets(tool: &str, input: &Value) -> Option<Vec<String>> {
 fn is_rule(line: &str) -> bool {
     let t = line.trim();
     t.chars().count() >= 3 && t.chars().all(|c| c == '─')
+}
+
+/// Whether a part of Claude Code's frame is on the screen: a rule (the input box has one above and below) or the mode line
+/// under the input box (`⏵⏵`).
+pub fn shows_frame(screen: &str) -> bool {
+    screen.lines().any(|l| is_rule(l) || l.contains("⏵⏵"))
 }
 
 /// Reads the input box from Claude Code's screen (between the last two rules, its first line starting with `❯`). Wrapped
