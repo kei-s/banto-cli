@@ -35,7 +35,8 @@ pub enum WakeReason {
     /// Unread messages to the banto among which some trigger a wake and were not woken for ([`message::banto_wakers`])
     Unread(Unread),
     /// Undelivered past [`deliver::STALE_MINUTES`] (or the recipient's terminal gone past
-    /// [`deliver::GONE_STALE_MINUTES`]) and not woken for yet ([`deliver::stale_wake`])
+    /// [`deliver::GONE_STALE_MINUTES`]), or pushed [`deliver::REDELIVER_MAX`] times, and not woken for yet
+    /// ([`deliver::stale_wake`])
     Stale(StaleWake),
     /// Answered asks not relayed and due for a rewake ([`askrelay::rewake`])
     Rewake(Rewake),
@@ -191,10 +192,7 @@ pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<boo
             let ids: Vec<i64> = u.wakers.iter().map(|(id, _)| *id).collect();
             message::mark_banto_woken(conn, &ids)?;
         }
-        WakeReason::Stale(s) => {
-            let ids: Vec<i64> = s.message.iter().map(|p| p.id).collect();
-            deliver::mark_stale_woken(conn, &ids)?;
-        }
+        WakeReason::Stale(s) => deliver::mark_stale_woken(conn, &s.message)?,
         WakeReason::Rewake(r) => askrelay::mark_rewoken(conn, &r.asks, now)?,
         WakeReason::Queue(c) => queue::mark_woken(conn, c)?,
         WakeReason::HeldPr(h) => heldpr::mark_woken(conn, &h.items, actor)?,
@@ -289,7 +287,8 @@ pub fn redeliver(p: &Pending, handed: Option<Handed>, now: i64, minute_ms: i64) 
             ..p.clone()
         },
         minute_ms,
-    ) <= now;
+    )
+    .is_some_and(|t| t <= now);
     if scheduled {
         Redeliver::Now
     } else if p.at_once(now, minute_ms) && at.is_none_or(|t| now - t >= minute_ms) {

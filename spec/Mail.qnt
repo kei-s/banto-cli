@@ -32,6 +32,7 @@
 // | DeliverSend(r) | SEND_GAP only: the hc send of a deliver_inner that only looked at the wait lock (the code before 20261203) |
 // | DeadWaitFound(r) | deliver::hand_back_lost_waits (the watcher's redeliver_due, sdk tick): a recipient that is idle with sent messages unread and no wait gets them handed back |
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
+// | TellCapped(m) | deliver::stale_wake for a message pushed deliver::REDELIVER_MAX times (deliver::Pending::capped; its own once-per-message mark) |
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
 // | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record) |
@@ -68,6 +69,11 @@
 // - When a handed back message is delivered again is time (the intervals of deliver::next_due, never at once on an idle
 //   event: deliver::Pending::at_once): the model has no clock of minutes, so Redeliver may run at any step; the code
 //   and tests/robust.rs keep the timing.
+// - The push cap (PUSH_CAP, deliver::REDELIVER_MAX) counts pushes. The code counts the `sent` rows, which also come
+//   from a wait that took the message, so it stops no later than the model. Redeliver stands for every path that
+//   pushes on its own (they all ask deliver::next_due), so only it looks at the cap; the post's own delivery
+//   (DeliverPost) does not: in the code it runs right after the post, but here it may come after redeliveries, so
+//   PushesWithinCap allows the cap plus that one push.
 // - Read and Done are one state, "read": mark_read of a kind that is done on read, mark_done (bnt done) and
 //   mark_answered (bnt post answer) move a message that is no longer unread, and nothing here reads them apart.
 // - The clock of UnreadReadWithinK follows message 1 only. The messages are alike until they are posted (their
@@ -95,6 +101,8 @@ module Mail {
   const PARTY_EVENTS: int
   // How many times an agent may be blocked or limited in one run
   const STALLS: int
+  // The most pushes of one message by redelivery (deliver::REDELIVER_MAX; the instances use a small value)
+  const PUSH_CAP: int
 
   // Broken variants fixed in docs/decisions/20261203-deliver-send-atomic.md (spec/expect.txt, broken variants)
   // delivery only looks at the wait lock and does not hold it, and the hc send comes in a step of its own (the code
@@ -142,6 +150,11 @@ module Mail {
   const LATE_SEND: bool
   // a wait takes only the unread messages that were not sent (it skips one a delivery sent and the agent has not read)
   const WAIT_SKIPS_SENT: bool
+  // redelivery pushes a message again however often it was pushed (the code before
+  // docs/decisions/20261203-redeliver-cap.md)
+  const NO_CAP: bool
+  // nothing tells the banto of a message that reached the push cap (that code before the same record)
+  const NO_CAP_TELL: bool
   // a lead's wait returns for an event of a party that needs no hand (an idle within a tool call, the end of the
   // worker's own verify, a gate step run again)
   const IDLE_IN_CALL: bool
@@ -194,6 +207,8 @@ module Mail {
   var waitedOnSend: bool
   // the banto was told of the unread message to a recipient that is gone
   var told: int -> bool
+  // the banto was told that the message reached the push cap unread (deliver::stale_wake, names::CAPPED_WOKEN_META)
+  var capTold: int -> bool
   // the banto was told that the agent is blocked or limited; how many stalls so far
   var alarmed: str -> bool
   var stalls: int
@@ -245,6 +260,12 @@ module Mail {
   def tellable(m: int): bool = deadUntold(m) and (not(DEAD_SENT_SILENT) or not(sent.get(m)))
   // message m is unread to a recipient that is gone, and the banto was not told
   def deadUntold(m: int): bool = st.get(m) == "unread" and not(alive(rcpt.get(m))) and not(told.get(m))
+  // message m reached the push cap and is undelivered: unread, not sent, pushed PUSH_CAP times (deliver::Pending::capped)
+  def capped(m: int): bool = st.get(m) == "unread" and not(sent.get(m)) and pushes.get(m) >= PUSH_CAP
+  // the banto may be told that message m reached the push cap: not told yet (not under NO_CAP_TELL)
+  def capTellable(m: int): bool = capped(m) and not(capTold.get(m)) and not(NO_CAP_TELL)
+  // redelivery may push message m: below the push cap (deliver::next_due is None past it; any count under NO_CAP)
+  def belowCap(m: int): bool = NO_CAP or pushes.get(m) < PUSH_CAP
   // agent r is blocked or limited with a message unread, and the banto was not told
   def stuckUntold(r: str): bool = Stalled.contains(agent.get(r)) and unreadTo(r) != Set() and not(alarmed.get(r))
   // a lead's wait sees party p: a new stop or end (WAIT_WORKER_ONLY: of the worker only; an end is told once per
@@ -264,7 +285,9 @@ module Mail {
   }
   action keepCounts = all { deaths' = deaths, turns' = turns }
   action keepParty = all { pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn }
-  action keepOther = all { told' = told, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped }
+  action keepOther = all {
+    told' = told, capTold' = capTold, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
+  }
 
   // ---- delivery: deliver_inner for recipient r and the given messages, in one step ----
   // the push of messages s to r (an hc send, or an SDK input that is Passed or Kept); a delivery that pushes keeps the
@@ -326,10 +349,10 @@ module Mail {
   }
 
   // a redelivery that can change something: the recipient is idle (the watcher on an idle event, the SDK host's idle)
-  // and has a message that is unread and not sent, no wait holds it, and a delivery would send to it (not under
-  // LATE_SEND)
+  // and has a message that is unread, not sent and below the push cap, no wait holds it, and a delivery would send to
+  // it (not under LATE_SEND)
   action Redeliver(r: str): bool = {
-    val ids = unreadTo(r).filter(m => not(sent.get(m)))
+    val ids = unreadTo(r).filter(m => not(sent.get(m)) and belowCap(m))
     all {
       ids != Set(),
       canPush(r),
@@ -391,7 +414,7 @@ module Mail {
     pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     waits' = waits, pend' = pend, keepCounts,
-    told' = told, alarmed' = alarmed, stalls' = stalls,
+    told' = told, capTold' = capTold, alarmed' = alarmed, stalls' = stalls,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
     pst' = pst, partyEvents' = partyEvents,
     if (how != "msg" and watches(r)) all {
@@ -525,7 +548,15 @@ module Mail {
   action TellDead(m: int): bool = all {
     tellable(m),
     told' = told.set(m, true),
-    alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
+    capTold' = capTold, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
+    keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
+  }
+
+  // the banto is told once that a message reached the push cap unread (the stale notice with its own mark)
+  action TellCapped(m: int): bool = all {
+    capTellable(m),
+    capTold' = capTold.set(m, true),
+    told' = told, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -599,7 +630,7 @@ module Mail {
     stalls < STALLS,
     stalls' = stalls + 1,
     agent' = agent.set(r, goal),
-    told' = told, alarmed' = alarmed, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, alarmed' = alarmed, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
   action AgentBlock(r: str): bool = stall(r, "blocked")
@@ -610,7 +641,7 @@ module Mail {
     agent.get(r) == from,
     agent' = agent.set(r, goal),
     alarmed' = if (goal == "working") alarmed.set(r, false) else alarmed,
-    told' = told, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
   // a person answers the permission (the environment)
@@ -626,7 +657,7 @@ module Mail {
     Stalled.contains(agent.get(r)),
     not(alarmed.get(r)),
     alarmed' = alarmed.set(r, true),
-    told' = told, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -665,10 +696,11 @@ module Mail {
   }
 
   // nothing is left to do: every message is posted, delivered by its post, and not unread for a live recipient (the
-  // banto was told of one to a recipient that is gone), no wait runs and no send is open or pushing. Only here may the
-  // run stay where it is; any other state with no action is a deadlock (a stuck message)
+  // banto was told of one to a recipient that is gone, or of one that reached the push cap), no wait runs and no send
+  // is open or pushing. Only here may the run stay where it is; any other state with no action is a deadlock (a stuck
+  // message)
   val Finished = M.forall(m => st.get(m) != "none" and not(pend.get(m))
-      and (st.get(m) != "unread" or (not(alive(rcpt.get(m))) and told.get(m))))
+      and (st.get(m) != "unread" or (not(alive(rcpt.get(m))) and told.get(m)) or (capped(m) and capTold.get(m))))
     and R.forall(r => ((wph.get(r) == "none" and not(hostq.get(r))) or not(alive(r))) and gap.get(r) == Set()
       and not(sending.get(r)))
   action Quiet: bool = all {
@@ -678,16 +710,16 @@ module Mail {
 
   // The steps the system owes, in one predicate: the post's own delivery, a redelivery, an open send, the wait's steps,
   // the agent's inbox and turn end, the host's pass, a lost wait found, the banto told of a message to a recipient that
-  // is gone or of an agent that is blocked or limited, the start after a limit (the steps of the environment, such as a
+  // is gone, of a message that reached the push cap or of an agent that is blocked or limited, the start after a limit (the steps of the environment, such as a
   // post, a withdrawal, a turn the agent starts by itself, a death, a person's answer or a party's event, may happen
   // but are not owed). Stuck: none of them can happen, and the run is not finished (the explicit search runs with
   // deadlock checking off, so the bounded properties name it)
-  val CanStep = Finished or M.exists(m => tellable(m)) or R.exists(r => {
+  val CanStep = Finished or M.exists(m => tellable(m) or capTellable(m)) or R.exists(r => {
     val u = unreadTo(r)
     val ph = wph.get(r)
     val ag = agent.get(r)
     M.exists(m => rcpt.get(m) == r and pend.get(m))
-    or (u.exists(m => not(sent.get(m))) and canPush(r) and gap.get(r) == Set())
+    or (u.exists(m => not(sent.get(m)) and belowCap(m)) and canPush(r) and gap.get(r) == Set())
     or gap.get(r) != Set()
     or sending.get(r)
     or ph != "none"
@@ -719,6 +751,7 @@ module Mail {
     gap' = R.mapBy(r => Set()),
     sending' = R.mapBy(r => false), waitedOnSend' = false,
     told' = M.mapBy(m => false),
+    capTold' = M.mapBy(m => false),
     alarmed' = R.mapBy(r => false),
     stalls' = 0,
     pst' = P.mapBy(p => "run"),
@@ -739,10 +772,12 @@ module Mail {
   }
 
   // the clocks, counted in the steps of one recipient (steps of the other recipient run beside them and add no wait):
-  // a message ages while it is unread and its recipient lives; a wait ages while it waits with a message unread, and
+  // a message ages while it is unread and its recipient lives (and the banto was not told that it reached the push
+  // cap: then it is the banto's to handle); a wait ages while it waits with a message unread, and
   // starts again from 0 when it is not waiting. They stop at K + 1, so that the state stays finite
   action tick(r: str): bool = all {
-    age' = if (K_MAIL >= 0 and rcpt.get(1) == r and st.get(1) == "unread" and alive(r)) min(age + 1, K_MAIL + 1) else age,
+    age' = if (K_MAIL >= 0 and rcpt.get(1) == r and st.get(1) == "unread" and alive(r)
+      and not(capped(1) and capTold.get(1))) min(age + 1, K_MAIL + 1) else age,
     wage' = R.mapBy(q =>
       if (q != r or K_WAIT < 0) wage.get(q)
       else if (Set("loop", "seen").contains(wph.get(q)) and unreadTo(q) != Set()) min(wage.get(q) + 1, K_WAIT + 1)
@@ -763,7 +798,7 @@ module Mail {
   // the steps of recipient r: those on its messages, and its own
   action msgSteps(r: str): bool = {
     nondet m = M.filter(m => rcpt.get(m) == r).oneOf()
-    any { Post(m), DeliverPost(m), Withdraw(m), TellDead(m) }
+    any { Post(m), DeliverPost(m), Withdraw(m), TellDead(m), TellCapped(m) }
   }
 
   action system(r: str): bool = any {
@@ -823,6 +858,11 @@ module Mail {
   // 12. an agent blocked or limited with a message unread is told to the banto (the alarm) within K_TELL steps of the
   // agent, and the run does not stop before
   val StuckAgentToldWithinK = K_TELL < 0 or R.forall(r => stuckAge.get(r) <= K_TELL and not(stuckUntold(r) and Stuck))
+  // 13. redelivery pushes a message at most PUSH_CAP times (deliver::REDELIVER_MAX); the post's own delivery may add
+  // one when it comes late
+  val PushesWithinCap = M.forall(m => pushes.get(m) <= PUSH_CAP + 1)
+  // 14. a message that reached the push cap unread is told to the banto (the run does not stop before)
+  val CappedIsTold = not(Stuck and M.exists(m => capped(m) and not(capTold.get(m))))
   // 10. a lead's wait does not end at its limit while a party's stop or end is new, and it returns for it within K_STOP
   // steps of the lead (a stopped reviewer too, not only a worker)
   val WaitReturnsOnStop = not(missedStop) and (K_STOP < 0 or sage <= K_STOP)
@@ -834,8 +874,9 @@ module Mail {
 
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop and NoWaitOnSend
+    and PushesWithinCap
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
-    and WaitReturnsOnStop and StuckAgentToldWithinK
+    and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold
 
   // ---- the inductive invariant: the safety properties and the facts that keep them closed under step ----
   val TypeOK = all {
@@ -862,6 +903,7 @@ module Mail {
     sending.in(setOfMaps(R, Set(false, true))),
     waitedOnSend.in(Set(false, true)),
     told.in(setOfMaps(M, Set(false, true))),
+    capTold.in(setOfMaps(M, Set(false, true))),
     alarmed.in(setOfMaps(R, Set(false, true))),
     stalls.in(0.to(STALLS)),
     pst.in(setOfMaps(P, PartyStates)),
@@ -900,6 +942,8 @@ module Mail {
     // a pushed message was recorded as sent
     M.forall(m => pushes.get(m) > backs.get(m) implies sent.get(m)),
     M.forall(m => backs.get(m) <= turns),
+    // before the post's own delivery, only redelivery pushed (it stops at the cap)
+    not(NO_CAP) implies M.forall(m => pend.get(m) implies pushes.get(m) <= PUSH_CAP),
     // a message not posted yet is untouched
     M.forall(m => st.get(m) == "none" implies (not(sent.get(m)) and pushes.get(m) == 0 and backs.get(m) == 0 and not(inCtx.get(m)) and not(pend.get(m)))),
     // an idle agent with an unread message that was sent has its host's queue or a wait that has it
@@ -922,7 +966,7 @@ module Mail {
 // the safety properties with both recipients (the inductive invariant Ind)
 module MailBase {
   import Mail(R = Set("lead", "worker"), M = 1.to(3), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 1, K_TELL = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 1, K_TELL = -1, PUSH_CAP = 2,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -941,6 +985,8 @@ module MailBase {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 
@@ -1005,6 +1051,34 @@ module MailBase {
       .expect(not(sent.get(3)) and backs.get(3) == 1 and agent.get("worker") == "idle" and Safety)
       .then(by("worker", Redeliver("worker")))
       .expect(sent.get(3) and pushes.get(3) == 2 and agent.get("worker") == "working" and Safety)
+
+  // a message handed back after it was pushed PUSH_CAP times is not redelivered, and the banto is told of it once
+  run pushCapStopsRedeliveryTest =
+    initWith(toLead, terms)
+      .then(by("worker", Post(3)))
+      .then(by("worker", DeliverPost(3)))
+      .then(by("worker", DeliverEnd("worker")))
+      .then(by("worker", AgentStopAgain("worker")))
+      .then(by("worker", Redeliver("worker")))
+      .then(by("worker", DeliverEnd("worker")))
+      .then(by("worker", AgentStopAgain("worker")))
+      .expect(capped(3) and pushes.get(3) == 2 and agent.get("worker") == "idle" and Safety)
+      .then(by("worker", Redeliver("worker")))
+      .fail()
+
+  run pushCapIsToldOnceTest =
+    initWith(toLead, terms)
+      .then(by("worker", Post(3)))
+      .then(by("worker", DeliverPost(3)))
+      .then(by("worker", DeliverEnd("worker")))
+      .then(by("worker", AgentStopAgain("worker")))
+      .then(by("worker", Redeliver("worker")))
+      .then(by("worker", DeliverEnd("worker")))
+      .then(by("worker", AgentStopAgain("worker")))
+      .then(by("worker", TellCapped(3)))
+      .expect(capTold.get(3) and st.get(3) == "unread" and Safety)
+      .then(by("worker", TellCapped(3)))
+      .fail()
 
   // an SDK host's wait holds delivery off as a terminal's does: the wait takes the message
   run sdkWaitTakesWhatDeliveryLeftTest =
@@ -1073,7 +1147,7 @@ module MailBase {
 // every state with one recipient and one clock: the bounded properties
 module MailLeadRead {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1092,13 +1166,15 @@ module MailLeadRead {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailLeadWait {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1117,13 +1193,15 @@ module MailLeadWait {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailWorkerRead {
   import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1142,13 +1220,15 @@ module MailWorkerRead {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailWorkerWait {
   import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1167,6 +1247,8 @@ module MailWorkerWait {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
@@ -1175,7 +1257,7 @@ module MailWorkerWait {
 // K_STOP is the smallest bound that passes (10 breaks: main's PartyGated adds one step of the lead)
 module MailLeadStop {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 11,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1194,13 +1276,15 @@ module MailLeadStop {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // broken variants: each must break its property
 module MailReadBeforePrint {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = true,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1219,13 +1303,15 @@ module MailReadBeforePrint {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailUnlockBeforeReread {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = true,
     BG_WAIT_DIES = false,
@@ -1244,13 +1330,15 @@ module MailUnlockBeforeReread {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailBgWaitDies {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = true,
@@ -1269,13 +1357,15 @@ module MailBgWaitDies {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailDeliverNoReread {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1294,13 +1384,15 @@ module MailDeliverNoReread {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailKeptDeferred {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1319,13 +1411,15 @@ module MailKeptDeferred {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailNoHandBack {
   import Mail(R = Set("lead", "worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1344,13 +1438,15 @@ module MailNoHandBack {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailLateSend {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1369,13 +1465,15 @@ module MailLateSend {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
 
 module MailSlowWait {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1394,6 +1492,8 @@ module MailSlowWait {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 
 }
@@ -1401,7 +1501,7 @@ module MailSlowWait {
 // a wait skips a message that was sent and is unread
 module MailWaitSkipsSent {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1420,13 +1520,15 @@ module MailWaitSkipsSent {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // a lead's wait returns for an event that needs no hand
 module MailIdleInCall {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1445,13 +1547,15 @@ module MailIdleInCall {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // a wait that starts while a delivery pushes waits for it
 module MailWaitOnSend {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1470,13 +1574,15 @@ module MailWaitOnSend {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // a lead's wait returns for a stopped worker only (a reviewer that stops without reporting is left until the limit)
 module MailWaitWorkerOnly {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 11,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1495,13 +1601,15 @@ module MailWaitWorkerOnly {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = true,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // deliver_inner only looks at the wait lock and sends in a step of its own (the code before 20261203)
 module MailSendGap {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1520,13 +1628,15 @@ module MailSendGap {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // delivery to an SDK host does not look at the wait lock (the code before 20261203)
 module MailSdkIgnoresWait {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1545,6 +1655,8 @@ module MailSdkIgnoresWait {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
@@ -1552,7 +1664,7 @@ module MailSdkIgnoresWait {
 // relaunch (the code before wait::stop_unseen)
 module MailStaleGone {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1571,13 +1683,15 @@ module MailStaleGone {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = true).*
 }
 
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
 module MailBgWaitFound {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = true,
@@ -1596,6 +1710,8 @@ module MailBgWaitFound {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
@@ -1603,7 +1719,7 @@ module MailBgWaitFound {
 // clocks (K_TELL = 3 is the smallest bound that passes: 2 breaks StuckAgentToldWithinK)
 module MailStalls {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = 3,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = 3, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1622,13 +1738,15 @@ module MailStalls {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // the banto is told only of unread messages that were not sent, with the tell clock on
 module MailDeadSentSilent {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = 3,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = 3, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1647,13 +1765,15 @@ module MailDeadSentSilent {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
 // nothing tells the banto of a blocked or limited agent, with the tell clock on
 module MailNoBlockedAlarm {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = 3,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = 3, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1672,13 +1792,98 @@ module MailNoBlockedAlarm {
     NO_BLOCKED_ALARM = true,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    STALE_GONE = false).*
+}
+
+// every state with a push cap the bounds reach (PUSH_CAP = 1: a message handed back once is
+// capped): the bounded properties, CappedIsTold among them. The other instances set PUSH_CAP = 5, past the pushes their
+// bounds reach (at most MISS + 2), so the cap does not change what they check; MailBase sets 2
+module MailPushCap {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    STALE_GONE = false).*
+}
+
+// redelivery pushes past the cap (the code before docs/decisions/20261203-redeliver-cap.md)
+module MailNoCap {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = true,
+    NO_CAP_TELL = false,
+    STALE_GONE = false).*
+}
+
+// nothing tells the banto of a message that reached the push cap
+module MailNoCapTell {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    NO_LIMIT_RESUME = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = true,
     STALE_GONE = false).*
 }
 
 // a background wait may be killed, and nothing finds it
 module MailBgWaitLost {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = true,
@@ -1697,6 +1902,8 @@ module MailBgWaitLost {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
 
@@ -1705,7 +1912,7 @@ module MailBgWaitLost {
 // nothing starts an agent again after its limit ended
 module MailTodayNoLimitResume {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
     BG_WAIT_DIES = false,
@@ -1724,5 +1931,7 @@ module MailTodayNoLimitResume {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = true,
     WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
     STALE_GONE = false).*
 }
