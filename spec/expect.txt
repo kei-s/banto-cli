@@ -27,9 +27,7 @@ Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Mail MailTodaySendGap invariant:NoSendWhileWaiting
 Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
-Mail MailTodayDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
-Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold
 Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
 Mail MailTodayWaitWorkerOnly invariant:WaitReturnsOnStop
 

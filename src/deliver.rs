@@ -767,12 +767,15 @@ pub struct Pending {
     pub last_at: Option<i64>,
     /// the result of the last attempt (deliveries.result)
     pub last_result: Option<Attempt>,
+    /// sent but unread, and the recipient's terminal is gone ([`dead_sent`]); never redelivered, only named by the
+    /// stale notice
+    pub dead_sent: bool,
 }
 
 impl Pending {
     /// At the last attempt the recipient's terminal had ended or was missing (`gone`).
     pub fn recipient_gone(&self) -> bool {
-        self.last_result == Some(Attempt::Gone)
+        self.dead_sent || self.last_result == Some(Attempt::Gone)
     }
 
     /// Whether a path that does not wait for the intervals may deliver it now (an idle event, the end of a Stop or of a
@@ -784,20 +787,39 @@ impl Pending {
     }
 }
 
-/// The condition for undelivered (`m` is the messages alias): not to the banto, no read, not withdrawn (superseded), no
-/// delivered attempt, and the job has not ended. Messages to workers and reviewers of discarded tasks (removed_at set by
-/// `cleanup --discard` and so on) are left out too (nobody is left to deliver to).
-pub const UNDELIVERED_WHERE: &str = concat!(
-    "m.recipient<>'banto' AND ",
-    message::unread_sql!(),
-    " AND ",
-    message::not_sent_sql!(),
-    "
+/// The messages of a job that has not ended, not to the banto (`m` is the messages alias). Messages to workers and
+/// reviewers of discarded tasks (removed_at set by `cleanup --discard` and so on) are left out (nobody is left to
+/// deliver to).
+macro_rules! open_job_sql {
+    () => {
+        concat!(
+            "m.recipient<>'banto'
    AND EXISTS (SELECT 1 FROM jobs r WHERE r.name=m.job AND r.state<>'",
-    crate::lifecycle::done_lit!(),
-    "')
+            crate::lifecycle::done_lit!(),
+            "')
    AND NOT EXISTS (SELECT 1 FROM tasks k WHERE k.job=m.job AND k.removed_at IS NOT NULL
      AND m.recipient IN ('worker:' || k.task, 'reviewer:' || k.task))"
+        )
+    };
+}
+
+/// The condition for undelivered (`m` is the messages alias): [`open_job_sql`], no read, not withdrawn (superseded) and
+/// no delivered attempt.
+pub const UNDELIVERED_WHERE: &str = concat!(
+    open_job_sql!(),
+    " AND ",
+    message::unread_sql!(),
+    " AND ",
+    message::not_sent_sql!()
+);
+
+/// The condition for sent but unread: [`open_job_sql`], no read, not withdrawn, and delivered.
+const SENT_UNREAD_WHERE: &str = concat!(
+    open_job_sql!(),
+    " AND ",
+    message::unread_sql!(),
+    " AND ",
+    message::delivered_sql!()
 );
 
 /// Undelivered messages by ID; with `sender` or `job`, only those of that sender or job.
@@ -806,12 +828,38 @@ pub fn undelivered(
     sender: Option<&str>,
     job: Option<&str>,
 ) -> Res<Vec<Pending>> {
+    pending_where(conn, UNDELIVERED_WHERE, sender, job)
+}
+
+/// The sent messages still unread whose recipient's terminal is gone (no terminal row, or the latest one ended): no
+/// delivery will come and its wait cannot read them, so the stale notice names them once ([`stale_due`]).
+pub fn dead_sent(conn: &Connection) -> Res<Vec<Pending>> {
+    let mut out = Vec::new();
+    for p in pending_where(conn, SENT_UNREAD_WHERE, None, None)? {
+        let gone = context::latest_term(conn, &p.recipient, Some(&p.job))?
+            .is_none_or(|t| t.status == Some(context::TermStatus::Gone));
+        if gone {
+            out.push(Pending {
+                dead_sent: true,
+                ..p
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn pending_where(
+    conn: &Connection,
+    cond: &str,
+    sender: Option<&str>,
+    job: Option<&str>,
+) -> Res<Vec<Pending>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.kind, m.job, m.recipient, m.created_at,
            (SELECT count(*) FROM deliveries d WHERE d.message=m.id),
            (SELECT max(at) FROM deliveries d WHERE d.message=m.id),
            (SELECT result FROM deliveries d WHERE d.message=m.id ORDER BY at DESC, rowid DESC LIMIT 1)
-         FROM messages m WHERE {UNDELIVERED_WHERE}
+         FROM messages m WHERE {cond}
            AND (?1 IS NULL OR m.sender=?1) AND (?2 IS NULL OR m.job=?2)
          ORDER BY m.id"
     ))?;
@@ -826,6 +874,7 @@ pub fn undelivered(
                 attempts: r.get(5)?,
                 last_at: r.get(6)?,
                 last_result: r.get(7)?,
+                dead_sent: false,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -861,9 +910,14 @@ pub fn minute_ms(env: &Env) -> i64 {
 }
 
 /// The undelivered message the watcher redelivers and the stale notice looks at: [`undelivered`] minus message to a held
-/// job (holding is how the banto chose to stop it; reopen hands the unread over at launch). `bnt status`
-/// still shows it as undelivered
+/// job ([`unheld`]). `bnt status` still shows it as undelivered
 pub fn watched_undelivered(conn: &Connection) -> Res<Vec<Pending>> {
+    unheld(conn, undelivered(conn, None, None)?)
+}
+
+/// `list` minus message to a held job (holding is how the banto chose to stop it; reopen hands the unread over at
+/// launch)
+fn unheld(conn: &Connection, list: Vec<Pending>) -> Res<Vec<Pending>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT name FROM jobs WHERE state='{}'",
         crate::records::JobState::Held
@@ -871,7 +925,7 @@ pub fn watched_undelivered(conn: &Connection) -> Res<Vec<Pending>> {
     let held = stmt
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
-    Ok(undelivered(conn, None, None)?
+    Ok(list
         .into_iter()
         .filter(|p| !held.contains(&p.job))
         .collect())
@@ -886,11 +940,14 @@ pub fn stale_woken(conn: &Connection) -> Res<std::collections::HashSet<i64>> {
         .collect())
 }
 
-/// The undelivered message due for the stale notice at `now`: [`watched_undelivered`], [`is_stale`] and not yet woken
-/// for ([`stale_woken`])
+/// The message due for the stale notice at `now`: [`watched_undelivered`] and the [`dead_sent`] of jobs not held,
+/// [`is_stale`] and not yet woken for ([`stale_woken`])
 pub fn stale_due(conn: &Connection, now: i64, minute_ms: i64) -> Res<Vec<Pending>> {
     let woken = stale_woken(conn)?;
-    Ok(watched_undelivered(conn)?
+    let mut due = watched_undelivered(conn)?;
+    due.extend(unheld(conn, dead_sent(conn)?)?);
+    due.sort_by_key(|p| p.id);
+    Ok(due
         .into_iter()
         .filter(|p| is_stale(p, now, minute_ms) && !woken.contains(&p.id))
         .collect())
