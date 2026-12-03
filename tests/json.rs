@@ -1783,6 +1783,209 @@ fn status_alarms_ui_stale() {
     assert_eq!(a["since"], old, "{a}");
 }
 
+/// `status --json --no-hc` of a sandbox (the alarms are for the whole ledger, whatever the role)
+fn status_json(s: &Sandbox) -> Value {
+    let o = run(s.cmd().args(["status", "--json", "--no-hc"]), None);
+    o.ok();
+    json_of(&o)
+}
+
+/// One minute in ms: the margin around a threshold (just before it, and past it)
+const MIN_MS: i64 = 60 * 1000;
+
+/// A question to the banto with no answer: no answer-wait 1 minute before the default 4 hours, answer-wait 1 minute after
+#[test]
+fn status_alarms_answer_wait() {
+    let s = Sandbox::seeded();
+    let wait = 4 * 60 * MIN_MS;
+    let id: i64 = {
+        let db = s.db();
+        db.execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at) VALUES (?1, 'question', 'lead', 'banto', 'which?', ?2)",
+            rusqlite::params![JOB, banto_cli::timefmt::now_ms() - wait + MIN_MS],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "answer-wait").is_none(), "{v}");
+    let old = banto_cli::timefmt::now_ms() - wait - MIN_MS;
+    s.db()
+        .execute(
+            "UPDATE messages SET created_at=?2 WHERE id=?1",
+            rusqlite::params![id, old],
+        )
+        .unwrap();
+    let v = status_json(&s);
+    let a = alarm_of(&v, "answer-wait").unwrap_or_else(|| panic!("no answer-wait: {v}"));
+    assert_eq!(a["job"], JOB, "{a}");
+    assert_eq!(a["since"], old, "{a}");
+}
+
+/// A message to the banto is unread: no banto-down while the banto terminal is live or went gone less than 5 minutes ago,
+/// banto-down once it has been gone longer
+#[test]
+fn status_alarms_banto_down() {
+    let s = Sandbox::seeded();
+    let now = banto_cli::timefmt::now_ms();
+    s.db()
+        .execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at) VALUES (?1, 'info', 'lead', 'banto', 'note', ?2)",
+            rusqlite::params![JOB, now - 10 * MIN_MS],
+        )
+        .unwrap();
+    let gone_at = |at: i64| {
+        s.db()
+            .execute(
+                "UPDATE terms SET status='gone', status_at=?2 WHERE name=?1",
+                rusqlite::params![BANTO_TERM, at],
+            )
+            .unwrap();
+    };
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "banto-down").is_none(), "{v}");
+    gone_at(banto_cli::timefmt::now_ms() - 5 * MIN_MS + MIN_MS);
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "banto-down").is_none(), "{v}");
+    let old = banto_cli::timefmt::now_ms() - 5 * MIN_MS - MIN_MS;
+    gone_at(old);
+    let v = status_json(&s);
+    let a = alarm_of(&v, "banto-down").unwrap_or_else(|| panic!("no banto-down: {v}"));
+    assert_eq!(a["since"], old, "{a}");
+}
+
+/// The lead's terminal blocked (a permission prompt) and a worker's BLOCKED report with no answer: no agent-blocked 1
+/// minute before the default 30 minutes, one agent-blocked for each 1 minute after
+#[test]
+fn status_alarms_agent_blocked() {
+    let s = Sandbox::seeded();
+    let wait = 30 * MIN_MS;
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, 'b', 1, 'true', 0)",
+            [JOB],
+        )
+        .unwrap();
+    let block_at = |at: i64| {
+        let db = s.db();
+        db.execute(
+            "UPDATE terms SET status='blocked', status_at=?2 WHERE name=?1",
+            rusqlite::params![LEAD_TERM, at],
+        )
+        .unwrap();
+        db.execute("DELETE FROM messages WHERE kind='report'", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, created_at, read_at)
+             VALUES (?1, 'report', 'worker:b', 'lead', 'STATUS: BLOCKED\n## QUESTION\nwhich?', ?2, ?2)",
+            rusqlite::params![JOB, at],
+        )
+        .unwrap();
+    };
+    block_at(banto_cli::timefmt::now_ms() - wait + MIN_MS);
+    let v = status_json(&s);
+    assert!(alarm_of(&v, "agent-blocked").is_none(), "{v}");
+    let old = banto_cli::timefmt::now_ms() - wait - MIN_MS;
+    block_at(old);
+    let v = status_json(&s);
+    let tasks: BTreeSet<String> = v["alarms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == "agent-blocked")
+        .inspect(|a| {
+            assert_eq!(
+                (&a["job"], &a["since"]),
+                (&Value::from(JOB), &Value::from(old)),
+                "{a}"
+            )
+        })
+        .map(|a| a["task"].as_str().unwrap_or("-").to_string())
+        .collect();
+    assert_eq!(tasks, set(&["-", "b"]), "{v}");
+    // the task was discarded (removed_at): its report no longer rings
+    s.db()
+        .execute(
+            "UPDATE tasks SET removed_at=?2 WHERE job=?1 AND task='b'",
+            rusqlite::params![JOB, banto_cli::timefmt::now_ms()],
+        )
+        .unwrap();
+    let v = status_json(&s);
+    let a = alarm_of(&v, "agent-blocked").unwrap_or_else(|| panic!("no agent-blocked: {v}"));
+    assert_eq!(a["task"], Value::Null, "{v}");
+    assert_eq!(
+        v["alarms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "agent-blocked")
+            .count(),
+        1,
+        "{v}"
+    );
+}
+
+/// The lead's and the banto's turns end on a usage limit (the StopFailure hook): one agent-limited for each; the next
+/// normal Stop of each takes its alarm away
+#[test]
+fn status_alarms_agent_limited() {
+    let s = Sandbox::seeded();
+    let limited_jobs = |v: &Value| -> Vec<Value> {
+        let mut jobs: Vec<Value> = v["alarms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "agent-limited")
+            .map(|a| a["job"].clone())
+            .collect();
+        jobs.sort_by_key(Value::to_string);
+        jobs
+    };
+    let hook = |c: &mut std::process::Command, sid: &str, event: &str| {
+        let input = serde_json::json!({
+            "session_id": sid, "hook_event_name": event,
+            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+        });
+        let name = if event == "Stop" {
+            "stop"
+        } else {
+            names::HOOK_STOP_FAILURE
+        };
+        run(c.args(["hook", name]), Some(&input.to_string())).ok();
+    };
+    assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    hook(&mut s.lead(), SID, "StopFailure");
+    hook(&mut s.banto(), BANTO_SID, "StopFailure");
+    assert_eq!(
+        limited_jobs(&status_json(&s)),
+        vec![Value::from(JOB), Value::Null]
+    );
+    hook(&mut s.lead(), SID, "Stop");
+    assert_eq!(limited_jobs(&status_json(&s)), vec![Value::Null]);
+    hook(&mut s.banto(), BANTO_SID, "Stop");
+    assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    // a limited worker whose task the lead then discards (removed_at) or merges: the alarm goes with the task
+    for (task, column) in [("t1", "removed_at"), ("t2", "merged_at")] {
+        s.db()
+            .execute(
+                "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, ?2, 1, 'true', 0)",
+                [JOB, task],
+            )
+            .unwrap();
+        let (bind, sid) = (format!("bind-{task}"), format!("sid-{task}"));
+        s.bind(JOB, "worker", Some(task), &bind, Some(&sid));
+        hook(&mut s.worker(task, &bind, &sid), &sid, "StopFailure");
+        assert_eq!(limited_jobs(&status_json(&s)), vec![Value::from(JOB)]);
+        s.db()
+            .execute(
+                &format!("UPDATE tasks SET {column}=?2 WHERE job=?1 AND task=?3"),
+                rusqlite::params![JOB, banto_cli::timefmt::now_ms(), task],
+            )
+            .unwrap();
+        assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    }
+}
+
 /// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and
 /// ROUTINE_MCP_LOAD of src/names.rs). A code missing from the doc fails, and so does a word only in the doc
 #[test]

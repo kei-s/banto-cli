@@ -82,6 +82,10 @@ pub const WORKTREE_MIN_FREE_MB_DEFAULT: u64 = 2048;
 /// The ceiling (MB) of the default total size of ledger backups. The default is the smaller of the ledger size ×
 /// `limits::BACKUP_MAX_LEDGER_FACTOR` and this.
 pub const BACKUP_MAX_MB_DEFAULT: u64 = 300;
+/// The default of `[limits] answer_wait_min`: 4 hours (chosen with this alarm; the owner may change it).
+pub const ANSWER_WAIT_MIN_DEFAULT: u64 = 4 * 60;
+/// The default of `[limits] agent_blocked_min`: 30 minutes (chosen with this alarm; the owner may change it).
+pub const AGENT_BLOCKED_MIN_DEFAULT: u64 = 30;
 /// The default context threshold (thousand tokens) of one banto conversation; a Stop past it asks for a handoff note.
 pub const BANTO_CONTEXT_K_DEFAULT: u64 = 150;
 
@@ -283,6 +287,10 @@ pub struct Config {
     gh_timeout_s: Option<u64>,
     /// `[limits] sdk_claim_grace_ms` (the grace in ms before an SDK banto claims)
     sdk_claim_grace_ms: Option<u64>,
+    /// `[limits] answer_wait_min` (minutes before the answer-wait alarm)
+    answer_wait_min: Option<u64>,
+    /// `[limits] agent_blocked_min` (minutes before the agent-blocked alarm)
+    agent_blocked_min: Option<u64>,
     /// `[banto] subscriptions` (the subscription kinds allowed for an SDK banto; empty: no limit)
     banto_subscriptions: Option<Vec<String>>,
     /// `[mcp] required` (the servers checked for an --mcp job; all servers in the log when absent)
@@ -424,7 +432,8 @@ fn env_float(env: &Env, suffix: &str) -> Option<f64> {
 pub enum Origin {
     /// an environment variable or config.toml
     Set,
-    /// computed from the CPU count and memory ([`crate::limits::derive`])
+    /// computed: the lead limit from the CPU count and memory ([`crate::limits::derive_max_leads`]), the watcher margin
+    /// from the load gate threshold
     Derived,
     /// a fixed default (also the value used when the CPU count or memory cannot be read)
     Default,
@@ -482,6 +491,8 @@ impl Config {
             git_timeout_s: None,
             gh_timeout_s: None,
             sdk_claim_grace_ms: None,
+            answer_wait_min: None,
+            agent_blocked_min: None,
             banto_subscriptions: None,
             mcp_required: None,
             mcp_wait_s: None,
@@ -634,6 +645,8 @@ impl Config {
                         names::LIMITS_KEY_SDK_CLAIM_GRACE_MS => {
                             c.sdk_claim_grace_ms = r.int(k, v, 0)
                         }
+                        names::LIMITS_KEY_ANSWER_WAIT_MIN => c.answer_wait_min = r.int(k, v, 1),
+                        names::LIMITS_KEY_AGENT_BLOCKED_MIN => c.agent_blocked_min = r.int(k, v, 1),
                         _ => return false,
                     }
                     true
@@ -1118,37 +1131,25 @@ impl Config {
         } else {
             Origin::Default
         };
-        (limits::derive(ncpu, ram).max_leads, origin)
+        (limits::derive_max_leads(ncpu, ram), origin)
     }
 
-    /// The load average threshold of the resource gate: `BANTO_LOAD_MAX` → `[limits] load_max` → CPUs ×
-    /// [`limits::LOAD_PER_CPU`] ([`limits::WAKE_LOAD_MAX`] when they cannot be read).
-    pub fn load_max(&self, env: &Env) -> (f64, Origin) {
-        if let Some(x) = env_float(env, names::LOAD_MAX).or(self.load_max) {
-            return (x, Origin::Set);
-        }
-        let ncpu = limits::machine_ncpu();
-        let origin = if ncpu.is_some() {
-            Origin::Derived
-        } else {
-            Origin::Default
-        };
-        (limits::derive(ncpu, None).load_max, origin)
+    /// The load gate threshold (1-minute load average): `BANTO_LOAD_MAX` → `[limits] load_max`. None when neither is
+    /// set: there is no load gate (a default from the CPU count does not fit every machine).
+    pub fn load_max(&self, env: &Env) -> Option<f64> {
+        env_float(env, names::LOAD_MAX).or(self.load_max)
     }
 
     /// The margin below which the watcher wakes for "a slot is free": `BANTO_WAKE_LOAD_MARGIN` → `[limits] wake_load_margin`
-    /// → the threshold ([`Config::load_max`]) × [`limits::WAKE_LOAD_MARGIN_RATIO`].
-    pub fn wake_load_margin(&self, env: &Env) -> (f64, Origin) {
-        if let Some(x) = env_float(env, names::WAKE_LOAD_MARGIN).or(self.wake_load_margin) {
-            return (x, Origin::Set);
-        }
-        let (max, origin) = self.load_max(env);
-        let origin = if origin == Origin::Default {
-            Origin::Default
-        } else {
-            Origin::Derived
-        };
-        (limits::wake_margin_for(max), origin)
+    /// → the threshold ([`Config::load_max`]) × [`limits::WAKE_LOAD_MARGIN_RATIO`]. None when there is no load gate.
+    pub fn wake_load_margin(&self, env: &Env) -> Option<(f64, Origin)> {
+        let max = self.load_max(env)?;
+        Some(
+            match env_float(env, names::WAKE_LOAD_MARGIN).or(self.wake_load_margin) {
+                Some(x) => (x, Origin::Set),
+                None => (limits::wake_margin_for(max), Origin::Derived),
+            },
+        )
     }
 
     /// The number of heavy checks at once (VERIFY slots): `BANTO_VERIFY_SLOTS` → `[limits] verify_slots` → the default. 0
@@ -1239,6 +1240,24 @@ impl Config {
             .filter(|n| *n >= 0)
             .or(self.sdk_claim_grace_ms.and_then(|n| i64::try_from(n).ok()))
             .unwrap_or(crate::limits::CLAIM_GRACE_MS)
+    }
+
+    /// How long (minutes, 1 or more) a question or final to the banto waits before the answer-wait alarm:
+    /// `BANTO_ANSWER_WAIT_MIN` → `[limits] answer_wait_min` → [`ANSWER_WAIT_MIN_DEFAULT`].
+    pub fn answer_wait_min(&self, env: &Env) -> u64 {
+        env.banto_num::<u64>(names::ANSWER_WAIT_MIN)
+            .filter(|n| *n > 0)
+            .or(self.answer_wait_min)
+            .unwrap_or(ANSWER_WAIT_MIN_DEFAULT)
+    }
+
+    /// How long (minutes, 1 or more) a lead, worker or reviewer stays blocked before the agent-blocked alarm:
+    /// `BANTO_AGENT_BLOCKED_MIN` → `[limits] agent_blocked_min` → [`AGENT_BLOCKED_MIN_DEFAULT`].
+    pub fn agent_blocked_min(&self, env: &Env) -> u64 {
+        env.banto_num::<u64>(names::AGENT_BLOCKED_MIN)
+            .filter(|n| *n > 0)
+            .or(self.agent_blocked_min)
+            .unwrap_or(AGENT_BLOCKED_MIN_DEFAULT)
     }
 
     /// The subscription kinds allowed for an SDK banto: `BANTO_SUBSCRIPTIONS` (comma-separated) → `[banto] subscriptions` →
@@ -1548,21 +1567,25 @@ pub fn limits_head(cfg: &Config, env: &Env) -> String {
     let set_or = |set: bool| if set { Origin::Set } else { Origin::Default }.word();
     let wave = cfg.wave_parallel(env);
     let (leads, ho) = cfg.max_leads_from(env);
-    let (load, lo) = cfg.load_max(env);
-    let (margin, mo) = cfg.wake_load_margin(env);
+    let load = match (cfg.load_max(env), cfg.wake_load_margin(env)) {
+        (Some(max), Some((margin, mo))) => format!(
+            "load gate {} ({}), watcher margin {} ({})",
+            fmt_load(max),
+            Origin::Set.word(),
+            fmt_load(margin),
+            mo.word()
+        ),
+        _ => "load gate off".to_string(),
+    };
     let free = cfg.min_free_mb(env);
     let wt = cfg.worktree_min_free_mb(env);
     format!(
-        "Limits: wave {wave} ({}), leads {leads} ({}), load gate {} ({}), watcher margin {} ({}), free space {free} MB ({}), worktree free space {wt} MB ({})",
+        "Limits: wave {wave} ({}), leads {leads} ({}), {load}, free space {free} MB ({}), worktree free space {wt} MB ({})",
         set_or(
             env.banto_num::<u32>("WAVE_PARALLEL").is_some_and(|n| n > 0)
                 || cfg.wave_parallel.is_some()
         ),
         ho.word(),
-        fmt_load(load),
-        lo.word(),
-        fmt_load(margin),
-        mo.word(),
         set_or(env.banto_num::<u64>("MIN_FREE_MB").is_some() || cfg.min_free_mb.is_some()),
         set_or(
             env.banto_num::<u64>("WORKTREE_MIN_FREE_MB").is_some()
@@ -1628,9 +1651,9 @@ schema = {SCHEMA}
 [limits]
 # wave_parallel = {WAVE_PARALLEL_DEFAULT}          # workers run in parallel in one wave ({env}WAVE_PARALLEL)
 # max_leads = 4              # leads running at once. Default max(1, min(CPU count, memory GiB / {lead_gib})) ({env}MAX_LEADS)
-# {k_load} = 20               # load gate: start and worker refuse while the 1-minute load average is at or above this. Default CPU count × {per_cpu} ({env}{load_var})
-# {k_margin} = 2.0     # the watcher wakes \"free slot\" below gate − this. Default gate × {ratio} ({env}{margin_var})
-# The defaults come from the CPU count and memory (values and origins are on the Limits line of {BIN} doctor). To keep the old fixed values, set the 3 lines above
+# {k_load} = 20               # load gate: start and worker refuse while the 1-minute load average is at or above this. Default none: no load gate ({env}{load_var})
+# {k_margin} = 2.0     # with a load gate, the watcher wakes \"free slot\" below gate − this. Default gate × {ratio} ({env}{margin_var})
+# The default max_leads comes from the CPU count and memory (values and origins are on the Limits line of {BIN} doctor)
 # By default VERIFY slots are not limited (verify_slots=0) and heavy_cmds is empty. On a small machine (such as 8GiB) add verify_slots=1 and heavy_cmds
 # verify_slots = 1           # heavy checks (VERIFY, {BIN} slot) run at once on the whole machine. 0 means no limit ({env}VERIFY_SLOTS)
 # heavy_cmds = [{heavy}] # heavy checks. Stopped when a worker or reviewer runs them without wrapping in {BIN} slot -- ({env}{heavy_var}. Comma-separated)
@@ -1645,6 +1668,8 @@ schema = {SCHEMA}
 # {k_git} = {git_default}         # limit of one git run (seconds, push included) ({env}{git_var})
 # {k_gh} = {gh_default}           # limit of one gh run (seconds) ({env}{gh_var})
 # {k_grace} = {grace_default}  # grace until the SDK banto claims (milliseconds). After it, lost ({env}{grace_var})
+# {k_aw} = {aw_default}      # a question or final to the banto with no answer for this many minutes shows the alarm answer-wait in status ({env}{aw_var})
+# {k_ab} = {ab_default}      # a lead, worker or reviewer blocked (permission prompt, or a worker's BLOCKED report with no answer) this many minutes shows the alarm agent-blocked ({env}{ab_var})
 # banto_context_k = {BANTO_CONTEXT_K_DEFAULT}       # context threshold of one banto conversation (thousand tokens). A Stop over it asks for a handoff note ({env}CONTEXT_K)
 {ties}
 [banto]
@@ -1716,7 +1741,6 @@ schema = {SCHEMA}
         k_bmax = names::LIMITS_KEY_BACKUP_MAX_MB,
         bmax_var = names::BACKUP_MAX_MB,
         bfactor = crate::limits::BACKUP_MAX_LEDGER_FACTOR,
-        per_cpu = fmt_load(limits::LOAD_PER_CPU),
         load_var = names::LOAD_MAX,
         k_margin = names::LIMITS_KEY_WAKE_LOAD_MARGIN,
         ratio = fmt_load(limits::WAKE_LOAD_MARGIN_RATIO),
@@ -1738,6 +1762,12 @@ schema = {SCHEMA}
         k_gh = names::LIMITS_KEY_GH_TIMEOUT_S,
         gh_default = crate::limits::GH_TIMEOUT.as_secs(),
         gh_var = names::GH_TIMEOUT_S,
+        k_aw = names::LIMITS_KEY_ANSWER_WAIT_MIN,
+        aw_default = ANSWER_WAIT_MIN_DEFAULT,
+        aw_var = names::ANSWER_WAIT_MIN,
+        k_ab = names::LIMITS_KEY_AGENT_BLOCKED_MIN,
+        ab_default = AGENT_BLOCKED_MIN_DEFAULT,
+        ab_var = names::AGENT_BLOCKED_MIN,
         k_grace = names::LIMITS_KEY_SDK_CLAIM_GRACE_MS,
         grace_default = crate::limits::CLAIM_GRACE_MS,
         grace_var = names::SDK_CLAIM_GRACE_MS,
@@ -2944,26 +2974,26 @@ mod tests {
     }
 
     #[test]
-    fn load_gate_setting_beats_derived() {
+    fn load_gate_is_off_unless_set() {
         let e = Env::default();
-        // without a config, computed from the CPU count (the margin is a tenth of the gate)
-        let (max, o) = Config::defaults().load_max(&e);
-        assert_ne!(o, Origin::Set);
-        assert_eq!(Config::defaults().wake_load_margin(&e).0, max * 0.1);
-        // config.toml beats the computed value, and the margin comes from the set gate
+        // without a setting there is no load gate and no watcher margin, even when a margin is written
+        assert_eq!(Config::defaults().load_max(&e), None);
+        let c = p("[limits]\nwake_load_margin = 0.5\n");
+        assert_eq!(c.wake_load_margin(&e), None);
+        // config.toml sets the gate, and the margin comes from it
         let c = p("[limits]\nload_max = 20\n");
         assert!(c.issues.is_empty(), "{:?}", c.issues);
-        assert_eq!(c.load_max(&e), (20.0, Origin::Set));
-        assert_eq!(c.wake_load_margin(&e), (2.0, Origin::Derived));
+        assert_eq!(c.load_max(&e), Some(20.0));
+        assert_eq!(c.wake_load_margin(&e), Some((2.0, Origin::Derived)));
         // the environment variable beats config.toml; the margin can be set too
         let c = p("[limits]\nload_max = 20\nwake_load_margin = 0.5\n");
         let e2 = Env::from_pairs([(names::env_var(names::LOAD_MAX), "12.5")]);
-        assert_eq!(c.load_max(&e2), (12.5, Origin::Set));
-        assert_eq!(c.wake_load_margin(&e2), (0.5, Origin::Set));
-        // a value that is not a positive number falls back to the default
+        assert_eq!(c.load_max(&e2), Some(12.5));
+        assert_eq!(c.wake_load_margin(&e2), Some((0.5, Origin::Set)));
+        // a value that is not a positive number leaves the gate off
         let bad = p("[limits]\nload_max = 0\n");
         assert_eq!(bad.issues.len(), 1);
-        assert_ne!(bad.load_max(&e).1, Origin::Set);
+        assert_eq!(bad.load_max(&e), None);
     }
 
     #[test]

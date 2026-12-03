@@ -236,3 +236,7 @@ Tab separated, one row per line, lines starting with `#` are headers: date, kind
 | `space-low` | free space under the state root is close to the worktree gate |
 | `ui-stale` | the UI (role ui) has not read status for a while |
 | `ledger-check` | the ledger's `PRAGMA quick_check` is not ok |
+| `answer-wait` | a question or final to the banto has had no answer for `[limits] answer_wait_min` (default 240 minutes); one per message |
+| `banto-down` | messages to the banto are unread and no banto is live (none registered, or its terminal is gone, lost or closed) for 5 minutes |
+| `agent-blocked` | a lead, worker or reviewer has waited on a permission prompt, or a worker's BLOCKED or NEEDS_CONTEXT report on its answer, for `[limits] agent_blocked_min` (default 30 minutes) |
+| `agent-limited` | the banto, or a lead, worker or reviewer of a job that is not done, ended its turn on a usage limit or an API error (Claude Code's StopFailure hook) and has had no normal turn since |
