@@ -712,8 +712,13 @@ fn next_in_local_repo_points_to_merge_to_base() {
     r.approve("merge");
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: merge-base"), "{}", o.stdout);
+    let next = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default();
     assert!(
-        o.stdout.contains("Next: bnt merge --to-base"),
+        next.contains("bnt land --timeout 1800") && next.contains("bnt merge --to-base"),
         "{}",
         o.stdout
     );
@@ -723,7 +728,9 @@ fn next_in_local_repo_points_to_merge_to_base() {
     assert!(o.stdout.starts_with("Phase: base-merged"), "{}", o.stdout);
     assert!(o.stdout.contains("cleanup --merged"), "{}", o.stdout);
     assert!(
-        !o.stdout.contains("Next: bnt merge --to-base"),
+        !o.stdout
+            .lines()
+            .any(|l| l.starts_with(names::NEXT_MARK) && l.contains("merge --to-base")),
         "{}",
         o.stdout
     );
