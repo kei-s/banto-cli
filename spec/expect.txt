@@ -50,9 +50,9 @@ Wake WakeHeldMarkDeferred invariant:WokenIsReceived
 Wake WakeNoUnrelayedAlarm invariant:UnrelayedIsAlarmedWithinK
 Wake WakeRewakeNamesDue invariant:EveryAnsweredAskNamed
 Wake WakeAskWakeEachConversation invariant:AskWakesBounded
+Wake WakeMergeWakesOnly invariant:MergedHeldCloses
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Wake WakeTodayNoUnrelayedAlarm invariant:UnrelayedIsAlarmed
-Wake WakeTodayMergeWakesOnly invariant:MergedHeldCloses
 Wake WakeTodayHeldReasonAgain invariant:HeldWakeOncePerHold
 Wake WakeTodayAnswerBeforeRelay invariant:NoLostAskAnswer
 

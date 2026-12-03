@@ -19,9 +19,15 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
-use crate::context::{Ctx, JobTerm, Role};
+use std::path::{Path, PathBuf};
+
+use crate::context::{self, Ctx, JobTerm, Role};
+use crate::env::Env;
 use crate::error::{Code, Fail, Res};
+use crate::hc;
 use crate::jobstate::{self, Columns, End, JobEvent, Refusal, Rule, Transition};
+use crate::launch::{self, Launch};
+use crate::ledger::Ledger;
 use crate::message::{self, NewMessage, Posted};
 use crate::names::{self, BIN};
 use crate::records::{self, Declare, JobFull, JobKind, JobState};
@@ -939,6 +945,123 @@ pub fn reopen_tx(
         posted,
         overlaps,
     })
+}
+
+/// What [`reopen_launch`] did: the ledger's side ([`ReopenOut`]), the lead's terminal and what was answered while the
+/// lead started.
+#[derive(Debug)]
+pub struct Reopened {
+    pub out: ReopenOut,
+    pub term: String,
+    pub answered: crate::workers::Answered,
+}
+
+/// `bnt reopen` after its arguments: whether the lead's agent runs (hc), the transition ([`reopen_tx`]), and the start
+/// of the lead (a terminal, or the Agent SDK host for a job on surface sdk). `bnt reopen` and the reader of held PRs
+/// (`heldpr::refresh`, a merged PR) both run this.
+pub fn reopen_launch(
+    env: &Env,
+    l: &mut Ledger,
+    ctx: &Ctx,
+    target: &str,
+    body: Option<&str>,
+) -> Res<Reopened> {
+    let r = l.read(|tx| message::resolve_job(tx, target))?;
+    let term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
+    let hc_path = hc::check(l, env)?.path;
+    let agent = crate::config::Config::load(env).agent_kind(env)?;
+    let job_use = l.read(|tx| {
+        Ok(crate::agent::JobUse {
+            sdk: records::surface_of(tx, &r.name)? == crate::limits::SURFACE_SDK,
+            mcp: records::allowed(tx, &r.name, records::JobFlag::Mcp)?,
+            artifact: records::allowed(tx, &r.name, records::JobFlag::Artifact)?,
+        })
+    })?;
+    // live means the agent runs: a terminal with only the shell left is rebuilt. An Agent SDK host has no input box on
+    // its screen, so for it a live terminal is live
+    let seen = if job_use.sdk {
+        hc::is_live(&hc_path, &term).map(|up| {
+            if up {
+                hc::Presence::Agent
+            } else {
+                hc::Presence::Gone
+            }
+        })
+    } else {
+        hc::presence(&hc_path, &term, agent)
+    };
+    let live = seen.map(|p| p == hc::Presence::Agent);
+    crate::agent::may_run(agent, job_use)?;
+    crate::agent::bin(agent, env)?;
+    crate::agent::gate_ready(agent, env)?;
+    let bind = launch::new_bind()?;
+    let out = l.write(|tx| reopen_tx(tx, ctx, &r.name, live, body, &bind))?;
+    if seen == Some(hc::Presence::Shell) {
+        hc::kill_and_rm(&hc_path, &term)?;
+    }
+    let dir = launch::make_job_dir(&l.root, &out.job.name)?;
+    let cwd = out
+        .job
+        .repo
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.clone());
+    let home = env.home()?;
+    let banto = l.read(|tx| context::banto_term(tx))?;
+    let mcp = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Mcp))?;
+    let web = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Web))?;
+    let artifact = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Artifact))?;
+    let la = Launch {
+        agent,
+        term: term.clone(),
+        role: Role::Lead,
+        job: out.job.name.clone(),
+        bind,
+        cwd,
+        model: out.job.model.clone(),
+        prompt: launch::lead_prompt(env, &reopen_extra(&out))?,
+        add_dirs: vec![dir, home.join(names::DOCS_DIR_REL)],
+        herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &r.short),
+        mcp,
+        web,
+        artifact,
+    };
+    // a job on surface sdk restarts its Agent SDK host by resuming the same conversation (no trust prompt to wait for)
+    let sdk = l.read(|tx| records::surface_of(tx, &out.job.name))? == crate::limits::SURFACE_SDK;
+    if sdk {
+        crate::sdk::reopen_lead_host(l, env, &hc_path, &la, &reopen_extra(&out))?;
+    } else {
+        launch::launch(env, &hc_path, &la)?;
+    }
+    let answered = if sdk {
+        crate::workers::Answered::default()
+    } else {
+        lead_wait_started(
+            env,
+            l,
+            &hc_path,
+            &la,
+            out.job.repo.as_deref().map(Path::new),
+        )?
+    };
+    Ok(Reopened {
+        out,
+        term,
+        answered,
+    })
+}
+
+/// Waits until the started lead runs. It answers the trust prompt only for the workspace or the job's repo (as for
+/// workers).
+pub fn lead_wait_started(
+    env: &Env,
+    l: &mut Ledger,
+    hc_path: &Path,
+    la: &Launch,
+    repo: Option<&Path>,
+) -> Res<crate::workers::Answered> {
+    let allow = crate::workers::trust_allowed(&l.root, &la.cwd, repo);
+    crate::workers::wait_started(env, l, hc_path, &la.boot(), allow, &la.add_dirs)
 }
 
 /// The overlap notice of a reopen from held (one line per job, and a last line on how to resolve it).

@@ -127,6 +127,49 @@ Unverified:
 - That a real SDK banto gets a new `session_id` in `convs` for a new conversation: the test changes the row by hand.
 - A refless ask that is past its limit is not in any alarm (it cannot be relayed; it stays in the inbox until read).
 
+### MergeWakesOnly
+
+When the PR of a held job merged by auto-merge, the reader of held PRs (`src/heldpr.rs`) only woke the banto, at most
+`HELD_PR_WAKES_MAX` times in one hold, and the job stayed held until the banto ran `bnt reopen`. A banto busy with
+something else could leave it held (property `MergedHeldCloses` of `spec/Wake.qnt`).
+
+Now `heldpr::refresh`, when it judges a read as merged, reopens the job itself before it records the read. It calls
+`lifecycle::reopen_launch` with bnt in the banto's role. That function is the body of `bnt reopen`, moved from
+`src/cli/start.rs` (the hc check of the lead's terminal, `reopen_tx`, and the start of the lead in a terminal or in the
+Agent SDK host); `bnt reopen` now parses its arguments, calls it and prints the same lines. The reopened lead takes
+the job on from `bnt next`, as after the banto's reopen. The job is then not held, so its mark in the meta row is
+dropped and no wake comes for the merge.
+
+The lead is started from the reader's child (`bnt hook held-pr`), because that is the one place that sees the merge,
+and it already runs apart from the watcher and the SDK tick (its own process group, null stdio, its own lock). The
+start of the lead and the wait for its trust prompt happen there, so neither the watcher nor the tick waits longer.
+
+When the reopen fails (the lead's agent still runs in its terminal, hc does not answer, the config is broken, the
+agent cannot start), the read is recorded as before: the merge is a reason, and `heldpr::wake` wakes the banto with
+`bnt reopen <job>`, at most `HELD_PR_WAKES_MAX` times in the hold. The banto's reopen then shows why it is refused.
+
+Only the reopen is automatic, not the close. `CloseMerged` in the model moves the job out of held and lets the lead
+take it on; the cleanup of the worktrees and the final to the banto are the lead's steps after a merge.
+
+`spec/expect.txt` moves `WakeTodayMergeWakesOnly` to the broken variants as `WakeMergeWakesOnly` (the flag
+`MERGE_WAKES_ONLY` stays).
+
+Options not chosen:
+
+- Call only `lifecycle::reopen_tx`: the job would be active with no lead, would look down, and the banto would have to
+  run `bnt reopen` anyway.
+- Copy the steps of `bnt reopen` into `src/heldpr.rs`: two copies of one procedure that drift apart.
+- Run `bnt reopen <job>` as a child: the banto's role comes from the registered agent's pid, which a child of the
+  reader does not have.
+- Close the job (`close_held_tx`) without a lead: it closes with result abort and skips the cleanup and the final.
+- Reopen in `heldpr::wake`: it runs inside the watcher's and the tick's judgment, which must not start a lead.
+
+Unverified:
+
+- A real Claude Code lead started from the reader's child: the tests use a fake hc and a fake claude. The child gets
+  the environment of the watcher or the SDK host, the same one that `bnt reopen` gets from the banto's terminal.
+- The reopen is done with no request body: the lead learns of the merge from `bnt next`.
+
 ## Options not chosen
 
 - Turn auto-merge off on GitHub with `disable_auto` after the error: see above.

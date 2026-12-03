@@ -31,7 +31,7 @@
 // | BantoLimit, BantoResume | the banto stops at its usage limit (or an API error) and goes on later |
 // | BantoNew | a new conversation of the banto starts (handoff::is_banto_session gives the new session) |
 // | Hold, PrChange, PrMerge | flowcmd finish hold of a job with auto-merge; what heldpr::refresh reads of its PR |
-// | CloseMerged | no code yet: bnt reopens a held job whose PR merged by itself |
+// | CloseMerged | heldpr::refresh -> lifecycle::reopen_launch: bnt reopens a held job whose PR merged by itself |
 // | Alarm(a) | a status read (the UI reads it every few seconds) shows the alarm of an answered ask that is not relayed |
 // |   | while the banto is gone or limited, or after its rewakes are used up (alarm::collect; banto-down, answer-wait) |
 //
@@ -99,14 +99,16 @@ module Wake {
   // stops at limits::ASK_WAKES_MAX, counted in asks.wakes)
   const ASK_WAKE_EACH_CONVERSATION: bool
 
+  // a merged PR only wakes the banto, within HELD_PR_WAKES_MAX, and the job waits for its bnt reopen (heldpr::refresh
+  // reopens the job itself with lifecycle::reopen_launch; only a reopen that refuses leaves the merge as a reason)
+  const MERGE_WAKES_ONLY: bool
+
   // Today: each puts in the behavior of the code today (or the missing code), which breaks a property of the fixed
   // design (spec/expect.txt, under "today")
   // no alarm names an answered ask that waits on a banto that is gone, limited or past its rewakes (src/alarm.rs names
   // the ref message only when it is a question or final (answer_wait) or unread (banto_down); an ask on a
   // declaration info the banto read has no alarm while the banto is gone or past its rewakes)
   const NO_UNRELAYED_ALARM: bool
-  // a merged PR only wakes the banto, within HELD_PR_WAKES_MAX, and the job waits for its bnt reopen (heldpr::wake)
-  const MERGE_WAKES_ONLY: bool
   // the held PR mark keeps only the last reason, and a read with no change clears it (heldpr::refresh, Seen::woken)
   const HELD_REASON_AGAIN: bool
   // the banto's post answer to a question does not look for an answered ask on it that the banto has not read (no
@@ -924,6 +926,17 @@ module WakeAskWakeEachConversation {
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true).*
 }
 
+// a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
+// turn the banto may spend on something else; no death, so no deferred input
+module WakeMergeWakesOnly {
+  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 0, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 1, HELD_MAX = 1,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
+}
+
 // today: the code does not hold these yet (each instance puts in one behavior of the code today)
 
 // an answered ask on a banto that is gone or limited
@@ -933,17 +946,6 @@ module WakeTodayNoUnrelayedAlarm {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
-}
-
-// a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
-// turn the banto may spend on something else; no death, so no deferred input
-module WakeTodayMergeWakesOnly {
-  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 0, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
-    TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 1, HELD_MAX = 1,
-    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
-    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
-    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
 }
 
