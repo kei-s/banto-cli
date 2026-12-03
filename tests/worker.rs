@@ -1813,6 +1813,18 @@ fn verify_failure_is_exit_5_and_worker_can_verify_own_task() {
     run(d.args(["verify"]), None).ok();
 }
 
+/// A scratch job has no worktree: the worker writes its output to the job's reports/, and a relative path in VERIFY
+/// means the same file for the worker and the lead
+#[test]
+fn scratch_verify_reads_relative_path_from_job_folder() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("test -s reports/foo.md", "none", "no", None)).ok();
+    fs::write(job_dir(&s).join("reports/foo.md"), "result\n").unwrap();
+    run(herd(&s).args(["verify", T]), None).ok();
+    let mut d = bound_worker(&s, T, WORKER_SID);
+    run(d.args(["verify", "--again"]), None).ok();
+}
+
 // ---------------------------------------------------------------- the summary at the end of verify (out of scope)
 
 /// A brief with SCOPE and FORBIDDEN replaced
@@ -4204,6 +4216,49 @@ fn lead_wait_at_its_limit_and_a_delivery_at_its_reread_pass_a_message_once() {
         "{:?}",
         s.sent()
     );
+}
+
+/// A wait at its limit does not wait for a delivery that is in its hc send: that delivery began before the wait and
+/// left nothing to it, so the wait returns "nothing came" while the send still runs, and the message reaches the lead
+/// once, through the send.
+#[test]
+fn lead_wait_at_its_limit_does_not_wait_for_a_send_in_progress() {
+    let s = lab("scratch");
+    let hold = s.dir.join("hc-send-hold");
+    fs::write(&hold, "").unwrap();
+    let mut b = s.banto();
+    s.wire(&mut b);
+    let mut post = Bg::spawn(b.args(["post", "request", JOB]), "in the send");
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the delivery is in its hc send"
+    );
+    // the lead reads its inbox meanwhile, then waits
+    let o = run(herd(&s).arg("inbox"), None);
+    o.ok();
+    assert!(o.stdout.contains("in the send"), "{}", o.stdout);
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "100")
+        .args(["wait", "--timeout", "1"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    let o = bg
+        .wait_for(Duration::from_secs(10))
+        .expect("the wait ends while the send is held");
+    assert_eq!(o.code, 16, "{}\n{}", o.stdout, o.stderr);
+    assert!(!o.stdout.contains("in the send"), "{}", o.stdout);
+    assert!(hold.exists());
+    fs::remove_file(&hold).unwrap();
+    let p = post
+        .wait_for(Duration::from_secs(10))
+        .expect("the post ends");
+    assert_eq!(p.code, 0, "{}\n{}", p.stdout, p.stderr);
+    let to_lead: Vec<_> = s
+        .sent()
+        .into_iter()
+        .filter(|(t, _)| t == LEAD_TERM)
+        .collect();
+    assert_eq!(to_lead.len(), 1, "{to_lead:?}");
 }
 
 #[test]
