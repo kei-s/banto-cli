@@ -812,7 +812,7 @@ pub fn worker_tx(
         Some(&r.name),
         "lead",
         "note",
-        &json!({"op": "worker", "task": task, "term": term, "model": model, "brief_sha": brief_sha,
+        &json!({"op": names::OP_WORKER_LAUNCH, "task": task, "term": term, "model": model, "brief_sha": brief_sha,
                "wt": wt.path.display().to_string(), "branch": wt.branch}),
     )?;
     Ok(())
