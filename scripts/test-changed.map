@@ -22,7 +22,10 @@ src/cli/selfinstall.rs self_install release flow
 src/bundle.rs self_install
 # bnt land: its scenarios are in tests/flow.rs; the PreToolUse check of `bnt land &` in tests/pretool.rs
 src/cli/land.rs flow pretool
+# bnt branch-rule: its scenarios (a throwaway repository, a fake gh) are in tests/branch_rule.rs
+src/cli/branchrule.rs branch_rule cli
 src/cli/* cli lifecycle message json hooks
+src/branchrule.rs branch_rule
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker
 src/startargs.rs cli lifecycle message json hooks guide sdk
@@ -65,7 +68,8 @@ src/basesha.rs worker guide lifecycle
 src/verify.rs worker sync guide
 src/slot.rs worker sync guide
 src/shell.rs lifecycle worker sdk hooks pretool sync guide
-src/wait.rs worker sync guide
+# wait.rs: the wait lock and its mark, read by deliveries (deliver, robust, sdk), the Stop hook (hooks) and land (flow)
+src/wait.rs worker sync guide deliver robust hooks sdk flow
 src/flow.rs flow worker sync
 src/flowcmd.rs flow worker sync
 src/sync.rs sync

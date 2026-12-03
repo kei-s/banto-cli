@@ -27,6 +27,7 @@ Supported agents: Claude Code, and Codex CLI for leads, workers and reviewers in
   - `<short>`: lower-case ASCII letters, digits and hyphens, up to 12 (`conv-handoff-stale-cursor` is too long; `conv-cursor`)
   - `<theme>`: the same characters, up to 40. No Japanese; put a Japanese title at the head of the job text
   - kind machine and external need `--rollback '<how to undo>'`
+  - `--branch <name>` (kind repo and machine): first run `~/.local/share/banto/bin/bnt branch-rule <repo>`. If it shows a `Rule:` or `Pattern:` line (not `none`), pass `--branch` with a name that follows them; otherwise leave `--branch` out (the default is `banto/<theme>`)
 - When you choose the kind at start: in scratch, the Bash of workers and reviewers is limited to the read-only allowlist (python3, awk, loops and commands that write are stopped), so start research that counts, measures or tries commands as kind machine or repo
 - Text by others that the user pasted into their words (an Issue body, logs, someone else's message) goes into a separate file passed with `--external-file <path>` (`start`, `queue add`, `post request`. The user's words stay in the body)
 - While paused (`~/.local/share/banto/bin/bnt status` has a `paused (…)` line), do not start. Even if asked, only queue with `~/.local/share/banto/bin/bnt queue add`. Lifting it (`~/.local/share/banto/bin/bnt resume`) is by the user's instruction or on the screen. A pause only stops launching new leads; running jobs and messages go on as before
