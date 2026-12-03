@@ -294,12 +294,14 @@ module Approval {
     keepHeads, keepPr, keepEnd, keepBad, refused' = refused,
   }
 
-  action Answer = {
+  // plan: the --approve values each answer may carry (GRANTS for each; the ApprovalAll* instances split by it)
+  action AnswerPlan(plan: int -> Set[Set[str]]): bool = {
     nondet ui = Set(false, true).oneOf()
-    nondet g = GRANTS.oneOf()
+    nondet g = (if (n < NANS) plan.get(n + 1) else GRANTS).oneOf()
     nondet v = Set("user", "delegated").oneOf()
     AnswerWith(ui, g, v)
   }
+  action Answer = AnswerPlan(ANS.mapBy(a => GRANTS))
 
   action UserSays = all {
     not(said),
@@ -573,13 +575,14 @@ module Approval {
     Install(a, s)
   }
 
-  action step = {
+  action stepPlan(plan: int -> Set[Set[str]]): bool = {
     nondet a = ANS.oneOf()
     any {
-      Question, Answer, UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync,
+      Question, AnswerPlan(plan), UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync,
       AutomergeEnable, GhMerge, MergeToBase, Discard, AnyGuardedTool, AnyInstall(a), ScopeEnds,
     }
   }
+  action step = stepPlan(ANS.mapBy(a => GRANTS))
 
   // ---- properties (stage 20a, 5.2: 15 to 18, and 15a and 17a) ----
   // 15. an operation outside bnt (pr, merge, discard, install, an always-ask category) happens only while an approval
@@ -844,8 +847,11 @@ module ApprovalBase {
 }
 
 // every reachable state with two answers of pr or merge (install reads no head; the inductive check has it): the
-// safety properties again and the merge against what the user saw
-module ApprovalAll {
+// safety properties again and the merge against what the user saw. One search of them all took too long, so it is four
+// (docs/decisions/20261204-spec-split-heavy-instances.md), split by the --approve values the answers carry: the kinds
+// of an answer never change once it is posted, so every state is in one of them (the states before answer 1 is
+// posted, and before answer 2 for the three that start with pr, are in more than one)
+module ApprovalAllNoPr {
   import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1,
     GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
@@ -853,7 +859,52 @@ module ApprovalAll {
     DONE_NOT_WITHDRAWN = false,
     SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
     HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
-    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false) as A
+  action init = A::init
+  action step = A::stepPlan(Map(1 -> Set(Set(), Set("merge")), 2 -> Set(Set(), Set("pr"), Set("merge"))))
+  val Bounded = A::Bounded
+}
+
+module ApprovalAllPrNone {
+  import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1,
+    GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false) as A
+  action init = A::init
+  action step = A::stepPlan(Map(1 -> Set(Set("pr")), 2 -> Set(Set())))
+  val Bounded = A::Bounded
+}
+
+module ApprovalAllPrPr {
+  import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1,
+    GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false) as A
+  action init = A::init
+  action step = A::stepPlan(Map(1 -> Set(Set("pr")), 2 -> Set(Set("pr"))))
+  val Bounded = A::Bounded
+}
+
+module ApprovalAllPrMerge {
+  import Approval(NANS = 2, HEADS = 3, PUSHES = 1, REWINDS = 1,
+    GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false,
+    SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false) as A
+  action init = A::init
+  action step = A::stepPlan(Map(1 -> Set(Set("pr")), 2 -> Set(Set("merge"))))
+  val Bounded = A::Bounded
 }
 
 // every reachable state with questions that show a head and ask for kinds, two answers of pr or merge, two heads: the
