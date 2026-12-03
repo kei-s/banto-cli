@@ -1822,6 +1822,46 @@ fn status_alarms_answer_wait() {
     assert_eq!(a["since"], old, "{a}");
 }
 
+/// A declaration info to the banto that it read, with an ask on it that the user answered and the banto did not relay:
+/// answer-wait 1 minute after the default 4 hours from the answer (spec/Wake.qnt UnrelayedIsAlarmed). The ask row is
+/// written by hand: `bnt ask --ref` builds its questions from the decisions of the message, and an info stores none.
+#[test]
+fn status_alarms_answer_wait_for_unrelayed_ask_on_declare_info() {
+    let s = Sandbox::seeded();
+    let o = run(
+        s.lead().args(["post", "info", "--declare"]),
+        Some("demox paths+=src/x\n"),
+    );
+    o.ok();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state) VALUES (1, ?1, ?2, 'banto',
+               '[{"question":"widen?","header":"","options":[{"label":"yes","description":""},{"label":"no","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            rusqlite::params![JOB, o.message_id()],
+        )
+        .unwrap();
+    run(
+        s.cmd()
+            .env(names::env_var("ROLE"), banto_cli::context::UI)
+            .args(["ask", "answer", "a1", "--choice", "1=1"]),
+        None,
+    )
+    .ok();
+    run(s.banto().arg("inbox"), None).ok();
+    let old = banto_cli::timefmt::now_ms() - 4 * 60 * MIN_MS - MIN_MS;
+    s.db()
+        .execute("UPDATE asks SET answered_at=?1", [old])
+        .unwrap();
+    let v = status_json(&s);
+    let a = alarm_of(&v, "answer-wait").unwrap_or_else(|| panic!("no answer-wait: {v}"));
+    assert_eq!(
+        (&a["job"], &a["since"]),
+        (&Value::from(JOB), &Value::from(old)),
+        "{a}"
+    );
+}
+
 /// A message to the banto is unread: no banto-down while the banto terminal is live or went gone less than 5 minutes ago,
 /// banto-down once it has been gone longer
 #[test]
