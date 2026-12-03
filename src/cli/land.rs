@@ -1,0 +1,1022 @@
+//! `bnt land` (lead): runs the lead's fixed steps before the merge approval in one command
+//! (docs/decisions/20261202-lead-land.md).
+//!
+//! - Each round reads the ledger again and picks the step from the lead's Next ([`guide::lead_next_of`], the typed
+//!   [`Act`]). It keeps no task state of its own
+//! - Reports: it acts on them and leaves them unread until it prints them at its end (spec/Mail.qnt LandAct, LandEnd).
+//!   It reads its Next with the reports passed ([`guide::Reports::Pass`])
+//! - verify runs as a child `bnt verify` that returns at once; the verify child goes on, and land watches its end and
+//!   the messages each poll. sync gets no wait for its VERIFY ([`sync::sync_in`]). A message that is not a report
+//!   returns land while the verify goes on (the next land picks it up)
+//! - A step refused for lack of a VERIFY slot: land takes a seat in the queue and runs the step again as soon as it
+//!   has the reservation; it does not hand it back (spec/Slots.qnt LandRun, ReservedRuns)
+//! - merge, cleanup, sync and pr create are the same functions as the commands (the gates are theirs). Nothing after the
+//!   merge approval: those Next stop with `phase`
+//! - It stops with `Stopped: <why>` (exit 17) where the lead must decide, and with `Not yet: ` (exit 16) at its limit
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::config::Config;
+use crate::context::{Ctx, Role, RoleKind};
+use crate::ctx::{Args, no_args, open_ctx};
+use crate::env::Env;
+use crate::error::{Code, Fail, Reason, Res};
+use crate::flow;
+use crate::guide::{self, Act, Next, Reports, Step};
+use crate::ledger::Ledger;
+use crate::message::MessageKind;
+use crate::names::{self, BIN, NEXT_MARK, NOT_YET_MARK, RAN_MARK, STOPPED_MARK, land_why};
+use crate::readers::{Outcome, ReaderResult};
+use crate::records;
+use crate::slotq;
+use crate::sync;
+use crate::verify;
+use crate::wait::{self, Came};
+use crate::workercmd::{SENDING_NOW, emit_lead_messages, emit_reason};
+use crate::workers::{self, INTEGRATION};
+
+/// Where land stopped (exit 17).
+struct Stop {
+    why: &'static str,
+    /// the line after `Stopped: <why>`
+    msg: String,
+    /// the grounds after it
+    lines: Vec<String>,
+    /// the next step in place of the Next of next (the fix of a merge or sync conflict, …)
+    next: Option<String>,
+}
+
+impl Stop {
+    fn new(why: &'static str, msg: impl Into<String>) -> Stop {
+        Stop {
+            why,
+            msg: msg.into(),
+            lines: Vec::new(),
+            next: None,
+        }
+    }
+}
+
+/// How one land ends.
+enum End {
+    /// everything before the approval ran: the draft of the final
+    Draft(Vec<String>),
+    /// the lead must decide
+    Stop(Stop),
+    /// the limit (`Not yet: `; what is left)
+    NotYet(String),
+    /// in the base: the Next of next (install, installed, base-merged)
+    Merged,
+    /// a delivery shared the wait lock as land began or waited (it pushes the messages now): it returns at once and
+    /// leaves them to the push, as bnt wait does ([`Came::Sending`])
+    Sending,
+}
+
+/// One run of land.
+struct Land<'a> {
+    env: &'a Env,
+    ctx: Ctx,
+    job: String,
+    root: PathBuf,
+    deadline: Instant,
+    /// the background form (`--timeout` at or above [`wait::BG_TIMEOUT_S`]): waits for the reviewer's report itself
+    long: bool,
+    poll: Duration,
+    title: Option<String>,
+    file: Option<PathBuf>,
+    log: PathBuf,
+    /// the `Ran: ` lines
+    ran: Vec<String>,
+    /// the syncs of this run ([`crate::limits::LAND_SYNC_MAX`])
+    syncs: u32,
+}
+
+pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!(
+        "{BIN} {} [--title '<title>'] [--file <body.md>] [--timeout <seconds>] (lead. In the background: --timeout {} once with Bash run_in_background)",
+        names::LAND_CMD,
+        wait::BG_TIMEOUT_S
+    );
+    let a = Args::parse(rest, &["title", "file", "timeout"], &[], &usage)?;
+    no_args(&a.pos, &usage)?;
+    let given = match a.val("timeout") {
+        Some(t) => Some(
+            t.parse::<f64>()
+                .ok()
+                .filter(|n| *n > 0.0 && *n <= wait::LONG_MAX_S)
+                .ok_or_else(|| Fail::usage("--timeout takes positive seconds", usage.clone()))?,
+        ),
+        None => None,
+    };
+    // the same limit as the lead's bnt wait without --worker (wait::limit); the long limit marks the background form
+    let secs = wait::limit(&Role::Lead, false, given);
+    let long = secs >= wait::LONG_MAX_S;
+    let file = match a.val("file") {
+        Some(f) => Some(std::path::absolute(PathBuf::from(f)).map_err(|e| {
+            Fail::usage(
+                format!("cannot make the body file path absolute: {f} ({e})"),
+                "pass an absolute path to --file",
+            )
+        })?),
+        None => None,
+    };
+    let (mut l, ctx) = open_ctx(env)?;
+    ctx.require_role(&[RoleKind::Lead], &format!("{BIN} {}", names::LAND_CMD))?;
+    let job = ctx.job_name()?.to_string();
+    let root = l.root.clone();
+    // held while it runs, as the lead's wait holds it: delivery does not hc send, land returns on the message. As bnt
+    // wait: another wait holds it (that wait returns with the messages), or a delivery shares it (land returns at once)
+    let (_hold, sending) = match wait::begin_wait(&root, &job, &Role::Lead.addr())? {
+        wait::Begin::Held(w) => (Some(w), false),
+        wait::Begin::Other => (None, false),
+        wait::Begin::Sending => (None, true),
+    };
+    let mut land = Land {
+        env,
+        log: workers::reports_dir(&root, &job).join(names::LAND_LOG),
+        ctx,
+        job,
+        root,
+        deadline: Instant::now() + Duration::from_secs_f64(secs),
+        long,
+        poll: Duration::from_millis(
+            env.banto("WAIT_POLL_MS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(wait::POLL_MS),
+        ),
+        title: a.val("title").map(str::to_string),
+        file,
+        ran: Vec::new(),
+        syncs: 0,
+    };
+    land.log_line(&format!("# {BIN} {} {}", names::LAND_CMD, rest.join(" ")));
+    let end = if sending {
+        Ok(End::Sending)
+    } else {
+        land.run(&mut l)
+    };
+    land.finish(&mut l, end)
+}
+
+/// The argument of `bnt verify` for a task (the integration is `--integration`).
+fn verify_arg(task: &str) -> String {
+    if task == INTEGRATION {
+        "--integration".into()
+    } else {
+        task.into()
+    }
+}
+
+/// The last verify of a task against the one before a step ([`Land::run_since`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewRun {
+    /// no new run (it did not start, or it passed at the same HEAD before)
+    None,
+    /// a new run that is running
+    Running,
+    /// a new run that did not run for lack of a VERIFY slot
+    Busy,
+    /// a new run that ended
+    Ended,
+}
+
+/// A verify end that passes the merge and sync guards (a timeout, uncommitted changes or no slot is not a pass).
+fn passed(d: &verify::Done) -> bool {
+    d.rc == Some(0) && !d.timed_out && !d.dirty && !d.busy
+}
+
+impl Land<'_> {
+    /// The rounds.
+    fn run(&mut self, l: &mut Ledger) -> Res<End> {
+        // the step run in the round before (the same step again means it did not move; land does not go round)
+        let mut did: Option<Act> = None;
+        // what the wait before returned with (the same again at once means nothing moved)
+        let mut came: Option<Came> = None;
+        loop {
+            let n = self.next(l)?;
+            match n.phase.as_str() {
+                "message" => {
+                    return Ok(End::Stop(Stop::new(
+                        land_why::MESSAGE,
+                        "a message to the lead arrived (the body is below)",
+                    )));
+                }
+                "blocked" => {
+                    return Ok(End::Stop(Stop::new(
+                        land_why::BLOCKED,
+                        "a worker or reviewer waits for a permission",
+                    )));
+                }
+                _ => {}
+            }
+            if n.act != Act::WaitWorkers && did.as_ref() == Some(&n.act) {
+                return Ok(End::Stop(Stop::new(
+                    land_why::PHASE,
+                    format!("the step did not change after land ran it ({})", n.next),
+                )));
+            }
+            match n.act {
+                Act::Lead => {
+                    return Ok(End::Stop(Stop::new(
+                        land_why::PHASE,
+                        format!(
+                            "phase {} is a step only the lead takes (land runs the fixed steps)",
+                            n.phase
+                        ),
+                    )));
+                }
+                Act::WaitWorkers => {
+                    did = None;
+                    match self.wait_workers(l)? {
+                        None => {
+                            return Ok(End::NotYet("the workers are working; nothing came".into()));
+                        }
+                        Some(Came::Sending) => return Ok(End::Sending),
+                        // the wait returns once for this stop (it records it told), and the Next has no step for a
+                        // reviewer: land stops here with the wait's notice, or the lead would never see it
+                        Some(Came::Stopped(wait::Party::Reviewer(task), term, p)) => {
+                            let who = wait::Party::Reviewer(task.clone());
+                            let n = wait::stopped_notice(
+                                &who,
+                                &term,
+                                p,
+                                wait::worker_idle_after(self.env),
+                            );
+                            let mut s = Stop::new(
+                                land_why::WORKER_STOPPED,
+                                format!("the reviewer of {task} stopped without a report"),
+                            );
+                            s.lines = vec![n.came];
+                            s.next = Some(n.hand);
+                            return Ok(End::Stop(s));
+                        }
+                        Some(Came::Message(u))
+                            if u.iter().any(|(_, k, ..)| *k != MessageKind::Report) =>
+                        {
+                            return Ok(End::Stop(Stop::new(
+                                land_why::MESSAGE,
+                                "a message to the lead arrived (the body is below)",
+                            )));
+                        }
+                        Some(c) if came.as_ref() == Some(&c) => {
+                            return Ok(End::Stop(Stop::new(
+                                land_why::PHASE,
+                                format!("the wait returned twice for the same thing ({c:?})"),
+                            )));
+                        }
+                        Some(c) => {
+                            self.log_line(&format!("wait returned: {c:?}"));
+                            came = Some(c);
+                        }
+                    }
+                }
+                Act::Integrate { local } => return self.integrate(l, local),
+                Act::Enable | Act::PrWait | Act::ToBase => {
+                    return Ok(End::Stop(Stop::new(
+                        land_why::PHASE,
+                        format!(
+                            "phase {} comes after the merge approval (land runs the steps before it)",
+                            n.phase
+                        ),
+                    )));
+                }
+                Act::Merged => return Ok(End::Merged),
+                Act::Task(step, task) => {
+                    came = None;
+                    if let Some(end) = self.task_step(l, &step, &task)? {
+                        return Ok(end);
+                    }
+                    did = Some(Act::Task(step, task));
+                }
+            }
+        }
+    }
+
+    /// The step of a task. None when it moved on (the next round picks the next step).
+    fn task_step(&mut self, l: &mut Ledger, step: &Step, task: &str) -> Res<Option<End>> {
+        let stop = |why, msg: String| Ok(Some(End::Stop(Stop::new(why, msg))));
+        match step {
+            Step::Verify => self.verify(l, task),
+            Step::Verifying => {
+                if let Some(end) = self.watch(l, task)? {
+                    return Ok(Some(end));
+                }
+                let what = self.result(l, task)?;
+                self.ran(&format!("{BIN} wait --verify {task} ({what})"));
+                Ok(None)
+            }
+            Step::Merge => self.merge(l, task),
+            Step::Reviewer => {
+                let rc = self.child(&["reviewer", task], &[])?;
+                if rc != 0 {
+                    return Err(self.child_fail(&format!("{BIN} reviewer {task}"), rc));
+                }
+                self.ran(&format!("{BIN} reviewer {task} (launched)"));
+                if self.long {
+                    return Ok(None);
+                }
+                stop(
+                    land_why::REVIEWER_LAUNCHED,
+                    format!("launched the reviewer of {task}; its report comes later"),
+                )
+            }
+            Step::Rework(why) if *why == guide::WHY_REVIEWER_REWORK => stop(
+                land_why::REVIEWER_FIX,
+                format!("the reviewer asks for fixes on {task}"),
+            ),
+            Step::Rework(_) => {
+                let mut s = Stop::new(land_why::REWORK, format!("verify of {task} failed"));
+                s.lines = self.verify_lines(l, task)?;
+                Ok(Some(End::Stop(s)))
+            }
+            Step::Ask(why) => {
+                let mut s = Stop::new(
+                    land_why::REWORK_MAX,
+                    format!("{task}: {why}, and rework reached {}", guide::REWORK_MAX),
+                );
+                s.lines = self.verify_lines(l, task)?;
+                Ok(Some(End::Stop(s)))
+            }
+            Step::Answer(st) => stop(
+                land_why::WORKER_ASKS,
+                format!("the worker of {task} asks (STATUS: {st})"),
+            ),
+            Step::StatusUnknown => stop(
+                land_why::WORKER_ASKS,
+                format!("the report of {task} has no STATUS line"),
+            ),
+            Step::WorkerStopped(_) => stop(
+                land_why::WORKER_STOPPED,
+                format!("the worker of {task} stopped without a report"),
+            ),
+            Step::ReviewerUnread(id) => stop(
+                land_why::REVIEWER_UNREAD,
+                format!("the reviewer report {id} of {task} has no VERDICT line"),
+            ),
+            Step::Worker => {
+                let job = self.job.clone();
+                let gated = l.read(|tx| crate::loadgate::pending_refusals(tx, Some(&job)))?;
+                if gated
+                    .iter()
+                    .any(|w| w.cmd == crate::loadgate::CMD_WORKER && w.task == task)
+                {
+                    return stop(
+                        land_why::GATE_WAIT,
+                        format!("{BIN} worker {task} was refused at the gate (load or free space)"),
+                    );
+                }
+                stop(
+                    land_why::LATER_WAVE,
+                    format!("{task} has no worker yet (land does not launch workers)"),
+                )
+            }
+            Step::Merged
+            | Step::Removed
+            | Step::Checked(_)
+            | Step::Later(_)
+            | Step::Wait(_)
+            | Step::Unread => stop(
+                land_why::PHASE,
+                format!("nothing for land to run for {task}"),
+            ),
+        }
+    }
+
+    /// `bnt verify <task>` as a child that returns at once, then its end. Run again with the reservation when it was
+    /// refused for lack of a VERIFY slot. None when it ended (pass or fail; the next round reads which).
+    fn verify(&mut self, l: &mut Ledger, task: &str) -> Res<Option<End>> {
+        let arg = verify_arg(task);
+        let mut seat: Option<slotq::Seat> = None;
+        loop {
+            let before = self.last_run_id(l, task)?;
+            let rc = self.child(
+                &["verify", &arg],
+                &[(names::env_var("VERIFY_RETURN_MS"), "0".to_string())],
+            )?;
+            let new = self.run_since(l, task, before)?;
+            if new == NewRun::Busy {
+                match self.reserve(l, task, seat.take())? {
+                    Ok(s) => {
+                        seat = Some(s);
+                        continue;
+                    }
+                    Err(end) => return Ok(Some(end)),
+                }
+            }
+            let running = verify::is_running(&self.root, &self.job, task)?;
+            if new == NewRun::None && rc != 0 && !running {
+                return Err(self.child_fail(&format!("{BIN} verify {arg}"), rc));
+            }
+            // the seat stays until the verify ended: the child takes the slot through the reservation
+            if let Some(end) = self.watch(l, task)? {
+                return Ok(Some(end));
+            }
+            if let Some(s) = seat {
+                s.leave();
+            }
+            let what = match new {
+                NewRun::None => "passed; already passed at the same HEAD".to_string(),
+                NewRun::Running | NewRun::Busy | NewRun::Ended => self.result(l, task)?,
+            };
+            self.ran(&format!("{BIN} verify {arg} ({what})"));
+            return Ok(None);
+        }
+    }
+
+    /// The run of the last verify of `task`.
+    fn last_run_id(&self, l: &mut Ledger, task: &str) -> Res<Option<i64>> {
+        let job = &self.job;
+        Ok(l.read(|tx| verify::last_run(tx, job, task))?.map(|x| x.run))
+    }
+
+    /// The last verify of `task` against the run `before` it.
+    fn run_since(&self, l: &mut Ledger, task: &str, before: Option<i64>) -> Res<NewRun> {
+        let job = &self.job;
+        Ok(
+            match l
+                .read(|tx| verify::last_run(tx, job, task))?
+                .filter(|x| Some(x.run) != before)
+            {
+                None => NewRun::None,
+                Some(x) => match x.done {
+                    None => NewRun::Running,
+                    Some(d) if d.busy => NewRun::Busy,
+                    Some(_) => NewRun::Ended,
+                },
+            },
+        )
+    }
+
+    /// The result line of the last verify of `task`.
+    fn result(&self, l: &mut Ledger, task: &str) -> Res<String> {
+        let job = &self.job;
+        let d = l
+            .read(|tx| verify::last_run(tx, job, task))?
+            .and_then(|x| x.done)
+            .unwrap_or_else(verify::Done::lost);
+        Ok(verify::result_line(task, &d))
+    }
+
+    /// Takes a seat in the VERIFY slot queue (or keeps `seat`) and waits for its reservation. Err(End) when a message
+    /// came or the limit ran out first.
+    fn reserve(
+        &mut self,
+        l: &mut Ledger,
+        task: &str,
+        seat: Option<slotq::Seat>,
+    ) -> Res<Result<slotq::Seat, End>> {
+        let mut seat = match seat {
+            Some(s) => s,
+            None => slotq::Seat::join(
+                &self.root,
+                crate::slot::slots_of(self.env),
+                slotq::Times::of(self.env),
+                &slotq::verify_key(&self.job, task),
+                slotq::Kind::Verify,
+            )?,
+        };
+        loop {
+            if seat.reserved()?.is_some() {
+                return Ok(Ok(seat));
+            }
+            if let Some(end) = self.pause(l, &format!("a VERIFY slot for {}", verify_arg(task)))? {
+                return Ok(Err(end));
+            }
+        }
+    }
+
+    /// Waits while the verify of `task` runs. Some(End) when a message came or the limit ran out first (the verify goes
+    /// on; the next land picks it up).
+    fn watch(&mut self, l: &mut Ledger, task: &str) -> Res<Option<End>> {
+        while verify::is_running(&self.root, &self.job, task)? {
+            let what = format!("verify {} is still running", verify_arg(task));
+            if let Some(end) = self.pause(l, &what)? {
+                return Ok(Some(end));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One poll of a wait: Some(End) when a message that is not a report is unread or the limit ran out; else it sleeps
+    /// one interval.
+    fn pause(&mut self, l: &mut Ledger, what: &str) -> Res<Option<End>> {
+        let job = &self.job;
+        let lead = Role::Lead.addr();
+        let u = l.read(|tx| wait::unread(tx, &lead, Some(job)))?;
+        if u.iter().any(|(_, k, ..)| *k != MessageKind::Report) {
+            let mut s = Stop::new(
+                land_why::MESSAGE,
+                "a message to the lead arrived (the body is below)",
+            );
+            s.lines.push(format!(
+                "Left running: {what} (the next {BIN} {} picks it up)",
+                names::LAND_CMD
+            ));
+            return Ok(Some(End::Stop(s)));
+        }
+        let left = self.left();
+        if left.is_zero() {
+            return Ok(Some(End::NotYet(what.to_string())));
+        }
+        std::thread::sleep(self.poll.min(left));
+        Ok(None)
+    }
+
+    /// `bnt merge <task>`, then `bnt cleanup <task>`.
+    fn merge(&mut self, l: &mut Ledger, task: &str) -> Res<Option<End>> {
+        let (m, ..) = match flow::merge(l, &self.ctx, task) {
+            Ok(o) => o,
+            Err(f) if f.reason == Some(Reason::MergeConflict) => {
+                let mut s = Stop::new(land_why::MERGE_CONFLICT, f.msg);
+                s.next = Some(f.fix);
+                return Ok(Some(End::Stop(s)));
+            }
+            Err(f) => return Err(f),
+        };
+        let what = match m {
+            flow::Merged::New(h) => format!("merged at {}", flow::short(&h)),
+            flow::Merged::Already => "already merged".to_string(),
+            flow::Merged::NoGit { .. } => "recorded; no integration".to_string(),
+        };
+        self.ran(&format!("{BIN} merge {task} ({what})"));
+        let pick = flow::Pick::Tasks(vec![task.to_string()]);
+        match flow::cleanup(l, self.env, &self.ctx, &pick) {
+            Ok(done) => {
+                for x in done.iter().flat_map(|c| &c.lines) {
+                    self.log_line(x);
+                }
+                self.ran(&format!("{BIN} cleanup {task}"));
+            }
+            // cleaning up is not a gate of the merge: say so and go on
+            Err(f) => self.ran(&format!(
+                "{BIN} cleanup {task} (Warning: not done: {}. Later: {BIN} cleanup --merged)",
+                f.msg
+            )),
+        }
+        Ok(None)
+    }
+
+    /// Everything merged: the integration verify, the readers, then (with a remote) sync and the PR, then the draft.
+    fn integrate(&mut self, l: &mut Ledger, local: bool) -> Res<End> {
+        if let Some(end) = self.verify(l, INTEGRATION)? {
+            return Ok(end);
+        }
+        let job = self.job.clone();
+        let last = l.read(|tx| verify::last_run(tx, &job, INTEGRATION))?;
+        if !last
+            .as_ref()
+            .and_then(|x| x.done.as_ref())
+            .is_some_and(passed)
+        {
+            return self.integration_failed(l, "the integration verify failed");
+        }
+        if let Some(s) = self.readers(l)? {
+            return Ok(End::Stop(s));
+        }
+        // no remote: no sync or PR (bnt merge --to-base after the approval)
+        if local {
+            return Ok(End::Draft(self.draft(l)?));
+        }
+        if let Some(end) = self.sync(l)? {
+            return Ok(end);
+        }
+        let r = l.read(|tx| records::must_job_full(tx, &job))?;
+        let ask_pr = Config::load(self.env).asks_id(flow::ASK_PR)
+            && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
+                .is_none();
+        if r.pr_url.is_none() && !ask_pr {
+            let file = match &self.file {
+                Some(f) => f.clone(),
+                None => self.pr_body(l, &r)?,
+            };
+            let title = self.title.clone().unwrap_or_else(|| r.theme.clone());
+            let o = flow::pr_create(l, self.env, &self.ctx, &title, &file)?;
+            let what = if o.created { "created" } else { "exists" };
+            self.ran(&format!("{BIN} pr create ({what}: {})", o.url));
+        }
+        Ok(End::Draft(self.draft(l)?))
+    }
+
+    /// The stop of a failed integration verify (also the VERIFY of sync).
+    fn integration_failed(&self, l: &mut Ledger, msg: &str) -> Res<End> {
+        let mut s = Stop::new(land_why::INTEGRATION_FAILED, msg);
+        s.lines = self.verify_lines(l, INTEGRATION)?;
+        s.next = Some(format!(
+            "fix it in a worker task (cat rework.md | {BIN} post rework <task>), then {} again",
+            wait::bg_form(names::LAND_CMD)
+        ));
+        Ok(End::Stop(s))
+    }
+
+    /// The readers of the JSON version at the integration head: Some(Stop) when one does not read the new version, or
+    /// when it cannot be compared (the final refuses the first until the lead updates the reader or gives a reason; the
+    /// lead must see the second). None when there are no readers, the version did not change, or all read it.
+    fn readers(&self, l: &mut Ledger) -> Res<Option<Stop>> {
+        let job = &self.job;
+        let r = l.read(|tx| records::must_job_full(tx, job))?;
+        let cfg = Config::load(self.env);
+        let readers = cfg.contract_readers(&r.project);
+        if readers.is_empty() {
+            return Ok(None);
+        }
+        let o = match flow::integration_wt(&self.root, &r, false) {
+            Err(f) => Outcome::Unknown(format!("no integration worktree: {}", f.msg)),
+            Ok(iwt) => match workers::tree_state(&iwt) {
+                None => Outcome::Unknown(format!("cannot read the head of {}", iwt.display())),
+                Some((head, _)) => {
+                    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+                    crate::readers::check(self.env, readers, &iwt, base, &head)
+                }
+            },
+        };
+        let msg = match &o {
+            Outcome::Quiet => return Ok(None),
+            Outcome::Checked(c) if !c.results.iter().any(ReaderResult::failing) => return Ok(None),
+            Outcome::Checked(_) => "a reader of the JSON version does not read the new version",
+            Outcome::Unknown(_) => "the readers of the JSON version cannot be compared",
+        };
+        let mut s = Stop::new(land_why::READERS, msg);
+        s.lines = crate::readers::summary_lines(&o);
+        Ok(Some(s))
+    }
+
+    /// `bnt sync` with no wait for its VERIFY: land watches the VERIFY child and the messages, then runs sync again (it
+    /// pushes or finds it caught up). None when it ended.
+    fn sync(&mut self, l: &mut Ledger) -> Res<Option<End>> {
+        let mut seat: Option<slotq::Seat> = None;
+        loop {
+            if self.syncs >= crate::limits::LAND_SYNC_MAX {
+                return Ok(Some(End::Stop(Stop::new(
+                    land_why::SYNC_MAX,
+                    format!(
+                        "ran {BIN} sync {} times in this land and the base keeps moving",
+                        crate::limits::LAND_SYNC_MAX
+                    ),
+                ))));
+            }
+            let before = self.last_run_id(l, INTEGRATION)?;
+            let was_running = verify::is_running(&self.root, &self.job, INTEGRATION)?;
+            let f = match sync::sync_in(l, self.env, &self.ctx, Duration::ZERO) {
+                Ok(o) => {
+                    if let Some(s) = seat {
+                        s.leave();
+                    }
+                    let what = sync_line(&o);
+                    self.ran(&format!("{BIN} sync ({what})"));
+                    return Ok(None);
+                }
+                Err(f) if f.reason == Some(Reason::SyncConflict) => {
+                    let mut s = Stop::new(land_why::SYNC_CONFLICT, f.msg);
+                    s.next = Some(f.fix);
+                    return Ok(Some(End::Stop(s)));
+                }
+                Err(f) => f,
+            };
+            self.log_line(&format!("sync: {} ({})", f.msg, f.fix));
+            let new = self.run_since(l, INTEGRATION, before)?;
+            if new == NewRun::Busy {
+                match self.reserve(l, INTEGRATION, seat.take())? {
+                    Ok(s) => {
+                        seat = Some(s);
+                        continue;
+                    }
+                    Err(end) => return Ok(Some(end)),
+                }
+            }
+            if new == NewRun::None && !was_running {
+                return Err(f);
+            }
+            self.syncs += 1;
+            if let Some(end) = self.watch(l, INTEGRATION)? {
+                return Ok(Some(end));
+            }
+            if let Some(s) = seat.take() {
+                s.leave();
+            }
+            if new != NewRun::None {
+                let job = self.job.clone();
+                let d = l
+                    .read(|tx| verify::last_run(tx, &job, INTEGRATION))?
+                    .and_then(|x| x.done);
+                if !d.as_ref().is_some_and(passed) {
+                    return Ok(Some(self.integration_failed(
+                        l,
+                        "the VERIFY of sync failed (nothing was pushed)",
+                    )?));
+                }
+            }
+        }
+    }
+
+    /// The draft of the final (land does not post it; the lead writes the decisions).
+    fn draft(&mut self, l: &mut Ledger) -> Res<Vec<String>> {
+        let job = self.job.clone();
+        let r = l.read(|tx| records::must_job_full(tx, &job))?;
+        let mut out = vec![format!("Final draft (job {job}):")];
+        out.push(match &r.pr_url {
+            Some(url) => format!("PR: {url}"),
+            None if flow::has_remote(Path::new(r.repo.as_deref().unwrap_or(".")))
+                .unwrap_or(true) =>
+            {
+                format!(
+                    "PR: none yet ({} is in always-ask: ask for it in the final with --approve pr)",
+                    flow::ASK_PR
+                )
+            }
+            None => {
+                format!("PR: none (no remote: after the merge approval, {BIN} merge --to-base)")
+            }
+        });
+        if let Some(d) = l
+            .read(|tx| verify::last_run(tx, &job, INTEGRATION))?
+            .and_then(|x| x.done)
+        {
+            out.push(format!(
+                "Integration verify: {} at {} (log {})",
+                verify::result_line(INTEGRATION, &d),
+                d.head.as_deref().map(flow::short).unwrap_or("-"),
+                verify::log_path(&self.root, &job, INTEGRATION).display()
+            ));
+        }
+        out.push("Tasks:".into());
+        for t in l.read(|tx| records::list_tasks(tx, &job))? {
+            let state = match (t.merged_at, t.removed_at) {
+                (Some(_), _) => "merged",
+                (None, Some(_)) => "discarded",
+                (None, None) => "open",
+            };
+            let marks = l
+                .read(|tx| verify::last_marks(tx, &job, &t.task))?
+                .map(|m| format!(". {}", m.join(". ")))
+                .unwrap_or_default();
+            out.push(format!(
+                "- {}: {state} (rework {}){marks}",
+                t.task, t.rework
+            ));
+        }
+        let approval = if Config::load(self.env).asks_id(flow::ASK_MERGE) {
+            "merge"
+        } else {
+            crate::decisions::APPROVE_NONE
+        };
+        out.push(
+            "Draft of the final (write the decisions in the user language; keep the headings):"
+                .into(),
+        );
+        out.extend([
+            format!("{} 1: <the merge>", crate::decisions::DECISION_HEAD),
+            "- Decide:".into(),
+            "- Options:".into(),
+            "- Recommend:".into(),
+            "- Why:".into(),
+            "- If not chosen:".into(),
+            format!("- Approval: {approval}"),
+            crate::decisions::HISTORY_HEAD.into(),
+        ]);
+        out.extend(self.ran.iter().cloned());
+        out.push(format!(
+            "{NEXT_MARK}write the decisions (the reports are below), then cat final.md | {BIN} post final"
+        ));
+        Ok(out)
+    }
+
+    /// The PR body when no `--file` is given: the job's theme, the GOAL and verify of each merged task, the integration
+    /// verify. Written to the job's reports folder.
+    fn pr_body(&mut self, l: &mut Ledger, r: &records::JobFull) -> Res<PathBuf> {
+        let job = self.job.clone();
+        let mut body = vec![format!("## {}", r.theme), String::new()];
+        for t in l.read(|tx| records::list_tasks(tx, &job))? {
+            if t.merged_at.is_none() {
+                continue;
+            }
+            let goal = workers::load_brief(&self.root, &job, &t.task)
+                .map(|(b, _)| b.goal)
+                .unwrap_or_default();
+            let v = self.result(l, &t.task)?;
+            body.push(format!("- {}: {goal} ({v})", t.task));
+        }
+        body.push(String::new());
+        body.push(self.result(l, INTEGRATION)?);
+        let p = workers::reports_dir(&self.root, &job).join(names::LAND_PR_BODY);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&p, body.join("\n") + "\n")?;
+        Ok(p)
+    }
+
+    /// Waits as the lead's bnt wait with no name does, but passes the unread reports (it returns on a new one).
+    fn wait_workers(&mut self, l: &mut Ledger) -> Res<Option<Came>> {
+        let job = self.job.clone();
+        let lead = Role::Lead.addr();
+        let pass: Vec<i64> = l
+            .read(|tx| wait::unread(tx, &lead, Some(&job)))?
+            .into_iter()
+            .filter(|(_, k, ..)| *k == MessageKind::Report)
+            .map(|(id, ..)| id)
+            .collect();
+        let want = wait::Want {
+            any: true,
+            verify_slots: crate::slot::slots_of(self.env),
+            queue_times: slotq::Times::of(self.env),
+            pass,
+            ..wait::Want::default()
+        };
+        let hc_path = crate::hc::check(l, self.env).ok().map(|i| i.path);
+        wait::wait(
+            l,
+            hc_path.as_deref(),
+            &lead,
+            Some(&job),
+            &want,
+            self.left(),
+            self.poll,
+            None,
+            None,
+            None,
+            wait::worker_idle_after(self.env),
+        )
+    }
+
+    /// Runs a child `bnt` (the same environment and `extra`) to its end; its output goes to the land log.
+    fn child(&self, args: &[&str], extra: &[(String, String)]) -> Res<i32> {
+        let mut c = crate::sys::bnt_cmd(self.env)?;
+        c.args(args)
+            .envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(std::process::Stdio::null());
+        let o = c.output()?;
+        let rc = o.status.code().unwrap_or(i32::from(Code::Internal.exit()));
+        self.log_line(&format!("$ {BIN} {} (exit {rc})", args.join(" ")));
+        for x in String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .chain(String::from_utf8_lossy(&o.stderr).lines())
+        {
+            self.log_line(x);
+        }
+        Ok(rc)
+    }
+
+    /// A child that failed outside a decision: its exit code as it is.
+    fn child_fail(&self, what: &str, rc: i32) -> Fail {
+        Fail::new(
+            Code::from_status(rc),
+            format!(
+                "{what} ended with exit {rc} (output in {})",
+                self.log.display()
+            ),
+            format!(
+                "read the output in {}, then follow its fix",
+                self.log.display()
+            ),
+        )
+    }
+
+    /// The lines of a verify result: the result, the marks, the log.
+    fn verify_lines(&self, l: &mut Ledger, task: &str) -> Res<Vec<String>> {
+        let job = &self.job;
+        let mut v = vec![self.result(l, task)?];
+        if let Some(m) = l.read(|tx| verify::last_marks(tx, job, task))? {
+            v.push(m.join(". "));
+        }
+        v.push(format!(
+            "Log: {}",
+            verify::log_path(&self.root, job, task).display()
+        ));
+        Ok(v)
+    }
+
+    /// The lead's Next with the unread reports passed.
+    fn next(&self, l: &mut Ledger) -> Res<Next> {
+        let cfg = Config::load(self.env);
+        guide::lead_next_of(l, self.env, &self.ctx, &cfg, false, Reports::Pass)
+    }
+
+    fn ran(&mut self, what: &str) {
+        let line = format!("{RAN_MARK}{what}");
+        self.log_line(&line);
+        self.ran.push(line);
+    }
+
+    /// One line to the land log (one write; a failure does not stop land).
+    fn log_line(&self, line: &str) {
+        use std::io::Write as _;
+        if let Some(d) = self.log.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+        {
+            let _ = f.write_all(format!("{} {line}\n", crate::timefmt::now_ms()).as_bytes());
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// Prints how it ended: the `Ran: ` lines, the end, the unread messages (marked read after they were written: the
+    /// reports land passed and any other), then the Next of next.
+    fn finish(&mut self, l: &mut Ledger, end: Res<End>) -> Res<()> {
+        let again = wait::bg_form(names::LAND_CMD);
+        // the draft has the Ran: lines under its history
+        let mut out = match &end {
+            Ok(End::Draft(_)) => Vec::new(),
+            _ => self.ran.clone(),
+        };
+        // the next step in place of next's (Some(None): next's own)
+        let mut next: Option<Option<String>> = None;
+        let sending = matches!(end, Ok(End::Sending));
+        let res = match end {
+            Ok(End::Draft(lines)) => {
+                out.extend(lines);
+                Ok(())
+            }
+            Ok(End::Merged) => {
+                next = Some(None);
+                Ok(())
+            }
+            Ok(End::NotYet(what)) => {
+                out.push(format!("{NOT_YET_MARK}{what}"));
+                let fix = format!("{again} (it picks up where this one is)");
+                out.push(format!("{NEXT_MARK}{fix}"));
+                Err(Fail::new(
+                    Code::Later,
+                    format!("land did not end: {what}"),
+                    fix,
+                ))
+            }
+            Ok(End::Sending) => {
+                out.push(format!("{NOT_YET_MARK}{SENDING_NOW}"));
+                Err(Fail::new(
+                    Code::Later,
+                    "a delivery was sending messages when the land began",
+                    format!("{BIN} inbox"),
+                ))
+            }
+            Ok(End::Stop(s)) => {
+                out.push(format!("{STOPPED_MARK}{}", s.why));
+                out.push(s.msg.clone());
+                out.extend(s.lines);
+                out.push("Options:".into());
+                out.push(format!("1) the Next below, then {again}"));
+                out.push(format!(
+                    "2) ask the banto with cat question.md | {BIN} post question"
+                ));
+                next = Some(s.next);
+                Err(Fail::new(
+                    Code::Stopped,
+                    format!("land stopped ({}): {}", s.why, s.msg),
+                    "follow the options and the next step in the output",
+                ))
+            }
+            Err(f) => Err(f),
+        };
+        let lead = Role::Lead.addr();
+        let job = self.job.clone();
+        for x in &out {
+            self.log_line(x);
+        }
+        // the push of a delivery has the messages (Sending): land does not return them too
+        if !sending && wait::take_unread(l, &lead, Some(&job), &[])?.is_some() {
+            emit_lead_messages(l, &self.ctx, &mut out)?;
+        }
+        if let Some(over) = next {
+            let cfg = Config::load(self.env);
+            let mut n = guide::lead_next_of(l, self.env, &self.ctx, &cfg, false, Reports::Count)?;
+            if let Some(x) = over {
+                n.next = x;
+            }
+            out.push(
+                guide::render(&n, &self.ctx, &cfg, self.env, false)
+                    .trim_end()
+                    .to_string(),
+            );
+        }
+        if !out.is_empty() {
+            emit_reason(&out)?;
+        }
+        res
+    }
+}
+
+/// The short words of a sync result.
+fn sync_line(o: &sync::SyncOut) -> String {
+    if o.up_to_date {
+        return format!("up to date with {}", o.upstream);
+    }
+    let mut v = Vec::new();
+    match &o.merged {
+        Some(h) => v.push(format!("merged {} in at {}", o.upstream, flow::short(h))),
+        None => v.push(format!("has {}", o.upstream)),
+    }
+    if let Some(x) = &o.verify {
+        v.push(x.clone());
+    }
+    if o.pushed.is_some() {
+        v.push(format!("pushed {}", flow::short(&o.head)));
+    }
+    v.join("; ")
+}

@@ -12,6 +12,7 @@ src/cli/post.rs spec/Mail.qnt
 src/deliver.rs spec/Mail.qnt
 src/wait.rs spec/Mail.qnt
 src/workercmd.rs spec/Mail.qnt
+src/cli/land.rs spec/Mail.qnt
 
 # The banto's wakes, on the terminal (the watcher) and the Agent SDK (the host and its tick)
 src/wake.rs spec/Wake.qnt
@@ -46,6 +47,7 @@ src/pretool.rs spec/Approval.qnt
 src/flow.rs spec/Approval.qnt
 src/sync.rs spec/Approval.qnt
 src/cli/selfinstall.rs spec/Approval.qnt
+src/cli/land.rs spec/Approval.qnt
 
 # The banto's handoff to a new conversation
 src/handoff.rs spec/Handoff.qnt
@@ -63,5 +65,6 @@ src/cli/start.rs spec/Slots.qnt
 src/verify.rs spec/Slots.qnt
 src/slot.rs spec/Slots.qnt
 src/slotq.rs spec/Slots.qnt
+src/cli/land.rs spec/Slots.qnt
 src/loadgate.rs spec/Slots.qnt
 src/pause.rs spec/Slots.qnt

@@ -6,6 +6,9 @@ use std::time::Duration;
 /// A job still closing after this long shows in status.
 pub const CLOSING_STALE_MS: i64 = 10 * 60 * 1000;
 
+/// How many times one `bnt land` runs `bnt sync` before it stops (`sync-max`): the base keeps moving.
+pub const LAND_SYNC_MAX: u32 = 3;
+
 /// The default base branch of a job (kind repo and machine).
 pub const BASE_DEFAULT: &str = "main";
 

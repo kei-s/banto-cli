@@ -593,7 +593,7 @@ fn lead_next_by_state_table() {
                 reviewer_started(s, "a", now() - 1000);
             },
             "Phase: workers",
-            "bnt wait --timeout 1800 once with Bash run_in_background and wait for reports",
+            "bnt land --timeout 1800 once with Bash run_in_background",
         ),
         (
             "the reviewer was launched for an old report",
@@ -680,6 +680,37 @@ fn lead_next_by_state_table() {
             o.stdout
         );
     }
+}
+
+/// The words of `bnt land` in the Next line of the lead
+fn next_runs_land(o: &Out) -> bool {
+    let land = format!("{} {} --timeout", names::BIN, names::LAND_CMD);
+    last_line(o).starts_with(names::NEXT_MARK) && last_line(o).contains(&land)
+}
+
+/// A report that came (unread, and after it was read) points the lead to `bnt land`; a failed verify keeps the one
+/// command of the rework, which is the lead's own step
+#[test]
+fn lead_next_runs_land_for_a_report_and_not_for_a_rework() {
+    let s = Sandbox::seeded();
+    as_repo(&s);
+    add_task(&s, "a", 0, false);
+    set_task(&s, "a", "worker='x-a', report_sha='abc1234'");
+    s.insert_message("report", "worker:a", "lead", "STATUS: DONE");
+    let o = out_next(&mut s.lead());
+    assert!(next_runs_land(&o), "{}", o.stdout);
+    let o = run(s.lead().arg("inbox"), None);
+    o.ok();
+    let o = out_next(&mut s.lead());
+    assert!(next_runs_land(&o), "{}", o.stdout);
+
+    let s = Sandbox::seeded();
+    as_repo(&s);
+    add_task(&s, "a", 0, false);
+    reported_and_verified(&s, "a", 1, now() - 1000);
+    let o = out_next(&mut s.lead());
+    assert!(!next_runs_land(&o), "{}", o.stdout);
+    assert!(last_line(&o).contains("post rework a"), "{}", o.stdout);
 }
 
 #[test]
@@ -1568,7 +1599,7 @@ mod flow {
             "{}",
             o.stdout
         );
-        assert_eq!(next_cmd(&o), ["wait", "--timeout", "1800"]);
+        assert_eq!(next_cmd(&o), [names::LAND_CMD, "--timeout", "1800"]);
 
         // the worker's next: worktree and branch, two judgments, report
         let mut d = bound_worker(&s, "t1", "session-worker-t1");
@@ -1606,16 +1637,19 @@ mod flow {
             o.stdout
         );
 
-        // the lead: the report is unread -> inbox -> verify -> merge
+        // the lead: the report is unread -> inbox -> verify -> merge (each Next is bnt land, which runs these steps;
+        // here they run one by one)
+        let land = [names::LAND_CMD, "--timeout", "1800"];
         let o = lead_next(&s);
         assert!(first_line(&o).starts_with("Phase: message"), "{}", o.stdout);
-        assert_eq!(next_cmd(&o), ["inbox"]);
+        assert_eq!(next_cmd(&o), land);
         run(herd(&s).arg("inbox"), None).ok();
         let o = lead_next(&s);
-        assert_eq!(next_cmd(&o), ["verify", "t1"], "{}", o.stdout);
+        assert_eq!(next_cmd(&o), land, "{}", o.stdout);
         run(herd(&s).args(["verify", "t1"]), None).ok();
         let o = lead_next(&s);
-        assert_eq!(next_cmd(&o), ["merge", "t1"], "{}", o.stdout);
+        assert_eq!(next_cmd(&o), land, "{}", o.stdout);
+        assert!(o.stdout.contains("merge t1"), "{}", o.stdout);
         run(herd(&s).args(["merge", "t1"]), None).ok();
 
         // all merged -> the integration verify and final
@@ -1625,7 +1659,7 @@ mod flow {
             "{}",
             o.stdout
         );
-        assert_eq!(next_cmd(&o), ["verify", "--integration"], "{}", o.stdout);
+        assert_eq!(next_cmd(&o), land, "{}", o.stdout);
         run(herd(&s).args(["verify", "--integration"]), None).ok();
     }
 
@@ -1665,7 +1699,7 @@ mod flow {
             "{}",
             o.stdout
         );
-        assert_eq!(next_cmd(&o), ["wait", "--timeout", "1800"]);
+        assert_eq!(next_cmd(&o), [names::LAND_CMD, "--timeout", "1800"]);
         run(
             bound_worker(&s, "t1", "session-worker-t1").arg("inbox"),
             None,
@@ -1673,7 +1707,7 @@ mod flow {
         .ok();
         let o = lead_next(&s);
         assert!(o.stdout.contains("- t1: fixing the rework"), "{}", o.stdout);
-        assert_eq!(next_cmd(&o), ["wait", "--timeout", "1800"]);
+        assert_eq!(next_cmd(&o), [names::LAND_CMD, "--timeout", "1800"]);
     }
 }
 
