@@ -30,7 +30,7 @@
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
 // | AgentDie(r) | the recipient's terminal or host ends, or its agent quits and only the shell is left (deliver::send then finds no input box and sends nothing) |
 // | DeliverSend(r) | SEND_GAP only: the hc send of deliver_inner, after its look at the wait lock and hc get |
-// | DeadWaitFound(r) | no code yet (src/wake.rs would hold it): a recipient that is idle with sent messages unread and no wait gets them handed back |
+// | DeadWaitFound(r) | deliver::hand_back_lost_waits (the watcher's redeliver_due, sdk tick): a recipient that is idle with sent messages unread and no wait gets them handed back |
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
@@ -102,7 +102,7 @@ module Mail {
   const SDK_IGNORES_WAIT: bool
   // the banto is told only of unread messages that were not sent (deliver::stale_due without deliver::dead_sent)
   const DEAD_SENT_SILENT: bool
-  // nothing finds a background wait that was killed (no code yet; src/wake.rs would hold it)
+  // nothing finds a background wait that was killed (deliver::hand_back_lost_waits finds it)
   const WAIT_DEATH_UNSEEN: bool
   // nothing tells the banto that an agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited and
   // hook::limited do)
@@ -331,7 +331,7 @@ module Mail {
     }
   }
 
-  // the design for a background wait that was killed (no code yet; src/wake.rs would hold it): a recipient that is idle
+  // a background wait that was killed (deliver::hand_back_lost_waits): a recipient that is idle
   // with sent messages unread, no wait and no host queue gets them handed back, so a redelivery reaches them
   action DeadWaitFound(r: str): bool = {
     val lost = lostWait(r)
@@ -1611,7 +1611,7 @@ module MailTodaySdkIgnoresWait {
 }
 
 // a background wait may be killed, and nothing finds it
-module MailTodayBgWaitLost {
+module MailBgWaitLost {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,

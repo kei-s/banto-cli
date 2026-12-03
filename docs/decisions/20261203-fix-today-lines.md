@@ -237,6 +237,49 @@ the state lasts; the broken variant `MailNoBlockedAlarm` keeps the flag `NO_BLOC
 - Unverified: an SDK recipient whose host is lost or closed (`terms.status` lost or closed) is not read as gone here,
   as delivery does not read it as gone either.
 
+### BgWaitLost
+
+A `bnt wait` that an agent runs in the background (Bash `run_in_background`) records the messages it takes as sent
+(`wait::take_unread`, peer `wait`) before it prints them. When its shell is killed before the print, the messages
+stay sent and unread: delivery skips sent messages, the agent is already idle so no Stop hook runs (the Stop hook
+blocked nothing earlier, because the wait held its lock), and nothing sends them again (property `UnreadReadWithinK` of `spec/Mail.qnt`, flag `WAIT_DEATH_UNSEEN`).
+
+Now `deliver::hand_back_lost_waits` finds them and hands them back (`deliver::hand_back`, a `returned` row), and
+its caller redelivers them at once. A message is lost when all of these hold:
+
+- it is sent and unread, of a job that has not ended and is not held, and its last attempt is the wait's `sent`
+  (peer `wait`). A message an hc send or an SDK host delivered is left to the Stop hook, which hands it back already;
+- that attempt is at least one watcher minute old (`deliver::minute_ms`), so a wait that just returned has time to
+  print and to wake its agent;
+- no wait holds the recipient's wait lock (`wait::waiting_for_message`): a running wait reads the messages itself;
+- the recipient is idle. "Idle" is read from the ledger, `terms.status` of the recipient's latest terminal: `idle`
+  or `done` (hc's word for a turn that ended). The watcher copies it from the hc events, and a delivery and a wait
+  copy it from `hc get`. `working`, `blocked`, `gone`, `other` and no status are not idle; a working agent's print
+  or its Stop hook reads the messages.
+
+The terminal watcher calls it in `redeliver_due` (each poll, before it reads the undelivered messages) and adds the
+IDs to the ones it hands to `bnt hook redeliver`. `bnt sdk tick` (the SDK banto's timer) calls it too and hands them
+to `deliver::spawn_redeliver`, so its one input to the banto stays the same. The redelivery is the usual
+`deliver_inner`: a wait that started since then gets them (`Waiting`), a working agent gets them at its Stop.
+
+`spec/expect.txt` moves `MailTodayBgWaitLost` to the broken variants as `MailBgWaitLost` (the flag
+`WAIT_DEATH_UNSEEN` and `K_MAIL = 40` stay). The table of `spec/Mail.qnt` maps `DeadWaitFound` to
+`deliver::hand_back_lost_waits`.
+
+- Not chosen: redeliver them only by time after the hand back (`Pending::at_once` keeps a handed back message for
+  its interval). The message already waited a minute; one more interval adds waiting for no gain, since the
+  recipient did not get it at all.
+- Not chosen: read "idle" from the Stop hook (a mark that the turn ended with sent messages unread). The Stop hook
+  passes while a wait lock is held, which is the case when the wait is killed later, so it never sees this state.
+- Not chosen: find it in `src/wake.rs`. `wake` judges what wakes the banto; this is a delivery to a lead, worker or
+  reviewer, next to `hand_back`.
+- Unverified: a recipient whose terminal does not report its state to hc (`other`, as live worker terminals may be)
+  is not read as idle, so its lost messages wait until its state is known.
+- Unverified: the tests write the wait's `sent` row and the ledger state by hand; a real background wait killed by
+  Claude Code was not run.
+- Unverified: `bnt sdk tick` runs only for an SDK banto that is idle; the new call in it has no test of its own (the
+  test drives the terminal watcher).
+
 ## Options not chosen
 
 - Turn auto-merge off on GitHub with `disable_auto` after the error: see above.

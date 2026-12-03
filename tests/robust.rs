@@ -1218,3 +1218,68 @@ fn lifecycle_commands_are_checked_for_space_and_flush_own_undelivered() {
         || s.delivery_count(id, Some("sent")) == 1
     ));
 }
+
+/// A `bnt wait` in the background took a message (its `sent` attempt is the wait's) and was killed before it printed:
+/// the worker is idle with it unread. While a wait holds the worker's wait lock the watcher leaves it to that wait; once
+/// no wait holds it, the watcher hands it back and sends it to the worker again
+#[test]
+fn watch_sends_again_what_a_killed_wait_took() {
+    const UNIT: i64 = 60_000;
+    let s = with_worker();
+    s.set_status(WORKER_TERM, "idle");
+    s.db()
+        .execute(
+            "UPDATE terms SET status='idle' WHERE name=?1",
+            [WORKER_TERM],
+        )
+        .unwrap();
+    let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    s.db()
+        .execute(
+            "INSERT INTO deliveries(message, at, peer_status, result) VALUES (?1, ?2, 'wait', 'sent')",
+            rusqlite::params![id, timefmt::now_ms() - 2 * UNIT],
+        )
+        .unwrap();
+    // another wait of the worker holds its wait lock
+    let locks = s.root().join(names::LOCKS_DIR);
+    std::fs::create_dir_all(&locks).unwrap();
+    let held = File::create(locks.join(format!("wait-{JOB}-worker_t1"))).unwrap();
+    held.lock().unwrap();
+    // due by time: the sign that the watcher looked (the held wait lock leaves it to the wait)
+    let other = s.insert_message_at(
+        "rework",
+        "lead",
+        "worker:t1",
+        "and this",
+        timefmt::now_ms() - UNIT,
+    );
+    let _w = watch_with_minute(&s, UNIT as u64);
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(other, Some("waiting"))
+            == 1),
+        "{:?}",
+        s.delivery_rows(other)
+    );
+    s.wait_redelivers_done();
+    assert!(
+        s.sent().is_empty(),
+        "nothing is sent while a wait holds the lock: {:?}",
+        s.sent()
+    );
+    assert_eq!(s.delivery_count(id, Some("returned")), 0);
+    // the wait ends: the message the killed wait took goes to the worker again
+    drop(held);
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(id, Some("sent"))
+            == 2),
+        "{:?}",
+        s.delivery_rows(id)
+    );
+    assert!(
+        s.sent().iter().any(|(t, _)| t == WORKER_TERM),
+        "{:?}",
+        s.sent()
+    );
+}
