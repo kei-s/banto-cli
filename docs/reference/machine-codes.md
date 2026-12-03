@@ -86,7 +86,7 @@ Head + `posted`, (`notified`, `rerun` for `ask answer`), `reason`, `ask`. Same `
 | `13` | `External` | an external command failed |
 | `14` | `Lock` | could not take a lock |
 | `15` | `Unanswerable` | not an answerable message, or this answer cannot answer it or cannot be read as an approval (see `no-message`, `not-answerable`, `needs-approval`, `answer-needs-approval`, `no-approval-path`, `outside-delegation`, `ui-grant`) |
-| `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing) |
+| `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing; a wait for messages (`bnt wait`, `bnt land`) began while a delivery was sending messages to this recipient: it returns at once, the messages are not lost, read them with `bnt inbox`) |
 | `17` | `Stopped` | `bnt land` stopped where the lead must decide: the output has `Stopped: <why>`, the grounds, numbered options and the next step |
 
 ## Reason words

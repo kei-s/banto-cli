@@ -6,6 +6,7 @@
 
 # Messages, delivery and the waits for them
 src/message.rs spec/Mail.qnt
+src/hook/prompt.rs spec/Mail.qnt
 src/messageview.rs spec/Mail.qnt
 src/cli/inbox.rs spec/Mail.qnt
 src/cli/post.rs spec/Mail.qnt

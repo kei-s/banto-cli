@@ -4007,12 +4007,30 @@ fn land_merges_reported_tasks_and_creates_the_pr() {
     r.task("t2", "t2.txt", "2\n");
     let a = report(&r, "t1", "STATUS: DONE\nreport body of t1\n");
     let b = report(&r, "t2", "STATUS: DONE\nreport body of t2\n");
-    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    let body = r.dir().join("body.md");
+    std::fs::write(&body, "what and why\n").unwrap();
+    let f = body.display().to_string();
+    let o = run(
+        &mut land(
+            &r,
+            &[
+                "--timeout",
+                "90",
+                "--title",
+                "feat: add t1 and t2",
+                "--file",
+                &f,
+            ],
+        ),
+        None,
+    );
     o.ok();
     assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
     assert!(r.task_col("t2", "merged_at").is_some(), "{}", o.stdout);
     assert!(
-        r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        r.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr create") && c.contains("--title feat: add t1 and t2")),
         "{:?}",
         r.gh_calls()
     );
@@ -4033,6 +4051,25 @@ fn land_merges_reported_tasks_and_creates_the_pr() {
         assert!(o.stdout.contains(body), "{}", o.stdout);
         assert!(read_at(&r, id).is_some());
     }
+}
+
+/// Without --title and --file, land runs up to the PR and stops (exit 17) there: it does not create a PR with a title or
+/// body of its own (the lead writes them to the target repository's rules)
+#[test]
+fn land_stops_before_the_pr_without_title_and_file() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"pr-create\"]\n");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.fails(17);
+    assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_url"), None);
 }
 
 /// A task whose VERIFY fails: land stops (exit 17) with the rework as the next step and does not merge it
@@ -4112,7 +4149,7 @@ fn land_returns_at_once_while_a_delivery_pushes() {
     assert!(matches!(hold, banto_cli::wait::WaitLook::Shared(_)));
     let o = run(&mut land(&r, &["--timeout", "90"]), None);
     o.fails(16);
-    assert!(o.stdout.contains("a delivery is sending"), "{}", o.stdout);
+    assert!(o.stdout.contains("a delivery was handling"), "{}", o.stdout);
     assert!(
         !o.stdout.contains("a request from the banto"),
         "{}",

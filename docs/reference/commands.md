@@ -27,6 +27,12 @@ functions for the decisions.
 | hooks | `bnt hook` | the agent (Claude Code) | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
 | numbers | `bnt-stats` (a second, read-only binary; `--cache`: prompt cache misses per role from the conversation logs of every session each terminal had) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
 
+What `bnt-stats --cache` does not count: a terminal session of a lead, worker or reviewer that an older `bnt` (ledger
+1.9) replaced by a later session of the same terminal before a newer `bnt` opened the ledger. The older `bnt` keeps
+only the current session in `terms.session_id` and writes the replaced one nowhere else with its terminal, so it is
+lost. The banto's sessions are copied in from its `user-prompt` and `ask-answer` events, and Agent SDK conversations
+from `convs`. To lose nothing, update every running `bnt` together (restart the terminals after `bnt self install`).
+
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
 
 ## Install and rollback

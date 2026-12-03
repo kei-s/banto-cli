@@ -121,8 +121,8 @@ The message kinds are: question, info, final, answer, request, stop, report, rew
 | Meaning | the lead's one command for the fixed steps before the merge approval (verify, reviewer, merge, cleanup, the integration verify, sync, the PR, the final draft) |
 | Code identifiers | `names::LAND_CMD`, `names::land_why`, `src/cli/land.rs`; exit code `Code::Stopped` |
 | Screen words | `bnt land`; `Ran: <step> (<result>)`, `Stopped: <why>` (exit 17), `Not yet: <what>` (exit 16) |
-| Stored values | the why words of `Stopped:` (`names::land_why`): `rework`, `rework-max`, `worker-asks`, `worker-stopped`, `blocked`, `reviewer-fix`, `reviewer-unread`, `reviewer-launched`, `merge-conflict`, `later-wave`, `gate-wait`, `integration-failed`, `readers`, `sync-conflict`, `sync-max`, `message`, `phase`, `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off`, `pr-feedback`, `hold`; reason `merge-conflict` |
-| Files and modules | `reports/land.log`, `reports/land-pr-body.md` in the job's folder |
+| Stored values | the why words of `Stopped:` (`names::land_why`): `rework`, `rework-max`, `worker-asks`, `worker-stopped`, `blocked`, `reviewer-fix`, `reviewer-unread`, `reviewer-launched`, `merge-conflict`, `later-wave`, `gate-wait`, `integration-failed`, `readers`, `sync-conflict`, `sync-max`, `pr-text`, `message`, `phase`, `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off`, `pr-feedback`, `hold`; reason `merge-conflict` |
+| Files and modules | `reports/land.log` in the job's folder |
 
 ### Other words
 
