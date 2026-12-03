@@ -865,6 +865,70 @@ fn watch_wakes_once_for_a_stale_message_that_was_handed_back() {
     s.assert_watch_stays_quiet(&mut w, "a handed back message is named once");
 }
 
+/// A message pushed 6 times (each `sent`, then handed back) and still unread is not pushed again, and the banto is told
+/// once; a new message to the same recipient is still delivered
+#[test]
+fn watch_stops_redelivering_after_six_pushes_and_tells_the_banto_once() {
+    const UNIT: i64 = 60_000;
+    let s = with_worker();
+    s.set_status(WORKER_TERM, "idle");
+    let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    let long_ago = timefmt::now_ms() - 100 * UNIT;
+    for _ in 0..5 {
+        add_tries(&s, id, long_ago, &["sent", "returned"]);
+    }
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(id, Some("sent"))
+            == 6),
+        "the 6th push: {:?}",
+        s.delivery_rows(id)
+    );
+    // handed back again, and its interval long past
+    add_tries(&s, id, timefmt::now_ms(), &["returned"]);
+    s.db()
+        .execute(
+            "UPDATE deliveries SET at=at-?2 WHERE message=?1",
+            rusqlite::params![id, 100 * UNIT],
+        )
+        .unwrap();
+    let o = w
+        .wait_for(Duration::from_secs(20))
+        .expect("wakes for the stopped pushes");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains(&format!("{id} rework → worker:t1")),
+        "{}",
+        o.stderr
+    );
+    // the watcher ran the redelivery check again: a new message to the same recipient is sent
+    let next = s.insert_message_at(
+        "rework",
+        "lead",
+        "worker:t1",
+        "and this",
+        timefmt::now_ms() - UNIT,
+    );
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(next, Some("sent"))
+            == 1),
+        "{:?}",
+        s.delivery_rows(next)
+    );
+    s.assert_watch_stays_quiet(&mut w, "the banto is told once");
+    assert_eq!(
+        s.delivery_count(id, Some("sent")),
+        6,
+        "{:?}",
+        s.delivery_rows(id)
+    );
+    assert_eq!(s.sent().len(), 2, "{:?}", s.sent());
+    assert_eq!(unread(&s), 2);
+}
+
 /// hc that holds `send` until `send-go` is next to it (the Sandbox is found from its own path; it stops waiting when
 /// the Sandbox is gone)
 const HC_SEND_GATE: &str = r#"#!/bin/sh
