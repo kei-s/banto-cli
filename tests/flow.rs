@@ -3317,7 +3317,7 @@ fn wait_pr_returns_on_new_feedback() {
     for w in [
         format!("{bin} post rework <task> --from-pr"),
         format!("{bin} post rework"),
-        format!("{bin} wait --pr --message"),
+        format!("{bin} land --timeout 1800"),
     ] {
         assert!(next.contains(&w), "{w}: {}", o.stdout);
     }
