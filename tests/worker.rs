@@ -2217,6 +2217,34 @@ fn bare_lead_wait_reruns_verify_refused_by_full_slots() {
     assert!(o.stdout.contains("VERIFY passed"), "{}", o.stdout);
 }
 
+/// A lead's wait with --worker keeps its given limit, even a long one, so it returns on the reservation and does not
+/// run the refused verify from inside the wait
+#[test]
+fn lead_wait_with_worker_does_not_rerun_refused_verify() {
+    let s = lab("repo");
+    one_slot(&s);
+    start_worker(&s, T, &brief("echo ran", "none", "no", None)).ok();
+    let slot = hold_slot(&s, 1);
+    run(herd(&s).args(["verify", T]), None).fails(16);
+    let mut c = herd(&s);
+    let ready = wait_ready(&s, &mut c);
+    c.args(["wait", "--worker", T, "--verify", T, "--timeout", "86400"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "wait does not start reading again"
+    );
+    drop(slot);
+    let o = bg.wait_for(Duration::from_secs(20)).expect("it ends");
+    assert!(
+        !o.stdout.contains(&format!("Ran: {} verify", names::BIN)),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(runs(&s), 1);
+    assert_eq!(verify_rows(&s), (None, None));
+}
+
 /// The lead's background wait runs again, from inside the wait, the bnt worker step refused by the load gate once the
 /// gate opens, and returns
 #[test]
