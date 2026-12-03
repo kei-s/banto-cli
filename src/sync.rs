@@ -356,7 +356,7 @@ fn reenable(
         Ok(())
     })?;
     if let Some(f) = failed {
-        return Err(flow::enabled_despite(f, head));
+        return Err(flow::enabled_despite(&f, head));
     }
     let lines = c.map(|c| c.lines(base)).unwrap_or_default();
     // record the wraps of the subjects in the carry lines (git-commit-subject), so that lines the lead copies into post

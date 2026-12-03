@@ -2865,7 +2865,7 @@ pub fn auto_on_after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> bool {
 }
 
 /// The failure of [`enable_auto`] when GitHub has auto-merge on anyway and the ledger now records it.
-pub fn enabled_despite(f: Fail, head: &str) -> Fail {
+pub fn enabled_despite(f: &Fail, head: &str) -> Fail {
     Fail::new(
         f.code,
         format!(
@@ -3042,7 +3042,7 @@ pub fn automerge_enable(
         Ok(())
     })?;
     if let Some(f) = failed {
-        return Err(enabled_despite(f, &head));
+        return Err(enabled_despite(&f, &head));
     }
     // after a carry, show what was taken in (the lead tells the banto with an info)
     if let Some(c) = &carried {
