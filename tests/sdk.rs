@@ -2197,3 +2197,49 @@ fn sdk_tick_wakes_again_after_reopen_and_hold_again() {
     let text = h.inputs()[before]["text"].as_str().unwrap().to_string();
     assert!(text.contains(&format!("reopen {JOB}")), "{text}");
 }
+
+/// A delivery to an SDK lead whose `bnt wait` waits for messages posts no input to the host: it leaves the message to
+/// the wait (deliveries result waiting), and the wait returns with it.
+#[test]
+fn sdk_lead_waiting_in_wait_gets_no_input_and_the_wait_returns_the_message() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, owner_pid, sock, state, state_at)
+             VALUES ('sid-lead', ?1, ?2, 'lead', 'sdk', 1, '/work', ?3, ?4, 'idle', 1)",
+            rusqlite::params![
+                LEAD_TERM,
+                JOB,
+                std::process::id(),
+                h.path.display().to_string()
+            ],
+        )
+        .unwrap();
+    // the wait reads once, then sleeps until its limit (one long poll), so the post comes while it waits
+    let ready = s.dir.join("wait-ready");
+    let mut c = s.lead();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_WAIT_READY"), &ready)
+        .env(names::env_var("WAIT_POLL_MS"), "600000")
+        .args(["wait", "--message", "--timeout", "5"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(10), || ready.exists()),
+        "the wait began"
+    );
+    let o = run(
+        s.banto().args(["post", "request", JOB]),
+        Some("for the waiting lead"),
+    );
+    o.ok();
+    let id = o.message_id();
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+    assert_eq!(s.delivery_count(id, Some("waiting")), 1, "{}", o.stdout);
+    let w = bg
+        .wait_for(std::time::Duration::from_secs(20))
+        .expect("the wait returns");
+    assert_eq!(w.code, 0, "{}\n{}", w.stdout, w.stderr);
+    assert!(w.stdout.contains("for the waiting lead"), "{}", w.stdout);
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+}

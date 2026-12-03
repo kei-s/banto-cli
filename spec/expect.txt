@@ -22,14 +22,14 @@ Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
 Mail MailLandMarksEarly invariant:ReadIsDelivered
 Mail MailWaitOnSend invariant:NoWaitOnSend
+Mail MailSendGap invariant:NoSendWhileWaiting
+Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
-Mail MailTodaySendGap invariant:NoSendWhileWaiting
-Mail MailTodaySdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailTodayDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
 Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold

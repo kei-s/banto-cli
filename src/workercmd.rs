@@ -1563,6 +1563,20 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 format!("{BIN} wait again"),
             ))
         }
+        Some(Came::Sending) => {
+            out.push(
+                "Not yet: a delivery is sending your unread messages to this terminal now (they come as a new prompt)"
+                    .to_string(),
+            );
+            out.extend(hand(format!(
+                "read them with {BIN} inbox, then {BIN} wait again"
+            )));
+            Err(Fail::new(
+                Code::Later,
+                "a delivery was sending messages when the wait began",
+                format!("{BIN} inbox"),
+            ))
+        }
         Some(Came::Message(u)) => {
             let items: Vec<String> = u
                 .iter()
