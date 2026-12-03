@@ -4402,3 +4402,63 @@ fn land_without_approval_ends_before_the_merge() {
     );
     assert_eq!(r.job_col("pr_head"), None);
 }
+
+/// The moments real GitHub reports no checks on the PR head (PR #56): right after a push every check is gone (an empty
+/// statusCheckRollup, `gh pr checks --required` says "no checks reported", exit 1), then the new run has checks that
+/// are not required while the required ones are not attached yet ("no required checks reported", exit 1). GitHub shows
+/// the PR BLOCKED. Neither counts as a failed check or as mergeable: on auto-merge land hands the wait over to hold,
+/// on the serial path it merges nothing and keeps waiting until its limit (Not yet)
+#[test]
+fn land_waits_while_github_reports_no_checks() {
+    const CHECK_OTHER_PENDING: &str =
+        r#"{"__typename":"CheckRun","name":"verify","status":"IN_PROGRESS","conclusion":""}"#;
+    for serial in [false, true] {
+        for (rollup, none_required) in [("", false), (CHECK_OTHER_PENDING, true)] {
+            let r = Repo::new();
+            r.with_pr();
+            r.gh_ready();
+            if serial {
+                r.gh_file(
+                    "api_repos_o_r.json",
+                    r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+                );
+            } else {
+                r.gh_file("merge-auto-on", "");
+            }
+            r.approve("merge");
+            let head = r.git(&r.repo(), &["rev-parse", INT]);
+            set_pr(&r, &head, "OPEN", "BLOCKED", !serial, rollup);
+            if none_required {
+                r.gh_file("pr-checks-none-required", "");
+            }
+            read_all(&r);
+            let o = run(&mut land_pr(&r, &["--timeout", "1"]), None);
+            let case = format!("serial {serial}, none required {none_required}");
+            let (code, mark) = if serial {
+                (16, names::NOT_YET_MARK.to_string())
+            } else {
+                (
+                    17,
+                    format!("{}{}", names::STOPPED_MARK, names::land_why::HOLD),
+                )
+            };
+            assert_eq!(o.code, code, "{case}: {}\n{}", o.stdout, o.stderr);
+            assert!(
+                o.stdout.lines().any(|l| l.starts_with(&mark)),
+                "{case}: {}",
+                o.stdout
+            );
+            let calls = r.gh_calls();
+            assert!(
+                calls.contains(&"pr checks 7 --required --json name,bucket".to_string()),
+                "{case}: {calls:?}"
+            );
+            if serial {
+                assert!(
+                    !calls.iter().any(|c| c.starts_with("pr merge")),
+                    "{case}: {calls:?}"
+                );
+            }
+        }
+    }
+}
