@@ -7,9 +7,9 @@
 //! wake notice. The check does not look at `seen_at` (an `inbox` whose output was cut sets it without the banto
 //! reading the lines).
 //!
-//! - A normal Stop blocks while any unrelayed ask is left, and names each one
-//! - A `stop_hook_active` continuation blocks only for an ask newer than the largest one given in the
-//!   previous block (meta [`names::ASK_RELAY_STOP_META`])
+//! - A Stop (normal or a `stop_hook_active` continuation) blocks only when an unrelayed ask was not named by an
+//!   earlier block, so it blocks at most once per ask. The block names every unrelayed ask, and each one it names is
+//!   marked (meta [`names::ASK_STOP_NAMED_META`], per ask, so an ask answered out of order still blocks once)
 //! - A ledger that cannot be opened or a busy lock lets the Stop through
 //!
 //! The idle banto is woken again for the same asks ([`rewake`], the reason `wake::WakeReason::Rewake`): an SDK
@@ -34,7 +34,7 @@ use crate::names::{self, BIN};
 pub const REWAKE_FIRST_MS: i64 = 3 * 60_000;
 /// The next rewakes: this long after the previous one
 pub const REWAKE_EVERY_MS: i64 = 10 * 60_000;
-/// At most this many rewakes per ask, then it stops (the Stop check still names the ask at every turn end)
+/// At most this many rewakes per ask, then it stops (`bnt inbox` and the wake notice still name the ask)
 pub const REWAKE_MAX: i64 = 3;
 
 /// An answered ask whose ref message is still unanswered
@@ -172,30 +172,31 @@ pub fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<Option<String>> 
     };
     l.space_guard = false;
     l.wait_until(deadline).map_err(Fail::from)?;
-    let Ok(Some((list, last))) = l.read(|tx| {
+    let Ok(Some((list, fresh))) = l.read(|tx| {
         if !handoff::is_banto_session(tx, sid)? {
             return Ok(None);
         }
-        let last: i64 = ledger::meta_get(tx, names::ASK_RELAY_STOP_META)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        Ok(Some((unrelayed(tx)?, last)))
+        let list = unrelayed(tx)?;
+        let fresh = list
+            .iter()
+            .any(|u| !matches!(ledger::meta_get(tx, &named_key(u.ask)), Ok(Some(_))));
+        Ok(Some((list, fresh)))
     }) else {
         return Ok(None);
     };
-    let Some(max) = list.iter().map(|u| u.ask).max() else {
-        return Ok(None);
-    };
-    let active = input
-        .get("stop_hook_active")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if active && max <= last {
+    if !fresh {
         return Ok(None);
     }
-    // The mark is best-effort: if it cannot be written, a continuation turn gives the same asks once more
-    let _ = l.write_quiet(|tx| ledger::meta_put(tx, names::ASK_RELAY_STOP_META, &max.to_string()));
+    // The mark is best-effort: if it cannot be written, a later Stop gives the same asks once more
+    let _ = l.write_quiet(|tx| {
+        for u in &list {
+            ledger::meta_put(tx, &named_key(u.ask), "1")?;
+        }
+        Ok(())
+    });
     Ok(Some(reason(&list)))
+}
+
+fn named_key(ask: i64) -> String {
+    format!("{}{ask}", names::ASK_STOP_NAMED_META)
 }
