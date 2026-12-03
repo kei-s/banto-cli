@@ -5865,6 +5865,22 @@ fn worker_refuses_high_load_with_exit_12_and_force_records_event() {
     assert_eq!(d["load"], 20.0);
 }
 
+/// With no threshold set there is no load gate: a worker under any load makes its worktree and terminal
+#[test]
+fn worker_has_no_load_gate_without_a_threshold() {
+    let s = lab("repo");
+    s.write_brief(T, &brief("true", "none", "no", None));
+    let mut c = herd(&s);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_LOADAVG), "1000.0")
+        .env(names::env_var("WORKTREE_MIN_FREE_MB"), "0")
+        .args(["worker", T]);
+    run(&mut c, None).ok();
+    assert!(wt(&s, T).exists());
+    assert_eq!(s.hc_run_count(), 1);
+    assert!(gate_forces(&s).is_empty());
+}
+
 /// A worker step refused by the load gate goes back to todo (no owner, no start time; events op=release with the exit),
 /// and the next bnt worker takes the same row and ends it
 #[test]

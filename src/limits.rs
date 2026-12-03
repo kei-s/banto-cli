@@ -12,15 +12,7 @@ pub const LAND_SYNC_MAX: u32 = 3;
 /// The default base branch of a job (kind repo and machine).
 pub const BASE_DEFAULT: &str = "main";
 
-/// The load gate threshold per CPU (1-minute load average; default threshold = CPU count × this). At or above it,
-/// start and worker refuse, and the watcher takes off its wake mark. The middle of the range 0.9 to 1.1 that sources
-/// give.
-pub const LOAD_PER_CPU: f64 = 1.0;
-
-/// The load gate threshold when the CPU count cannot be read.
-pub const WAKE_LOAD_MAX: f64 = 20.0;
-
-/// The margin under the threshold that the watcher needs before it wakes someone because there is room (default margin
+/// The margin under the load gate threshold (only when one is set) that the watcher needs before it wakes someone because there is room (default margin
 /// = threshold × this; it wakes only below threshold − margin). Without it, wake → refuse → wake repeats at the edge.
 pub const WAKE_LOAD_MARGIN_RATIO: f64 = 0.1;
 
@@ -33,29 +25,15 @@ pub const MAX_LEADS_FALLBACK: u32 = 4;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// Defaults that come from the CPU count and the memory ([`derive`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Derived {
-    /// The load gate threshold.
-    pub load_max: f64,
-    /// How many leads may run at once.
-    pub max_leads: u32,
-}
-
-/// The defaults from the CPU count and the memory in bytes. A value that could not be read is None, and what depends
-/// on it takes the fixed default ([`WAKE_LOAD_MAX`], [`MAX_LEADS_FALLBACK`]).
-pub fn derive(ncpu: Option<u32>, ram_bytes: Option<u64>) -> Derived {
-    let load_max = ncpu.map_or(WAKE_LOAD_MAX, |n| f64::from(n) * LOAD_PER_CPU);
-    let max_leads = match (ncpu, ram_bytes) {
+/// The default lead limit from the CPU count and the memory in bytes. When either cannot be read (None), the fixed
+/// default [`MAX_LEADS_FALLBACK`].
+pub fn derive_max_leads(ncpu: Option<u32>, ram_bytes: Option<u64>) -> u32 {
+    match (ncpu, ram_bytes) {
         (Some(n), Some(r)) => {
             let by_ram = u32::try_from(r / GIB / LEAD_RAM_GIB).unwrap_or(u32::MAX);
             n.min(by_ram).max(1)
         }
         _ => MAX_LEADS_FALLBACK,
-    };
-    Derived {
-        load_max,
-        max_leads,
     }
 }
 
@@ -144,17 +122,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn derive_follows_cpu_and_memory() {
-        let d = derive(Some(8), Some(8 * GIB));
-        assert_eq!(d.load_max, 8.0);
-        assert_eq!(d.max_leads, 4);
+    fn max_leads_follows_cpu_and_memory() {
+        assert_eq!(derive_max_leads(Some(8), Some(8 * GIB)), 4);
         // Little memory never goes below 1; few CPUs cap it.
-        assert_eq!(derive(Some(2), Some(GIB)).max_leads, 1);
-        assert_eq!(derive(Some(2), Some(64 * GIB)).max_leads, 2);
-        assert_eq!(derive(Some(2), Some(64 * GIB)).load_max, 2.0);
-        // What cannot be read takes the fixed defaults.
-        assert_eq!(derive(None, None).load_max, 20.0);
-        assert_eq!(derive(None, Some(64 * GIB)).max_leads, 4);
+        assert_eq!(derive_max_leads(Some(2), Some(GIB)), 1);
+        assert_eq!(derive_max_leads(Some(2), Some(64 * GIB)), 2);
+        // What cannot be read takes the fixed default.
+        assert_eq!(derive_max_leads(None, Some(64 * GIB)), 4);
         assert_eq!(wake_margin_for(20.0), 2.0);
     }
 }

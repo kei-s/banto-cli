@@ -248,12 +248,11 @@ pub fn help_phase(name: &str) -> String {
    list shows hold=<why>). Undo: {BIN} queue unhold <ID>. Already held, started or cancelled: exit 7
    To order jobs, write --reason 'after:<job|q<ID>>[,…] <text>'; the hold goes away when all named jobs finish (done, success) (no manual unhold. Another condition after / keeps it)
 7. Watcher: when the leads have a free slot and next has one that can start, the watcher wakes the banto (\"{BIN} free slot: …\"; once per
-   item and free slot. Not while paused, while the load average is at or above gate − margin (the Limits line of {BIN} doctor; default 90% of CPUs × {per_cpu}), or below the worktree free space threshold. If start refused on load or free space,
+   item and free slot. Not while paused, while a load gate is set and the load average is at or above gate − margin (the Limits line of {BIN} doctor; no load gate by default), or below the worktree free space threshold. If start refused on load or free space,
    it wakes again for the same item when the gate opens). When woken, check next and start.
 8. Backlog: {BIN} backlog add [--check --when <job>] [--reason '<why>'] '<title>' (next candidates and things to check later; see them with list.
    keep to keep, drop <B> --why to drop, close <B> --why to close). Link with --closes B1,B2 when queueing; they close when the started job finishes with success
-",
-            per_cpu = crate::limits::LOAD_PER_CPU
+"
         ),
         "worker" => format!(
             "\

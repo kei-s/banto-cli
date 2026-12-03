@@ -77,8 +77,8 @@ Commands:
         [--external-file <path>] [<repo>] <short> <theme>
                                       start a lead (banto. Job text on stdin. --mcp allows MCP. --web allows WebFetch and the like. --artifact
                                       allows Artifact and Claude Docs for the lead (a job that builds something). machine and external need
-                                      --rollback (exit 2 without it), and a running job of a different repo is let through. A high load average is
-                                      exit 12; too little free worktree space is exit 11. --force goes past them (recorded in events))
+                                      --rollback (exit 2 without it), and a running job of a different repo is let through. With a load gate
+                                      set (none by default), a load average at or over it is exit 12; too little free worktree space is exit 11. --force goes past them (recorded in events))
                                       {rules}
   start --from-queue <ID> [--force]   start a queued job (banto)
                                       --external-file <path> (start, queue add, post request): text the user pasted
