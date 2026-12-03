@@ -1,6 +1,6 @@
 # The banto's Stop blocks once per unrelayed ask
 
-Date: 2026-12-03. PR: #TBD
+Date: 2026-12-03. PR: #33
 
 ## Context
 
