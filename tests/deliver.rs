@@ -501,6 +501,32 @@ fn input_box_not_starting_with_prompt_is_not_sent() {
     );
 }
 
+/// A screen with only a shell left (the agent quit). Its last line is the zsh prompt.
+const SHELL_SCREEN: &str = "user@host ~ % \n";
+
+#[test]
+fn a_terminal_with_only_a_shell_gets_nothing_and_the_message_stays_undelivered() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "done");
+    s.set_screen(LEAD_TERM, SHELL_SCREEN);
+    let o = request(&s, "to a shell");
+    o.ok();
+    let id = o.message_id();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    assert_eq!(
+        deliveries(&s, id),
+        vec![(Some("done".into()), "deferred".into())]
+    );
+    let read_at: Option<i64> = s
+        .db()
+        .query_row("SELECT read_at FROM messages WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(read_at, None);
+}
+
 /// Several writers appending to the redelivery log (`BANTO_DEV_REDELIVER_LOG`, O_APPEND) at once do not break lines:
 /// each line is one write.
 #[test]

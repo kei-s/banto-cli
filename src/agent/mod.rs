@@ -286,6 +286,8 @@ pub enum InputBox {
     Text(String),
     /// the input box holds something that cannot be read as text (a shell mode, …); it holds the raw text
     Unreadable(String),
+    /// the kind's screen is not read (codex): whether its input box is up is not known
+    NotRead,
 }
 
 /// The MCP state of one server in a session ([`mcp_states`]).
@@ -495,6 +497,15 @@ pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
     match kind {
         AgentKind::Claude => claude::input_box_state(screen),
         AgentKind::Codex => codex::input_box(screen),
+    }
+}
+
+/// Whether the agent's own frame is on the screen (for claude: a rule of its input box or its `⏵⏵` mode line); a kind
+/// whose screen is not read has none.
+pub fn shows_frame(kind: AgentKind, screen: &str) -> bool {
+    match kind {
+        AgentKind::Claude => claude::shows_frame(screen),
+        AgentKind::Codex => false,
     }
 }
 
