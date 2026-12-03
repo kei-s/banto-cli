@@ -1,6 +1,6 @@
 # Tell the banto once when an agent waits on a permission prompt
 
-Date: 2026-12-04. PR: #?
+Date: 2026-12-04. PR: #48
 
 ## Context
 
