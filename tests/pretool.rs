@@ -957,7 +957,7 @@ fn lead_banto_wait_in_background_is_denied_with_run_in_background() {
         "bnt wait && echo x",
         "bnt wait --timeout 60 2>&1 | tail",
         "bnt land --timeout 1800",
-        "bnt wait &> log",
+        "bnt wait &> /dev/null",
         "sleep 10 &",
         "bnt status &",
         "echo bnt wait &",
@@ -975,6 +975,20 @@ fn lead_banto_wait_in_background_is_denied_with_run_in_background() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// ---- the lead's file writes by a shell redirection ----------------------------------------------------
+
+#[test]
+fn lead_file_write_by_redirection_is_denied_with_the_write_tool() {
+    let f = farm();
+    let cmd = "cat <<'EOF' > notes.md\nhello\nEOF";
+    let (d, r) =
+        decision(&pre_tool(&f.s, Some(LEAD_PID), &bash_input(cmd, &f.main))).expect("lead: deny");
+    assert_eq!(d, "deny");
+    assert!(r.contains("Write tool"), "{r}");
+    // the same command of a worker in its worktree is not stopped by this check
+    assert_eq!(bash(&f, WORKER_PID, cmd, &f.wt), None);
 }
 
 #[test]
