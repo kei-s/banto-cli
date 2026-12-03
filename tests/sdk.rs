@@ -2155,9 +2155,9 @@ fn relayed_ask_is_not_woken_nor_shown_in_next_session() {
 
 const HELD_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
-fn merged_pr() -> String {
-    serde_json::json!({"state": "MERGED", "autoMergeRequest": null, "headRefOid": HELD_HEAD,
-                       "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+/// A PR closed without a merge (a merged PR is reopened by the reader itself, with no wake)
+fn closed_pr() -> String {
+    serde_json::json!({"state": "CLOSED", "autoMergeRequest": null, "headRefOid": HELD_HEAD,
                        "statusCheckRollup": []})
     .to_string()
 }
@@ -2179,20 +2179,20 @@ fn tick_until_woken(s: &Sandbox, h: &FakeHost, gh: &std::path::Path, before: usi
     })
 }
 
-/// A held job whose PR auto-merge waited on is MERGED: `sdk tick` has it read with gh (in a child) and wakes the idle
+/// A held job whose PR auto-merge waited on is CLOSED: `sdk tick` has it read with gh (in a child) and wakes the idle
 /// SDK banto with `reopen <job>`, and the next tick does not wake it again for the same reason.
 #[test]
-fn sdk_tick_wakes_once_for_a_held_job_whose_pr_merged() {
+fn sdk_tick_wakes_once_for_a_held_job_whose_pr_closed() {
     let s = Sandbox::seeded();
     let h = FakeHost::start(true);
     claimed_banto(&s, &h.path);
     let gh = s.fake_gh();
     s.hold_with_pr(JOB, 7, HELD_HEAD);
-    std::fs::write(s.dir.join("gh/pr-7.json"), merged_pr()).unwrap();
+    std::fs::write(s.dir.join("gh/pr-7.json"), closed_pr()).unwrap();
     let before = h.inputs().len();
     assert!(
         tick_until_woken(&s, &h, &gh, before),
-        "a tick wakes once the reader wrote the merged PR"
+        "a tick wakes once the reader wrote the closed PR"
     );
     let inputs = h.inputs();
     assert_eq!(inputs.len(), before + 1, "{inputs:?}");
@@ -2202,8 +2202,8 @@ fn sdk_tick_wakes_once_for_a_held_job_whose_pr_merged() {
     assert_eq!(h.inputs().len(), before + 1, "{:?}", h.inputs());
 }
 
-/// Woken for merged, the banto reopens the job and the lead holds it again while gh cannot read the PR; once gh reads
-/// it MERGED again the banto is woken again: the mark of the wake belongs to one hold, not to the job.
+/// Woken for a closed PR, the banto reopens the job and the lead holds it again while gh cannot read the PR; once gh
+/// reads it CLOSED again the banto is woken again: the mark of the wake belongs to one hold, not to the job.
 #[test]
 fn sdk_tick_wakes_again_after_reopen_and_hold_again() {
     let s = Sandbox::seeded();
@@ -2212,11 +2212,11 @@ fn sdk_tick_wakes_again_after_reopen_and_hold_again() {
     let gh = s.fake_gh();
     let pr = s.dir.join("gh/pr-7.json");
     s.hold_with_pr(JOB, 7, HELD_HEAD);
-    std::fs::write(&pr, merged_pr()).unwrap();
+    std::fs::write(&pr, closed_pr()).unwrap();
     let before = h.inputs().len();
     assert!(
         tick_until_woken(&s, &h, &gh, before),
-        "the first hold wakes for merged"
+        "the first hold wakes for closed"
     );
     s.hc();
     let mut reopen = s.cmd();
@@ -2229,11 +2229,11 @@ fn sdk_tick_wakes_again_after_reopen_and_hold_again() {
     assert_eq!(s.state(JOB), "active");
     std::fs::remove_file(&pr).unwrap();
     s.hold_with_pr(JOB, 7, HELD_HEAD);
-    std::fs::write(&pr, merged_pr()).unwrap();
+    std::fs::write(&pr, closed_pr()).unwrap();
     let before = h.inputs().len();
     assert!(
         tick_until_woken(&s, &h, &gh, before),
-        "the hold again wakes for merged again"
+        "the hold again wakes for closed again"
     );
     let text = h.inputs()[before]["text"].as_str().unwrap().to_string();
     assert!(text.contains(&format!("reopen {JOB}")), "{text}");
