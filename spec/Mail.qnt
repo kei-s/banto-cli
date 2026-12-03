@@ -30,12 +30,12 @@
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
 // | AgentDie(r) | the recipient's terminal or host ends, or its agent quits and only the shell is left (deliver::send then finds no input box and sends nothing) |
 // | DeliverSend(r) | SEND_GAP only: the hc send of a deliver_inner that only looked at the wait lock (the code before 20261203) |
-// | DeadWaitFound(r) | no code yet (src/wake.rs would hold it): a recipient that is idle with sent messages unread and no wait gets them handed back |
-// | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message no code yet |
+// | DeadWaitFound(r) | deliver::hand_back_lost_waits (the watcher's redeliver_due, sdk tick): a recipient that is idle with sent messages unread and no wait gets them handed back |
+// | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | TellCapped(m) | deliver::stale_wake for a message pushed deliver::REDELIVER_MAX times (deliver::Pending::capped; its own once-per-message mark) |
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
-// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (agent-limited, no code yet) |
+// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record) |
 // | Resume(r) | no code yet: the agent is started again after its usage limit ended |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
@@ -111,15 +111,17 @@ module Mail {
   // delivery to an SDK host does not look at the wait lock (the code before that record: waiting needed no conv)
   const SDK_IGNORES_WAIT: bool
 
+  // Broken variants fixed in docs/decisions/20261203-fix-today-lines.md (spec/expect.txt, broken variants)
+  // the banto is told only of unread messages that were not sent (deliver::stale_due without deliver::dead_sent)
+  const DEAD_SENT_SILENT: bool
+  // nothing finds a background wait that was killed (deliver::hand_back_lost_waits finds it)
+  const WAIT_DEATH_UNSEEN: bool
+  // nothing tells the banto that an agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited and
+  // hook::limited do)
+  const NO_BLOCKED_ALARM: bool
+
   // Today: each puts in the behavior of the code today (or the missing code), which breaks a property of the fixed
   // design (spec/expect.txt, under "today")
-  // the banto is told only of unread messages that were not sent (deliver::undelivered, deliver::stale_wake)
-  const DEAD_SENT_SILENT: bool
-  // nothing finds a background wait that was killed (no code yet; src/wake.rs would hold it)
-  const WAIT_DEATH_UNSEEN: bool
-  // nothing tells the banto that an agent is blocked or limited (alarm::agent_blocked has blocked; limited: no code
-  // yet)
-  const NO_BLOCKED_ALARM: bool
   // nothing starts an agent again after its usage limit ended (no code yet)
   const NO_LIMIT_RESUME: bool
   // a lead's wait returns for a stopped worker only, not for a stopped reviewer (fixed when
@@ -362,7 +364,7 @@ module Mail {
     }
   }
 
-  // the design for a background wait that was killed (no code yet; src/wake.rs would hold it): a recipient that is idle
+  // a background wait that was killed (deliver::hand_back_lost_waits): a recipient that is idle
   // with sent messages unread, no wait and no host queue gets them handed back, so a redelivery reaches them
   action DeadWaitFound(r: str): bool = {
     val lost = lostWait(r)
@@ -649,7 +651,7 @@ module Mail {
   // the agent is started again after its limit ended (no code yet)
   action Resume(r: str): bool = all { not(NO_LIMIT_RESUME), moveOn(r, "lifted", "working") }
 
-  // the banto is told that the agent is blocked or limited (no code yet)
+  // the banto is told that the agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited)
   action Alarm(r: str): bool = all {
     not(NO_BLOCKED_ALARM),
     Stalled.contains(agent.get(r)),
@@ -1878,37 +1880,8 @@ module MailNoCapTell {
     STALE_GONE = false).*
 }
 
-// today: the code does not hold these yet (each flag puts in the code today; the fix moves the instance to the broken
-// variants)
-// the banto is told only of unread messages that were not sent
-module MailTodayDeadSentSilent {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = true,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    NO_CAP = false,
-    NO_CAP_TELL = false,
-    STALE_GONE = false).*
-}
-
 // a background wait may be killed, and nothing finds it
-module MailTodayBgWaitLost {
+module MailBgWaitLost {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
@@ -1934,33 +1907,8 @@ module MailTodayBgWaitLost {
     STALE_GONE = false).*
 }
 
-// nothing tells the banto of a blocked or limited agent
-module MailTodayNoBlockedAlarm {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 5,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = true,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    NO_CAP = false,
-    NO_CAP_TELL = false,
-    STALE_GONE = false).*
-}
-
+// today: the code does not hold these yet (each flag puts in the code today; the fix moves the instance to the broken
+// variants)
 // nothing starts an agent again after its limit ended
 module MailTodayNoLimitResume {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
