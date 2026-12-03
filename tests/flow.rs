@@ -712,8 +712,13 @@ fn next_in_local_repo_points_to_merge_to_base() {
     r.approve("merge");
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: merge-base"), "{}", o.stdout);
+    let next = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default();
     assert!(
-        o.stdout.contains("Next: bnt merge --to-base"),
+        next.contains("bnt land --timeout 1800") && next.contains("bnt merge --to-base"),
         "{}",
         o.stdout
     );
@@ -723,7 +728,9 @@ fn next_in_local_repo_points_to_merge_to_base() {
     assert!(o.stdout.starts_with("Phase: base-merged"), "{}", o.stdout);
     assert!(o.stdout.contains("cleanup --merged"), "{}", o.stdout);
     assert!(
-        !o.stdout.contains("Next: bnt merge --to-base"),
+        !o.stdout
+            .lines()
+            .any(|l| l.starts_with(names::NEXT_MARK) && l.contains("merge --to-base")),
         "{}",
         o.stdout
     );
@@ -2066,7 +2073,7 @@ fn automerge_enables_when_behind() {
 }
 
 /// It is turned on even while another job of the same repo is on auto-merge (pr_head set and its PR open); GitHub's
-/// strict mode and required checks keep the merge order. The PRs of other jobs are not read
+/// branch rules decide when each PR merges. The PRs of other jobs are not read
 #[test]
 fn automerge_enables_even_if_other_job_in_same_repo_is_on_automerge() {
     let r = Repo::new();
@@ -3310,7 +3317,7 @@ fn wait_pr_returns_on_new_feedback() {
     for w in [
         format!("{bin} post rework <task> --from-pr"),
         format!("{bin} post rework"),
-        format!("{bin} wait --pr --message"),
+        format!("{bin} land --timeout 1800"),
     ] {
         assert!(next.contains(&w), "{w}: {}", o.stdout);
     }
@@ -3559,7 +3566,7 @@ fn next_merge_wait_branches() {
             "",
             vec![
                 "run_in_background".into(),
-                format!("{bin} wait --pr --message --timeout 1800"),
+                format!("{bin} land --timeout 1800"),
             ],
         ),
         (
@@ -4144,4 +4151,124 @@ fn land_stops_when_the_readers_cannot_be_compared() {
         r.gh_calls()
     );
     assert_eq!(r.job_col("pr_url"), None);
+}
+
+/// `bnt land` that reads the PR every 50 ms (`wait --pr` and the PR wait of land)
+fn land_pr(r: &Repo, args: &[&str]) -> Command {
+    let mut c = land(r, args);
+    c.env(names::env_var(names::WAIT_PR_POLL_MS), "50");
+    c
+}
+
+/// After the merge approval, land turns auto-merge on at the approved head and, with the PR not merged yet, hands the
+/// wait over to hold at once (it does not wait in the lead's slot). Once GitHub merged it, land goes on to the step after
+/// the merge
+#[test]
+fn land_after_approval_enables_auto_merge_and_hands_over_to_hold() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    r.approve("merge");
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_PENDING);
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::HOLD)),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        r.gh_calls().contains(&format!(
+            "pr merge 7 --auto --match-head-commit {head} --squash"
+        )),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    r.gh_file(
+        "pr.json",
+        &format!(
+            r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"headRefOid":"{head}","mergeCommit":{{"oid":"{head}"}},"statusCheckRollup":[]}}"#
+        ),
+    );
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Phase: base-merged"), "{}", o.stdout);
+}
+
+/// A PR that is behind the base: land runs sync (merges the base in, VERIFY, pushes; auto-merge goes on again at the
+/// new head), then hands the wait over to hold
+#[test]
+fn land_syncs_a_behind_pr() {
+    let r = Repo::new();
+    let head = auto_on(&r);
+    let repo = r.repo();
+    std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+    r.git(&repo, &["add", "."]);
+    r.git(&repo, &["commit", "-q", "-m", "base moves"]);
+    r.git(&repo, &["push", "-q", "origin", "main"]);
+    let base = r.git(&repo, &["rev-parse", "HEAD"]);
+    set_pr(&r, &head, "OPEN", "BEHIND", true, CHECK_OK);
+    r.gh_file("merge-auto-on", "");
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    let pushed = r.git(
+        &r.dir().join("origin.git"),
+        &["rev-parse", "refs/heads/banto/demo-x"],
+    );
+    assert_ne!(pushed, head);
+    assert!(r.git_ok(
+        &r.dir().join("origin.git"),
+        &["merge-base", "--is-ancestor", &base, &pushed]
+    ));
+    assert!(
+        r.gh_calls().contains(&format!(
+            "pr merge 7 --auto --match-head-commit {pushed} --squash"
+        )),
+        "{:?}",
+        r.gh_calls()
+    );
+}
+
+/// A failed required check is the lead's to decide: land stops (exit 17) with the why word and merges nothing
+#[test]
+fn land_stops_on_failed_required_checks() {
+    let r = Repo::new();
+    let head = auto_on(&r);
+    set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_OK);
+    set_required(&r, r#"[{"name":"ci","bucket":"fail"}]"#);
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::CHECKS_FAILED)),
+        "{}",
+        o.stdout
+    );
+}
+
+/// Without the merge approval, land stops before it: the final draft, and nothing is merged or turned on
+#[test]
+fn land_without_approval_ends_before_the_merge() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head"), None);
 }
