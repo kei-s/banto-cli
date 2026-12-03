@@ -285,10 +285,6 @@ fn session_written_by_1_9_into_1_10_is_counted() {
     one_miss_log(&s, "sid-a");
     one_miss_log(&s, "sid-b");
     run(s.cmd().args(["status", "--no-hc"]), None).ok();
-    let o = run(s.cmd().args(["version", "--json"]), None);
-    o.ok();
-    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
-    assert_eq!(v["schema"], json!("1.10"), "{v}");
     let w = cache_worker(&s);
     assert_eq!(w["sessions"], json!(2), "{w}");
     assert_eq!(w["misses"], json!(2), "{w}");

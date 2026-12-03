@@ -16,7 +16,7 @@ terminal while a newer one is installed), so this happens.
   the steps every time), the same pattern as the 1.9 step, whose `done` checks the data.
 - The step's SQL is safe to run again: `CREATE TABLE IF NOT EXISTS` and `INSERT OR IGNORE` of the current sessions.
   The time first seen of a copied row is `coalesce(status_at, 0)`, as for the first copy.
-- The recorded schema version stays 1.10; it is only raised, never lowered. No new table, column or schema bump.
+- The step does not change the recorded schema version; it is only raised, never lowered. No new table, column or schema bump.
 
 ## Options not chosen
 
