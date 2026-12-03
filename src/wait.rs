@@ -320,6 +320,15 @@ pub fn unreported_workers(conn: &Connection, job: &str) -> Res<BTreeMap<String, 
 /// The path of the lock of a wait for messages (characters in job and recipient other than letters, digits, `-` and `_`
 /// become `_`).
 pub fn wait_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
+    lock_path(root, "wait", job, addr)
+}
+
+/// The path of the send lock of (job, recipient), named like [`wait_lock_path`].
+fn send_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
+    lock_path(root, "send", job, addr)
+}
+
+fn lock_path(root: &Path, kind: &str, job: &str, addr: &str) -> PathBuf {
     let safe: String = format!("{job}-{addr}")
         .chars()
         .map(|c| {
@@ -330,7 +339,7 @@ pub fn wait_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
             }
         })
         .collect();
-    root.join(names::LOCKS_DIR).join(format!("wait-{safe}"))
+    root.join(names::LOCKS_DIR).join(format!("{kind}-{safe}"))
 }
 
 /// The held lock of a wait for messages (job, recipient): while it lives, delivery leaves new messages to the wait
@@ -362,6 +371,44 @@ pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<WaitLock>
 pub fn waiting_for_message(root: &Path, job: &str, addr: &str) -> bool {
     let path = wait_lock_path(root, job, addr);
     let Ok(f) = fs::OpenOptions::new().write(true).open(&path) else {
+        return false;
+    };
+    matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+/// The held send lock of (job, recipient): a delivery holds it inside the recipient's delivery lock from the moment it
+/// decides to push (it saw no wait, or the recipient is an Agent SDK host) until it ends, so it left nothing to a wait.
+/// A wait at its limit that finds the delivery lock held returns without waiting for such a delivery ([`sending`]).
+/// Dropping it removes the file, then lets the lock go.
+#[derive(Debug)]
+pub struct SendLock {
+    file: File,
+    path: PathBuf,
+}
+
+impl Drop for SendLock {
+    fn drop(&mut self) {
+        // removed while held, so no file is left behind; a wait that opened it before sees it free once the lock goes
+        let _ = fs::remove_file(&self.path);
+        let _ = self.file.unlock();
+    }
+}
+
+/// Takes the send lock of (job, recipient). Only a delivery holding the recipient's delivery lock takes it, so the only
+/// other holder is a wait's short look ([`sending`]).
+pub fn send_lock(root: &Path, job: &str, addr: &str) -> Res<SendLock> {
+    let path = send_lock_path(root, job, addr);
+    let file = crate::sys::open_lock(&path)?;
+    file.lock()?;
+    Ok(SendLock { file, path })
+}
+
+/// Whether a delivery to (job, recipient) holds the send lock now. False when the file is missing or cannot be opened.
+fn sending(root: &Path, job: &str, addr: &str) -> bool {
+    let Ok(f) = fs::OpenOptions::new()
+        .write(true)
+        .open(send_lock_path(root, job, addr))
+    else {
         return false;
     };
     matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock))
@@ -700,11 +747,22 @@ pub fn wait(
             // The read and its sent record happen inside the recipient's delivery lock, and the wait lock goes only
             // after them: a delivery that saw the wait lock held has ended before this read (its message is seen), one
             // that comes during it finds the delivery lock held and sends nothing (the wait's return makes the
-            // recipient read), and one after it sees the sent record when it reads again
+            // recipient read), and one after it sees the sent record when it reads again.
+            // When the delivery lock is held by a delivery that pushes (it holds the send lock), return without the
+            // read and do not wait for its send: it saw no wait lock, so it took the delivery lock before this wait
+            // took the wait lock and has held it since; no delivery left a message to this wait, and what it pushes is
+            // not returned here
             let _deliver = match (&lock, job) {
                 (Some(_), Some(r)) => {
                     match l.read(|tx| crate::context::latest_term(tx, addr, Some(r)))? {
-                        Some(t) => Some(deliver::deliver_lock(&l.root, &t.name)?),
+                        Some(t) => match deliver::try_deliver_lock(&l.root, &t.name)? {
+                            Some(f) => Some(f),
+                            None if sending(&l.root, r, addr) => {
+                                drop(lock);
+                                return Ok(None);
+                            }
+                            None => Some(deliver::deliver_lock(&l.root, &t.name)?),
+                        },
                         None => None,
                     }
                 }
