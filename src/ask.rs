@@ -112,11 +112,13 @@ pub struct Ask {
     pub withdrawn_why: Option<String>,
     /// The conversation last woken for it before it was seen (`woke_session`; [`to_wake`] reads it)
     pub woke_session: Option<String>,
+    /// How many conversations it woke before it was seen (`wakes`; [`to_wake`] stops at [`crate::limits::ASK_WAKES_MAX`])
+    pub wakes: i64,
     pub seen_at: Option<i64>,
 }
 
 /// The columns [`row`] reads (`session` and `woke_at` are written for the record but no judgment reads them).
-const COLS: &str = "id, at, job, ref, asker, questions, state, answers, answered_at, answered_by, withdrawn_why, woke_session, seen_at";
+const COLS: &str = "id, at, job, ref, asker, questions, state, answers, answered_at, answered_by, withdrawn_why, woke_session, seen_at, wakes";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Ask> {
     let qs: String = r.get(5)?;
@@ -136,6 +138,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Ask> {
         withdrawn_why: r.get(10)?,
         woke_session: r.get(11)?,
         seen_at: r.get(12)?,
+        wakes: r.get(13)?,
     })
 }
 
@@ -734,17 +737,29 @@ pub fn answered_open(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
     Ok(rows)
 }
 
+/// The oldest answered ask on message `ref_id` that the banto has not read (`seen_at`) or relayed ([`Relayed`]). The
+/// banto's `post answer <ref_id>` is refused while there is one, so that it reads the user's answer first
+/// (`message::post_answer`; spec/Wake.qnt BantoAnswer).
+pub fn unread_answer_on(conn: &Connection, ref_id: i64) -> Res<Option<Ask>> {
+    Ok(answered(conn)?
+        .into_iter()
+        .find(|(a, r)| r.is_none() && a.seen_at.is_none() && a.ref_ == Some(ref_id))
+        .map(|(a, _)| a))
+}
+
 /// The asks of the wake notice. Whether to wake is decided by an ask that is answered, not yet read or relayed by the
 /// banto ([`Relayed`]) and not yet woken in conversation `sid` (with `only`, just that ask); when there is one, the
 /// notice names all of [`answered_open`] (also the ones woken or read before but not relayed: `only` narrows the
-/// trigger, not the list). Until it is read (`seen_at`), an ask wakes once per conversation
-/// ([`crate::deliver::wake_ask`], `sdk::after_idle`; [`transition::woke`]).
+/// trigger, not the list). Until it is read (`seen_at`), an ask wakes once per conversation and at most
+/// [`crate::limits::ASK_WAKES_MAX`] times over all conversations ([`crate::deliver::wake_ask`], `sdk::after_idle`;
+/// [`transition::woke`]).
 pub fn to_wake(conn: &Connection, sid: &str, only: Option<i64>) -> Res<Vec<Ask>> {
     let all = answered(conn)?;
     let due = all.iter().any(|(a, r)| {
         r.is_none()
             && a.seen_at.is_none()
             && a.woke_session.as_deref() != Some(sid)
+            && a.wakes < crate::limits::ASK_WAKES_MAX
             && only.is_none_or(|o| a.id == o)
     });
     if !due {
@@ -865,12 +880,16 @@ pub(crate) mod transition {
     }
 
     /// answered, not seen -> woken in conversation `sid` (`woke_at`, `woke_session`): the SDK banto took the wake
-    /// notice (Posted). Not for asks already seen.
+    /// notice (Posted). Not for asks already seen. `wakes` counts the asks the notice woke for: not woken in `sid` yet
+    /// and under [`crate::limits::ASK_WAKES_MAX`] (the ones [`super::to_wake`] takes as a trigger), not the others it
+    /// names.
     pub fn woke(conn: &Connection, ids: &[i64], sid: &str, now: i64) -> Res<()> {
         for id in ids {
             conn.execute(
-                "UPDATE asks SET woke_at=?2, woke_session=?3 WHERE id=?1 AND seen_at IS NULL",
-                params![id, now, sid],
+                "UPDATE asks SET woke_at=?2, woke_session=?3,
+                   wakes = wakes + (woke_session IS NOT ?3 AND wakes < ?4)
+                 WHERE id=?1 AND seen_at IS NULL",
+                params![id, now, sid, crate::limits::ASK_WAKES_MAX],
             )?;
         }
         Ok(())

@@ -1559,7 +1559,8 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 
 /// `bnt sdk tick <terminal> --epoch N` (the banto's host, on its timer while idle): one wake ([`tick_wake`]: the
 /// rewake for answered asks not relayed, else the stale notice, else the held jobs' PRs), else the free-slot wake
-/// ([`queue_wake`]). It never writes the state. A closed or lost conversation, or another epoch, does nothing.
+/// ([`queue_wake`]). Before that it hands the messages of a killed wait to a redelivery child
+/// ([`deliver::hand_back_lost_waits`]). It never writes the state. A closed or lost conversation, or another epoch, does nothing.
 fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     let a = Args::parse(rest, &["epoch"], &[], usage)?;
     let term = one_term(&a, usage)?;
@@ -1573,6 +1574,10 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         );
         return Ok(());
     }
+    // the messages of a wait that was killed go back and out at once (the same look as the terminal watcher's; a child
+    // delivers them, so the tick's one input stays the banto's)
+    let lost = deliver::hand_back_lost_waits(&mut l, timefmt::now_ms(), deliver::minute_ms(env))?;
+    deliver::spawn_redeliver(env, &lost, 0)?;
     // One input per tick (`wake::Surface::Sdk`): the rewake for an answer the user is waiting on comes first, the
     // free-slot wake last
     let d = match tick_wake(&mut l, env, term)? {

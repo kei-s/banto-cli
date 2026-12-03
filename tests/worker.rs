@@ -2771,6 +2771,63 @@ fn slot_on_term_stops_command_group_and_frees_slot() {
     run(&mut c, None).ok();
 }
 
+/// A `bnt slot` killed with KILL cannot stop its command (it runs in its own session). The slot stays taken until the
+/// command ends, so no other `bnt slot` runs beside it (spec/Slots.qnt CHILD_OUTLIVES)
+#[test]
+fn slot_stays_taken_while_command_of_killed_holder_runs() {
+    use std::os::unix::process::CommandExt as _;
+    let s = lab("scratch");
+    one_slot(&s);
+    let go = s.dir.join("go");
+    let pidf = s.dir.join("slot-cmd.pid");
+    let mut c = herd(&s);
+    c.process_group(0).args([
+        "slot",
+        "--",
+        &format!(
+            "echo $$ > '{}'; {}",
+            pidf.display(),
+            verify_until(&go, "true")
+        ),
+    ]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(20), || fs::read_to_string(&pidf)
+            .is_ok_and(|p| p.ends_with('\n'))),
+        "the command does not start"
+    );
+    let pid = fs::read_to_string(&pidf).unwrap().trim().to_string();
+    // SAFETY: only sends KILL to the bnt slot this test started
+    unsafe {
+        libc::kill(libc::pid_t::try_from(bg.pid()).unwrap(), libc::SIGKILL);
+    }
+    bg.child.as_mut().unwrap().wait().unwrap();
+    assert!(pid_alive(&pid), "the command ended with its holder");
+    let mark = s.dir.join("second-ran");
+    let mut c = herd(&s);
+    c.env(names::env_var("SLOT_WAIT_MS"), "0").args([
+        "slot",
+        "--",
+        &format!("touch '{}'", mark.display()),
+    ]);
+    let o = run(&mut c, None);
+    fs::write(&go, "").unwrap();
+    o.fails(16);
+    assert!(!mark.exists(), "a second command ran beside the first");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || !pid_alive(&pid)),
+        "the command was left running"
+    );
+    let mut c = herd(&s);
+    c.env(names::env_var("SLOT_WAIT_MS"), "0").args([
+        "slot",
+        "--",
+        &format!("touch '{}'", mark.display()),
+    ]);
+    run(&mut c, None).ok();
+    assert!(mark.exists());
+}
+
 #[test]
 fn verify_integration_runs_all_task_verifies_in_integration_worktree() {
     let s = lab("repo");

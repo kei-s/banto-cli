@@ -19,6 +19,8 @@ src/wake.rs spec/Wake.qnt
 src/hook.rs spec/Wake.qnt
 src/hook/hcstatus.rs spec/Wake.qnt
 src/askrelay.rs spec/Wake.qnt
+# the asks: their wakes (to_wake, woke), whether they are relayed (Relayed) and read (unread_answer_on)
+src/ask.rs spec/Wake.qnt
 src/heldpr.rs spec/Wake.qnt
 src/queue.rs spec/Wake.qnt
 src/sdk.rs spec/Wake.qnt
