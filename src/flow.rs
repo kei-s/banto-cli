@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
-use crate::error::{Code, Fail, Res};
+use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::gh::{FEEDBACK_KINDS, PrState, PrView, gh_bin, gh_json, gh_ok, pr_view};
 use crate::ext::git::{branch_head, git, git_ok, is_ancestor, is_git, same_sha};
 use crate::ext::proc::{Ran, gh_timeout, run_ext};
@@ -420,7 +420,8 @@ fn merge_task(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<MergeOut> {
             format!(
                 "ask the worker to merge in: echo 'Merge in the integration branch {int}, resolve the conflicts ({list}), pass verify, then report' | {BIN} post rework {task}"
             ),
-        ));
+        )
+        .with_reason(Reason::MergeConflict));
     }
     let new_head = git_ok(&iwt, &["rev-parse", "HEAD"], "rev-parse")?
         .stdout

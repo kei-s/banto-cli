@@ -2,13 +2,14 @@
 # An instance named *Base: the safety properties with the inductive invariant Ind. Any other: every reachable state;
 # with pass, all its invariants hold; with invariant:<name>, it is a broken variant and <name> must break.
 
-# Mail: messages, delivery and the waits for them
+# Mail: messages, delivery and the waits for them (bnt land's too)
 Mail MailBase pass
 Mail MailLeadRead pass
 Mail MailLeadWait pass
 Mail MailWorkerRead pass
 Mail MailWorkerWait pass
 Mail MailLeadStop pass
+Mail MailLandWait pass
 Mail MailReadBeforePrint invariant:ReadIsDelivered
 Mail MailUnlockBeforeReread invariant:NoSendWhileWaiting
 Mail MailBgWaitDies invariant:SentMeansSomeoneWillRead
@@ -19,6 +20,8 @@ Mail MailLateSend invariant:UnreadReadWithinK
 Mail MailSlowWait invariant:WaitReturnsOnMail
 Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
+Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
+Mail MailLandMarksEarly invariant:ReadIsDelivered
 Mail MailWaitWorkerOnly invariant:WaitReturnsOnStop
 Mail MailWaitOnSend invariant:NoWaitOnSend
 Mail MailSendGap invariant:NoSendWhileWaiting
@@ -109,12 +112,13 @@ Handoff HandoffWakeKeepsMark invariant:NoteGivenOnce
 Handoff HandoffTodayClearSilent invariant:NewBantoReadsWithinK
 Handoff HandoffTodaySwapSilent invariant:NewBantoReadsWithinK
 
-# Slots: the VERIFY slots, their queue, the steps, the load gate and pause
+# Slots: the VERIFY slots, their queue, the steps, the load gate, pause and a land that runs its verify
 Slots SlotsBase pass
 Slots SlotsVerifySlot pass
 Slots SlotsVerifyWorker pass
 Slots SlotsTwoBase pass
 Slots SlotsTwo pass
+Slots SlotsLandSlot pass
 Slots SlotsNoFlock invariant:AtMostNSlots
 Slots SlotsNoQueueCheck invariant:QueueOrder
 Slots SlotsTwoNoQueueCheck invariant:QueueOrder
@@ -123,4 +127,5 @@ Slots SlotsDeadStep invariant:NoStuckStep
 Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart
 Slots SlotsPauseBlocksWorker invariant:NoStuckStep
 Slots SlotsNoGateWake invariant:NoStuckStep
+Slots SlotsLandHandsBack invariant:ReservedRuns
 Slots SlotsChildOutlives invariant:AtMostNSlots
