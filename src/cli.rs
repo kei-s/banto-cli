@@ -72,7 +72,7 @@ Commands:
   post request <job> [--wait-ok] [--external-file <path>]
                                       banto → lead (body on stdin)
   post stop <job>                     banto → lead (body on stdin)
-  start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B]
+  start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--branch <name>]
         [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--rollback '<how to roll back>'] [--force]
         [--external-file <path>] [<repo>] <short> <theme>
                                       start a lead (banto. Job text on stdin. --mcp allows MCP. --web allows WebFetch and the like. --artifact

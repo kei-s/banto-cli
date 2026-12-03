@@ -123,6 +123,8 @@ pub struct StartSpec {
     pub project: String,
     pub model: String,
     pub base: Option<String>,
+    /// `--branch`: the integration branch (None: [`names::BRANCH_PREFIX`]`<theme>`)
+    pub branch: Option<crate::startargs::BranchName>,
     pub wait_ok: bool,
     pub declare: Option<Declare>,
     /// what the job may use: MCP (`--mcp`: the lead, workers and reviewers start without `--strict-mcp-config`, and
@@ -249,6 +251,43 @@ pub fn parallel_notice(p: &[Parallel]) -> Vec<String> {
     v
 }
 
+/// The integration branch of a new job of kind repo or machine: `--branch`, else [`names::BRANCH_PREFIX`]`<theme>`. The
+/// ledger row (jobs.branch) is how bnt knows the branch is the job's own, so a name another job not done holds in the same
+/// repo is refused (exit 2), and so is a `--branch` equal to the base or a branch every job guards.
+fn integration_branch(conn: &Connection, spec: &StartSpec, base: &str) -> Res<String> {
+    let branch = match &spec.branch {
+        Some(b) => {
+            let b = b.as_str();
+            if b == base || crate::pretool::MAIN_BRANCHES.contains(&b) {
+                return Err(Fail::usage(
+                    format!("--branch {b} is the base or a main branch, not an integration branch"),
+                    format!(
+                        "give another name to --branch, or leave it out for {}{}",
+                        names::BRANCH_PREFIX,
+                        spec.theme
+                    ),
+                ));
+            }
+            b.to_string()
+        }
+        None => format!("{}{}", names::BRANCH_PREFIX, spec.theme),
+    };
+    let holder: Option<String> = conn
+        .query_row(
+            "SELECT name FROM jobs WHERE repo=?1 AND branch=?2 AND state<>'done'",
+            params![spec.repo, branch],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(other) = holder {
+        return Err(Fail::usage(
+            format!("branch {branch} is the integration branch of job {other} in the same repo"),
+            "give another name to --branch (or another theme), or start after that job is done",
+        ));
+    }
+    Ok(branch)
+}
+
 /// Start (none → starting). The concurrency, overlapping declarations (exit 12), the same short (exit 2). Writes the job,
 /// its first message, the declaration and the lead's terminal and bind.
 #[allow(clippy::too_many_arguments)]
@@ -310,18 +349,16 @@ pub fn start_tx(
         }),
     )?;
     let now = timefmt::now_ms();
-    let branch = match spec.kind {
-        JobKind::Repo | JobKind::Machine => Some(format!("{}{}", names::BRANCH_PREFIX, spec.theme)),
-        JobKind::Scratch | JobKind::External => None,
-    };
-    let base = match spec.kind {
+    let (branch, base) = match spec.kind {
         JobKind::Repo | JobKind::Machine => {
-            Some(spec.base.clone().unwrap_or_else(|| match &spec.repo {
+            let base = spec.base.clone().unwrap_or_else(|| match &spec.repo {
                 Some(repo) => crate::ext::git::default_base(std::path::Path::new(repo)),
                 None => crate::limits::BASE_DEFAULT.into(),
-            }))
+            });
+            let branch = integration_branch(conn, spec, &base)?;
+            (Some(branch), Some(base))
         }
-        JobKind::Scratch | JobKind::External => None,
+        JobKind::Scratch | JobKind::External => (None, None),
     };
     let t1 = jobstate::next(None, JobEvent::Start).map_err(Refusal::bug)?;
     conn.execute(
