@@ -267,7 +267,7 @@ fn upgrade_from_1_9_keeps_the_current_session() {
     let o = run(s.cmd().args(["version", "--json"]), None);
     o.ok();
     let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
-    assert_eq!(v["schema"], json!("1.10"), "{v}");
+    assert_eq!(v["schema"], json!("1.11"), "{v}");
     let w = cache_worker(&s);
     assert_eq!(w["sessions"], json!(1), "{w}");
     assert_eq!(w["misses"], json!(1), "{w}");

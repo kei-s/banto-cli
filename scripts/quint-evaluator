@@ -1,6 +1,6 @@
 #!/bin/sh
 # quint-evaluator: puts the Rust evaluator of quint into QUINT_HOME once, downloaded with gh and its token, before
-# mise run spec. The workflows run it (ci.yml, spec.yml); on a development machine quint has it already.
+# mise run spec. spec.yml runs it; on a development machine quint has it already.
 #
 #   GH_TOKEN=<token> scripts/quint-evaluator
 #
