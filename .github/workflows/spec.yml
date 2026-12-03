@@ -5,7 +5,7 @@
 # - verify: scripts/spec-verify in a matrix of jobs that run at the same time, each a part of spec/expect.txt (its
 #   args). Together they run every line, each once: scripts/check-spec-jobs.sh (mise run lint) checks it
 # - spec: one result for the protection of main; it fails when models or any verify job did not pass
-# The split and its times: docs/decisions/20261201-stage-30-spec-matrix.md
+# The split and its times: docs/decisions/20261203-spec-matrix-6min.md
 name: spec
 
 on:
@@ -65,8 +65,8 @@ jobs:
   verify:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
-    # the slowest job of the matrix took up to 10 and a half minutes in successful runs, and quint verify varies from run
-    # to run; the margin is wide so that a slow normal run is not cut
+    # the slowest job of the matrix (MailLeadRead alone) should take up to about 10 minutes in successful runs, and
+    # quint verify varies from run to run; the margin is wide so that a slow normal run is not cut
     timeout-minutes: 40
     # the same as models: no install of the other tools of mise.toml
     env:
@@ -75,14 +75,21 @@ jobs:
       # every job runs to its end, so one run shows every result that differs from spec/expect.txt
       fail-fast: false
       matrix:
-        # the names for scripts/spec-verify: a module or an instance runs its lines, -<name> leaves them out. About 6
-        # minutes or less each (the seconds of each line on ubuntu-24.04: the decision record above)
+        # the names for scripts/spec-verify: a module or an instance runs its lines, -<name> leaves them out. The first
+        # three are one line each, longer than 4 and a half minutes alone (up to about 10, 8.5 and 7 minutes with the
+        # set up); the others have at most 270 s of lines, so about 6 minutes or less each. A new line goes to the job
+        # that names its module whole. The seconds of each line on ubuntu-24.04: the decision record above
         include:
+          - args: MailLeadRead
           - args: ApprovalAll
-          - args: SlotsTwoBase Approval -ApprovalAll
-          - args: MailLeadRead MailWorkerRead Handoff
-          - args: Mail -MailLeadRead -MailWorkerRead Wake
-          - args: Slots -SlotsTwoBase JobLife
+          - args: MailWorkerRead
+          - args: JobLife MailLeadWait MailWorkerWait
+          - args: Approval -ApprovalAll -ApprovalBase -ApprovalTodayHeadByAnswerTime
+          - args: Handoff MailSlowWait
+          - args: SlotsTwoBase ApprovalBase ApprovalTodayHeadByAnswerTime
+          - args: Mail -MailLeadRead -MailWorkerRead -MailLeadWait -MailSlowWait -MailWorkerWait -MailBase -MailBgWaitFound
+          - args: Wake MailBase
+          - args: Slots -SlotsTwoBase MailBgWaitFound
     name: verify ${{ matrix.args }}
     steps:
       - name: the cache folder of the job
