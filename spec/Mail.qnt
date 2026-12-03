@@ -1168,9 +1168,9 @@ module MailWorkerWait {
 }
 
 // every state of a lead's wait with a worker and a reviewer that may stop or end: WaitReturnsOnStop with its bound.
-// K_STOP is the smallest bound that passes (9 breaks)
+// K_STOP is the smallest bound that passes (10 breaks: main's PartyGated adds one step of the lead)
 module MailLeadStop {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 10,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 11,
     P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1471,7 +1471,7 @@ module MailWaitOnSend {
 
 // a lead's wait returns for a stopped worker only (a reviewer that stops without reporting is left until the limit)
 module MailWaitWorkerOnly {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 10,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 11,
     P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1497,7 +1497,7 @@ module MailWaitWorkerOnly {
 // a lead's wait returns for an ended worker each time, also when it already returned for it or the gate holds its
 // relaunch (the code before wait::stop_unseen)
 module MailStaleGone {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 10,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,

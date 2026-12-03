@@ -31,11 +31,19 @@ again and again (`MailTodayStaleGone` broke `NoReturnForOldStop`).
   terminal a new status time, so the stop has a new time and no launch row is needed), and not while the gate holds
   the relaunch of that worker (`loadgate::pending_refusals`; the wait waits for the gate). `wait::stop_unseen` holds
   both checks, and `wait::tell_stop` checks again inside the write that records the mark, so two waits at the same
-  time do not both return. The events op is `names::OP_STOP_TOLD` (data `term` and `since`); `OP_GONE_TOLD` is gone.
+  time do not both return. The events op is `names::OP_STOP_TOLD` (data `term` and `since`).
+- What this changes in `docs/decisions/20261203-lead-wait-gone-once.md` (now superseded by this record): the mark
+  `op=gone-told` is merged into `op=stop-told`, and the names it gives no longer exist (`names::OP_GONE_TOLD`,
+  `wait::gone_unseen` and `wait::tell_gone` are now `names::OP_STOP_TOLD`, `wait::stop_unseen` and `wait::tell_stop`).
+  Its gate rule is kept as it was. Old `op=gone-told` rows in a ledger are not read any more: after the upgrade, a
+  worker that ended before it is told once more (when the gate does not hold its relaunch), and then not again.
 - The threshold stays `BANTO_WORKER_IDLE_MS` (5 minutes by default) for reviewers too. A reviewer that is still reading
   is working in hc and does not count as stopped.
-- In the model, `WaitReturnsOnStop` gets a bound `K_STOP` (10, the smallest that passes; checked in `MailLeadStop`), and
-  the two "today" instances become the broken variants `MailWaitWorkerOnly` and `MailStaleGone` (main moved
+- In the model, `WaitReturnsOnStop` gets a bound `K_STOP` (11, the smallest that passes; checked in `MailLeadStop`).
+  It was 10 before the merge with main: main's `PartyGated` (the gate refuses the relaunch of an ended worker) adds one
+  step of the lead, and with 10 the check finds a run of depth 16 where a reviewer stops, a worker ends, its relaunch
+  is refused, and the wait returns for the reviewer 11 steps after its stop. The waiting of the code did not change.
+  The two "today" instances become the broken variants `MailWaitWorkerOnly` and `MailStaleGone` (main moved
   `MailStaleGone` too; the merged model has one line for it, with main's `PartyGated` and `K_TELL`).
 
 ## Options not chosen
