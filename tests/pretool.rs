@@ -164,7 +164,6 @@ fn lead_and_user_claude_pass_everything() {
         "hc interrupt t1",
         "hc run --no-parent -- claude",
         "gh pr create --title t --body b",
-        "claude -p hi",
         // heavy checks may run without bnt slot -- too
         "mise run ci",
         "mise run ci 2>&1 | tail",
@@ -174,6 +173,8 @@ fn lead_and_user_claude_pass_everything() {
         // a claude not in the ledger (the user's claude)
         assert_eq!(bash(&f, OTHER_PID, cmd, &f.main), None, "user: {cmd}");
     }
+    // a claude not in the ledger may start a child claude (the lead may not: lead_and_banto_cannot_start_child_agents)
+    assert_eq!(bash(&f, OTHER_PID, "claude -p hi", &f.main), None);
     // BANTO_ROLE in the environment decides nothing (the lead's pid passes even with BANTO_ROLE=worker)
     let mut c = f.s.cmd();
     c.env("CLAUDE_PID", LEAD_PID.to_string())
@@ -1128,6 +1129,37 @@ fn lead_is_denied_and_banto_is_asked_for_merge_and_push_to_main() {
         at(WORKER_PID, "git push origin banto/x--y").map(|d| d.0),
         deny
     );
+}
+
+/// A lead or the banto starting a child agent from Bash is denied (the child would run outside the job and its
+/// approvals); their other commands pass.
+#[test]
+fn lead_and_banto_cannot_start_child_agents() {
+    let f = farm();
+    let mut c = f.s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), BANTO_PID.to_string());
+    run(c.args(["banto", "register"]), None).ok();
+    let at = |pid: u32, cmd: &str| decision(&pre_tool(&f.s, Some(pid), &bash_input(cmd, &f.main)));
+    for pid in [LEAD_PID, BANTO_PID] {
+        for cmd in [
+            "claude -p hi",
+            "claude --bare -p hi",
+            "/home/user/.local/bin/claude --resume abc",
+            "nohup claude -p hi > /dev/null 2>&1 &",
+            "bash -c 'claude -p hi'",
+            "npx -y @anthropic-ai/claude-code -p hi",
+        ] {
+            assert_eq!(
+                at(pid, cmd).map(|d| d.0),
+                Some("deny".to_string()),
+                "{pid}: {cmd}"
+            );
+        }
+        for cmd in ["ls reports", "git status", "hc read t1"] {
+            assert_eq!(at(pid, cmd), None, "{pid}: {cmd}");
+        }
+    }
 }
 
 /// While auto-merge is on (jobs.pr_head is set), the lead's plain git push that may send the integration branch is
