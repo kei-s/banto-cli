@@ -109,13 +109,9 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
         ),
         None => None,
     };
-    // the same reading as the lead's bnt wait: BG_TIMEOUT_S and above is the background form with the long limit
-    let long = given.is_some_and(|t| t >= f64::from(wait::BG_TIMEOUT_S));
-    let secs = match given {
-        _ if long => wait::LONG_MAX_S,
-        Some(t) => t,
-        None => wait::TIMEOUT_S,
-    };
+    // the same limit as the lead's bnt wait without --worker (wait::limit); the long limit marks the background form
+    let secs = wait::limit(&Role::Lead, false, given);
+    let long = secs >= wait::LONG_MAX_S;
     let file = match a.val("file") {
         Some(f) => Some(std::path::absolute(PathBuf::from(f)).map_err(|e| {
             Fail::usage(
@@ -607,9 +603,8 @@ impl Land<'_> {
         let mut s = Stop::new(land_why::INTEGRATION_FAILED, msg);
         s.lines = self.verify_lines(l, INTEGRATION)?;
         s.next = Some(format!(
-            "fix it in a worker task (cat rework.md | {BIN} post rework <task>), then {BIN} {} --timeout {} again",
-            names::LAND_CMD,
-            wait::BG_TIMEOUT_S
+            "fix it in a worker task (cat rework.md | {BIN} post rework <task>), then {} again",
+            wait::bg_form(names::LAND_CMD)
         ));
         Ok(End::Stop(s))
     }
@@ -925,11 +920,7 @@ impl Land<'_> {
     /// Prints how it ended: the `Ran: ` lines, the end, the unread messages (marked read after they were written: the
     /// reports land passed and any other), then the Next of next.
     fn finish(&mut self, l: &mut Ledger, end: Res<End>) -> Res<()> {
-        let again = format!(
-            "{BIN} {} --timeout {} once with Bash run_in_background",
-            names::LAND_CMD,
-            wait::BG_TIMEOUT_S
-        );
+        let again = wait::bg_form(names::LAND_CMD);
         // the draft has the Ran: lines under its history
         let mut out = match &end {
             Ok(End::Draft(_)) => Vec::new(),

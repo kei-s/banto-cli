@@ -184,6 +184,7 @@ pub fn help_phase(name: &str) -> String {
     let status = names::STATUS_FILE;
     let bg = wait::BG_TIMEOUT_S;
     let land = names::LAND_CMD;
+    let land_bg = wait::bg_form(land);
     let stopped = names::STOPPED_MARK;
     let wv = wait::bg_step("--verify <task>");
     let wi = wait::bg_step("--integration");
@@ -263,7 +264,7 @@ lead:
 2. Launch a worker: {BIN} worker <task> (copies VERIFY, SETUP, REVIEW and WAVE of the brief to the task table (SCOPE to allow) and makes a worktree. How many run in one wave: the default line of {BIN} next --full).
    If there is no integration branch, git fetch and make it from the tip of origin/<base> (the local base does not move. If the local base is ahead or diverged, or fetch fails, it is made from the local base with a warning)
 3. Put tasks that touch the same files or depend on results in a later wave: the brief's WAVE line or {BIN} task <task> --wave N. next also counts briefs before worker and holds final-ready. If not needed, {BIN} task drop <task> --why '<why>'
-4. Wait: run {BIN} {land} --timeout {bg} once with Bash run_in_background (it waits as {BIN} wait does, runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
+4. Wait: run {land_bg} (it waits as {BIN} wait does, runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
    and returns with {stopped}<why> where you decide). When it returns (the done notice wakes you), read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
    (do not run next or inbox again)
 5. Do not answer a wait for permission (next's phase blocked; if it needs Yes, ask the banto with a question). See the screen with hc read <terminal>;
@@ -2214,9 +2215,8 @@ fn lands(s: &Step) -> bool {
 /// stopped with `phase`.
 fn land_next(by_hand: &str) -> String {
     format!(
-        "run {BIN} {} --timeout {} once with Bash run_in_background (it runs the fixed steps up to the final draft, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
-        names::LAND_CMD,
-        wait::BG_TIMEOUT_S,
+        "run {} (it runs the fixed steps up to the final draft, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
+        wait::bg_form(names::LAND_CMD),
         names::STOPPED_MARK,
         names::land_why::PHASE
     )
@@ -2880,13 +2880,9 @@ fn lead_step(
                 .help(h)
                 .act(Act::Task(s, task.to_string()))
         }
-        None => Next::new(
-            "workers",
-            why,
-            land_next(&format!("{BIN} wait --timeout {}", wait::BG_TIMEOUT_S)),
-        )
-        .help("worker")
-        .act(Act::WaitWorkers),
+        None => Next::new("workers", why, land_next(&wait::bg_form("wait")))
+            .help("worker")
+            .act(Act::WaitWorkers),
     };
     n.lines = lines;
     n.lines.extend(bad_lines);
