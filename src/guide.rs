@@ -658,12 +658,15 @@ pub fn lead_inputs(
     let root = l.root.clone();
     let (stopped, blocked) = worker_peers(l, env, job)?;
     let (r, head) = l.read(|tx| Ok((records::must_job_full(tx, job)?, flow::pr_head(tx, job)?)))?;
-    let pr = head.and_then(|_| read_pr(env, &root, &r));
+    let mut pr = head.as_ref().and_then(|_| read_pr(env, &root, &r));
+    if let Some(v) = pr.as_mut().and_then(|p| p.view.as_mut()) {
+        flow::note_checks(l, job, v)?;
+    }
     let banto_repo = r
         .repo
         .as_deref()
         .is_some_and(|p| is_banto_repo(Path::new(p)));
-    let merged = pr.as_ref().and_then(MergedPr::of);
+    let merged = pr.as_ref().and_then(|p| MergedPr::of(p, head.as_deref()));
     let history = merged
         .as_ref()
         .filter(|_| banto_repo)
@@ -723,11 +726,13 @@ pub struct MergedPr {
     pub number: u64,
     pub url: String,
     pub sha: String,
+    /// [`flow::merged_head_line`]: the PR head GitHub merged is not the approved one
+    pub moved: Option<String>,
 }
 
 impl MergedPr {
-    /// the merge commit when MERGED and readable
-    fn of(p: &PrRead) -> Option<MergedPr> {
+    /// the merge commit when MERGED and readable; `approved` is the ledger's pr_head
+    fn of(p: &PrRead, approved: Option<&str>) -> Option<MergedPr> {
         let v = p.view.as_ref()?;
         if v.state != crate::ext::gh::PrState::Merged {
             return None;
@@ -736,6 +741,7 @@ impl MergedPr {
             number: p.number,
             url: p.url.clone(),
             sha: v.merge_commit.clone()?,
+            moved: flow::merged_head_line(v.head.as_deref(), approved),
         })
     }
 }
@@ -1094,6 +1100,7 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
         "State: {}, mergeStateStatus {ms}, auto-merge {am}",
         v.state
     ));
+    n.lines.extend(flow::missing_line(v));
     if watch == flow::Watch::Serial {
         n.lines.push(format!(
             "Waiting for the serial merge (a repo that does not allow auto-merge. When GitHub shows the PR mergeable (mergeStateStatus {}), merge with {BIN} automerge enable)",
@@ -1141,7 +1148,13 @@ fn install_next(
         )
         .help("installed");
         n.lines.push(format!("PR: {}", m.url));
-        n.lines.push(install_draft(&r.name, history, skip));
+        n.lines.extend(m.moved.clone());
+        let draft = install_draft(&r.name, history, skip);
+        // the merged head differs: the info the banto reads carries it too
+        n.lines.push(match &m.moved {
+            Some(line) => format!("{draft}. {line}"),
+            None => draft,
+        });
         return Ok(n);
     }
     let repo = r.repo.as_deref().unwrap_or("<repo>");
@@ -1183,6 +1196,7 @@ fn install_next(
     }
     .help("install");
     n.lines.push(format!("PR: {}", m.url));
+    n.lines.extend(m.moved.clone());
     if let Some(c) = &cmd {
         n.lines.push(format!("install: {c}"));
     }
@@ -2371,6 +2385,7 @@ fn pr_merged_next(m: &MergedPr) -> Next {
     )
     .help("finish");
     n.lines.push(format!("PR: {}", m.url));
+    n.lines.extend(m.moved.clone());
     n
 }
 
@@ -3083,6 +3098,7 @@ mod tests {
             number: 7,
             url: "https://example.invalid/pr/7".into(),
             sha: SHA.into(),
+            moved: None,
         };
         install_next(&l.conn, &r, &m, ask, None, None).unwrap()
     }
@@ -3096,6 +3112,7 @@ mod tests {
             number: 7,
             url: "https://example.invalid/pr/7".into(),
             sha: SHA.into(),
+            moved: None,
         };
         let h = InstallHistory {
             ok: Some(("2026-11-18".into(), "abc1234".into())),
@@ -3176,6 +3193,7 @@ mod tests {
             number: 7,
             url: "https://example.invalid/pr/7".into(),
             sha: sha.into(),
+            moved: None,
         };
         let skip =
             (!touches_install_targets(&t.0.join("repo"), sha)).then_some(InstallSkip::Untouched);
