@@ -237,6 +237,24 @@ impl Land<'_> {
                             return Ok(End::NotYet("the workers are working; nothing came".into()));
                         }
                         Some(Came::Sending) => return Ok(End::Sending),
+                        // the wait returns once for this stop (it records it told), and the Next has no step for a
+                        // reviewer: land stops here with the wait's notice, or the lead would never see it
+                        Some(Came::Stopped(wait::Party::Reviewer(task), term, p)) => {
+                            let who = wait::Party::Reviewer(task.clone());
+                            let n = wait::stopped_notice(
+                                &who,
+                                &term,
+                                p,
+                                wait::worker_idle_after(self.env),
+                            );
+                            let mut s = Stop::new(
+                                land_why::WORKER_STOPPED,
+                                format!("the reviewer of {task} stopped without a report"),
+                            );
+                            s.lines = vec![n.came];
+                            s.next = Some(n.hand);
+                            return Ok(End::Stop(s));
+                        }
                         Some(Came::Message(u))
                             if u.iter().any(|(_, k, ..)| *k != MessageKind::Report) =>
                         {
