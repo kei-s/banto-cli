@@ -9,13 +9,14 @@
 //!   verify that did not run for lack of a slot (busy) joins the VERIFY slot queue ([`crate::slotq`]) and returns once it
 //!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
 //!   it waits for a permission, or it went down; without a name, when one waits for a permission (now) or went down after
-//!   the wait began. An awaiting worker ([`unreported_workers`]) returns without a name even when it was already down at
-//!   the start (to restart it), once per launch: the return is written in the ledger ([`names::OP_GONE_TOLD`]) and a
-//!   later wait does not return on the same launch again ([`gone_unseen`]); nor while the gate holds the relaunch of
-//!   that task (a worker step it refused, [`loadgate::pending_refusals`]; the wait waits for the gate instead). bnt next
-//!   still shows the worker. When an awaiting worker's terminal stays stopped ([`worker_stopped_since`]) for
-//!   `BANTO_WORKER_IDLE_MS` ([`WORKER_IDLE_MS`] by default), it returns without a name and with `--worker`
-//!   ([`Came::Stopped`]; the time is counted within the call)
+//!   the wait began. An awaiting worker or reviewer ([`unreported_workers`]) returns without a name even when it was
+//!   already down at the start (to restart it), once per stop: the return is written in the ledger
+//!   ([`names::OP_STOP_TOLD`], the terminal and the stop time) and a later wait does not return for the same stop again
+//!   ([`stop_unseen`]); nor while the gate holds the relaunch of that worker (a worker step it refused,
+//!   [`loadgate::pending_refusals`]; the wait waits for the gate instead). bnt next still shows it. When its terminal
+//!   stays stopped ([`worker_stopped_since`]) for `BANTO_WORKER_IDLE_MS` ([`WORKER_IDLE_MS`] by default), it returns
+//!   without a name (once per stop, as above) and with `--worker` ([`Came::Stopped`]; the time is counted within the
+//!   call)
 //! - A wait for messages (`--message` or no name, within a job) holds `locks/wait-<job>-<recipient>` while it waits.
 //!   Delivery ([`deliver::deliver_to`]) does not hc send while the lock is held ([`waiting_for_message`]): when the lead
 //!   runs wait with run_in_background and is idle, the hc send and the wait's completion would wake it twice. When the
@@ -80,27 +81,28 @@ pub fn worker_idle_after(env: &Env) -> Duration {
     )
 }
 
-/// Since when (ms) the awaiting worker `task` (terminal `term`, now `peer`) has been stopped without reporting, or None
-/// if it is not stopped now. The one judgment for bnt wait and bnt next:
+/// Since when (ms) the awaiting worker or reviewer (terminal `term`, now `peer`, owing a report since `from`;
+/// [`Awaited`]) has been stopped without reporting, or None if it is not stopped now. The one judgment for bnt wait and
+/// bnt next:
 ///
-/// - hc idle, done or error ([`Peer::is_idle_like`]): stopped since terms.status_at (when the state last changed)
+/// - hc idle, done or error ([`Peer::is_idle_like`]), or gone: stopped since terms.status_at (when the state last
+///   changed)
 /// - no hc status ([`Peer::Other`]; worker terminals do not report to hc): stopped only if the last of bnt's own hooks
 ///   was a Stop that ended the turn (meta [`names::TURN_END_META`] of the terminal's bind), since that Stop.
 ///   A PreToolUse or SessionStart after it removes the mark (a long foreground Bash is not stopped)
-/// - anything else (working, blocked, gone): not stopped
+/// - anything else (working, blocked): not stopped
 ///
-/// The start is never before the last rework or answer to the worker (a worker that was done before the rework is not
-/// read as idle for long right after it). The caller compares the time with [`worker_idle_after`] and decides whether
-/// the worker is awaiting ([`unreported_workers`])
+/// The start is never before `from` (a worker that was done before the rework is not read as idle for long right after
+/// it). The time also names the stop: bnt wait returns once for it ([`stop_unseen`]). The caller compares the time with
+/// [`worker_idle_after`]
 pub fn worker_stopped_since(
     conn: &Connection,
-    job: &str,
-    task: &str,
     term: &str,
     peer: Peer,
+    from: Option<i64>,
 ) -> Res<Option<i64>> {
     // when it stopped (None when the terminal row has no time)
-    let at: Option<i64> = if peer.is_idle_like() {
+    let at: Option<i64> = if peer.is_idle_like() || peer == Peer::Gone {
         conn.query_row(
             "SELECT status_at FROM terms WHERE name=?1",
             params![term],
@@ -123,14 +125,7 @@ pub fn worker_stopped_since(
     } else {
         return Ok(None);
     };
-    let instructed: Option<i64> = conn.query_row(
-        "SELECT max(created_at) FROM messages WHERE job=?1 AND recipient=?2 AND kind IN ('rework', 'answer')",
-        params![job, format!("worker:{task}")],
-        |r| r.get(0),
-    )?;
-    Ok(Some(
-        at.max(instructed).unwrap_or_else(crate::timefmt::now_ms),
-    ))
+    Ok(Some(at.max(from).unwrap_or_else(crate::timefmt::now_ms)))
 }
 
 /// The default PR read interval: gh once a minute, which keeps within the API limits even with 4 leads.
@@ -194,9 +189,9 @@ pub enum Came {
     Verify(String, verify::Done),
     /// a change of the PR
     Pr(PrChange),
-    /// an awaiting worker stopped without reporting (task, terminal name, state). The state is Gone (ended), or idle or
-    /// Other (done, error) that stayed idle past the threshold
-    Stopped(String, String, Peer),
+    /// an awaiting worker or reviewer stopped without reporting (who, terminal name, state). The state is Gone (ended),
+    /// or idle or Other (done, error) that stayed idle past the threshold
+    Stopped(Party, String, Peer),
     /// the gate opened for a worker step it refused (a wait that will run it again has taken the token)
     Gate(loadgate::GateWait),
     /// at its start, a delivery that looked at the wait lock before this wait was pushing messages to the recipient
@@ -228,23 +223,33 @@ pub struct StoppedNotice {
 }
 
 /// What bnt wait prints for [`Came::Stopped`] (the "Came: …" line and the hand). `idle` is the threshold.
-pub fn stopped_notice(task: &str, term: &str, peer: Peer, idle: Duration) -> StoppedNotice {
-    match peer {
-        Peer::Gone => StoppedNotice {
-            came: format!(
-                "Got: terminal {task} ended or is gone (the worker stopped without reporting; terminal {term})"
+pub fn stopped_notice(who: &Party, term: &str, peer: Peer, idle: Duration) -> StoppedNotice {
+    let key = who.key();
+    let (role, hand) = match (who, peer) {
+        (Party::Worker(task), Peer::Gone) => ("worker", gone_worker_hands(task)),
+        (Party::Worker(task), _) => ("worker", idle_worker_hands(task, term)),
+        (Party::Reviewer(task), Peer::Gone) => (
+            "reviewer",
+            format!("relaunch with {BIN} reviewer {task} --again"),
+        ),
+        (Party::Reviewer(task), _) => (
+            "reviewer",
+            format!(
+                "hc read {term} to see the screen → to relaunch: {BIN} reviewer {task} --again"
             ),
-            hand: gone_worker_hands(task),
-        },
-        p => StoppedNotice {
-            came: format!(
-                "Got: terminal {task} stayed idle for {} seconds without reporting (the worker stopped without reporting; terminal {term}, state {})",
-                idle.as_secs_f64(),
-                p.word()
-            ),
-            hand: idle_worker_hands(task, term),
-        },
-    }
+        ),
+    };
+    let came = match peer {
+        Peer::Gone => format!(
+            "Got: terminal {key} ended or is gone (the {role} stopped without reporting; terminal {term})"
+        ),
+        p => format!(
+            "Got: terminal {key} stayed idle for {} seconds without reporting (the {role} stopped without reporting; terminal {term}, state {})",
+            idle.as_secs_f64(),
+            p.word()
+        ),
+    };
+    StoppedNotice { came, hand }
 }
 
 /// The change returned from a PR read. Reviews requesting changes and new reviews and comments are returned only when
@@ -295,35 +300,110 @@ pub fn unread(conn: &Connection, addr: &str, job: Option<&str>) -> Res<Vec<Unrea
     Ok(rows)
 }
 
-/// The terminals of the job's workers and reviewers (task → terminal name; a reviewer's key is `<task>-reviewer`).
-pub fn worker_terms(conn: &Connection, job: &str) -> Res<BTreeMap<String, String>> {
-    let mut st = conn.prepare(
-        "SELECT task, worker FROM tasks WHERE job=?1 AND worker IS NOT NULL AND removed_at IS NULL
-         UNION SELECT substr(role, instr(role, ':') + 1) || '-reviewer', name FROM terms WHERE job=?1 AND role LIKE 'reviewer:%'",
-    )?;
-    let rows = st
-        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
-    Ok(rows)
+/// A worker or a reviewer of a task: the roles that owe the lead a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Party {
+    Worker(String),
+    Reviewer(String),
 }
 
-/// The awaiting workers (task → terminal name): tasks.worker is set, the task is not merged or cleaned up, and there is
-/// no report from `worker:<task>` after the last rework or answer to `worker:<task>` (the first time, no report at all;
-/// after a rework or an answer it awaits a report again). A worker that went down is restarted and one that stays idle
-/// is told about (next's "worker went down" and "stopped without reporting"; a wait without a name returns even when it
-/// was already down at the start).
-pub fn unreported_workers(conn: &Connection, job: &str) -> Res<BTreeMap<String, String>> {
-    let mut st = conn.prepare(
-        "SELECT t.task, t.worker FROM tasks t WHERE t.job=?1 AND t.worker IS NOT NULL
-           AND t.removed_at IS NULL AND t.merged_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.job=?1 AND m.kind='report' AND m.sender='worker:' || t.task
-             AND m.id > coalesce((SELECT max(i.id) FROM messages i WHERE i.job=?1 AND i.kind IN ('rework', 'answer')
-                                  AND i.recipient='worker:' || t.task), 0))",
-    )?;
-    let rows = st
-        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
-    Ok(rows)
+impl Party {
+    /// The key of its terminal in [`worker_terms`] and [`unreported_workers`]: the task, or `<task>-reviewer`.
+    pub fn key(&self) -> String {
+        match self {
+            Party::Worker(t) => t.clone(),
+            Party::Reviewer(t) => format!("{t}-reviewer"),
+        }
+    }
+}
+
+/// The terminals of the job's workers and reviewers (key → terminal name; [`Party::key`]).
+pub fn worker_terms(conn: &Connection, job: &str) -> Res<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (sql, party) in [
+        (
+            "SELECT task, worker FROM tasks WHERE job=?1 AND worker IS NOT NULL AND removed_at IS NULL",
+            Party::Worker as fn(String) -> Party,
+        ),
+        (
+            "SELECT substr(role, instr(role, ':') + 1), name FROM terms WHERE job=?1 AND role LIKE 'reviewer:%'",
+            Party::Reviewer,
+        ),
+    ] {
+        let mut st = conn.prepare(sql)?;
+        let rows = st.query_map(params![job], |r| {
+            Ok((party(r.get(0)?), r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (p, term) = row?;
+            out.insert(p.key(), term);
+        }
+    }
+    Ok(out)
+}
+
+/// A worker or reviewer that owes a report ([`unreported_workers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Awaited {
+    pub party: Party,
+    pub term: String,
+    /// when the span that owes the report began (ms; the last rework or answer to it, for a reviewer also its last
+    /// launch; None when there is none)
+    pub since: Option<i64>,
+}
+
+/// The one judgment of who owes the lead a report (key → [`Awaited`]; [`Party::key`]), for bnt wait and bnt next. The
+/// task is not merged or cleaned up, and:
+///
+/// - a worker (tasks.worker is set): no report from `worker:<task>` after the last rework or answer to it (the first
+///   time, no report at all)
+/// - a reviewer (a terminal with the role `reviewer:<task>`): no report from it after the later of its last launch
+///   (events op=reviewer) and the last rework or answer to it
+///
+/// One that went down is restarted and one that stays idle is told about (next's "worker went down" and "stopped
+/// without reporting"; a wait without a name returns once for each stop, [`stop_unseen`]).
+pub fn unreported_workers(conn: &Connection, job: &str) -> Res<BTreeMap<String, Awaited>> {
+    let mut out = BTreeMap::new();
+    for (sql, party) in [
+        (
+            "SELECT t.task, t.worker, (SELECT max(i.created_at) FROM messages i WHERE i.job=?1
+               AND i.kind IN ('rework', 'answer') AND i.recipient='worker:' || t.task)
+             FROM tasks t WHERE t.job=?1 AND t.worker IS NOT NULL
+               AND t.removed_at IS NULL AND t.merged_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.job=?1 AND m.kind='report' AND m.sender='worker:' || t.task
+                 AND m.id > coalesce((SELECT max(i.id) FROM messages i WHERE i.job=?1 AND i.kind IN ('rework', 'answer')
+                                      AND i.recipient='worker:' || t.task), 0))",
+            Party::Worker as fn(String) -> Party,
+        ),
+        (
+            "SELECT x.task, x.name, x.since FROM (
+               SELECT r.name, r.role, substr(r.role, instr(r.role, ':') + 1) AS task,
+                 max(coalesce((SELECT max(e.at) FROM events e WHERE e.job=?1 AND e.ev='note'
+                                 AND json_extract(e.data, '$.op')='reviewer'
+                                 AND json_extract(e.data, '$.task')=substr(r.role, instr(r.role, ':') + 1)), 0),
+                     coalesce((SELECT max(i.created_at) FROM messages i WHERE i.job=?1
+                                 AND i.kind IN ('rework', 'answer') AND i.recipient=r.role), 0)) AS since
+               FROM terms r WHERE r.job=?1 AND r.role LIKE 'reviewer:%') x
+             JOIN tasks t ON t.job=?1 AND t.task=x.task AND t.removed_at IS NULL AND t.merged_at IS NULL
+             WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.job=?1 AND m.kind='report' AND m.sender=x.role
+                                 AND m.created_at > x.since)",
+            Party::Reviewer,
+        ),
+    ] {
+        let mut st = conn.prepare(sql)?;
+        let rows = st.query_map(params![job], |r| {
+            Ok(Awaited {
+                party: party(r.get(0)?),
+                term: r.get(1)?,
+                since: r.get(2)?,
+            })
+        })?;
+        for row in rows {
+            let a = row?;
+            out.insert(a.party.key(), a);
+        }
+    }
+    Ok(out)
 }
 
 /// The path of the lock of a wait for messages (characters in job and recipient other than letters, digits, `-` and `_`
@@ -511,36 +591,53 @@ fn worker_own_verify(conn: &Connection, job: &str, task: &str, run: i64) -> Res<
     if verify::run_actor(conn, run)?.as_deref() != Some(me.as_str()) {
         return Ok(false);
     }
-    Ok(unreported_workers(conn, job)?.contains_key(task))
+    Ok(unreported_workers(conn, job)?.contains_key(&Party::Worker(task.into()).key()))
 }
 
-/// Whether a wait should tell that the awaiting worker `task` (terminal `term`) ended: not when a wait already told it
-/// for the same launch (a note [`names::OP_GONE_TOLD`] after the last [`names::OP_WORKER_LAUNCH`] of the task; a
-/// relaunch keeps the terminal name, so the launch row tells them apart), and not when the gate refused the worker step
-/// of the task and it was not run again yet (the wait waits for the gate, [`Came::Gate`]).
-fn gone_unseen(conn: &Connection, job: &str, task: &str, term: &str) -> Res<bool> {
+/// Whether a wait without a name should tell the stop of the awaiting `party` (terminal `term`, stopped at `since`
+/// from [`worker_stopped_since`], now `peer`): not when a wait already told the same stop (a note
+/// [`names::OP_STOP_TOLD`] with the terminal and that time; a new state, turn end, rework or relaunch gives a new time),
+/// and not when the worker ended and the gate refused the worker step of its task, not run again yet (the wait waits
+/// for the gate, [`Came::Gate`]).
+fn stop_unseen(
+    conn: &Connection,
+    job: &str,
+    party: &Party,
+    term: &str,
+    since: i64,
+    peer: Peer,
+) -> Res<bool> {
     let told: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events g WHERE g.job=?1 AND g.ev='note' AND json_extract(g.data, '$.op')=?4
-           AND json_extract(g.data, '$.task')=?2 AND json_extract(g.data, '$.term')=?3
-           AND g.seq > coalesce((SELECT max(w.seq) FROM events w WHERE w.job=?1 AND w.ev='note'
-                                 AND json_extract(w.data, '$.op')=?5 AND json_extract(w.data, '$.task')=?2), 0))",
-        params![job, task, term, names::OP_GONE_TOLD, names::OP_WORKER_LAUNCH],
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev='note' AND json_extract(data, '$.op')=?2
+           AND json_extract(data, '$.term')=?3 AND json_extract(data, '$.since')=?4)",
+        params![job, names::OP_STOP_TOLD, term, since],
         |r| r.get(0),
     )?;
     if told {
         return Ok(false);
     }
-    let gated = loadgate::pending_refusals(conn, Some(job))?
-        .iter()
-        .any(|w| w.cmd == loadgate::CMD_WORKER && w.task == task);
+    let gated = match party {
+        Party::Worker(task) if peer == Peer::Gone => loadgate::pending_refusals(conn, Some(job))?
+            .iter()
+            .any(|w| w.cmd == loadgate::CMD_WORKER && w.task == *task),
+        Party::Worker(_) | Party::Reviewer(_) => false,
+    };
     Ok(!gated)
 }
 
-/// Unseen -> told: writes that `addr`'s wait told that the worker `task` (terminal `term`) ended, when no wait did
-/// yet ([`gone_unseen`], read again inside the write). False when another wait told it first.
-fn tell_gone(l: &mut Ledger, addr: &str, job: &str, task: &str, term: &str) -> Res<bool> {
+/// Unseen -> told: writes that `addr`'s wait told the stop of `party` (terminal `term`, stopped at `since`), when no
+/// wait did yet ([`stop_unseen`], read again inside the write). False when another wait told it first.
+fn tell_stop(
+    l: &mut Ledger,
+    addr: &str,
+    job: &str,
+    party: &Party,
+    term: &str,
+    since: i64,
+    peer: Peer,
+) -> Res<bool> {
     l.write_quiet(|tx| {
-        if !gone_unseen(tx, job, task, term)? {
+        if !stop_unseen(tx, job, party, term, since, peer)? {
             return Ok(false);
         }
         crate::message::event(
@@ -548,7 +645,7 @@ fn tell_gone(l: &mut Ledger, addr: &str, job: &str, task: &str, term: &str) -> R
             Some(job),
             addr,
             "note",
-            &json!({"op": names::OP_GONE_TOLD, "task": task, "term": term}),
+            &json!({"op": names::OP_STOP_TOLD, "term": term, "since": since}),
         )?;
         Ok(true)
     })
@@ -739,7 +836,7 @@ pub fn wait(
             return Ok(Some(Came::Gate(w)));
         }
         // the awaiting workers (read again each round; a report that comes meanwhile takes it off)
-        let unreported: BTreeMap<String, String> = match job {
+        let unreported: BTreeMap<String, Awaited> = match job {
             Some(r) if !terms.is_empty() => l.read(|tx| unreported_workers(tx, r))?,
             _ => BTreeMap::new(),
         };
@@ -747,32 +844,34 @@ pub fn wait(
             let now = peer_now(l, hc_path, t)?;
             let was = base.get(k).copied().flatten();
             let explicit = want.worker.is_some();
-            let awaiting = unreported.get(k).is_some_and(|u| u == t);
-            // The one judgment of a stopped worker (the time is counted within this call)
-            let stopped = match (now, job) {
-                (Some(p), Some(r)) if awaiting => {
-                    l.read(|tx| worker_stopped_since(tx, r, k, t, p))?.is_some()
+            let awaited = unreported.get(k).filter(|a| a.term == *t);
+            // The one judgment of a stopped worker or reviewer (the time is counted within this call). A wait without a
+            // name returns once for each stop, and not for an ended worker whose relaunch the gate holds
+            let stop = match (now, job, awaited) {
+                (Some(p), Some(r), Some(a)) => {
+                    match l.read(|tx| worker_stopped_since(tx, t, p, a.since))? {
+                        Some(since)
+                            if explicit
+                                || l.read(|tx| stop_unseen(tx, r, &a.party, t, since, p))? =>
+                        {
+                            Some((r, a, p, since))
+                        }
+                        _ => None,
+                    }
                 }
-                _ => false,
+                _ => None,
             };
-            // an awaiting worker: ended (even if already at the start; once per launch, not while the gate holds its
-            // relaunch), or stopped past the threshold
-            match (now, job) {
-                (Some(Peer::Gone), Some(r)) if awaiting => {
-                    if l.read(|tx| gone_unseen(tx, r, k, t))? && tell_gone(l, addr, r, k, t)? {
-                        return Ok(Some(Came::Stopped(k.clone(), t.clone(), Peer::Gone)));
-                    }
+            // an awaiting worker or reviewer: ended (even if already at the start), or stopped past the threshold
+            if let Some((r, a, p, since)) = stop {
+                let at = *idle_since.entry(k.clone()).or_insert_with(Instant::now);
+                if (p == Peer::Gone || at.elapsed() >= idle)
+                    && (tell_stop(l, addr, r, &a.party, t, since, p)? || explicit)
+                {
+                    return Ok(Some(Came::Stopped(a.party.clone(), t.clone(), p)));
                 }
-                (Some(p), _) if stopped => {
-                    let since = *idle_since.entry(k.clone()).or_insert_with(Instant::now);
-                    if since.elapsed() >= idle {
-                        return Ok(Some(Came::Stopped(k.clone(), t.clone(), p)));
-                    }
-                }
-                // working, waiting for a permission, state unknown or reported: count again
-                _ => {
-                    idle_since.remove(k);
-                }
+            } else {
+                // working, waiting for a permission, state unknown, reported or told: count again
+                idle_since.remove(k);
             }
             let came = match now {
                 Some(Peer::Blocked) => true,
