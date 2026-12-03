@@ -2005,7 +2005,7 @@ pub fn stop_workers(l: &mut Ledger, env: &Env, scope: Scope, by: &str) -> Res<Ve
 /// The cleanup of a closed job (finish, done or held) after its workers and reviewers were stopped: deletes the
 /// per-terminal meta of every terminal whose ledger row is this job's ([`crate::context::forget_term_meta`]) and
 /// the lock files under `locks/` tied to the job, its tasks and its terminals (`verify-<job>--<task>` for each
-/// task and the integration, `deliver-<term>`, `wait-<job>-<addr>`). A lock file is removed only when nobody holds
+/// task and the integration, `deliver-<term>`, `wait-<job>-<addr>` and its `.mark`). A lock file is removed only when nobody holds
 /// its flock ([`crate::sys::remove_lock_if_free`]); a held one (a verify child or a delivery still running) stays.
 /// Re-taking a lock after the removal just creates the file again (all takers open with create), and nothing takes
 /// these locks while the job stays closed. Returns the lock files kept because someone held them
@@ -2028,6 +2028,7 @@ pub fn forget_job(l: &mut Ledger, job: &str) -> Res<Vec<PathBuf>> {
     let mut paths = vec![
         crate::verify::lock_path(&root, job, INTEGRATION),
         crate::wait::wait_lock_path(&root, job, &Role::Lead.addr()),
+        crate::wait::wait_mark_path(&root, job, &Role::Lead.addr()),
     ];
     paths.extend(
         tasks
@@ -2037,6 +2038,7 @@ pub fn forget_job(l: &mut Ledger, job: &str) -> Res<Vec<PathBuf>> {
     for (name, role) in &terms {
         paths.push(crate::deliver::deliver_lock_path(&root, name));
         paths.push(crate::wait::wait_lock_path(&root, job, role));
+        paths.push(crate::wait::wait_mark_path(&root, job, role));
     }
     paths.sort();
     paths.dedup();

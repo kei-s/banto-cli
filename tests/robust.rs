@@ -1354,10 +1354,9 @@ fn watch_sends_again_what_a_killed_wait_took() {
         )
         .unwrap();
     // another wait of the worker holds its wait lock
-    let locks = s.root().join(names::LOCKS_DIR);
-    std::fs::create_dir_all(&locks).unwrap();
-    let held = File::create(locks.join(format!("wait-{JOB}-worker_t1"))).unwrap();
-    held.lock().unwrap();
+    let held = banto_cli::wait::try_wait_lock(&s.root(), JOB, "worker_t1")
+        .unwrap()
+        .expect("no wait holds it yet");
     // due by time: the sign that the watcher looked (the held wait lock leaves it to the wait)
     let other = s.insert_message_at(
         "rework",
