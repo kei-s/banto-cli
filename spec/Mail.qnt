@@ -1698,7 +1698,8 @@ module MailDeadSentSilent {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
-    STALE_GONE = false).*
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 // nothing tells the banto of a blocked or limited agent, with the tell clock on
@@ -1723,7 +1724,8 @@ module MailNoBlockedAlarm {
     NO_BLOCKED_ALARM = true,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
-    STALE_GONE = false).*
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 // today: the code does not hold these yet (each flag puts in the code today; the fix moves the instance to the broken
