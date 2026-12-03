@@ -72,10 +72,10 @@ module Slots {
   // a land hands its reservation back and takes a slot again without it (a wait that returns, then bnt verify)
   const LAND_HANDS_BACK: bool
 
-  // The code today (each breaks a property; the fix moves its instance to the broken variants)
+  // The code before a fix (a broken variant now)
   // the holder of a slot is killed (SIGKILL, which it cannot catch) and its command runs on in its own session, while
-  // the slot's flock goes with the holder (slot.rs run_cmd: sys::new_session, the flock is not passed to the command;
-  // only the signals it catches stop the tree)
+  // the slot's flock goes with the holder (the fix: slot.rs try_take passes the slot's fd to the command,
+  // sys::pass_to_children, so the flock stays until the command ends too)
   const CHILD_OUTLIVES: bool
 
   var kind: int -> str
@@ -556,7 +556,7 @@ module Slots {
     P.forall(x => held.get(x) implies (kind.get(x) == "land" and proc.get(x) == "child")),
     // only a refused worker step is watched by the lead's wait
     P.forall(x => proc.get(x) == "gate" implies (kind.get(x) == "worker" and gated.get(x))),
-    // a command runs on without its slot only in the code today
+    // a command runs on without its slot only in the broken variant
     P.forall(x => orphan.get(x) implies CHILD_OUTLIVES),
     // the step: running with a live owner only while its command or child runs; a bnt slot has no step
     P.forall(x => (row.get(x) == "running" and owner.get(x)) iff (Set("child", "run").contains(proc.get(x)) and kind.get(x) != "slot")),
@@ -734,8 +734,8 @@ module SlotsLandHandsBack {
     LAND_HANDS_BACK = true).*
 }
 
-// the code today: each breaks a property (the fix makes its instance a broken variant)
-module SlotsTodayChildOutlives {
+// the holder is killed and its command runs on without the slot (the code before the fix)
+module SlotsChildOutlives {
   import Slots(P = 1.to(2), KINDS = Set("slot"), N = 1, DEATHS = 1, MISS = 0,
     LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
     NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,

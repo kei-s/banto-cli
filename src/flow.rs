@@ -2858,6 +2858,27 @@ pub fn enable_auto(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> R
     .map(|_| ())
 }
 
+/// After [`enable_auto`] failed: whether GitHub has auto-merge on at `head` anyway (gh can fail after GitHub took the
+/// request). A failed read counts as off: the caller still returns the first error.
+pub fn auto_on_after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> bool {
+    pr_view(gh, cwd, n).is_ok_and(|v| {
+        v.auto_merge == Some(true) && v.head.as_deref().is_some_and(|h| same_sha(h, head))
+    })
+}
+
+/// The failure of [`enable_auto`] when GitHub has auto-merge on anyway and the ledger now records it.
+pub fn enabled_despite(f: &Fail, head: &str) -> Fail {
+    Fail::new(
+        f.code,
+        format!(
+            "{} (GitHub has auto-merge on at {} anyway; the ledger records it as on)",
+            f.msg,
+            short(head)
+        ),
+        format!("check the PR with {BIN} show; {BIN} withdraw of the merge approval turns it off"),
+    )
+}
+
 /// The current auto-merge method (the method in the events of the last enable or re-entry).
 pub fn automerge_method(conn: &Connection, job: &str) -> Res<Option<String>> {
     Ok(conn
@@ -3002,7 +3023,13 @@ pub fn automerge_enable(
         );
     }
     let pc = pb.pc;
-    enable_auto(&gh, &iwt, n, &head, &pc.method)?;
+    // when gh fails but GitHub turned auto-merge on anyway, the ledger records it too (so a withdraw turns it off),
+    // and the first error still fails the command
+    let failed = match enable_auto(&gh, &iwt, n, &head, &pc.method) {
+        Ok(()) => None,
+        Err(f) if auto_on_after_error(&gh, &iwt, n, &head) => Some(f),
+        Err(f) => return Err(f),
+    };
     l.write(|tx| {
         put_pr_head(
             tx,
@@ -3016,6 +3043,9 @@ pub fn automerge_enable(
         )?;
         Ok(())
     })?;
+    if let Some(f) = failed {
+        return Err(enabled_despite(&f, &head));
+    }
     // after a carry, show what was taken in (the lead tells the banto with an info)
     if let Some(c) = &carried {
         for line in c.lines(base) {

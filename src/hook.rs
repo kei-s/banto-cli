@@ -1261,12 +1261,15 @@ impl Watch {
     }
 
     /// Hands to a child process (`bnt hook redeliver`) the undelivered to-lead and to-worker messages that are due (1, 2, 5,
-    /// 10, 20 minutes after the last attempt) or whose recipient became idle. When the recipient waits for a permission, the
+    /// 10, 20 minutes after the last attempt), whose recipient became idle, or that a killed wait had
+    /// ([`deliver::hand_back_lost_waits`]). When the recipient waits for a permission, the
     /// child only records and does not send. True (wake) when an undelivered message is past 30 minutes and not woken for
     /// yet.
     fn redeliver_due(&mut self) -> Res<bool> {
         let now = timefmt::now_ms();
         let minute = self.minute_ms;
+        // the messages of a wait that was killed go back and out at once
+        let lost = deliver::hand_back_lost_waits(&mut self.l, now, minute)?;
         let pending = self.l.read(|tx| deliver::watched_undelivered(tx))?;
         let idle = std::mem::take(&mut self.idle_terms);
         let mut due: Vec<i64> = Vec::new();
@@ -1277,17 +1280,20 @@ impl Watch {
             if self.spawned.get(&p.id).is_some_and(|h| h.recorded(p)) {
                 self.spawned.remove(&p.id);
             }
-            let go = match wake::redeliver(p, self.spawned.get(&p.id).copied(), now, minute) {
-                wake::Redeliver::Now => true,
-                wake::Redeliver::IfIdle => {
-                    !idle.is_empty()
-                        && self
-                            .l
-                            .read(|tx| crate::context::latest_term(tx, &p.recipient, Some(&p.job)))?
-                            .is_some_and(|t| idle.contains(&t.name))
-                }
-                wake::Redeliver::NotYet => false,
-            };
+            let go = lost.contains(&p.id)
+                || match wake::redeliver(p, self.spawned.get(&p.id).copied(), now, minute) {
+                    wake::Redeliver::Now => true,
+                    wake::Redeliver::IfIdle => {
+                        !idle.is_empty()
+                            && self
+                                .l
+                                .read(|tx| {
+                                    crate::context::latest_term(tx, &p.recipient, Some(&p.job))
+                                })?
+                                .is_some_and(|t| idle.contains(&t.name))
+                    }
+                    wake::Redeliver::NotYet => false,
+                };
             if go {
                 due.push(p.id);
             }

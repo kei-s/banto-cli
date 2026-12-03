@@ -1287,6 +1287,44 @@ fn reopen_held_t9_launches_with_unread() {
     run(herd(&s).args(["note", "x"]), None).fails(3);
 }
 
+const MERGED_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Holds the job for auto-merge with PR 7, has the fake gh answer that the PR is MERGED, and runs the reader of held
+/// PRs once (`bnt hook held-pr`, as the watcher and `bnt sdk tick` spawn it)
+fn read_merged_held_pr(s: &Sandbox) {
+    run(
+        herd(s).args(["finish", "hold", "--result", "success"]),
+        None,
+    )
+    .ok();
+    s.hold_with_pr(JOB, 7, MERGED_HEAD);
+    let gh = s.fake_gh();
+    std::fs::write(
+        s.dir.join("gh/pr-7.json"),
+        serde_json::json!({"state": "MERGED", "mergeStateStatus": "UNKNOWN", "autoMergeRequest": null,
+               "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+               "headRefOid": MERGED_HEAD, "statusCheckRollup": []})
+        .to_string(),
+    )
+    .unwrap();
+    let mut c = s.cmd();
+    wire(s, &mut c)
+        .env(names::env_var("GH_BIN"), &gh)
+        .args(["hook", names::HOOK_HELD_PR]);
+    run(&mut c, None).ok();
+}
+
+/// A held job whose PR merged: the reader reopens it as `bnt reopen` does (the lead starts again and takes it on), with
+/// no step of the banto
+#[test]
+fn held_pr_reader_reopens_a_job_whose_pr_merged() {
+    let s = seeded_lc("none");
+    read_merged_held_pr(&s);
+    assert_eq!(s.state(JOB), "active");
+    assert_eq!(s.job_col::<String>(JOB, "note"), "reopened");
+    assert!(s.dir.join("hc-run.0.args").exists());
+}
+
 /// A socket on stdin that never closes (Claude Code's Bash) is read as no body; reopen returns.
 #[test]
 fn reopen_with_open_socket_stdin_returns_as_no_body() {
