@@ -54,7 +54,11 @@ Tests: tests/sdk.rs `sdk_lead_waiting_in_wait_gets_no_input_and_the_wait_returns
 `lead_wait_begun_during_a_send_does_not_return_the_sent_message` (a wait begun while the fake hc's send is held by
 the file `hc-send-hold`: exit 16 without the message, and one hc send). Both fail with the code before this change.
 
-`scripts/latency` (20 runs each, debug build), before and after: see the PR body.
+`scripts/latency` (20 runs each, debug build, the same machine and load), before and after:
+
+- before: L1 median 687 ms, p90 701; L2 median 695, p90 706; L4 median 2685, p90 2698
+- after: L1 median 706 ms, p90 730; L2 median 704, p90 730; L4 median 2695, p90 2739 (within 3% of before; the
+  messages of L1 and L2 still go to the wait, and the look is one flock call as before)
 
 ## Options not chosen
 
