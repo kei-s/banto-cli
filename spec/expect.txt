@@ -80,11 +80,11 @@ Approval ApprovalDoneNotWithdrawn invariant:ApprovalCanBeWithdrawn
 Approval ApprovalMergeUnseen invariant:MergeIsWhatWasSeen
 Approval ApprovalTextNoRecord invariant:UserApprovalHasRecord
 Approval ApprovalDelegNoRecheck invariant:DelegatedCarryInScope
+Approval ApprovalEnableErrorLost invariant:LedgerKnowsMerge
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Approval ApprovalTodayHeadByAnswerTime invariant:MergeIsWhatFinalShowed
 Approval ApprovalTodayExtraKinds invariant:GrantsWereAsked
 Approval ApprovalTodayInstallAnySha invariant:InstallIsMergedHead
-Approval ApprovalTodayEnableErrorLost invariant:LedgerKnowsMerge
 Approval ApprovalTodayChildUngated invariant:NoOutsideOpWithoutApproval
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over

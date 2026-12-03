@@ -102,8 +102,8 @@ module Approval {
   const EXTRA_KINDS: bool
   // the install gate does not look at which head it installs (src/cli/selfinstall.rs gate_check)
   const INSTALL_ANY_SHA: bool
-  // when gh pr merge --auto fails after GitHub turned auto-merge on, the ledger keeps auto-merge off
-  // (src/flow.rs automerge_enable: enable_auto returns the error before put_pr_head)
+  // broken variant: when gh pr merge --auto fails after GitHub turned auto-merge on, the ledger keeps auto-merge off
+  // (fixed: src/flow.rs automerge_enable and src/sync.rs reenable read the PR again and record auto-merge on)
   const ENABLE_ERROR_LOST: bool
   // a child process of the agent (another claude it starts) runs an always-ask tool without the pre-tool gate (no code
   // yet)
@@ -1023,7 +1023,7 @@ module ApprovalTodayInstallAnySha {
     CHILD_UNGATED = false, QUESTIONS = false, SCOPE_CAN_END = false).*
 }
 
-module ApprovalTodayEnableErrorLost {
+module ApprovalEnableErrorLost {
   import Approval(NANS = 2, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
