@@ -1,6 +1,6 @@
 # Two lead waits tell a gone worker once, also when both began before it ended
 
-Date: 2026-12-04. PR: #<n>
+Date: 2026-12-04. PR: #61
 
 ## Context
 
