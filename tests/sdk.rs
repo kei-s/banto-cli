@@ -2299,3 +2299,54 @@ fn sdk_lead_waiting_in_wait_gets_no_input_and_the_wait_returns_the_message() {
     assert!(w.stdout.contains("for the waiting lead"), "{}", w.stdout);
     assert!(h.inputs().is_empty(), "{:?}", h.inputs());
 }
+
+/// A lead's wait that reaches its limit while a delivery to its SDK host is in POST /input returns at its limit without
+/// waiting for that input to end, and does not take the message: the message reaches the lead once, through the input.
+#[test]
+fn sdk_lead_wait_at_its_limit_does_not_wait_for_an_input_in_progress() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, owner_pid, sock, state, state_at)
+             VALUES ('sid-lead', ?1, ?2, 'lead', 'sdk', 1, '/work', ?3, ?4, 'idle', 1)",
+            rusqlite::params![
+                LEAD_TERM,
+                JOB,
+                std::process::id(),
+                h.path.display().to_string()
+            ],
+        )
+        .unwrap();
+    let hold = s.dir.join("input-hold");
+    std::fs::write(&hold, "").unwrap();
+    *h.input_hold.lock().unwrap() = Some(hold.clone());
+    let mut post = Bg::spawn(s.banto().args(["post", "request", JOB]), "in the input");
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(std::time::Duration::from_secs(10), || ready.exists()),
+        "the delivery is in its POST /input"
+    );
+    let mut c = s.lead();
+    c.env(names::env_var("WAIT_POLL_MS"), "100")
+        .args(["wait", "--message", "--timeout", "1"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    let w = bg
+        .wait_for(std::time::Duration::from_secs(10))
+        .expect("the wait ends while the input is held");
+    assert_eq!(w.code, 16, "{}\n{}", w.stdout, w.stderr);
+    assert!(!w.stdout.contains("in the input"), "{}", w.stdout);
+    assert!(hold.exists());
+    std::fs::remove_file(&hold).unwrap();
+    let p = post
+        .wait_for(std::time::Duration::from_secs(10))
+        .expect("the post ends");
+    assert_eq!(p.code, 0, "{}\n{}", p.stdout, p.stderr);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    let text = inputs[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("request {}", p.message_id())),
+        "{text}"
+    );
+}
