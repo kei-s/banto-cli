@@ -1576,7 +1576,7 @@ module MailStaleGone {
 
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
 module MailBgWaitFound {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 20, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
@@ -1677,7 +1677,7 @@ module MailNoBlockedAlarm {
 
 // a background wait may be killed, and nothing finds it
 module MailBgWaitLost {
-  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1, K_STOP = -1,
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
     READ_BEFORE_PRINT = false,
     UNLOCK_BEFORE_REREAD = false,
