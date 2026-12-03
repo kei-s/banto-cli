@@ -17,6 +17,7 @@ pub const INT: &str = "banto/demo-x";
 /// - `api <path>` → gh/api_<path with / as _>.json (HTTP 404 when missing)
 /// - `pr view` → gh/pr.json (fails when missing). `pr create` writes gh/pr.json and prints the URL
 /// - `pr merge` → fails when gh/merge-fail exists
+///   or gh/merge-fail-after-on exists (that one only for --auto, and first writes gh/pr.json with auto-merge on at the --match-head-commit head)
 /// - `pr list` → gh/pr-list.json (fails when missing)
 pub const FAKE_GH: &str = include_str!("fake-gh.sh");
 

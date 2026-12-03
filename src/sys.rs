@@ -69,6 +69,24 @@ pub fn open_lock(p: &Path) -> Res<File> {
         .open(p)?)
 }
 
+/// The lowest fd number [`pass_to_children`] gives. bash as an interactive login shell (`-lic`, how commands are run)
+/// closes the inherited fds 3 to 19 when it starts, so a lower number would not reach the command.
+const PASSED_FD_MIN: libc::c_int = 20;
+
+/// A copy of the file that children started after this inherit (a new fd of at least [`PASSED_FD_MIN`], without
+/// FD_CLOEXEC). A flock belongs to the open file and lives as long as any copy of the fd, so a lock passed this way stays
+/// taken until the children that got it end too.
+pub fn pass_to_children(f: &File) -> Res<File> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    // SAFETY: F_DUPFD only makes a new fd for the open file that f keeps open; the new fd has no FD_CLOEXEC
+    let fd = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_DUPFD, PASSED_FD_MIN) };
+    if fd == -1 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: fd is a new fd that nothing else owns
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
 /// Tries the flock once. true when taken, false when someone else holds it
 pub fn try_lock(f: &File) -> Res<bool> {
     match f.try_lock() {
