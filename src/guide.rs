@@ -336,7 +336,8 @@ worker:
    runs VERIFY again and pushes. No rebase or force push. Does nothing if not behind. Conflicts: {BIN} help merge)
 2. If always-ask ({BIN} help ask-rules) has pr-create, ask in final whether to create the PR too and wait for a --approve pr answer.
    If not, create it first, tell the URL with info, then ask the rest (merge, hold, discard) in final
-3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file, or the theme)
+3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file and stops before the PR without them).
+   Write the title and body to the target repository's rules (its AGENTS.md, CLAUDE.md, CONTRIBUTING.md), not a form of your own
 4. After the merge approval (a --approve merge answer if main-merge is in the list), {land_bg} runs {BIN} automerge enable (the same as the last
    merged PR's method; if unreadable, merge; if not allowed, the first allowed. To choose: {BIN} automerge enable --method merge|squash|rebase).
    A repo that does not allow auto-merge takes the serial merge: {BIN} merges the approved head when GitHub shows it mergeable.

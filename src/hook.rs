@@ -1,4 +1,4 @@
-//! `bnt hook session-start|stop|watch|pre-tool|ask-answer|user-prompt|stop-failure` (called by Claude Code's hooks;
+//! `bnt hook session-start|stop|watch|pre-tool|ask-answer|user-prompt|stop-failure|notification` (called by Claude Code's hooks;
 //! people do not run them), and the internal `bnt hook redeliver` (the redelivery child process).
 //!
 //! The hook rules: the entry catches panics, exits 0 and writes one `incident` line in events (nothing when it cannot).
@@ -33,6 +33,7 @@ use crate::workers;
 
 pub mod hcstatus;
 pub mod limited;
+pub mod prompt;
 
 /// How long stop waits for the ledger lock in all (the hook returns within 100 ms).
 pub const STOP_BUSY_MS: u64 = 50;
@@ -114,6 +115,7 @@ enum Hook {
     AskAnswer,
     UserPrompt,
     StopFailure,
+    Notification,
     Redeliver,
     HeldPr,
 }
@@ -128,6 +130,7 @@ impl Hook {
             names::HOOK_ASK_ANSWER => Self::AskAnswer,
             names::HOOK_USER_PROMPT => Self::UserPrompt,
             names::HOOK_STOP_FAILURE => Self::StopFailure,
+            names::HOOK_NOTIFICATION => Self::Notification,
             "redeliver" => Self::Redeliver,
             names::HOOK_HELD_PR => Self::HeldPr,
             _ => return None,
@@ -139,7 +142,11 @@ impl Hook {
     /// ask answer record), so the incident line of their failure waits [`STOP_BUSY_MS`] from the failure.
     fn shares_deadline(self) -> bool {
         match self {
-            Self::Stop | Self::PreTool | Self::UserPrompt | Self::StopFailure => true,
+            Self::Stop
+            | Self::PreTool
+            | Self::UserPrompt
+            | Self::StopFailure
+            | Self::Notification => true,
             Self::SessionStart | Self::Watch | Self::AskAnswer | Self::Redeliver | Self::HeldPr => {
                 false
             }
@@ -220,15 +227,19 @@ fn dispatch(
         Some(Hook::StopFailure) => {
             limited::record(env, &read_input(), deadline).map(|()| HookOut::silent())
         }
+        Some(Hook::Notification) => {
+            prompt::record(env, &read_input(), deadline).map(|()| HookOut::silent())
+        }
         Some(Hook::Redeliver) => redeliver(env, rest),
         Some(Hook::HeldPr) => held_pr(env),
         None => Err(Fail::usage(
             format!("unknown hook: {name}"),
             format!(
-                "{BIN} hook session-start|stop|watch|pre-tool|{}|{}|{}",
+                "{BIN} hook session-start|stop|watch|pre-tool|{}|{}|{}|{}",
                 names::HOOK_ASK_ANSWER,
                 names::HOOK_USER_PROMPT,
-                names::HOOK_STOP_FAILURE
+                names::HOOK_STOP_FAILURE,
+                names::HOOK_NOTIFICATION
             ),
         )),
     }
@@ -302,6 +313,8 @@ fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     hcstatus::turn_on(env, deadline);
     // a normal turn: the usage-limit mark goes (best-effort)
     let _ = limited::clear(env, input_str(input, "session_id"), deadline);
+    // the agent moved on: the permission prompt mark goes (best-effort)
+    let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
     crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
         return Ok(HookOut::silent());
@@ -680,6 +693,8 @@ fn pre_tool(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A tool is about to run: the turn goes on (best-effort; a failure does not stop the tool)
     if let Some(bind) = env.banto("BIND") {
         let _ = turn_goes_on(env, bind, deadline);
+        // the agent moved on: the permission prompt mark goes (best-effort)
+        let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
         hcstatus::turn_on(env, deadline);
     }
     Ok(match crate::pretool::decide(env, input)? {
@@ -743,6 +758,8 @@ pub(crate) fn stop_key(bind: &str) -> String {
 fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // a turn that ended normally: the usage-limit mark goes (best-effort)
     let _ = limited::clear(env, input_str(input, "session_id"), deadline);
+    // the agent moved on: the permission prompt mark goes (best-effort)
+    let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
     // The ledger decides whether this is the banto (`context::is_banto_stop`), not the absence of BANTO_ROLE: then
     // measure the context and ask for a handoff memo (src/handoff.rs), have the approval line written
     // (src/apprnotice.rs), and name unrelayed asks (src/askrelay.rs), in one block

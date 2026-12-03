@@ -1298,9 +1298,13 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
     // a background wait (an explicit --timeout at or above BG_TIMEOUT_S) of a lead without --worker, a worker or a reviewer
     // does not return when the limit passes with nothing (only the long limit stays; wait::limit). Without --timeout
     // (foreground, 100 seconds by default) and with a short --timeout it waits as given
-    let timeout = wait::limit(&role, a.val("worker").is_some(), given);
-    // only a lead's background wait runs a refused step again from inside the wait
-    let rerun = lead && timeout >= wait::LONG_MAX_S;
+    let worker = a.val("worker").is_some();
+    let timeout = wait::limit(&role, worker, given);
+    // only a lead's background wait that gets the long limit (no --worker, --timeout at or above BG_TIMEOUT_S) runs a
+    // refused step again from inside the wait
+    let rerun = lead
+        && wait::gets_long(&role, worker)
+        && given.is_some_and(|t| t >= f64::from(wait::BG_TIMEOUT_S));
     // `--verify --integration` (the form earlier sync and verify messages suggested; now `--integration`) reads
     // `--integration` as the value of --verify; take it as the integration, not as a task name
     let verify_v = a.val("verify").filter(|v| *v != "--integration");
@@ -1577,7 +1581,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             )));
             Err(Fail::new(
                 Code::Later,
-                "a delivery was sending messages when the wait began",
+                "a delivery was handling messages when the wait began",
                 format!("{BIN} inbox"),
             ))
         }
@@ -1766,9 +1770,10 @@ fn run_joined(c: &mut std::process::Command) -> Res<(i32, String)> {
 }
 
 /// What bnt wait and bnt land print after `Not yet: ` when a delivery shared the wait lock as they began
-/// ([`Came::Sending`], [`wait::Begin::Sending`]).
+/// ([`Came::Sending`], [`wait::Begin::Sending`]). The delivery may still not push (it finds nothing left to send, the
+/// terminal is working or has a draft, hc is unavailable), so it does not promise a new prompt.
 pub(crate) const SENDING_NOW: &str =
-    "a delivery is sending your unread messages to this terminal now (they come as a new prompt)";
+    "a delivery was handling your unread messages when this began; they are not lost";
 
 /// Writes the reason of wait to stdout and flushes it. When it cannot be written (a pipe with no reader, …), returns
 /// exit 13 with the first line of the reason (it does not end with 0 silently and does not panic).

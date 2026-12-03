@@ -76,8 +76,8 @@ enum End {
     NotYet(String),
     /// in the base: the Next of next (install, installed, base-merged)
     Merged,
-    /// a delivery shared the wait lock as land began or waited (it pushes the messages now): it returns at once and
-    /// leaves them to the push, as bnt wait does ([`Came::Sending`])
+    /// a delivery shared the wait lock as land began or waited (it may push the messages, or find it should not): it
+    /// returns at once and leaves them unread in the inbox or to the push, as bnt wait does ([`Came::Sending`])
     Sending,
 }
 
@@ -91,8 +91,9 @@ struct Land<'a> {
     /// the background form (`--timeout` at or above [`wait::BG_TIMEOUT_S`]): waits for the reviewer's report itself
     long: bool,
     poll: Duration,
-    title: Option<String>,
-    file: Option<PathBuf>,
+    /// the PR title and body file (`--title` and `--file` go together), written by the lead to the target repository's
+    /// rules; without them land stops before the PR ([`land_why::PR_TEXT`])
+    pr: Option<(String, PathBuf)>,
     log: PathBuf,
     /// the `Ran: ` lines
     ran: Vec<String>,
@@ -120,14 +121,20 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     // the same limit as the lead's bnt wait without --worker (wait::limit); the long limit marks the background form
     let secs = wait::limit(&Role::Lead, false, given);
     let long = secs >= wait::LONG_MAX_S;
-    let file = match a.val("file") {
-        Some(f) => Some(std::path::absolute(PathBuf::from(f)).map_err(|e| {
-            Fail::usage(
-                format!("cannot make the body file path absolute: {f} ({e})"),
-                "pass an absolute path to --file",
-            )
-        })?),
-        None => None,
+    let pr = match (a.val("title"), a.val("file")) {
+        (Some(t), Some(f)) => Some((
+            t.to_string(),
+            std::path::absolute(PathBuf::from(f)).map_err(|e| {
+                Fail::usage(
+                    format!("cannot make the body file path absolute: {f} ({e})"),
+                    "pass an absolute path to --file",
+                )
+            })?,
+        )),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(Fail::usage("--title and --file go together", usage));
+        }
     };
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(&[RoleKind::Lead], &format!("{BIN} {}", names::LAND_CMD))?;
@@ -153,8 +160,7 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(wait::POLL_MS),
         ),
-        title: a.val("title").map(str::to_string),
-        file,
+        pr,
         ran: Vec::new(),
         syncs: 0,
     };
@@ -745,11 +751,9 @@ impl Land<'_> {
             && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
                 .is_none();
         if r.pr_url.is_none() && !ask_pr {
-            let file = match &self.file {
-                Some(f) => f.clone(),
-                None => self.pr_body(l, &r)?,
+            let Some((title, file)) = self.pr.clone() else {
+                return Ok(End::Stop(self.pr_text()));
             };
-            let title = self.title.clone().unwrap_or_else(|| r.theme.clone());
             let o = flow::pr_create(l, self.env, &self.ctx, &title, &file)?;
             let what = if o.created { "created" } else { "exists" };
             self.ran(&format!("{BIN} pr create ({what}: {})", o.url));
@@ -940,29 +944,25 @@ impl Land<'_> {
         Ok(out)
     }
 
-    /// The PR body when no `--file` is given: the job's theme, the GOAL and verify of each merged task, the integration
-    /// verify. Written to the job's reports folder.
-    fn pr_body(&mut self, l: &mut Ledger, r: &records::JobFull) -> Res<PathBuf> {
-        let job = self.job.clone();
-        let mut body = vec![format!("## {}", r.theme), String::new()];
-        for t in l.read(|tx| records::list_tasks(tx, &job))? {
-            if t.merged_at.is_none() {
-                continue;
-            }
-            let goal = workers::load_brief(&self.root, &job, &t.task)
-                .map(|(b, _)| b.goal)
-                .unwrap_or_default();
-            let v = self.result(l, &t.task)?;
-            body.push(format!("- {}: {goal} ({v})", t.task));
-        }
-        body.push(String::new());
-        body.push(self.result(l, INTEGRATION)?);
-        let p = workers::reports_dir(&self.root, &job).join(names::LAND_PR_BODY);
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&p, body.join("\n") + "\n")?;
-        Ok(p)
+    /// The stop before the PR when no `--title` and `--file` were given: the title and body follow the target
+    /// repository's rules, which only the lead reads (bnt does not make them up from the theme).
+    fn pr_text(&self) -> Stop {
+        let mut s = Stop::new(
+            land_why::PR_TEXT,
+            "the PR needs a title and body written by you (no --title and --file)",
+        );
+        s.lines = vec![format!(
+            "- read the rules of the target repository for PRs first (its {}); write the title and body in its language and form",
+            names::REPO_RULE_FILES.join(", ")
+        )];
+        s.next = Some(format!(
+            "write the body to a file, then run {}",
+            wait::bg_form(&format!(
+                "{} --title '<title>' --file <body.md>",
+                names::LAND_CMD
+            ))
+        ));
+        s
     }
 
     /// Waits as the lead's bnt wait with no name does, but passes the unread reports (it returns on a new one).
@@ -1111,7 +1111,7 @@ impl Land<'_> {
                 out.push(format!("{NOT_YET_MARK}{SENDING_NOW}"));
                 Err(Fail::new(
                     Code::Later,
-                    "a delivery was sending messages when the land began",
+                    "a delivery was handling messages when the land began",
                     format!("{BIN} inbox"),
                 ))
             }
@@ -1142,7 +1142,7 @@ impl Land<'_> {
         for x in &out {
             self.log_line(x);
         }
-        // the push of a delivery has the messages (Sending): land does not return them too
+        // a delivery was handling the messages (Sending): land does not return them too (they stay for the push or inbox)
         if !sending && wait::take_unread(l, &lead, Some(&job), &[])?.is_some() {
             emit_lead_messages(l, &self.ctx, &mut out)?;
         }
