@@ -23,6 +23,7 @@ use crate::ledger::Ledger;
 use crate::message::UNREAD_WHERE;
 use crate::names::{self, BIN};
 use crate::timefmt;
+use crate::{ask, askrelay, message};
 
 /// The margin after the verify limit (`verify::TIMEOUT_S` or the run's `timeout_s`) before it is reported.
 const VERIFY_GRACE_MS: i64 = 300 * 1000;
@@ -314,9 +315,11 @@ fn ledger_check(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
 }
 
 /// Questions and finals to the banto of a job that is not done, with no answer (not done, not withdrawn) `wait_ms` or
-/// more after they were posted. One per message.
+/// more after they were posted, and declaration infos to the banto that it read, whose answered ask is not relayed
+/// ([`askrelay::unrelayed`]) `wait_ms` or more after the user answered. One per message (a declaration info is never a
+/// question or a final, and only the newest ask on a message can be unrelayed).
 fn answer_wait(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
-    let rows = l.read(|tx| {
+    let (rows, declares) = l.read(|tx| {
         let mut st = tx.prepare(
             "SELECT m.id, m.job, m.kind, m.created_at
                FROM messages m JOIN jobs r ON r.name=m.job AND r.state<>'done'
@@ -335,21 +338,52 @@ fn answer_wait(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let mut declares = Vec::new();
+        for u in askrelay::unrelayed(tx)? {
+            let at = u.answered_at.unwrap_or(now);
+            if at + wait_ms > now {
+                continue;
+            }
+            let body: Option<String> = tx
+                .query_row(
+                    "SELECT body FROM messages WHERE id=?1 AND recipient=?2 AND read_at IS NOT NULL",
+                    params![u.message, Role::Banto.addr()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(body) = body
+                && message::is_declare(tx, u.message, u.kind, &body)?
+            {
+                declares.push((u, at));
+            }
+        }
+        Ok((rows, declares))
     })?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, job, kind, at)| Alarm {
+    let questions = rows.into_iter().map(|(id, job, kind, at)| Alarm {
+        kind: names::ALARM_ANSWER_WAIT,
+        text: format!(
+            "{kind} {id} of job {job} has had no answer for {} min. Read it with {BIN} show {id} and answer it with {BIN} post answer {id}",
+            timefmt::minutes_since(at, now)
+        ),
+        job: Some(job),
+        task: None,
+        since: Some(at),
+    });
+    let declares = declares.into_iter().map(|(u, at)| {
+        let (ask, id) = (ask::fmt_id(u.ask), u.message);
+        Alarm {
             kind: names::ALARM_ANSWER_WAIT,
             text: format!(
-                "{kind} {id} of job {job} has had no answer for {} min. Read it with {BIN} show {id} and answer it with {BIN} post answer {id}",
+                "the user answered ask {ask} on declaration info {id} of job {}, but it has not been relayed for {} min. Read it with {BIN} show {ask} and relay it with {BIN} post answer {id}",
+                u.job,
                 timefmt::minutes_since(at, now)
             ),
-            job: Some(job),
+            job: Some(u.job),
             task: None,
             since: Some(at),
-        })
-        .collect())
+        }
+    });
+    Ok(questions.chain(declares).collect())
 }
 
 /// Messages to the banto are unread and the newest banto terminal is not live (none registered, or its state is gone,
