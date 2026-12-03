@@ -4,7 +4,7 @@
 //! - Terminal states come from `hc get` (1-second limit), or from terms.status when hc does not answer; what hc says is
 //!   copied into terms.status
 //! - The interval is `BANTO_WAIT_POLL_MS` (1000 by default). The limit is `--timeout` (100 seconds by default, inside the
-//!   limit of the Bash tool; a lead's background wait uses [`LEAD_MAX_S`])
+//!   limit of the Bash tool; a background wait uses [`LONG_MAX_S`], see [`limit`])
 //! - Messages: returns at once when there is an unread one. verify: returns when it is not running (ended or failed). A
 //!   verify that did not run for lack of a slot (busy) joins the VERIFY slot queue ([`crate::slotq`]) and returns once it
 //!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::json;
 
+use crate::context::Role;
 use crate::deliver;
 use crate::env::Env;
 use crate::error::Res;
@@ -58,12 +59,45 @@ use crate::workers::{self, INTEGRATION};
 /// The default limit in seconds: inside the limit of the foreground Bash tool (120 seconds by default). A background wait
 /// makes it longer with `--timeout`.
 pub const TIMEOUT_S: f64 = 100.0;
-/// The limit (seconds) that the guides and help suggest for a background wait (run_in_background of Bash).
+/// The `--timeout` (seconds) that marks a background wait (run_in_background of Bash); the guides and outputs give it
+/// ([`bg_step`]).
 pub const BG_TIMEOUT_S: u32 = 1800;
-/// The limit (seconds) of a lead's background wait (not a `--worker`-only wait, and an explicit `--timeout` of at least
-/// [`BG_TIMEOUT_S`]). The lead is not woken by a limit that ran out with nothing: while nothing comes it keeps waiting,
-/// with only the long limit left.
-pub const LEAD_MAX_S: f64 = 86_400.0;
+/// The limit (seconds) of a background wait that gets the long limit ([`limit`]). It is not woken by a limit that ran out
+/// with nothing: while nothing comes it keeps waiting, with only the long limit left.
+pub const LONG_MAX_S: f64 = 86_400.0;
+
+/// Whether a background wait of `role` gets the long limit. `worker`: the wait has `--worker` (a lead's wait for one
+/// worker keeps its own limit). The banto does not get it: no guide or output tells the banto to wait (deliveries and
+/// the watcher wake it).
+pub fn gets_long(role: &Role, worker: bool) -> bool {
+    match role {
+        Role::Lead => !worker,
+        Role::Worker(_) | Role::Reviewer(_) => true,
+        Role::Banto | Role::Ui => false,
+    }
+}
+
+/// The limit of a wait in seconds: without `--timeout` (`given`) [`TIMEOUT_S`]; an explicit `--timeout` of at least
+/// [`BG_TIMEOUT_S`] [`LONG_MAX_S`] when the role gets it ([`gets_long`]); otherwise the given one.
+pub fn limit(role: &Role, worker: bool, given: Option<f64>) -> f64 {
+    match given {
+        Some(t) if t >= f64::from(BG_TIMEOUT_S) && gets_long(role, worker) => LONG_MAX_S,
+        Some(t) => t,
+        None => TIMEOUT_S,
+    }
+}
+
+/// The background form of a long `bnt` command (`wait`, `land`): `bnt <cmd> --timeout` [`BG_TIMEOUT_S`] once with Bash
+/// run_in_background (the form that gets the long limit, [`limit`]).
+pub fn bg_form(cmd: &str) -> String {
+    format!("{BIN} {cmd} --timeout {BG_TIMEOUT_S} once with Bash run_in_background")
+}
+
+/// The step that tells an agent to wait: `run` [`bg_form`] of `wait <args>`. `args` may be empty.
+pub fn bg_step(args: &str) -> String {
+    let sp = if args.is_empty() { "" } else { " " };
+    format!("run {}", bg_form(&format!("wait{sp}{args}")))
+}
 /// deliveries.peer_status when it records a delivery (the recipient read it in its own wait).
 pub const WAIT_PEER: &str = "wait";
 pub const POLL_MS: u64 = 1000;
@@ -947,5 +981,25 @@ pub fn wait(
         }
         let left = timeout.saturating_sub(start.elapsed());
         std::thread::sleep(sleep.min(left));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker's and a reviewer's background wait get the long limit like the lead's; a lead's `--worker` wait, the
+    /// banto's wait and a short `--timeout` keep the given limit.
+    #[test]
+    fn background_wait_limit_by_role() {
+        let w = Role::Worker("t1".into());
+        let r = Role::Reviewer("t1".into());
+        assert_eq!(limit(&w, false, Some(1800.0)), 86_400.0);
+        assert_eq!(limit(&r, false, Some(1800.0)), 86_400.0);
+        assert_eq!(limit(&Role::Lead, false, Some(1800.0)), 86_400.0);
+        assert_eq!(limit(&Role::Lead, true, Some(1800.0)), 1800.0);
+        assert_eq!(limit(&Role::Banto, false, Some(1800.0)), 1800.0);
+        assert_eq!(limit(&w, false, Some(60.0)), 60.0);
+        assert_eq!(limit(&w, false, None), 100.0);
     }
 }

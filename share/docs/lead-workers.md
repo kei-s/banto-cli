@@ -15,7 +15,7 @@ Read this in the workers and blocked phases of `~/.local/share/banto/bin/bnt nex
 
 ## A worker stopped without reporting (when you are told)
 - Decide among letting it go on, relaunching, stopping and waiting, from the screen and the task's state. When wait's return or next's guidance shows "stopped without a report", follow the steps there: see the screen with `hc read <terminal>`; to let it go on, `~/.local/share/banto/bin/bnt post rework <task>`; to relaunch, `hc kill <terminal>` then `~/.local/share/banto/bin/bnt worker <task>`; to stop, `~/.local/share/banto/bin/bnt cleanup --discard <task>`
-- If the screen is only waiting for background work such as VERIFY, wait with the next `~/.local/share/banto/bin/bnt wait`
+- If the screen is only waiting for background work such as VERIFY, wait with the background wait (`~/.local/share/banto/bin/bnt wait --timeout 1800` once with Bash run_in_background)
 - Silence, a timeout, or not being able to tell whether it is alive does not alone mean it is finished, nor that you may rebuild it on your own. Decide by bnt's state (the report, the finished mark, the judgment of `bnt reopen`) (for workers and reviewers, decide by wait's return and next's "stopped without a report" guidance)
 
 ## What a rework says

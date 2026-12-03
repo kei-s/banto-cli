@@ -1700,7 +1700,7 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
             recipient,
             state: job.state,
             notes,
-            next: format!("wait for the worker's report with {BIN} wait"),
+            next: format!("wait for the worker's report: {}", crate::wait::bg_step("")),
         });
     }
     if dup.is_none() && t.rework >= REWORK_MAX {
@@ -1732,7 +1732,7 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
         recipient,
         state: job.state,
         notes,
-        next: format!("wait for the worker's report with {BIN} wait"),
+        next: format!("wait for the worker's report: {}", crate::wait::bg_step("")),
     })
 }
 

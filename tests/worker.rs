@@ -3046,7 +3046,9 @@ fn wait_verify_integration_waits_while_running() {
     }
     // running the hint as it is waits (not exit 5 "not started")
     let mut args = hint_args(&o.stderr, "wait");
-    args.extend(["--timeout".to_string(), "20".to_string()]);
+    assert_eq!(args, ["wait", "--integration", "--timeout", "1800"]);
+    // a shorter limit, so that a fault does not hang the test
+    args[3] = "20".to_string();
     let mut c = herd(&s);
     let ready = wait_ready(&s, &mut c);
     c.args(&args);
@@ -3066,7 +3068,7 @@ fn wait_verify_integration_waits_while_running() {
     assert!(o.stdout.contains("int-late"), "{}", o.stdout);
 }
 
-/// The arguments of `<BIN> <sub> …` in a hint line (after `<BIN>`, the words that are the command or options)
+/// The arguments of `<BIN> <sub> …` in a hint line (after `<BIN>`, the words that are the command, options or numbers)
 fn hint_args(out: &str, sub: &str) -> Vec<String> {
     let head = format!("{} {sub} ", names::BIN);
     let at = out
@@ -3074,7 +3076,7 @@ fn hint_args(out: &str, sub: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("no hint {head}: {out}"));
     out[at + names::BIN.len()..]
         .split_whitespace()
-        .take_while(|w| *w == sub || w.starts_with("--"))
+        .take_while(|w| *w == sub || w.starts_with("--") || w.bytes().all(|b| b.is_ascii_digit()))
         .map(|w| w.trim_end_matches([',', ';', '.', ')']).to_string())
         .collect()
 }
