@@ -19,18 +19,20 @@
 // | WatchSee | hook.rs Watch::check: wake::due with Surface::Terminal, then the settle |
 // | WatchWake | hook.rs Watch::check after the settle: wake::due again, wake::mark of each reason, exit 2 |
 // | SdkIdle | sdk::after_idle: message::banto_wakers, deliver::redeliver -> sdk::deliver; the mark is the sent delivery |
-// | SdkAskWake(a) | sdk::after_idle: deliver::wake_asks (ask::to_wake: once per conversation, woke_session) |
+// | SdkAskWake(a) | sdk::after_idle: deliver::wake_asks (ask::to_wake: once per conversation, woke_session, and at |
+// |   | most limits::ASK_WAKES_MAX times over all, asks.wakes) |
 // | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted |
 // | BantoRead | the banto's bnt inbox (its messages read) and its post answer of an answered ask (ask::Relayed); its |
 // |   | bnt reopen of a held job it was woken for |
-// | BantoAnswer(a) | the banto's post answer to the question of an answered ask it has not read (ask::Relayed::Answered) |
+// | BantoAnswer(a) | the banto's post answer to the question of an answered ask it has not read (ask::Relayed::Answered); |
+// |   | message::post_answer refuses it while ask::unread_answer_on finds the ask |
 // | BantoStop | askrelay::stop (the banto's Stop check): blocks once for unrelayed asks no earlier block named |
 // | BantoTurn | a turn the banto starts by itself (the user types) |
 // | BantoDie | the banto's conversation ends |
 // | BantoLimit, BantoResume | the banto stops at its usage limit (or an API error) and goes on later |
 // | BantoNew | a new conversation of the banto starts (handoff::is_banto_session gives the new session) |
 // | Hold, PrChange, PrMerge | flowcmd finish hold of a job with auto-merge; what heldpr::refresh reads of its PR |
-// | CloseMerged | no code yet: bnt reopens a held job whose PR merged by itself |
+// | CloseMerged | heldpr::refresh -> lifecycle::reopen_launch: bnt reopens a held job whose PR merged by itself |
 // | Alarm(a) | a status read (the UI reads it every few seconds) shows the alarm of an answered ask that is not relayed |
 // |   | while the banto is gone or limited, or after its rewakes are used up (alarm::collect; banto-down, answer-wait) |
 //
@@ -68,7 +70,7 @@ module Wake {
   const LIMITS: int
   // how many new conversations of the banto may start after one ended
   const GENS: int
-  // the most wakes for one answered ask over all conversations (AskWakesBounded)
+  // limits::ASK_WAKES_MAX: the most wakes for one answered ask over all conversations (AskWakesBounded)
   const ASK_WAKES_MAX: int
   // how many times the one held job may be held (0: "held" is a reason raised once, as the other time-based ones)
   const HOLDS: int
@@ -92,26 +94,30 @@ module Wake {
   const HELD_NO_LIVE_CHECK: bool
   // the tick writes the held PR mark also when the input was deferred (not Posted)
   const HELD_MARK_DEFERRED: bool
-
-  // Today: each puts in the behavior of the code today (or the missing code), which breaks a property of the fixed
-  // design (spec/expect.txt, under "today")
-  // no alarm names an answered ask that waits on a banto that is gone, limited or past its rewakes (no code yet;
-  // src/alarm.rs has no such alarm)
-  const NO_UNRELAYED_ALARM: bool
-  // a merged PR only wakes the banto, within HELD_PR_WAKES_MAX, and the job waits for its bnt reopen (heldpr::wake)
-  const MERGE_WAKES_ONLY: bool
-  // the held PR mark keeps only the last reason, and a read with no change clears it (heldpr::refresh, Seen::woken)
-  const HELD_REASON_AGAIN: bool
-  // the banto's post answer to a question does not look for an answered ask on it that the banto has not read (no
-  // code yet; src/cli/post.rs would hold it)
-  const ANSWER_BEFORE_RELAY: bool
-  // a rewake names only the asks due for it, not every unrelayed one (askrelay::rewake)
+  // a rewake names only the asks due for it, not every unrelayed one (askrelay::rewake names every one)
   const REWAKE_NAMES_DUE: bool
-  // an unread answered ask wakes each new conversation once, with no bound over the conversations (ask::to_wake)
+  // an unread answered ask wakes each new conversation once, with no bound over the conversations (ask::to_wake
+  // stops at limits::ASK_WAKES_MAX, counted in asks.wakes)
   const ASK_WAKE_EACH_CONVERSATION: bool
   // the Stop check blocks at every Stop while an unrelayed ask is left, also for asks an earlier block named (the
   // code before docs/decisions/20261203-ask-stop-block-once.md)
   const STOP_EVERY_TURN: bool
+
+  // a merged PR only wakes the banto, within HELD_PR_WAKES_MAX, and the job waits for its bnt reopen (heldpr::refresh
+  // reopens the job itself with lifecycle::reopen_launch; only a reopen that refuses leaves the merge as a reason)
+  const MERGE_WAKES_ONLY: bool
+
+  // Today: each puts in the behavior of the code today (or the missing code), which breaks a property of the fixed
+  // design (spec/expect.txt, under "today")
+  // no alarm names an answered ask that waits on a banto that is gone, limited or past its rewakes (src/alarm.rs names
+  // the ref message only when it is a question or final (answer_wait) or unread (banto_down); an ask on a
+  // declaration info the banto read has no alarm while the banto is gone or past its rewakes)
+  const NO_UNRELAYED_ALARM: bool
+  // the held PR mark keeps only the last reason, and a read with no change clears it (heldpr::refresh, Seen::woken)
+  const HELD_REASON_AGAIN: bool
+  // the banto's post answer to a question does not look for an answered ask on it that the banto has not read (the
+  // fixed code: message::post_answer refuses it while ask::unread_answer_on finds one)
+  const ANSWER_BEFORE_RELAY: bool
 
   // "term" or "sdk", chosen at init
   var surf: str
@@ -939,6 +945,37 @@ module WakeStopEveryTurn {
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = true).*
 }
 
+// two asks, one rewake each
+module WakeRewakeNamesDue {
+  import Wake(M = Set(1), A = 1.to(2), MISS = 2, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = true, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
+}
+
+// one ask and a new conversation
+module WakeAskWakeEachConversation {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 1, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true, STOP_EVERY_TURN = false).*
+}
+
+// a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
+// turn the banto may spend on something else; no death, so no deferred input
+module WakeMergeWakesOnly {
+  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 0, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 1, HELD_MAX = 1,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
+}
+
 // today: the code does not hold these yet (each instance puts in one behavior of the code today)
 
 // an answered ask on a banto that is gone or limited
@@ -948,17 +985,6 @@ module WakeTodayNoUnrelayedAlarm {
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
-}
-
-// a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
-// turn the banto may spend on something else; no death, so no deferred input
-module WakeTodayMergeWakesOnly {
-  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 0, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
-    TIMED = Set("held"), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 1, HELD_MAX = 1,
-    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
-    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
-    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
@@ -972,31 +998,11 @@ module WakeTodayHeldReasonAgain {
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
 }
 
-module WakeTodayAnswerBeforeRelay {
+module WakeAnswerBeforeRelay {
   import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
     NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
     NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = true,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
-}
-
-// two asks, one rewake each
-module WakeTodayRewakeNamesDue {
-  import Wake(M = Set(1), A = 1.to(2), MISS = 2, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1, K_ALARM = -1,
-    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
-    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
-    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
-    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = true, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false).*
-}
-
-// one ask and a new conversation
-module WakeTodayAskWakeEachConversation {
-  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
-    TIMED = Set(), LIMITS = 0, GENS = 1, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
-    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
-    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
-    NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, HELD_REASON_AGAIN = false, ANSWER_BEFORE_RELAY = false,
-    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true, STOP_EVERY_TURN = false).*
 }

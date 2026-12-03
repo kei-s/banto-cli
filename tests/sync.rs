@@ -396,6 +396,25 @@ fn sync_under_automerge_merges_disables_pushes_and_reenables() {
     assert!(!next.contains("automerge enable"), "{}", o.stdout);
 }
 
+/// gh pr merge --auto fails after a sync but GitHub turned auto-merge on at the pushed head: sync fails, and the ledger
+/// has auto-merge on at that head (not cleared as for a plain failure)
+#[test]
+fn sync_enable_error_with_auto_on_records_it() {
+    let r = Repo::new();
+    let approved = r.automerge_on();
+    r.advance_base("b.txt", "base\n");
+    r.gh_file("merge-fail-after-on", "");
+    let o = r.bnt(&["sync"]);
+    o.fails(13);
+    assert!(o.stderr.contains("merge failed"), "{}", o.stderr);
+    let head = r.int_head();
+    assert_ne!(head, approved);
+    assert_eq!(r.pr_head().as_deref(), Some(head.as_str()));
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "carry", "{ev}");
+    assert_eq!(ev["head"], head.as_str(), "{ev}");
+}
+
 /// When merging is not on the always-ask list, a sync under auto-merge still writes the head of the merge approval
 /// (the head pushed before it) as `from` of its carry events, also on the second sync, when the PR head has moved on
 #[test]

@@ -19,7 +19,7 @@ use crate::space;
 use crate::timefmt;
 
 pub const SCHEMA_MAJOR: u32 = 1;
-pub const SCHEMA_MINOR: u32 = 10;
+pub const SCHEMA_MINOR: u32 = 11;
 
 /// How long to wait for the write lock (busy_timeout of [`Ledger::open`]).
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -97,7 +97,7 @@ CREATE TABLE asks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, job TEXT, ref INT
   questions TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('open','answered','withdrawn')),
   answers TEXT, answered_at INTEGER, answered_by TEXT, withdrawn_why TEXT,
-  woke_at INTEGER, woke_session TEXT, seen_at INTEGER);
+  woke_at INTEGER, woke_session TEXT, seen_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX events_job_ev ON events(job, ev);
 CREATE INDEX messages_job_kind ON messages(job, kind);
 "#;
@@ -222,6 +222,14 @@ WHERE result IN ",
   PRIMARY KEY(term, session_id));
 INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
   SELECT name, session_id, role, job, coalesce(status_at, 0) FROM terms WHERE session_id IS NOT NULL;",
+        backup: false,
+    },
+    // 1.11: how many conversations an answered ask has woken (`ask::to_wake` stops at `limits::ASK_WAKES_MAX`); an ask
+    // already woken before counts from 0
+    MinorStep {
+        to: 11,
+        done: |c| has_column(c, names::ASK_TABLE, "wakes"),
+        sql: "ALTER TABLE asks ADD COLUMN wakes INTEGER NOT NULL DEFAULT 0",
         backup: false,
     },
 ];

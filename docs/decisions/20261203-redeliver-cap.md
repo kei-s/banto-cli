@@ -35,6 +35,12 @@ stale notice after 30 minutes, and the pushes went on after that.
   the message is not needed, bnt withdraw <id>). Read the job with bnt status and tell the lead". The lead's step is
   the same text as for a recipient that is gone (`deliver::gone_fix`: `bnt worker <task>`, `bnt reviewer <task>
   --again`, or `bnt cleanup --discard <task>`).
+- With the fixes of `docs/decisions/20261203-fix-today-lines.md`: a sent message whose recipient is gone
+  (`deliver::dead_sent`) is never capped (`Pending::capped` is false for it); it is never pushed, and the stale notice
+  names it once as gone, under `STALE_WOKEN_META`. A message that a killed wait took
+  (`deliver::hand_back_lost_waits`) is handed back as before, but its ID is not returned for the redelivery at once
+  when the wait's `sent` row was the 6th push: it is capped, stays undelivered, and the banto is told once by the cap
+  line.
 - `spec/Mail.qnt` gets the cap (`PUSH_CAP`), the notice (`TellCapped`, `capTold`), `PushesWithinCap` (in `Safety`)
   and `CappedIsTold` (in `Bounded`), with the instances `MailPushCap` (pass), `MailNoCap` and `MailNoCapTell` (the
   broken variants: the cap off, the notice off). `spec/Wake.qnt` does not change: the notice is the stale reason with

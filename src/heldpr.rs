@@ -1,6 +1,7 @@
 //! The PRs of held jobs waiting on auto-merge (state held with a pr_head and a pr_url): bnt reads them with gh
 //! ([`refresh`]), judges the change ([`judge`]) and wakes the banto once per reason ([`wake`], [`mark_woken`]) so the
-//! banto runs `bnt reopen <job>` and the lead takes it on from `bnt next`. The terminal watcher and `bnt sdk tick` both
+//! banto runs `bnt reopen <job>` and the lead takes it on from `bnt next`. A merged PR is reopened by [`refresh`]
+//! itself ([`lifecycle::reopen_launch`]); it wakes the banto only when that reopen fails. The terminal watcher and `bnt sdk tick` both
 //! call these through `wake` (`wake::due`, `wake::mark`); both read in a child, `bnt hook held-pr` ([`spawn_read`]), so gh never holds them. What was read and what
 //! was woken for sits in one meta row ([`names::HELD_PR_META`]); the ledger's schema does not change. The marks of the
 //! wakes belong to one hold ([`hold_round`]): held again after a reopen, the job wakes again for the same reason, and
@@ -14,12 +15,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::context::{Binding, Ctx, Role};
 use crate::deliver;
 use crate::env::Env;
 use crate::error::Res;
 use crate::ext::gh::{self, PrView};
 use crate::flow::{self, PrChange, Watch};
 use crate::ledger::{self, Ledger};
+use crate::lifecycle;
 use crate::limits::{BASE_DEFAULT, HELD_PR_WAKES_MAX};
 use crate::message;
 use crate::names::{self, BIN};
@@ -265,12 +268,22 @@ pub fn refresh(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
             Err(_) => None,
         };
         n += 1;
+        let change = match &view {
+            Some(v) => Some(l.read(|tx| judge(tx, &t.job, v))?),
+            None => None,
+        };
+        // a merged PR: bnt reopens the job itself and the lead takes it on; the job is no longer a target, so `store`
+        // drops its mark and no wake comes. When reopen refuses (the lead's agent runs, hc does not answer), the merge
+        // stays a reason and wakes the banto as before
+        if matches!(change, Some(Some(PrChange::Merged))) && reopen_merged(l, env, &t.job).is_ok() {
+            l.write_quiet(|tx| store(tx, load(tx)?))?;
+            continue;
+        }
         l.write_quiet(|tx| {
             let mut m = load(tx)?;
             let s = m.entry(t.job.clone()).or_default();
             s.read_at = Some(now);
-            if let Some(v) = &view {
-                let c = judge(tx, &t.job, v)?;
+            if let Some(c) = &change {
                 s.fail_since = None;
                 s.reason = c.as_ref().map(|c| word(c).to_string());
                 s.line = c.as_ref().map(|c| c.line(&t.base));
@@ -285,6 +298,20 @@ pub fn refresh(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
         })?;
     }
     Ok(n)
+}
+
+/// Reopen a held job whose PR merged, as the banto's `bnt reopen <job>` does ([`lifecycle::reopen_launch`]), with bnt
+/// as the banto. The config is checked first, as `bnt reopen` does.
+fn reopen_merged(l: &mut Ledger, env: &Env, job: &str) -> Res<()> {
+    crate::config::Config::load(env).require_sound("reopen")?;
+    let ctx = Ctx {
+        role: Some(Role::Banto),
+        job: None,
+        term: None,
+        binding: Binding::Bound,
+    };
+    lifecycle::reopen_launch(env, l, &ctx, job, None)?;
+    Ok(())
 }
 
 /// [`refresh`] holding the reader's lock (`locks/held-pr`, [`names::HELD_PR_LOCK`]); when another reader holds it, read

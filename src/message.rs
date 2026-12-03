@@ -1590,6 +1590,18 @@ pub fn post_answer(
         )
         .with_reason(Reason::NotAnswerable));
     }
+    if *role == Role::Banto
+        && let Some(a) = crate::ask::unread_answer_on(conn, orig_id)?
+    {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "the user answered ask {} on message {orig_id}, and you have not read it",
+                crate::ask::fmt_id(a.id)
+            ),
+            format!("read it with {BIN} inbox, then answer"),
+        ));
+    }
     let approve_s = approve.map(str::to_string);
     let choice_json = choice.map(|c| json!({ "choice": c }).to_string());
     if orig.state == MessageState::Withdrawn {
