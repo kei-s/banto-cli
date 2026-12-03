@@ -1983,11 +1983,11 @@ fn start_answers_trust_dialog_reported_as_blocked_for_each_kind() {
     assert_trust_answered(&s, &o, "bnt-sc");
 }
 
-/// The first enter on the trust dialog is lost (it came right after the dialog showed, as measured with Claude Code
-/// 2.1.335): the resend is enter alone, so the cursor stays on "Yes" and the folder is trusted (a resend of `down enter`
-/// would move it back to "No, exit" and Claude Code would quit)
+/// The first enter or the first down on the trust dialog is lost (it came right after the dialog showed, as measured
+/// with Claude Code 2.1.335). Enter goes alone and only when "Yes" shows selected, so the folder is trusted (`down
+/// enter` would quit at "No, exit": a lost down leaves the enter on it, and a resend moves the cursor back to it)
 #[test]
-fn start_passes_trust_dialog_when_the_first_enter_is_lost() {
+fn start_passes_trust_dialog_when_the_first_key_is_lost() {
     let s = lc();
     trust_screen_reported(&s);
     std::fs::write(s.dir.join("hc-keys-ignore"), "1").unwrap();
@@ -2002,6 +2002,20 @@ fn start_passes_trust_dialog_when_the_first_enter_is_lost() {
         "idle"
     );
     assert!(boot_stuck_rows(&s, "bnt-sc").is_empty());
+    // the first down is lost: no enter while "No, exit" is selected; down again, then enter
+    let s = lc();
+    trust_screen_reported(&s);
+    std::fs::write(s.dir.join("hc-down-ignore"), "1").unwrap();
+    let o = start_trust(&s, &["--kind", "scratch"], "sd", "sd-x");
+    o.ok();
+    assert_eq!(
+        trust_keys(&s, "bnt-sd"),
+        vec!["keys bnt-sd down", "keys bnt-sd down", "keys bnt-sd enter"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("hc-status").join("bnt-sd")).unwrap(),
+        "idle"
+    );
 }
 
 /// The `boot-stuck` events rows of a terminal: (seen, hc state)

@@ -24,6 +24,12 @@ lb() { cat "$D/hc-labels/$1" 2>/dev/null || echo '{}'; }
 # write the state file ($1) under another name (.<name>.<pid>.tmp, which ls's * does not match) and mv it in, so a
 # reader never sees a half-written file
 put() { tmp="${1%/*}/.${1##*/}.$$.tmp"; printf '%s' "$2" > "${tmp}" && mv -f "${tmp}" "$1"; }
+# whether to drop a key: the count file $1 is there (one less, removed at 0)
+drop() {
+  [ -f "$1" ] || return 1
+  n=$(cat "$1"); n=${n:-1}
+  if [ "${n}" -gt 1 ]; then put "$1" "$((n - 1))"; else rm -f "$1"; fi
+}
 case $cmd in
   --version) echo 'hc 0.1.21' ;;
   schema) echo '{"openrpc":"1.2.6","methods":[{"name":"events.subscribe"},{"name":"terminal.send"}]}' ;;
@@ -173,8 +179,9 @@ case $cmd in
     # The keys one by one, on a confirmation screen (trust, added folder). Enter on the answer ("Yes" on the trust
     # screen; any on the added-folder screen, whose down is not modeled) shows the next screen (hc-screen2/<terminal>)
     # with a null status (starting) when there is one, else clears the screen and goes idle. hc-keys-ignore holds a
-    # count of enters to drop first (keys that arrived before the screen took input; a down still moves the selection,
-    # as measured with Claude Code 2.1.335); one less each time, removed at 0
+    # count of enters to drop first (keys that arrived before the screen took input), hc-down-ignore the same for the
+    # downs on the trust screen (Claude Code 2.1.335 loses either right after the prompt shows); one less each time,
+    # removed at 0
     for k in "$@"; do
       scr="$D/hc-screen/$t"
       if grep -q 'Adding a new directory:' "$scr" 2>/dev/null; then kind=add
@@ -184,14 +191,11 @@ case $cmd in
       case $k in
         down)
           [ "${kind}" = trust ] || continue
+          drop "$D/hc-down-ignore" && continue
           mkdir -p "$D/hc-trust-sel"
           if [ "${sel}" = yes ]; then put "$D/hc-trust-sel/$t" no; else put "$D/hc-trust-sel/$t" yes; fi ;;
         enter)
-          if [ -f "$D/hc-keys-ignore" ]; then
-            n=$(cat "$D/hc-keys-ignore"); n=${n:-1}
-            if [ "${n}" -gt 1 ]; then put "$D/hc-keys-ignore" "$((n - 1))"; else rm -f "$D/hc-keys-ignore"; fi
-            continue
-          fi
+          drop "$D/hc-keys-ignore" && continue
           rm -f "$D/hc-trust-sel/$t"
           if [ "${kind}" = trust ] && [ "${sel}" != yes ]; then
             put "${scr}" "Claude Code didn't start because this folder isn't trusted.
