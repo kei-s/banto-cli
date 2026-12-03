@@ -3,7 +3,7 @@
 //! test plays every role (banto, lead, worker, reviewer).
 //!
 //! - The config is read from `~/.config/banto/config.toml` only. The environment sets only the test hooks (where the
-//!   fakes are, the VERIFY shell, the load gate, the wait of the hc start check), and the state root is the default under HOME, as in real use.
+//!   fakes are, the VERIFY shell, the wait of the hc start check), and the state root is the default under HOME, as in real use.
 //! - `bnt` makes the lead, worker and reviewer terminals with a `run` of the fake hc. Their commands run with the
 //!   `BANTO_*` variables and `--cwd` of that run, as the launched claude would, and are bound by the real SessionStart
 //!   hook.
@@ -196,8 +196,6 @@ impl World {
             .env("HOME", &self.s.dir)
             .env("TZ", TEST_TZ)
             .env("PATH", path_with_git())
-            // the load average of the machine must not change the result
-            .env(names::env_var(names::LOAD_MAX), "1000000")
             // a fake hc slowed by the load of the machine must not fail the start check (as in Sandbox::cmd)
             .env(names::env_var(names::HC_CHECK_TIMEOUT_MS), "30000")
             // SETUP and VERIFY run in bash (the default /bin/zsh is not on every machine)

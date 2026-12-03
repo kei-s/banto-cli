@@ -13,7 +13,8 @@
 //! | down or missing | not sent (`bnt reopen` passes it at start) | 6 |
 //!
 //! Before sending, `hc read` reads the recipient's input box. When only bnt's own signal is left, it is cleared with
-//! `ctrl+u` before the send; an input box that does not start with `❯` (bash mode and so on) gets nothing (`draft`).
+//! `ctrl+u` before the send; an input box that does not start with `❯` (bash mode and so on) gets nothing (`draft`), and
+//! a screen with no input box of the agent (only a shell is left, a prompt is up) gets nothing (`deferred`).
 //! Other text (a person's draft, a suggestion) is not cleared and the send goes on (hc waits up to 60 seconds from the
 //! person's last key and pastes after the draft).
 //!
@@ -618,18 +619,21 @@ pub(crate) fn wake_asks(
 
 /// The recipient's input box (from the `hc read` screen).
 enum Input {
-    /// empty, text that is not bnt's signal (a person's draft and a Claude Code suggestion cannot be told apart), an
-    /// unreadable screen, or not Claude Code's input screen: send without clearing
+    /// empty, text that is not bnt's signal (a person's draft and a Claude Code suggestion cannot be told apart), or a
+    /// kind whose screen is not read: send without clearing
     Clear,
     /// only bnt's own signal is left (clear it with ctrl+u, then send)
     OwnWake,
     /// the text between the rules does not start with `❯` (do not clear, do not send)
     Draft,
+    /// no input box of the agent on the screen (only a shell is left, or a prompt is up), or the screen cannot be read:
+    /// do not send, so that the signal is not typed into a shell (the watcher's redelivery passes it later)
+    NoBox,
 }
 
 fn input_of(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Input {
     let Some(screen) = hc::read_screen(path, term) else {
-        return Input::Clear;
+        return Input::NoBox;
     };
     match crate::agent::input_box(kind, &screen) {
         crate::agent::InputBox::Text(t) if t.is_empty() => Input::Clear,
@@ -640,14 +644,15 @@ fn input_of(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Input {
         crate::agent::InputBox::Text(_) => Input::Clear,
         // the `!` of bash mode and the like: do not send, so that it cannot run together with a half-typed command
         crate::agent::InputBox::Unreadable(_) => Input::Draft,
-        // not Claude Code's input screen (send as before)
-        crate::agent::InputBox::Missing => Input::Clear,
+        crate::agent::InputBox::Missing => Input::NoBox,
+        crate::agent::InputBox::NotRead => Input::Clear,
     }
 }
 
 /// Sends with `--if idle` to an idle recipient, and without `--if` to one whose turn ended (done) or that has no status
 /// (hc refuses while it waits for a permission). Before sending it reads the input box: when only bnt's own signal is
-/// there it clears it with ctrl+u; when it does not start with `❯` it does not send. Other text is not cleared.
+/// there it clears it with ctrl+u; when it does not start with `❯`, or there is no input box, it does not send. Other
+/// text is not cleared.
 fn send(
     path: &Path,
     term: &str,
@@ -658,6 +663,11 @@ fn send(
     let term = term.to_string();
     match input_of(path, &term, kind) {
         Input::Draft => return Delivery::Draft { term },
+        Input::NoBox => {
+            return Delivery::Deferred(format!(
+                "the agent's input box is not on the screen of {term} (only a shell, or a prompt)"
+            ));
+        }
         Input::OwnWake => {
             // send even when the keys cannot be pressed (it is only pasted after the leftover signal; no person's text mixes in)
             let _ = hc::press(path, &term, crate::agent::profile(kind).clear_input_key);

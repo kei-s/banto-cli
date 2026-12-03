@@ -65,6 +65,8 @@ pub const NO_MCP: &str = "mcp_servers={}";
 pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "Trust this folder?",
     keys: &["enter"],
+    quit_mark: None,
+    by_hand: "run codex in that folder, choose \"Trust and continue\" and quit it",
 };
 
 /// The name of the Codex plugin that carries the hooks of `bnt` (`name` in share/plugin/.codex-plugin/plugin.json) and of
@@ -273,7 +275,7 @@ pub fn launches_child(head: &str, words: &[String]) -> bool {
     head == EXE || words.iter().any(|w| w.starts_with(NPM_PACKAGE))
 }
 
-/// The input box is not read from the codex screen: delivery sends as for a screen without one (hc waits for idle).
+/// The input box is not read from the codex screen: delivery sends without looking (hc waits for idle).
 pub fn input_box(_screen: &str) -> InputBox {
-    InputBox::Missing
+    InputBox::NotRead
 }
