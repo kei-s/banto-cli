@@ -98,11 +98,11 @@ Approval ApprovalTextNoRecord invariant:UserApprovalHasRecord
 Approval ApprovalDelegNoRecheck invariant:DelegatedCarryInScope
 Approval ApprovalEnableErrorLost invariant:LedgerKnowsMerge
 Approval ApprovalLandSkipsGate invariant:NoOutsideOpWithoutApproval
+Approval ApprovalChildUngated invariant:NoOutsideOpWithoutApproval
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Approval ApprovalTodayHeadByAnswerTime invariant:MergeIsWhatFinalShowed
 Approval ApprovalTodayExtraKinds invariant:GrantsWereAsked
 Approval ApprovalTodayInstallAnySha invariant:InstallIsMergedHead
-Approval ApprovalTodayChildUngated invariant:NoOutsideOpWithoutApproval
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
