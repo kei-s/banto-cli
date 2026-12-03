@@ -32,6 +32,10 @@
 //!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
 //!   While the lead's job has auto-merge on (jobs.pr_head), its plain `git push` that may send the integration branch
 //!   is denied too ([`check_auto_merge_push`]). Other commands of the lead and the banto pass
+//! - A child agent (`claude`, `codex` and their npm packages, [`crate::agent::child_agent`]) started from the Bash of a
+//!   lead or the banto is denied, as for workers and reviewers, with starting the work through bnt as the fix
+//!   ([`leader_child_agent`]). An agent not in the ledger still passes, and a child started from a script file is not
+//!   seen
 //! - The banto's tools are an allowlist ([`crate::agent::banto_may_use`]). Tools not in it (Artifact, Skill, Workflow,
 //!   Claude Docs writes, run_script of AWS MCP, unknown MCP, …) and Edit or Write outside the roots it may write
 //!   ([`banto_may_write`]) are denied
@@ -266,6 +270,12 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         && is_lead(env)?
     {
         return Ok(Some(deny_file_write_json(&target)));
+    }
+    // a child agent (another claude) started by a lead or the banto: it would run outside the job and its approvals
+    if let Some(h) = leader_child_agent(cmd)
+        && let Some(leader) = find_leader(env)?
+    {
+        return Ok(Some(deny_child_agent_json(&leader, &h)));
     }
     // merges into main and publishing by a lead or the banto that do not go through bnt (deny for the lead, ask for the
     // banto)
@@ -1151,6 +1161,52 @@ pub fn find_leader(env: &Env) -> Res<Option<Leader>> {
     })
 }
 
+/// A child agent launched by a command of a lead or the banto ([`crate::agent::child_agent`], the same check as
+/// [`Checker::simple`]; the commands that check reads otherwise (bnt, git, gh, hc) are skipped). Like every word
+/// match, a child started from a script file or a string built at run time is not seen.
+fn leader_child_agent(cmd: &str) -> Option<Hit> {
+    walk_heads(cmd, 0, &mut |words| {
+        let head = basename(&words[0]);
+        match head.as_str() {
+            h if h == names::BIN => None,
+            "git" | "gh" | "hc" => None,
+            _ => child_agent_hit(&head, words),
+        }
+    })
+}
+
+/// The hit for a child agent that `words` (from the first word on) launches.
+fn child_agent_hit(head: &str, words: &[String]) -> Option<Hit> {
+    crate::agent::child_agent(head, words)
+        .map(|k| hit(format!("{k} (launching a child {k})"), WHY_AGENT))
+}
+
+/// The deny JSON for a child agent of a lead or the banto (deny for both: the child would run outside the job, the
+/// ledger and its approvals).
+fn deny_child_agent_json(leader: &Leader, h: &Hit) -> Value {
+    let (who, fix) = match leader {
+        Leader::Lead(_) => (
+            "lead",
+            format!(
+                "hand the work to a worker of your job ({bin} worker)",
+                bin = names::BIN
+            ),
+        ),
+        Leader::Banto(_) => (
+            "banto",
+            format!("start a job for it ({bin} start)", bin = names::BIN),
+        ),
+    };
+    gate_json(
+        Decision::Deny,
+        format!(
+            "The {who} cannot run {what} (an agent started outside {bin} is outside the job and its approvals). Fix: {fix}",
+            what = h.what,
+            bin = names::BIN,
+        ),
+    )
+}
+
 /// The deny JSON for a lead and the ask JSON for the banto ([`ask_json`]).
 fn leader_json(env: &Env, leader: &Leader, h: &Hit) -> Value {
     match leader {
@@ -1555,8 +1611,7 @@ impl Checker<'_> {
             "git" => self.git(args, cwd.as_deref()),
             "gh" => gh(args),
             "hc" => hc(args),
-            _ => crate::agent::child_agent(&head, &words[i..])
-                .map(|k| hit(format!("{k} (launching a child {k})"), WHY_AGENT)),
+            _ => child_agent_hit(&head, &words[i..]),
         }
     }
 
