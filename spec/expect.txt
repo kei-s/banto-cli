@@ -26,6 +26,9 @@ Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailNoBlockedAlarm invariant:StuckAgentToldWithinK
+Mail MailPushCap pass
+Mail MailNoCap invariant:PushesWithinCap
+Mail MailNoCapTell invariant:CappedIsTold
 # today: the code does not hold these yet (the fix moves the line to the broken variants)
 Mail MailTodayDeadSentSilent invariant:DeadRecipientIsTold
 Mail MailTodayBgWaitLost invariant:UnreadReadWithinK

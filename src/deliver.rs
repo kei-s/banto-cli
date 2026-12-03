@@ -26,7 +26,8 @@
 //! Undelivered ([`undelivered`]): messages not to the banto, without read, without an attempt with result='sent', whose
 //! job has not ended. Three places deliver again: (1) the banto's watcher 1, 2, 5, 10 and 20 minutes after the last
 //! attempt ([`next_due`]), (2) the sender's `bnt hook stop`, (3) once at the end of every bnt call
-//! ([`spawn_own_pending`]).
+//! ([`spawn_own_pending`]). A message pushed [`REDELIVER_MAX`] times is not pushed again on its own; the banto is told
+//! once ([`stale_wake`]).
 //!
 //! Deliveries to the same recipient go one at a time under the lock `locks/deliver-<terminal>`. With the lock taken,
 //! messages already read or delivered are dropped before the send (a second Stop of the same sender during a send does
@@ -56,6 +57,10 @@ pub const RECHECK_MS: u64 = 3000;
 /// The intervals (minutes, from the last attempt) at which the watcher delivers again; from the 5th on, the last value
 /// repeats.
 pub const REDELIVER_MINUTES: &[i64] = &[1, 2, 5, 10, 20];
+/// The most pushes of one message: once it has this many `sent` attempts (each gave the recipient a turn; skips do not
+/// count) and is still unread, no path pushes it again on its own ([`next_due`] is None) and the banto is told once
+/// ([`stale_wake`]). It stays unread for `bnt inbox` and undelivered for `bnt status`.
+pub const REDELIVER_MAX: i64 = 6;
 /// Past this many minutes undelivered, the watcher wakes the banto once.
 pub const STALE_MINUTES: i64 = 30;
 /// For undelivered messages whose recipient's terminal has ended (the last attempt was gone), past this many minutes the
@@ -763,6 +768,8 @@ pub struct Pending {
     pub created_at: i64,
     /// the number of attempts (deliveries rows)
     pub attempts: i64,
+    /// the number of `sent` attempts (pushes that gave the recipient a turn; [`REDELIVER_MAX`])
+    pub sent: i64,
     /// when the last attempt was
     pub last_at: Option<i64>,
     /// the result of the last attempt (deliveries.result)
@@ -775,12 +782,19 @@ impl Pending {
         self.last_result == Some(Attempt::Gone)
     }
 
+    /// It was pushed [`REDELIVER_MAX`] times and is still undelivered: no path pushes it again on its own.
+    pub fn capped(&self) -> bool {
+        self.sent >= REDELIVER_MAX
+    }
+
     /// Whether a path that does not wait for the intervals may deliver it now (an idle event, the end of a Stop or of a
     /// bnt call, an SDK host's idle): any undelivered message but one that Stop handed back ([`hand_back`]: its last
     /// attempt is `returned`) before [`next_due`]. An agent that ends its turns without reading is then woken at the
     /// intervals (1, 2, 5, 10, 20 minutes, counting the sent and returned attempts), not at the speed of its turns.
+    /// Never for a message past [`REDELIVER_MAX`] ([`next_due`] is None).
     pub fn at_once(&self, now: i64, minute_ms: i64) -> bool {
-        self.last_result != Some(Attempt::Returned) || next_due(self, minute_ms) <= now
+        next_due(self, minute_ms)
+            .is_some_and(|t| self.last_result != Some(Attempt::Returned) || t <= now)
     }
 }
 
@@ -809,11 +823,13 @@ pub fn undelivered(
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.kind, m.job, m.recipient, m.created_at,
            (SELECT count(*) FROM deliveries d WHERE d.message=m.id),
+           (SELECT count(*) FROM deliveries d WHERE d.message=m.id AND d.result='{sent}'),
            (SELECT max(at) FROM deliveries d WHERE d.message=m.id),
            (SELECT result FROM deliveries d WHERE d.message=m.id ORDER BY at DESC, rowid DESC LIMIT 1)
          FROM messages m WHERE {UNDELIVERED_WHERE}
            AND (?1 IS NULL OR m.sender=?1) AND (?2 IS NULL OR m.job=?2)
-         ORDER BY m.id"
+         ORDER BY m.id",
+        sent = Attempt::Sent
     ))?;
     let rows = stmt
         .query_map(params![sender, job], |r| {
@@ -824,8 +840,9 @@ pub fn undelivered(
                 recipient: r.get(3)?,
                 created_at: r.get(4)?,
                 attempts: r.get(5)?,
-                last_at: r.get(6)?,
-                last_result: r.get(7)?,
+                sent: r.get(6)?,
+                last_at: r.get(7)?,
+                last_result: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -833,11 +850,15 @@ pub fn undelivered(
 }
 
 /// When the watcher delivers again next: 1 minute after the post without attempts, else 1, 2, 5, 10, 20 minutes after
-/// the last attempt (after the nth attempt the nth interval; from the 5th on, every 20 minutes).
-pub fn next_due(p: &Pending, minute_ms: i64) -> i64 {
+/// the last attempt (after the nth attempt the nth interval; from the 5th on, every 20 minutes). None (never) once it
+/// was pushed [`REDELIVER_MAX`] times ([`Pending::capped`]): the one judgment every path that pushes on its own uses.
+pub fn next_due(p: &Pending, minute_ms: i64) -> Option<i64> {
+    if p.capped() {
+        return None;
+    }
     let n = usize::try_from(p.attempts.max(1)).unwrap_or(usize::MAX);
     let gap = REDELIVER_MINUTES[(n - 1).min(REDELIVER_MINUTES.len() - 1)];
-    p.last_at.unwrap_or(p.created_at) + gap * minute_ms
+    Some(p.last_at.unwrap_or(p.created_at) + gap * minute_ms)
 }
 
 /// Whether an undelivered message is past [`STALE_MINUTES`], or past [`GONE_STALE_MINUTES`] when the recipient's
@@ -877,22 +898,30 @@ pub fn watched_undelivered(conn: &Connection) -> Res<Vec<Pending>> {
         .collect())
 }
 
-/// The message the stale notice already woke the banto for (meta [`names::STALE_WOKEN_META`]; once per message)
-pub fn stale_woken(conn: &Connection) -> Res<std::collections::HashSet<i64>> {
-    let v = crate::ledger::meta_get(conn, names::STALE_WOKEN_META)?;
+/// The message the stale notice already woke the banto for: meta [`names::STALE_WOKEN_META`] for the time limits,
+/// [`names::CAPPED_WOKEN_META`] for [`REDELIVER_MAX`] (once per message each)
+fn stale_woken(conn: &Connection, key: &str) -> Res<std::collections::HashSet<i64>> {
+    let v = crate::ledger::meta_get(conn, key)?;
     Ok(v.and_then(|v| serde_json::from_str::<Vec<i64>>(&v).ok())
         .unwrap_or_default()
         .into_iter()
         .collect())
 }
 
-/// The undelivered message due for the stale notice at `now`: [`watched_undelivered`], [`is_stale`] and not yet woken
-/// for ([`stale_woken`])
-pub fn stale_due(conn: &Connection, now: i64, minute_ms: i64) -> Res<Vec<Pending>> {
-    let woken = stale_woken(conn)?;
+/// The undelivered message due for the stale notice at `now` ([`watched_undelivered`]): one pushed [`REDELIVER_MAX`]
+/// times ([`Pending::capped`]) and not yet woken for as such, or another one that [`is_stale`] and not yet woken for
+fn stale_due(conn: &Connection, now: i64, minute_ms: i64) -> Res<Vec<Pending>> {
+    let woken = stale_woken(conn, names::STALE_WOKEN_META)?;
+    let capped = stale_woken(conn, names::CAPPED_WOKEN_META)?;
     Ok(watched_undelivered(conn)?
         .into_iter()
-        .filter(|p| is_stale(p, now, minute_ms) && !woken.contains(&p.id))
+        .filter(|p| {
+            if p.capped() {
+                !capped.contains(&p.id)
+            } else {
+                is_stale(p, now, minute_ms) && !woken.contains(&p.id)
+            }
+        })
         .collect())
 }
 
@@ -919,10 +948,17 @@ pub fn stale_wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<Sta
     }))
 }
 
-/// Remember that the stale notice woke the banto for `ids` (marks of message no longer unread are dropped; a message
-/// that is delivered and then handed back keeps its mark, so it is named once)
-pub fn mark_stale_woken(conn: &Connection, ids: &[i64]) -> Res<()> {
-    let mut woken = stale_woken(conn)?;
+/// Remember that the stale notice woke the banto for `message`, under the mark of its kind ([`stale_woken`]; marks of
+/// message no longer unread are dropped; a message that is delivered and then handed back keeps its mark, so it is
+/// named once)
+pub fn mark_stale_woken(conn: &Connection, message: &[Pending]) -> Res<()> {
+    let (capped, stale): (Vec<&Pending>, Vec<&Pending>) = message.iter().partition(|p| p.capped());
+    mark_woken(conn, names::CAPPED_WOKEN_META, &capped)?;
+    mark_woken(conn, names::STALE_WOKEN_META, &stale)
+}
+
+fn mark_woken(conn: &Connection, key: &str, message: &[&Pending]) -> Res<()> {
+    let mut woken = stale_woken(conn, key)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id FROM messages m WHERE {}",
         message::UNREAD_WHERE
@@ -931,14 +967,10 @@ pub fn mark_stale_woken(conn: &Connection, ids: &[i64]) -> Res<()> {
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     woken.retain(|id| live.contains(id));
-    woken.extend(ids.iter().copied());
+    woken.extend(message.iter().map(|p| p.id));
     let mut list: Vec<i64> = woken.into_iter().collect();
     list.sort();
-    crate::ledger::meta_put(
-        conn,
-        names::STALE_WOKEN_META,
-        &serde_json::json!(list).to_string(),
-    )
+    crate::ledger::meta_put(conn, key, &serde_json::json!(list).to_string())
 }
 
 /// Once at the end of every bnt call: hands the undelivered messages it sent (not to the banto) to a child process and
