@@ -737,6 +737,16 @@ pub fn answered_open(conn: &Connection, mark: bool) -> Res<Vec<Ask>> {
     Ok(rows)
 }
 
+/// The oldest answered ask on message `ref_id` that the banto has not read (`seen_at`) or relayed ([`Relayed`]). The
+/// banto's `post answer <ref_id>` is refused while there is one, so that it reads the user's answer first
+/// (`message::post_answer`; spec/Wake.qnt BantoAnswer).
+pub fn unread_answer_on(conn: &Connection, ref_id: i64) -> Res<Option<Ask>> {
+    Ok(answered(conn)?
+        .into_iter()
+        .find(|(a, r)| r.is_none() && a.seen_at.is_none() && a.ref_ == Some(ref_id))
+        .map(|(a, _)| a))
+}
+
 /// The asks of the wake notice. Whether to wake is decided by an ask that is answered, not yet read or relayed by the
 /// banto ([`Relayed`]) and not yet woken in conversation `sid` (with `only`, just that ask); when there is one, the
 /// notice names all of [`answered_open`] (also the ones woken or read before but not relayed: `only` narrows the

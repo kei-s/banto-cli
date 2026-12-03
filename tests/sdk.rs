@@ -1953,6 +1953,15 @@ fn sdk_tick_does_not_rewake_young_or_relayed_answer() {
             .env("HC_TERMINAL_ID", TERM)
             .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
             .env(names::env_var(names::SURFACE), "sdk")
+            .arg("inbox"),
+        None,
+    )
+    .ok();
+    run(
+        s.cmd()
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk")
             .args(["post", "answer", &qid.to_string()]),
         Some("go with A"),
     )
@@ -2102,7 +2111,8 @@ fn wake_and_inbox_name_every_unrelayed_answered_ask() {
 }
 
 /// The user answers an ask on the UI, the banto relays it with `post answer`, and the next conversation of the
-/// banto is neither woken for the ask nor shown it by `inbox` (its seen_at is still NULL)
+/// banto is neither woken for the ask nor shown it by `inbox` (its seen_at is set back to NULL, so only the relay keeps it
+/// out)
 #[test]
 fn relayed_ask_is_not_woken_nor_shown_in_next_session() {
     let s = Sandbox::seeded();
@@ -2134,6 +2144,8 @@ fn relayed_ask_is_not_woken_nor_shown_in_next_session() {
             .env(names::env_var(names::SURFACE), "sdk");
         c
     };
+    // the banto reads the user's answer before it answers the question
+    run(banto(&s).arg("inbox"), None).ok();
     run(
         banto(&s).args(["post", "answer", &qid.to_string()]),
         Some("go with A"),
@@ -2141,7 +2153,10 @@ fn relayed_ask_is_not_woken_nor_shown_in_next_session() {
     .ok();
     // The conversation that was woken is gone (a new session of the banto)
     s.db()
-        .execute("UPDATE asks SET woke_session='sid-before' WHERE id=1", [])
+        .execute(
+            "UPDATE asks SET woke_session='sid-before', seen_at=NULL WHERE id=1",
+            [],
+        )
         .unwrap();
     let before = h.inputs().len();
     run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();

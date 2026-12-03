@@ -170,6 +170,40 @@ Unverified:
   the environment of the watcher or the SDK host, the same one that `bnt reopen` gets from the banto's terminal.
 - The reopen is done with no request body: the lead learns of the merge from `bnt next`.
 
+### AnswerBeforeRelay
+
+The banto could answer a question with `bnt post answer <id>` while the user's answer to an ask on that question
+(`bnt ask --ref <id>`) waited unread. The answer message makes the ask count as relayed (`ask::Relayed::Answered`),
+so the rewake, the Stop check and the alarms stop naming it, and the user's answer was never read (property
+`NoLostAskAnswer` of `spec/Wake.qnt`).
+
+Now `message::post_answer`, for the banto, looks for an answered ask on the message that is not relayed and not read
+(`ask::unread_answer_on`: `seen_at` is NULL). When there is one, nothing is posted: exit 5 (`Guard`, reason `guard`
+in `--json`) and the fix line names `bnt inbox`. `bnt inbox` lists the ask with the user's answer and marks it read,
+and then the same post answer passes. The check sits right after the message is found to be answerable, before
+anything else of the answer is read. The ui's answers are not checked: the ui is the user.
+
+`spec/expect.txt` moves `WakeTodayAnswerBeforeRelay` to the broken variants as `WakeAnswerBeforeRelay` (the flag
+`ANSWER_BEFORE_RELAY` stays). `spec/map.txt` maps `src/ask.rs` to `spec/Wake.qnt` too: the asks' wakes and their
+relay are in that model.
+
+The lead guide (`src/guide.rs`) now says that on a merged PR of a held job bnt reopens the job itself, and the banto
+is woken only for the other reasons or when that reopen fails (MergeWakesOnly above).
+
+Options not chosen:
+
+- A new exit code or reason word: exit 5 is already "guard not satisfied (unread messages, …)", which is this case.
+  A new word would need `src/error.rs` and `docs/reference/machine-codes.md` for no new action by the caller.
+- Count the ask as read when it was woken for (`woke_session`): a wake names the ask but does not show the answer;
+  only `bnt inbox` prints it.
+- Print the user's answer in the refusal and mark it read: one command would both read and refuse, and a banto that
+  ignores the output would pass on the second try.
+
+Unverified:
+
+- The tests write the ask row in the ledger and answer it as the ui; a real SDK banto with `[ask] channel = ledger`
+  was not run.
+
 ## Options not chosen
 
 - Turn auto-merge off on GitHub with `disable_auto` after the error: see above.
