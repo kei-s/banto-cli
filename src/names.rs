@@ -833,8 +833,9 @@ pub const STEP_EVENT: &str = "step";
 /// The events `ev` that marks a routine question that the code of `bnt` built itself (data `{"message", "kind", …}`).
 /// Only an internal function (`message::mark_routine`) adds it; post arguments and bodies cannot.
 pub const ROUTINE_KIND_EVENT: &str = "routine-kind";
-/// meta: the largest ask ID the banto's Stop gave in its last unrelayed-ask block (`askrelay::stop`).
-pub const ASK_RELAY_STOP_META: &str = "hook_stop_last:banto-ask-relay";
+/// meta key prefix (`<prefix><ask ID>` = `1`): the banto's Stop named this unrelayed ask in a block once, so later
+/// Stops do not block for it again (`askrelay::stop`).
+pub const ASK_STOP_NAMED_META: &str = "ask_stop_named:";
 /// meta key prefix (`<prefix><ask ID>` = `<count>:<last ms>`): how many times `bnt sdk tick` woke the idle SDK banto
 /// again for an answered ask that was not relayed, and when (`askrelay::rewake_due`).
 pub const ASK_REWAKE_META: &str = "ask_rewake:";
