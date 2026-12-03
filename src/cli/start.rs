@@ -459,7 +459,8 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         | Rule::T7
         | Rule::T8
         | Rule::T12
-        | Rule::T13) => unreachable!("reopen made {r}"),
+        | Rule::T13
+        | Rule::T14) => unreachable!("reopen made {r}"),
     };
     println!("Restarted: {} (lead {term}. {rule})", out.job.name);
     for x in lifecycle::reopen_overlap_notice(&out.overlaps) {

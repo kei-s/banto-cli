@@ -2283,7 +2283,8 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
                 | Rule::T9
                 | Rule::T10
                 | Rule::T11
-                | Rule::T13 => {
+                | Rule::T13
+                | Rule::T14 => {
                     return Err(Fail::internal(format!("reading a message made {}", t.rule)));
                 }
             });
@@ -2511,8 +2512,8 @@ fn to_worker(recipient: &str) -> bool {
 /// The result of `bnt withdraw <ID> [--reason R]`.
 #[derive(Debug)]
 pub enum Withdrawn {
-    /// withdrawn
-    Done(Box<MessageRow>),
+    /// withdrawn, with the job transition when it was the job's live final (T14)
+    Done(Box<MessageRow>, Option<Transition>),
     /// already withdrawn (nothing done)
     Already,
 }
@@ -2576,9 +2577,44 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
         )
         .with_reason(Reason::MessageDone));
     }
+    let t = if is_live_final(conn, &m)? {
+        let job = must_job(conn, &m.job)?;
+        match jobstate::next(Some(job.state), JobEvent::WithdrawFinal) {
+            Ok(t) => Some(t),
+            Err(Refusal::NoRule(_)) => None,
+            Err(
+                r @ (Refusal::Already(_)
+                | Refusal::Closed
+                | Refusal::Unread
+                | Refusal::NoWaitOk
+                | Refusal::Live
+                | Refusal::LiveUnknown
+                | Refusal::NoJob),
+            ) => return Err(r.bug()),
+        }
+    } else {
+        None
+    };
     withdraw_row(conn, &m, &addr, "withdraw", reason)?;
+    if let Some(t) = &t {
+        transition_note(conn, &m.job, &addr, t, None)?;
+    }
     let m = get_message(conn, id)?.unwrap_or(m);
-    Ok(Withdrawn::Done(Box::new(m)))
+    Ok(Withdrawn::Done(Box::new(m), t))
+}
+
+/// Whether `m` is its job's live final: a final that is not done or withdrawn, with no newer such final in the job (an
+/// older one is left from before a reopen).
+fn is_live_final(conn: &Connection, m: &MessageRow) -> Res<bool> {
+    if m.kind != MessageKind::Final || m.state.closed() {
+        return Ok(false);
+    }
+    let newer: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE job=?1 AND kind='final' AND superseded=0 AND done_at IS NULL AND id>?2)",
+        params![m.job, m.id],
+        |r| r.get(0),
+    )?;
+    Ok(!newer)
 }
 
 /// Withdraws the unread messages to the workers and reviewers of a cleaned up (removed) task. Returns the withdrawn
