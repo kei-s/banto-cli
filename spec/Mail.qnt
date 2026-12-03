@@ -1678,7 +1678,8 @@ module MailStaleGone {
     NO_BLOCKED_ALARM = false,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
-    STALE_GONE = true).*
+    STALE_GONE = true,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
 }
 
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
