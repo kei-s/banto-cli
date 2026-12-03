@@ -120,5 +120,4 @@ Slots SlotsDeadStep invariant:NoStuckStep
 Slots SlotsPauseIgnored invariant:PauseBlocksOnlyStart
 Slots SlotsPauseBlocksWorker invariant:NoStuckStep
 Slots SlotsNoGateWake invariant:NoStuckStep
-# today: the code does not hold these yet (the fix moves the line to the broken variants)
-Slots SlotsTodayChildOutlives invariant:AtMostNSlots
+Slots SlotsChildOutlives invariant:AtMostNSlots
