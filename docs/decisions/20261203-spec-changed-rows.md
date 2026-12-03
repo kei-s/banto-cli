@@ -1,6 +1,6 @@
 # Local checks run only the lines of spec/expect.txt a change touches
 
-Date: 2026-12-03. PR: (this PR)
+Date: 2026-12-03. PR: #21
 
 ## Context
 
