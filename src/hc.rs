@@ -550,6 +550,43 @@ fn is_live_within(path: &Path, term: &str, timeout: Duration) -> Option<bool> {
     get_peer_within(path, term, timeout).map(|p| p != Peer::Gone)
 }
 
+/// What runs in a terminal ([`presence`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// the terminal ended or hc does not know it
+    Gone,
+    /// the terminal is live but the agent is not running in it (only the shell is left)
+    Shell,
+    /// the agent runs in the terminal (or it is at its own prompt, or its screen is not read)
+    Agent,
+}
+
+/// Whether the agent of `kind` runs in the terminal, read from `hc get` and the screen (`hc read`). None when hc does not
+/// answer. A live terminal is [`Presence::Shell`] when its screen has no input box of the agent and either shows the
+/// words the agent leaves when it quits at the trust prompt, or hc says neither working nor blocked and the trust prompt
+/// is not up (a permission prompt hides the input box, and hc says blocked then).
+pub fn presence(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Option<Presence> {
+    use crate::agent::InputBox;
+    let peer = get_peer(path, term)?;
+    if peer == Peer::Gone {
+        return Some(Presence::Gone);
+    }
+    let screen = read_screen(path, term)?;
+    let prompt = crate::agent::profile(kind).trust_prompt;
+    Some(match crate::agent::input_box(kind, &screen) {
+        InputBox::Text(_) | InputBox::Unreadable(_) | InputBox::NotRead => Presence::Agent,
+        InputBox::Missing if prompt.quit_mark.is_some_and(|m| screen.contains(m)) => {
+            Presence::Shell
+        }
+        InputBox::Missing
+            if matches!(peer, Peer::Working | Peer::Blocked) || screen.contains(prompt.mark) =>
+        {
+            Presence::Agent
+        }
+        InputBox::Missing => Presence::Shell,
+    })
+}
+
 /// The names of the live terminals of `hc ls --json --label <k=v>` (exit 13 when hc does not answer).
 pub fn live_with_label(path: &Path, label: &str) -> Res<Vec<String>> {
     let c = call(path, &["ls", "--json", "--label", label], GET_TIMEOUT)?;

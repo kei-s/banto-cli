@@ -1337,6 +1337,24 @@ fn reopen_needs_terminal_not_live_t9_t10() {
     run(fore(&s).args(["reopen", JOB]), None).fails(13);
 }
 
+/// A lead terminal where the agent quit and only the shell is left is rebuilt: the old terminal is stopped and the lead
+/// is launched again under the same name.
+#[test]
+fn reopen_rebuilds_a_terminal_with_only_a_shell() {
+    let s = seeded_lc("none");
+    s.set_status(LEAD_TERM, "done");
+    s.set_screen(LEAD_TERM, "user@host ~ % \n");
+    run(fore(&s).args(["reopen", JOB]), None).ok();
+    assert_eq!(run_name(&s), LEAD_TERM);
+    assert!(
+        s.hc_calls()
+            .iter()
+            .any(|c| c == &format!("kill --json {LEAD_TERM}")),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
 #[test]
 fn reopen_closing_t11_stays_closing_and_done_is_exit_6() {
     let s = seeded_lc("none");

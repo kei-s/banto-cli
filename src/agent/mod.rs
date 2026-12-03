@@ -286,6 +286,8 @@ pub enum InputBox {
     Text(String),
     /// the input box holds something that cannot be read as text (a shell mode, …); it holds the raw text
     Unreadable(String),
+    /// the kind's screen is not read (codex): whether its input box is up is not known
+    NotRead,
 }
 
 /// The MCP state of one server in a session ([`mcp_states`]).

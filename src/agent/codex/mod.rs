@@ -275,7 +275,7 @@ pub fn launches_child(head: &str, words: &[String]) -> bool {
     head == EXE || words.iter().any(|w| w.starts_with(NPM_PACKAGE))
 }
 
-/// The input box is not read from the codex screen: delivery sends as for a screen without one (hc waits for idle).
+/// The input box is not read from the codex screen: delivery sends without looking (hc waits for idle).
 pub fn input_box(_screen: &str) -> InputBox {
-    InputBox::Missing
+    InputBox::NotRead
 }
