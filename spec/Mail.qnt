@@ -31,7 +31,7 @@
 // | AgentDie(r) | the recipient's terminal or host ends, or its agent quits and only the shell is left (deliver::send then finds no input box and sends nothing) |
 // | DeliverSend(r) | SEND_GAP only: the hc send of deliver_inner, after its look at the wait lock and hc get |
 // | DeadWaitFound(r) | no code yet (src/wake.rs would hold it): a recipient that is idle with sent messages unread and no wait gets them handed back |
-// | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message no code yet |
+// | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
 // | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (agent-limited, no code yet) |
@@ -100,12 +100,12 @@ module Mail {
   const SEND_GAP: bool
   // delivery to an SDK host does not look at the wait lock (deliver::deliver_inner: waiting needs conv.is_none())
   const SDK_IGNORES_WAIT: bool
-  // the banto is told only of unread messages that were not sent (deliver::undelivered, deliver::stale_wake)
+  // the banto is told only of unread messages that were not sent (deliver::stale_due without deliver::dead_sent)
   const DEAD_SENT_SILENT: bool
   // nothing finds a background wait that was killed (no code yet; src/wake.rs would hold it)
   const WAIT_DEATH_UNSEEN: bool
-  // nothing tells the banto that an agent is blocked or limited (alarm::agent_blocked has blocked; limited: no code
-  // yet)
+  // nothing tells the banto that an agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited and
+  // hook::limited do)
   const NO_BLOCKED_ALARM: bool
   // nothing starts an agent again after its usage limit ended (no code yet)
   const NO_LIMIT_RESUME: bool
@@ -1610,31 +1610,6 @@ module MailTodaySdkIgnoresWait {
     STALE_GONE = false).*
 }
 
-// the banto is told only of unread messages that were not sent
-module MailTodayDeadSentSilent {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = true,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    STALE_GONE = false).*
-}
-
 // a background wait may be killed, and nothing finds it
 module MailTodayBgWaitLost {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 40, K_WAIT = -1,
@@ -1655,31 +1630,6 @@ module MailTodayBgWaitLost {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = true,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
-    WAIT_WORKER_ONLY = false,
-    STALE_GONE = false).*
-}
-
-// nothing tells the banto of a blocked or limited agent
-module MailTodayNoBlockedAlarm {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = true,
     NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     STALE_GONE = false).*

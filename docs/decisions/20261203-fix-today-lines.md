@@ -204,6 +204,39 @@ Unverified:
 - The tests write the ask row in the ledger and answer it as the ui; a real SDK banto with `[ask] channel = ledger`
   was not run.
 
+### DeadSentSilent
+
+A message that was sent to a worker, a reviewer or a lead and is still unread when that recipient's terminal ends
+was named by nobody. The stale notice (`deliver::stale_due`, given by the terminal watcher and `bnt sdk tick` through
+`deliver::stale_wake`) looked only at undelivered messages (`deliver::UNDELIVERED_WHERE` leaves out sent ones), and
+the sent message gets no delivery attempt that could find the terminal gone. Its wait cannot read it either (property
+`DeadRecipientIsTold` of `spec/Mail.qnt`).
+
+Now `deliver::dead_sent` lists the sent messages that are still unread (the same open-job condition as undelivered)
+whose recipient's latest terminal row is gone in the ledger (`terms.status`, which the watcher, a delivery and a wait
+copy from hc), or that has no terminal row. `stale_due` adds them, minus held jobs, to the undelivered ones. They take
+the same path as an undelivered message whose terminal ended: the gone wait (`GONE_STALE_MINUTES` after the post),
+the same lines of `hook::stale_reason` (the lead's next step and `bnt withdraw`), and the same mark
+(`deliver::mark_stale_woken`), so each message wakes the banto once. They are never redelivered (`dead_sent` is not
+part of `watched_undelivered`).
+
+`spec/expect.txt` drops `MailTodayDeadSentSilent`: the broken variant `MailDeadSentSilent` (flag `DEAD_SENT_SILENT`)
+already checks `DeadRecipientIsTold`, and the code is the side with the flag off. The same request drops
+`MailTodayNoBlockedAlarm`: read in the code, `alarm::agent_blocked` shows a lead, worker or reviewer whose terminal
+is blocked, and `alarm::agent_limited` (with the mark of `hook::limited`) one whose turn ended on a usage limit, while
+the state lasts; the broken variant `MailNoBlockedAlarm` keeps the flag `NO_BLOCKED_ALARM`.
+
+- Not chosen: an alarm of status for such messages (`src/alarm.rs`). An alarm shows only on a status read and does not
+  wake the banto; the stale notice already wakes it once per message with the lead's next step.
+- Not chosen: write a `returned` row when the terminal ends, so that the message is undelivered again. It would make
+  the redelivery try a gone terminal and change what "delivered" means for every reader of the deliveries.
+- Not chosen: count the gone wait from the time the terminal ended (`terms.status_at`). The undelivered case counts
+  from the post, and the latest terminal of a restarted recipient is not gone, so the notice does not fire then.
+- Unverified: the wording of `hook::stale_reason` says "undelivered" for a sent message too (`src/hook.rs` is out of
+  this task's paths).
+- Unverified: an SDK recipient whose host is lost or closed (`terms.status` lost or closed) is not read as gone here,
+  as delivery does not read it as gone either.
+
 ## Options not chosen
 
 - Turn auto-merge off on GitHub with `disable_auto` after the error: see above.

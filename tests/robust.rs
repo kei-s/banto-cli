@@ -499,6 +499,40 @@ fn watch_tells_gone_recipient_and_leads_moves_before_30_minutes() {
     s.assert_watch_stays_quiet(&mut w, "once per message also when the recipient ended");
 }
 
+/// A message already sent to the worker but still unread when the worker's terminal ends: no delivery will come, so the
+/// banto is told of it, once
+#[test]
+fn watch_tells_sent_unread_message_whose_recipient_ended() {
+    const UNIT: i64 = 200;
+    let s = with_worker();
+    let id = s.insert_message("rework", "lead", "worker:t1", "fix it");
+    add_tries(&s, id, timefmt::now_ms(), &["sent"]);
+    // after the send, the worker's terminal ends with the message unread (the watcher hears it from hc)
+    s.set_status(WORKER_TERM, "finished");
+    std::fs::write(
+        s.dir.join("hc-events.jsonl"),
+        format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status",
+                "data":{"name": WORKER_TERM, "state":"finished"}}})
+        ),
+    )
+    .unwrap();
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    let o = w
+        .wait_for(Duration::from_secs(20))
+        .expect("wakes for a sent unread message whose recipient ended");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains(&format!("{id} rework → worker:t1")),
+        "{}",
+        o.stderr
+    );
+    // not twice for the same message
+    let mut w = watch_with_minute(&s, UNIT as u64);
+    s.assert_watch_stays_quiet(&mut w, "once per sent message whose recipient ended");
+}
+
 #[test]
 fn watch_ignores_message_to_discarded_task() {
     const UNIT: i64 = 200;
