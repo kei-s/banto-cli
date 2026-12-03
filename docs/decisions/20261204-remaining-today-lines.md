@@ -1,6 +1,6 @@
 # Decide the three Today lines left in the models
 
-Date: 2026-12-04. PR: (this PR)
+Date: 2026-12-04. PR: #60
 
 ## Context
 
