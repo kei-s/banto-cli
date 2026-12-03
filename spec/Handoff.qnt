@@ -31,7 +31,7 @@
 // | UserInput(e) | the user's words to the host (POST /input of the UI; host.ts refuseIfHeld while held) |
 // | HoldExpire | the hold's until passes (the host releases itself; HANDOFF_HOLD_MS) |
 // | HostDie(e) | the host ends (sdk::mark_lost_hosts, or sdk state lost) |
-// | Clear(e) | TERM only: the user runs /clear in the terminal banto's agent; hook.rs session_start -> handoff::wake: with the mark (handoff.pending) it removes the mark, registers the new conversation, places the kick mark (BANTO_KICK_META) and gives the note and the unread counts as the start context |
+// | Clear(e) | TERM only: the user runs /clear in the terminal banto's agent; hook.rs session_start -> handoff::wake: with the mark (handoff.pending) it removes the mark, registers the new conversation, places the kick mark (BANTO_KICK_META) and gives the note and the unread counts as the start context; without the mark, the unread counts and the kick mark when messages are unread (clear_without_note) |
 // | Kick(e) | TERM only: the watcher wakes the new conversation once for the kick mark (wake::kick, wake::mark); the Stop of a turn the user started first removes the mark |
 // | Swap(e) | SWAP only: sdk::cmd_banto_start --take-over: a new host on its own terminal, the registration moves to it, the old rows closed (Close::Replaced) once it started; the old agent is not stopped and no longer gets messages |
 //
@@ -89,14 +89,13 @@ module Handoff {
   // remove_file), so a later /clear gives the same note again
   const WAKE_KEEPS_MARK: bool
 
-  // The code today (each breaks a property; the fix moves its instance to the broken variants)
-  // a /clear without a note gives the new conversation nothing: handoff::wake returns nothing without the mark, no kick
-  // is placed, and the messages delivered to the old conversation and unread wake nobody again (src/handoff.rs wake,
-  // src/hook.rs session_start). The fix: the start context tells of them and the kick mark is placed
+  // a /clear without a note gives the new conversation nothing: no start context and no kick, so the messages
+  // delivered to the old conversation and unread wake nobody again (the code before this stage's fix; the fix:
+  // handoff::clear_without_note in src/handoff.rs wake gives the unread counts and places the kick mark)
   const CLEAR_SILENT: bool
-  // a take-over puts no start text and no start context: the new host is not told of the messages delivered to the
-  // old one and unread, and they wake nobody again (src/sdk.rs cmd_banto_start). The fix: a start text, as
-  // cmd_relaunch puts for them (delivered_unread)
+  // a take-over puts no start text: the new host is not told of the messages delivered to the old one and unread, and
+  // they wake nobody again (the code before this stage's fix; the fix: src/sdk.rs cmd_banto_start puts a start text
+  // with handoff::unread_notice)
   const SWAP_SILENT: bool
 
   pure val Es = 1.to(E)
@@ -778,14 +777,15 @@ module HandoffWakeKeepsMark {
     TERM = true, SWAP = false, WAKE_KEEPS_MARK = true, CLEAR_SILENT = false, SWAP_SILENT = false).*
 }
 
-// today: the code does not hold these yet (each breaks its property; the fix moves it to the broken variants)
-module HandoffTodayClearSilent {
+// broken variant: a /clear without a note gives the new conversation nothing
+module HandoffClearSilent {
   import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
     NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
     TERM = true, SWAP = false, WAKE_KEEPS_MARK = false, CLEAR_SILENT = true, SWAP_SILENT = false).*
 }
 
-module HandoffTodaySwapSilent {
+// broken variant: a take-over puts no start text
+module HandoffSwapSilent {
   import Handoff(E = 2, M = 1.to(2), MISS = 1, MISS_UNTIL = 1, DEATHS = 1, FAILS = 1, USERS = 1, K_READ = 10,
     NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
     TERM = false, SWAP = true, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = true).*

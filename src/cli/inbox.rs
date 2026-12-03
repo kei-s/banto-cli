@@ -331,10 +331,17 @@ pub(super) fn cmd_withdraw(rest: &[String], env: &Env) -> Res<()> {
     let WithdrawArgs { id, reason } = WithdrawArgs::parse(rest)?;
     let (mut l, ctx) = open_ctx(env)?;
     match l.write(|tx| message::withdraw(tx, &ctx, id, reason.as_deref()))? {
-        message::Withdrawn::Done(m) => println!(
-            "{id}: withdrawn ({} {}→{}, job {})",
-            m.kind, m.sender, m.recipient, m.job
-        ),
+        message::Withdrawn::Done(m, t) => {
+            println!(
+                "{id}: withdrawn ({} {}→{}, job {})",
+                m.kind, m.sender, m.recipient, m.job
+            );
+            if t.is_some() {
+                println!(
+                    "Withdrew the final: awaiting final → active (post a new final, or {BIN} finish)"
+                );
+            }
+        }
         message::Withdrawn::Already => println!("{id}: already withdrawn (nothing done)"),
     }
     // a withdrawn merge approval turns off the auto-merge that rests on it

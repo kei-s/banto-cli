@@ -1,4 +1,4 @@
-//! The job state machine: the rules T1 to T13 and T4', and the one pure function [`next`] that decides every change of
+//! The job state machine: the rules T1 to T14 and T4', and the one pure function [`next`] that decides every change of
 //! `jobs.state` together with what goes with it (the epoch, `wait_ok`, `result` and `closed_at`).
 //!
 //! The commands read the state and the guards (unread messages, `wait_ok`, whether the lead's terminal is live) inside
@@ -47,6 +47,8 @@ crate::word::word_enum! {
         T12 => "T12",
         /// held → done: `bnt close`
         T13 => "T13",
+        /// awaiting_final → active: the lead withdraws its live final (`bnt withdraw`)
+        T14 => "T14",
     }
 }
 
@@ -67,7 +69,8 @@ impl Rule {
             | Rule::T9
             | Rule::T10
             | Rule::T12
-            | Rule::T13 => true,
+            | Rule::T13
+            | Rule::T14 => true,
         }
     }
 }
@@ -122,6 +125,8 @@ pub enum JobEvent {
     PostFinal { unread: bool },
     /// the lead read a message (T4, T4', T6, T12)
     Read(Read),
+    /// the lead withdraws its live final: the newest final of the job that is not done or withdrawn (T14)
+    WithdrawFinal,
     /// `bnt finish wait` (T5)
     FinishWait { wait_ok: bool, unread: bool },
     /// step (1) of `bnt finish done|hold` (T7)
@@ -241,6 +246,10 @@ pub fn next(from: Option<JobState>, ev: JobEvent) -> Result<Transition, Refusal>
             | (Read::AnswerToFinal | Read::Answer | Read::Other, Closing)
             | (_, Starting | Active | Held | Done) => Err(Refusal::NoRule(s)),
         },
+        JobEvent::WithdrawFinal => match s {
+            AwaitingFinal => Ok(to(s, Active, Rule::T14)),
+            Starting | Active | Waiting | Closing | Held | Done => Err(Refusal::NoRule(s)),
+        },
         JobEvent::FinishWait { wait_ok, unread } => match s {
             Active if !wait_ok => Err(Refusal::NoWaitOk),
             Active if unread => Err(Refusal::Unread),
@@ -347,6 +356,7 @@ mod tests {
             (E::Read(Read::AnswerToFinal),                         ["!no-job",         "!no",              "!no",              "active/T4",        "active/T6",        "!no",                      "!no",                       "!no"]),
             (E::Read(Read::Answer),                                ["!no-job",         "!no",              "!no",              "!no",              "active/T6",        "!no",                      "!no",                       "!no"]),
             (E::Read(Read::Other),                                 ["!no-job",         "!no",              "!no",              "!no",              "!no",              "!no",                      "!no",                       "!no"]),
+            (E::WithdrawFinal,                                     ["!no-job",         "!no",              "!no",              "active/T14",       "!no",              "!no",                      "!no",                       "!no"]),
             (E::FinishWait { wait_ok: true, unread: false },       ["!no-job",         "!no",              "waiting/T5/use-up","!no",              "!already",         "!no",                      "!no",                       "!no"]),
             (E::FinishWait { wait_ok: true, unread: true },        ["!no-job",         "!no",              "!unread",          "!no",              "!already",         "!no",                      "!no",                       "!no"]),
             (E::FinishWait { wait_ok: false, unread: false },      ["!no-job",         "!no",              "!no-wait-ok",      "!no",              "!already",         "!no",                      "!no",                       "!no"]),
