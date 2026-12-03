@@ -1,6 +1,6 @@
 # PR waits and the serial merge follow what GitHub shows
 
-Date: 2026-12-04. PR: (number given when the PR is opened)
+Date: 2026-12-04. PR: #45
 
 ## Context
 

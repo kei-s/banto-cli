@@ -62,6 +62,11 @@ case "$1 $2" in
       printf '{"url":"https://github.com/o/r/pull/%s","number":%s,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-11-16T00:00:00Z"},"mergeCommit":null,"headRefOid":"%s"}\n' "$3" "$3" "${head}" > "$D/gh/pr.json"
       echo "merge failed" >&2; exit 1
     fi
+    # with gh/merge-auto-on, GitHub shows auto-merge on at the --match-head-commit head (BLOCKED: waiting for checks)
+    if [ -f "$D/gh/merge-auto-on" ] && [ "$4" = "--auto" ]; then
+      prev=""; head=""; for a in "$@"; do [ "${prev}" = "--match-head-commit" ] && head="${a}"; prev="${a}"; done
+      printf '{"url":"https://github.com/o/r/pull/%s","number":%s,"state":"OPEN","mergeStateStatus":"BLOCKED","autoMergeRequest":{"enabledAt":"2026-11-16T00:00:00Z"},"mergeCommit":null,"headRefOid":"%s"}\n' "$3" "$3" "${head}" > "$D/gh/pr.json"
+    fi
     echo ok ;;
   *) echo "unknown: $*" >&2; exit 9 ;;
 esac

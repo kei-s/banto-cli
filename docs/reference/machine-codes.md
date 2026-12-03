@@ -141,6 +141,36 @@ The rule: a command that only reads (`show <message id>`, `show <message id> --j
 
 The one exception is `show a<N>` (a ledger question): it reads only but exits `15` with reason `no-ask`, because the UI reads that exit code to mark the card missing (`internal/answer/ask.go` `ShowAsk` result, compared with its constant for the unanswerable exit code). Moving it to `2` would make the UI show "could not read" instead of "missing". It stays `15` until the UI matches the reason word instead.
 
+## `bnt land` stop words
+
+`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is `src/names.rs` `land_why`.
+
+| why | where | meaning |
+|---|---|---|
+| `rework` | before the approval | verify of a task failed |
+| `rework-max` | before the approval | verify failed or the reviewer asks for fixes, and rework reached its limit |
+| `worker-asks` | before the approval | the worker asks (BLOCKED, NEEDS_CONTEXT) or its report has no STATUS line |
+| `worker-stopped` | before the approval | a worker or reviewer stopped without a report |
+| `blocked` | any | a worker or reviewer waits for a permission |
+| `reviewer-fix` | before the approval | the reviewer asks for fixes |
+| `reviewer-unread` | before the approval | the reviewer's report has no VERDICT line |
+| `reviewer-launched` | before the approval | land launched a reviewer in the foreground |
+| `merge-conflict` | before the approval | merging a task into the integration branch conflicted |
+| `later-wave` | before the approval | a task has no worker yet |
+| `gate-wait` | before the approval | `bnt worker` was refused at the gate (load or free space) |
+| `integration-failed` | any | the integration verify or the VERIFY of sync failed |
+| `readers` | before the approval | a reader of the JSON version does not read the new version, or cannot be compared |
+| `sync-conflict` | any | merging the base in with sync conflicted |
+| `sync-max` | any | sync ran its limit in one land |
+| `message` | any | a message to the lead that is not a report arrived |
+| `phase` | any | a step only the lead takes, or a step that did not move |
+| `pr-conflict` | after the approval | GitHub shows the PR conflicts with the base (DIRTY) |
+| `checks-failed` | after the approval | a required check of the PR failed or was cancelled |
+| `pr-closed` | after the approval | the PR was closed without merging |
+| `auto-off` | after the approval | auto-merge of the PR was turned off |
+| `pr-feedback` | after the approval | a new review or comment on the PR (each one stops land once) |
+| `hold` | after the approval | auto-merge is on and the PR did not merge within the background land: hand the wait over with `bnt finish hold` |
+
 ## Job `outcome`
 
 `status --json` (`jobs[]`) and `show <job> --json` (`job`) have `outcome`:
