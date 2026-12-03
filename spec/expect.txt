@@ -22,6 +22,7 @@ Mail MailIdleInCall invariant:NoReturnForOldStop
 Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
 Mail MailLandMarksEarly invariant:ReadIsDelivered
 Mail MailWaitOnSend invariant:NoWaitOnSend
+Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold
@@ -34,7 +35,6 @@ Mail MailTodayBgWaitLost invariant:UnreadReadWithinK
 Mail MailTodayNoBlockedAlarm invariant:StuckAgentIsTold
 Mail MailTodayNoLimitResume invariant:StuckAgentIsTold
 Mail MailTodayWaitWorkerOnly invariant:WaitReturnsOnStop
-Mail MailTodayStaleGone invariant:NoReturnForOldStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
