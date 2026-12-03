@@ -2216,6 +2216,7 @@ fn banto_stop_blocks_until_the_answered_ask_is_relayed() {
     let qid = question_with_ask(&s, "answered");
     let r = block_reason(&banto_stop_plain(&s, &tr)).expect("blocks on an answer not passed on");
     assert!(r.contains(&qid.to_string()), "{r}");
+    run(s.banto().arg("inbox"), None).ok();
     run(
         s.banto().args(["post", "answer", &qid.to_string()]),
         Some("go with A"),

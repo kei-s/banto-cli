@@ -24,7 +24,8 @@
 // | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted |
 // | BantoRead | the banto's bnt inbox (its messages read) and its post answer of an answered ask (ask::Relayed); its |
 // |   | bnt reopen of a held job it was woken for |
-// | BantoAnswer(a) | the banto's post answer to the question of an answered ask it has not read (ask::Relayed::Answered) |
+// | BantoAnswer(a) | the banto's post answer to the question of an answered ask it has not read (ask::Relayed::Answered); |
+// |   | message::post_answer refuses it while ask::unread_answer_on finds the ask |
 // | BantoStop | askrelay::stop (the banto's Stop check): blocks once for unrelayed asks newer than the last block |
 // | BantoTurn | a turn the banto starts by itself (the user types) |
 // | BantoDie | the banto's conversation ends |
@@ -111,8 +112,8 @@ module Wake {
   const NO_UNRELAYED_ALARM: bool
   // the held PR mark keeps only the last reason, and a read with no change clears it (heldpr::refresh, Seen::woken)
   const HELD_REASON_AGAIN: bool
-  // the banto's post answer to a question does not look for an answered ask on it that the banto has not read (no
-  // code yet; src/cli/post.rs would hold it)
+  // the banto's post answer to a question does not look for an answered ask on it that the banto has not read (the
+  // fixed code: message::post_answer refuses it while ask::unread_answer_on finds one)
   const ANSWER_BEFORE_RELAY: bool
 
   // "term" or "sdk", chosen at init
@@ -959,7 +960,7 @@ module WakeTodayHeldReasonAgain {
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false).*
 }
 
-module WakeTodayAnswerBeforeRelay {
+module WakeAnswerBeforeRelay {
   import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
     TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
     NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
