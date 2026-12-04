@@ -574,13 +574,15 @@ fn stored_peer(conn: &Connection, term: &str) -> Option<Peer> {
         .and_then(crate::context::TermStatus::peer)
 }
 
-/// The test doors of a wait around its reads of hc (only with `BANTO_DEV=1`; none in production)
+/// The test doors of a wait around its reads (only with `BANTO_DEV=1`; none in production)
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReadDoors<'a> {
     /// before the ask (`BANTO_DEV_WAIT_ASK_HOLD`)
     pub ask: Option<&'a Path>,
     /// between hc get and the store of its answer (`BANTO_DEV_WAIT_READ_HOLD`)
     pub read: Option<&'a Path>,
+    /// before a wait without a name judges whether an ended verify returns (`BANTO_DEV_WAIT_VERIFY_HOLD`)
+    pub verify: Option<&'a Path>,
 }
 
 fn peer_now(
@@ -662,10 +664,26 @@ fn add_any_verifies(
     Ok(())
 }
 
-/// Whether the run is a verify that the unreported worker `task` ran itself (the actor of verify-start is
-/// `worker:<task>`, and the task is in [`unreported_workers`]). False when the actor cannot be read (it returns as
-/// before).
-fn worker_own_verify(conn: &Connection, job: &str, task: &str, run: i64) -> Res<bool> {
+/// Whether a wait without a name lets the end of the run pass this round: a verify that the unreported worker `task`
+/// ran itself (the actor of verify-start is `worker:<task>`, and the task is in [`unreported_workers`]; its report, or
+/// the stopped-worker check, returns), or a message to `addr` but those in `pass` is unread (it returns first, on the
+/// next round). Both are read in one transaction: a report that lands after the message read at the top of the round
+/// takes the worker off the unreported ones, so reading only the first would return the end of the verify before the
+/// report. False when the actor cannot be read and nothing is unread (it returns as before).
+fn verify_end_waits(
+    conn: &Connection,
+    job: &str,
+    task: &str,
+    run: i64,
+    addr: &str,
+    pass: &[i64],
+) -> Res<bool> {
+    if unread(conn, addr, Some(job))?
+        .iter()
+        .any(|(id, ..)| !pass.contains(id))
+    {
+        return Ok(true);
+    }
     let me = crate::context::Role::Worker(task.to_string()).addr();
     if verify::run_actor(conn, run)?.as_deref() != Some(me.as_str()) {
         return Ok(false);
@@ -889,8 +907,13 @@ pub fn wait(
                 }
                 if let Some(last) = l.read(|tx| verify::last_run(tx, r, t))? {
                     // no target: the end of a verify that an unreported worker ran itself is not a return (its report
-                    // message, or the stopped-worker check, returns)
-                    if scan && l.read(|tx| worker_own_verify(tx, r, t, last.run))? {
+                    // message, or the stopped-worker check, returns), and a message that came meanwhile returns first
+                    if scan && let Some(h) = read_doors.verify {
+                        crate::sys::dev_hold(h);
+                    }
+                    if scan
+                        && l.read(|tx| verify_end_waits(tx, r, t, last.run, addr, &want.pass))?
+                    {
                         continue;
                     }
                     let d = last.done.unwrap_or_else(verify::Done::lost);

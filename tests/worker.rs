@@ -82,9 +82,14 @@ fn wait_holds_message_lock(s: &Sandbox) -> bool {
     })
 }
 
-/// Makes `bnt wait` write a mark when it starts reading again (`BANTO_DEV_WAIT_READY`) and returns the path of the mark
+/// Makes `bnt wait` write a mark when it starts reading again (`BANTO_DEV_WAIT_READY`) and returns the path of the mark.
+/// The mark of an earlier wait in the same sandbox is removed first: a stale mark would let the test go on before this
+/// wait has read its start state.
 fn wait_ready(s: &Sandbox, c: &mut Command) -> PathBuf {
     let ready = s.dir.join("wait-ready");
+    if ready.exists() {
+        fs::remove_file(&ready).unwrap();
+    }
     c.env(names::env_var("DEV"), "1")
         .env(names::env_var("DEV_WAIT_READY"), &ready);
     ready
@@ -3834,9 +3839,15 @@ fn wait_returns_when_unreported_worker_stays_idle() {
     run(&mut c, None).fails(16);
 }
 
-/// The worker runs its own VERIFY (it ends on the signal `go`); a bare lead wait (`--timeout 20`) starts reading
-/// again, then the signal is given, and this waits until the ledger has the end of the verify. Returns the wait.
-fn worker_verify_ends_under_bare_wait(s: &Sandbox, go: &Path, idle_ms: &str) -> Bg {
+/// The worker runs its own VERIFY (it ends on the signal `go`); a bare lead wait (`--timeout 20`, with the verify hold
+/// `hold` when given) starts reading again, then the signal is given, and this waits until the ledger has the end of
+/// the verify. Returns the wait.
+fn worker_verify_ends_under_bare_wait(
+    s: &Sandbox,
+    go: &Path,
+    idle_ms: &str,
+    hold: Option<&Path>,
+) -> Bg {
     s.set_status("bnt-demox-t1", "working");
     let mut d = bound_worker(s, T, WORKER_SID);
     d.env(names::env_var("VERIFY_RETURN_MS"), "100")
@@ -3844,6 +3855,9 @@ fn worker_verify_ends_under_bare_wait(s: &Sandbox, go: &Path, idle_ms: &str) -> 
     run(&mut d, None).fails(16);
     let mut c = herd(s);
     let ready = wait_ready(s, &mut c);
+    if let Some(h) = hold {
+        c.env(names::env_var(names::DEV_WAIT_VERIFY_HOLD), h);
+    }
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .env(names::env_var(IDLE_MS), idle_ms)
         .args(["wait", "--timeout", "20"]);
@@ -3872,7 +3886,7 @@ fn bare_wait_skips_worker_own_verify_end_and_returns_on_report() {
         &brief(&verify_until(&go, "echo x"), "none", "no", None),
     )
     .ok();
-    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "60000");
+    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "60000", None);
     if let Some(o) = bg.wait_for(Duration::from_millis(1000)) {
         panic!(
             "it returned on the end of the worker's verify: {}",
@@ -3909,6 +3923,39 @@ fn bare_wait_skips_worker_own_verify_end_and_returns_on_report() {
     assert!(o.stdout.contains("Got: VERIFY passed"), "{}", o.stdout);
 }
 
+/// A report that lands after a bare wait read its messages in a round, and before it judged the end of the worker's own
+/// verify, returns as the report (not as the end of the verify).
+#[test]
+fn bare_wait_returns_report_that_lands_while_it_judges_worker_own_verify_end() {
+    let s = lab("scratch");
+    let go = s.dir.join("verify-go");
+    start_worker(
+        &s,
+        T,
+        &brief(&verify_until(&go, "echo x"), "none", "no", None),
+    )
+    .ok();
+    let hold = s.dir.join("verify-hold");
+    fs::write(&hold, "").unwrap();
+    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "60000", Some(&hold));
+    assert!(
+        s.wait_until(Duration::from_secs(10), || hold
+            .with_extension("ready")
+            .exists()),
+        "the wait does not reach the judgment of the verify end"
+    );
+    fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
+    run(bound_worker(&s, T, WORKER_SID).arg("report"), None).ok();
+    fs::remove_file(&hold).unwrap();
+    let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.starts_with("Got: 1 unread (report"),
+        "{}",
+        o.stdout
+    );
+}
+
 /// When the worker stops after its verify without a report, a bare wait returns with the stopped-worker reason (it does
 /// not keep waiting).
 #[test]
@@ -3921,7 +3968,7 @@ fn bare_wait_returns_stopped_when_worker_does_not_report_after_own_verify() {
         &brief(&verify_until(&go, "echo x"), "none", "no", None),
     )
     .ok();
-    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "300");
+    let mut bg = worker_verify_ends_under_bare_wait(&s, &go, "300", None);
     s.set_status("bnt-demox-t1", "done");
     let o = bg.wait_for(Duration::from_secs(10)).expect("it ends");
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
