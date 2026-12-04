@@ -3327,7 +3327,15 @@ fn queue_after_hold_is_released_when_named_jobs_finish() {
         &format!("after:{JOB} the result changes the content"),
     );
     qhold(&s, "2", "after: q3 after queue 3");
-    qhold(&s, "4", "after:20991231-no-such,q99 a typo");
+    // queue hold refuses a typo now (queue_hold_after_unknown_name_is_refused_and_not_held); a reason stored before that
+    // is written into the ledger by hand
+    s.db()
+        .execute(
+            "INSERT INTO events(at, actor, ev, data) VALUES (1, 'banto', 'queue', ?1)",
+            [serde_json::json!({"op": "hold", "id": 4, "reason": "after:20991231-no-such,q99 a typo"})
+                .to_string()],
+        )
+        .unwrap();
     qhold(&s, "5", &format!("after:{JOB}／the user's answer"));
 
     // before finish: next skips the after: holds and list shows the names not yet done
@@ -3548,6 +3556,89 @@ fn queue_after_hold_waits_on_aborted_job() {
     run(qfore(&s).args(["queue", "next"]), None).fails(12);
     assert_eq!(wake_id(&s), None);
     assert_eq!(released_events(&s, 1), 0);
+}
+
+#[test]
+fn queue_hold_after_unknown_name_is_refused_and_not_held() {
+    let s = seeded_lc("none");
+    qadd(&s, "qa");
+    run(
+        qfore(&s).args(["queue", "hold", "1", "--reason", "after:no-such wait"]),
+        None,
+    )
+    .fails(2);
+    run(
+        qfore(&s).args([
+            "queue",
+            "hold",
+            "1",
+            "--reason",
+            &format!("after:{JOB},no-such wait"),
+        ]),
+        None,
+    )
+    .fails(2);
+    assert_eq!(queue_json(&s)["queue"][0]["held"], false);
+    // a title of exactly one queued item is stored as its q<ID>, as queue add does
+    qadd(&s, "qb");
+    qhold(&s, "1", "after:qb-theme wait");
+    assert_eq!(queue_json(&s)["queue"][0]["hold_reason"], "after:q2 wait");
+}
+
+fn queue_json(s: &Sandbox) -> serde_json::Value {
+    let o = run(qfore(s).args(["queue", "list", "--json"]), None);
+    o.ok();
+    serde_json::from_str(&o.stdout).unwrap()
+}
+
+#[test]
+fn queue_list_json_says_whether_the_hold_is_in_effect() {
+    let s = seeded_lc("none");
+    qadd(&s, "qa");
+    qadd(&s, "qb");
+    qhold(&s, "1", &format!("after:{JOB} wait"));
+    qhold(&s, "2", "for the user");
+    let v = queue_json(&s);
+    assert_eq!(v["queue"][0]["hold_effective"], true);
+    assert_eq!(v["queue"][1]["hold_effective"], true);
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("closing\n"),
+    )
+    .ok();
+    let v = queue_json(&s);
+    assert_eq!(v["queue"][0]["held"], true);
+    assert_eq!(v["queue"][0]["hold_effective"], false);
+    assert_eq!(v["queue"][1]["hold_effective"], true);
+}
+
+#[test]
+fn queue_until_hold_counts_as_none_once_the_time_has_passed() {
+    let s = seeded_lc("none");
+    qadd(&s, "qa");
+    qadd(&s, "qb");
+    qhold(&s, "1", "until:2999-01-01T09:00 later");
+    qhold(&s, "2", "until:2000-01-01 long ago");
+    let o = run(qfore(&s).args(["queue", "next"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Can start: 2 "), "{}", o.stdout);
+    assert_eq!(wake_id(&s), Some(2));
+    let v = queue_json(&s);
+    assert_eq!(v["queue"][0]["hold_effective"], true);
+    assert_eq!(v["queue"][1]["hold_effective"], false);
+    // both conditions: the time has passed, the job has not finished
+    run(qfore(&s).args(["queue", "unhold", "2"]), None).ok();
+    qhold(&s, "2", &format!("after:{JOB} until:2000-01-01 both"));
+    run(qfore(&s).args(["queue", "next"]), None).fails(12);
+    assert_eq!(wake_id(&s), None);
+    // a time that cannot be read is refused
+    run(qfore(&s).args(["queue", "unhold", "1"]), None).ok();
+    run(
+        qfore(&s).args(["queue", "hold", "1", "--reason", "until:2999-13-01 bad"]),
+        None,
+    )
+    .fails(2);
+    assert_eq!(queue_json(&s)["queue"][0]["held"], false);
 }
 
 #[test]
