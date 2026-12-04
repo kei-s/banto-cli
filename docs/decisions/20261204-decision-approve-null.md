@@ -1,6 +1,6 @@
 # A decision that says nothing about approval has approve null
 
-Date: 2026-12-04. PR: (this PR)
+Date: 2026-12-04. PR: #75
 
 ## Context
 
