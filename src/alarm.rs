@@ -679,7 +679,8 @@ pub(crate) fn limited_key(role: &Role, job: Option<&str>) -> String {
 }
 
 /// Whether the agent of `role` in `job` (None for the banto) has the usage-limit mark: its turn ended on a usage limit
-/// or an API error and it has had no normal turn since. Delivery sends nothing to it while this is true.
+/// or an API error and it has had no normal turn since. Delivery sends nothing to it while this is true, and the
+/// banto gets no ask wake (`deliver::wake_asks`) or free-slot wake (`sdk::queue_wake`).
 pub fn is_limited(conn: &Connection, role: &Role, job: Option<&str>) -> Res<bool> {
     Ok(crate::ledger::meta_get(conn, &limited_key(role, job))?.is_some())
 }
