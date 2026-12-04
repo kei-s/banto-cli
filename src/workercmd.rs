@@ -748,11 +748,26 @@ fn warn_strays(l: &mut crate::ledger::Ledger, env: &Env, job: &str, role: &Role)
 
 pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} post rework <task> [--file <path>] (body from stdin or --file) | {BIN} post rework <task> --from-pr"
+        "{BIN} post rework <task> [--file <path>] [--answered <question ID>] (body from stdin or --file) | {BIN} post rework <task> --from-pr [--answered <question ID>] (--answered: one rework past the limit after the banto answered that question)"
     );
-    let a = Args::parse(rest, &["file"], &["from-pr"], &usage)?;
+    let a = Args::parse(rest, &["file", "answered"], &["from-pr"], &usage)?;
     let [task] = a.pos.as_slice() else {
         return Err(Fail::usage("rework takes one task", usage));
+    };
+    let answered = match a.val("answered") {
+        None => None,
+        Some(v) => Some(
+            v.parse::<i64>()
+                .ok()
+                .filter(|i| *i > 0)
+                .map(workers::QuestionId)
+                .ok_or_else(|| {
+                    Fail::usage(
+                        format!("--answered is not a message id: {v}"),
+                        usage.clone(),
+                    )
+                })?,
+        ),
     };
     let from_pr = a.has("from-pr");
     if from_pr && a.val("file").is_some() {
@@ -831,7 +846,7 @@ pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
         crate::external::rewrap_for(&l.root, &job, &body)
     };
     let r = l.write(|tx| {
-        let r = workers::rework_tx(tx, &ctx, task, &body)?;
+        let r = workers::rework_tx(tx, &ctx, task, &body, answered)?;
         if let Posted::New(id) = r.posted {
             basesha::record(tx, &r.job, task, Via::Rework, None, Some(id), &base)?;
         }

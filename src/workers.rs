@@ -34,7 +34,7 @@ pub const TRUST_POLL_MS: u64 = 2_000;
 pub const ADD_DIR_MARK: &str = "Adding a new directory:";
 /// The limit of a terminal name without [`names::TERM_PREFIX`] (32 characters; a reviewer adds `-reviewer`).
 pub const TERM_MAX: usize = 32;
-/// The limit of reworks (the third is refused).
+/// The limit of reworks (the third is refused unless the banto answered a question to go on: [`QuestionId`]).
 pub const REWORK_MAX: i64 = 2;
 
 const MB: u64 = 1024 * 1024;
@@ -1153,6 +1153,8 @@ pub fn is_question(status: &str) -> bool {
 pub const ANSWER_MAX: i64 = 3;
 /// The op of the events note that counts the answer and pre-report reworks.
 pub const OP_REWORK_ANSWER: &str = "rework-answer";
+/// The op of the events note that records a rework sent past [`REWORK_MAX`] on the banto's answer (task, question).
+pub const OP_REWORK_OVER: &str = "rework-over-limit";
 /// The op of the events note that says a rework to a merged task undid its merged state.
 pub const OP_REWORK_REOPEN: &str = "rework-reopen";
 
@@ -1627,9 +1629,75 @@ pub fn answer_count(conn: &Connection, job: &str, task: &str) -> Res<i64> {
     )?)
 }
 
-/// `bnt post rework <task>` (lead → worker). Up to 2 reworks (the third is exit 5); answers and pre-report instructions
-/// up to 3 on their own.
-pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<PostResult> {
+/// The id of a question the lead posted, given to `post rework --answered` (parsed once from the command line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestionId(pub i64);
+
+/// Checks that question `q` is a question of `job` that the banto answered and that no rework went past the limit on it
+/// yet. Returns `q` for the events note.
+fn check_over_answer(conn: &Connection, job: &str, q: QuestionId) -> Res<QuestionId> {
+    let fix = format!(
+        "give the ID of a question of this job that the banto answered to go on (post one with {BIN} post question)"
+    );
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT job, kind FROM messages WHERE id=?1",
+            params![q.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let question = MessageKind::Question.as_str();
+    match row {
+        Some((j, k)) if j == job && k == question => {}
+        _ => {
+            return Err(Fail::new(
+                Code::Guard,
+                format!("message {} is not a question of job {job}", q.0),
+                fix,
+            ));
+        }
+    }
+    let answered: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE kind=?1 AND ref=?2)",
+        params![MessageKind::Answer.as_str(), q.0],
+        |r| r.get(0),
+    )?;
+    if !answered {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("question {} has no answer from the banto yet", q.0),
+            format!("wait for the answer with {}", crate::wait::bg_step("")),
+        ));
+    }
+    let used: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev='note'
+           AND json_extract(data, '$.op')=?2 AND json_extract(data, '$.question')=?3)",
+        params![job, OP_REWORK_OVER, q.0],
+        |r| r.get(0),
+    )?;
+    if used {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "a rework already went past the limit on the answer to question {}",
+                q.0
+            ),
+            format!("one answer lets one rework through. {fix}"),
+        ));
+    }
+    Ok(q)
+}
+
+/// `bnt post rework <task>` (lead → worker). Up to [`REWORK_MAX`] reworks (the next is exit 5 unless `answered` names a
+/// question the banto answered, once per question); answers and pre-report instructions up to [`ANSWER_MAX`] on their
+/// own.
+pub fn rework_tx(
+    conn: &Connection,
+    ctx: &Ctx,
+    task: &str,
+    body: &str,
+    answered: Option<QuestionId>,
+) -> Res<PostResult> {
     ctx.require_role(
         &[crate::context::RoleKind::Lead],
         &format!("{BIN} post rework"),
@@ -1740,15 +1808,24 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
             next: format!("wait for the worker's report: {}", crate::wait::bg_step("")),
         });
     }
-    if dup.is_none() && t.rework >= REWORK_MAX {
-        return Err(Fail::new(
-            Code::Guard,
-            format!("task {task} already had {} reworks (up to 2)", t.rework),
-            format!(
-                "rework is up to 2. Ask the banto with {BIN} post question whether to stop or go on"
-            ),
-        ));
-    }
+    // past the limit only on a question the banto answered, once per question
+    let over = match (dup, answered) {
+        (None, _) if t.rework < REWORK_MAX => None,
+        (None, None) => {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "task {task} already had {} reworks (up to {REWORK_MAX})",
+                    t.rework
+                ),
+                format!(
+                    "rework is up to {REWORK_MAX}. Ask the banto with {BIN} post question whether to stop or go on; after the banto answers to go on, {BIN} post rework {task} --answered <question ID>"
+                ),
+            ));
+        }
+        (None, Some(q)) => Some(check_over_answer(conn, &job.name, q)?),
+        (Some(_), _) => None,
+    };
     let posted = message::insert_message(conn, &m, timefmt::now_ms())?;
     let n = match posted {
         Posted::New(_) => {
@@ -1756,11 +1833,26 @@ pub fn rework_tx(conn: &Connection, ctx: &Ctx, task: &str, body: &str) -> Res<Po
                 "UPDATE tasks SET rework=rework+1 WHERE job=?1 AND task=?2",
                 params![job.name, task],
             )?;
+            if let Some(q) = over {
+                message::event(
+                    conn,
+                    Some(&job.name),
+                    "lead",
+                    "note",
+                    &json!({"op": OP_REWORK_OVER, "task": task, "question": q.0}),
+                )?;
+            }
             t.rework + 1
         }
         Posted::Rerun(_) => t.rework,
     };
-    let mut notes = vec![format!("Rework {n}/{REWORK_MAX}")];
+    let mut notes = vec![match over {
+        Some(q) => format!(
+            "Rework {n} (past the limit {REWORK_MAX} on the answer to question {})",
+            q.0
+        ),
+        None => format!("Rework {n}/{REWORK_MAX}"),
+    }];
     notes.extend(reopen_merged(conn, &job.name, &t)?);
     Ok(PostResult {
         posted,
