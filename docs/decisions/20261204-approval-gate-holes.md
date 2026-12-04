@@ -35,7 +35,8 @@ ApprovalHeadByAnswerTime, ApprovalExtraKinds and ApprovalInstallAnySha are broke
 - The install SHA: when `bnt next` sees the merged PR (where it reads `MergedPr`), `approval::note_merged` keeps the
   PR's merge commit in the ledger (events `automerge` op=merged, with the merge commit and the PR head), once per
   merge commit. `approval::merged_head` is the commit the job merged as the ledger knows it: that merge commit, else
-  the head `bnt merge --to-base` put in, else the newest head auto-merge was turned on or carried at. `gate_check` of
+  the head `bnt merge --to-base` put in, else none. The head auto-merge was turned on at does not count: GitHub has not
+  merged it yet, and it is not on the base. `gate_check` of
   `bnt self install` passes a `--sha` only when it is that commit, or a commit on the job's base (`refs/heads/<base>`
   or `refs/remotes/origin/<base>`) that contains it. Any other SHA, or a job with no merged commit, is ng-approval
   (exit 1). A release install (no `--sha`) is not changed.
@@ -61,8 +62,9 @@ contain the PR head). The approval rule they share is unchanged (`approval(insta
 
 - The shown head is read from pr events. A push of the integration branch outside `bnt` (stopped by the pre-tool hook
   only while auto-merge is on) is not seen.
-- Before `bnt next` has seen the merged PR, the merged head is the head auto-merge was turned on at, so the install of
-  a squash or rebase commit is refused until `bnt next` runs once (the install command comes from `bnt next`, so the
-  normal flow runs it first).
-- A base ref that is not fetched yet (for example `origin/main` before `git fetch` after a merge) refuses the merge
-  commit. `scripts/install.sh` fetches origin when the SHA is not in the repository, which also updates the base ref.
+- Before `bnt next` has seen the merged PR, the job has no merged commit, so every `--sha` install of it is refused
+  until `bnt next` runs once. `bnt next` prints the install command only after it has seen the merge (and kept the
+  merge commit in the same call), so the normal flow does not hit this.
+- The merged commit itself passes without a look at the base. A later commit on the base that contains it is refused
+  while the base ref is not fetched (for example `origin/main` before `git fetch`). `scripts/install.sh` fetches origin
+  when the SHA is not in the repository, which also updates the base ref.

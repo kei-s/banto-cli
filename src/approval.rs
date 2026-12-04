@@ -189,9 +189,9 @@ pub fn note_merged(
 }
 
 /// The commit the job merged, as the ledger knows it: the merge commit of the PR GitHub merged ([`note_merged`]), else
-/// the integration head `bnt merge --to-base` put in ([`crate::flow::base_merged`]), else the newest head auto-merge
-/// was turned on at (events `automerge` op enable or carry; before `bnt next` saw the merge), else None. The gate of
-/// `bnt self install --sha` installs only this commit or a commit on the base that contains it.
+/// the integration head `bnt merge --to-base` put in ([`crate::flow::base_merged`]), else None (not merged; the head
+/// auto-merge was turned on at is not merged yet). The gate of `bnt self install --sha` installs only this commit or a
+/// commit on the base that contains it.
 pub fn merged_head(conn: &Connection, job: &str) -> Res<Option<String>> {
     let merge: Option<String> = conn
         .query_row(
@@ -205,18 +205,7 @@ pub fn merged_head(conn: &Connection, job: &str) -> Res<Option<String>> {
     if merge.is_some() {
         return Ok(merge);
     }
-    if let Some((_, head)) = crate::flow::base_merged(conn, job)? {
-        return Ok(Some(head));
-    }
-    Ok(conn
-        .query_row(
-            "SELECT json_extract(data, '$.head') FROM events WHERE job=?1 AND ev=?2
-               AND json_extract(data, '$.op') IN ('enable', 'carry') AND json_extract(data, '$.head') IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
-            params![job, EV_AUTOMERGE],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?)
+    Ok(crate::flow::base_merged(conn, job)?.map(|(_, head)| head))
 }
 
 /// The integration head an approval was given at: the head the approve event of answer `ap` kept
