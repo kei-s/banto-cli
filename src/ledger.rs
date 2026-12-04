@@ -19,7 +19,7 @@ use crate::space;
 use crate::timefmt;
 
 pub const SCHEMA_MAJOR: u32 = 1;
-pub const SCHEMA_MINOR: u32 = 11;
+pub const SCHEMA_MINOR: u32 = 12;
 
 /// How long to wait for the write lock (busy_timeout of [`Ledger::open`]).
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -97,7 +97,7 @@ CREATE TABLE asks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, job TEXT, ref INT
   questions TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('open','answered','withdrawn')),
   answers TEXT, answered_at INTEGER, answered_by TEXT, withdrawn_why TEXT,
-  woke_at INTEGER, woke_session TEXT, seen_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0);
+  woke_at INTEGER, woke_session TEXT, seen_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0, conv TEXT);
 CREATE INDEX events_job_ev ON events(job, ev);
 CREATE INDEX messages_job_kind ON messages(job, kind);
 "#;
@@ -254,6 +254,13 @@ INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
         to: 11,
         done: |c| has_column(c, names::ASK_TABLE, "wakes"),
         sql: "ALTER TABLE asks ADD COLUMN wakes INTEGER NOT NULL DEFAULT 0",
+        backup: false,
+    },
+    // 1.12: the conversation bubble an ask came from (`bnt ask --conv`; the JSON of `ask::ConvMark`); an older ask has none
+    MinorStep {
+        to: 12,
+        done: |c| has_column(c, names::ASK_TABLE, "conv"),
+        sql: "ALTER TABLE asks ADD COLUMN conv TEXT",
         backup: false,
     },
 ];

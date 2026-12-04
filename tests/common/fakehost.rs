@@ -50,7 +50,8 @@ pub type OnClose = Box<dyn FnMut() + Send>;
 /// keeps the body in `holds` and answers 200. With `stall`, `GET /events` sends no line and keeps the stream open until
 /// the client closes it (a host that took an input but has not passed it). With `input_hold` set to a path, while that
 /// file exists `POST /input` writes `<path>.ready` and waits until the file goes (up to 60 s) before it keeps the body
-/// and answers (a slow input); the host answers nothing else meanwhile.
+/// and answers (a slow input); the host answers nothing else meanwhile. The keys of `state_extra` are added to (or replace
+/// those of) every `GET /state` answer, e.g. `session_id` and `turn`.
 pub struct FakeHost {
     pub path: PathBuf,
     pub inputs: Arc<Mutex<Vec<Value>>>,
@@ -61,6 +62,7 @@ pub struct FakeHost {
     pub stall: Arc<AtomicBool>,
     pub closes: Arc<AtomicU32>,
     pub input_hold: Arc<Mutex<Option<PathBuf>>>,
+    pub state_extra: Arc<Mutex<serde_json::Map<String, Value>>>,
     stop: Arc<AtomicBool>,
     th: Option<std::thread::JoinHandle<()>>,
 }
@@ -94,6 +96,8 @@ impl FakeHost {
         let closes = Arc::new(AtomicU32::new(0));
         let input_hold = Arc::new(Mutex::new(None::<PathBuf>));
         let ih2 = input_hold.clone();
+        let state_extra = Arc::new(Mutex::new(serde_json::Map::new()));
+        let x2 = state_extra.clone();
         let (i2, p2, s2, b2, c2) = (
             inputs.clone(),
             pass.clone(),
@@ -135,15 +139,18 @@ impl FakeHost {
                     );
                 };
                 match (method, target.split('?').next().unwrap_or("")) {
-                    ("GET", "/state") => fixed(
-                        &mut c,
-                        "200 OK",
-                        if b2.load(Ordering::SeqCst) {
-                            r#"{"state":"working","pending":[],"queued":0,"last_seq":0}"#
+                    ("GET", "/state") => {
+                        let state = if b2.load(Ordering::SeqCst) {
+                            "working"
                         } else {
-                            r#"{"state":"idle","pending":[],"queued":0,"last_seq":0}"#
-                        },
-                    ),
+                            "idle"
+                        };
+                        let mut v = serde_json::json!({"state": state, "pending": [], "queued": 0, "last_seq": 0});
+                        if let Some(o) = v.as_object_mut() {
+                            o.extend(x2.lock().unwrap().clone());
+                        }
+                        fixed(&mut c, "200 OK", &v.to_string());
+                    }
                     ("POST", "/close") => {
                         c2.fetch_add(1, Ordering::SeqCst);
                         if let Some(f) = on_close.as_mut() {
@@ -213,6 +220,7 @@ impl FakeHost {
             stall,
             closes,
             input_hold,
+            state_extra,
             stop,
             th: Some(th),
         }
@@ -220,6 +228,11 @@ impl FakeHost {
 
     pub fn inputs(&self) -> Vec<Value> {
         self.inputs.lock().unwrap().clone()
+    }
+
+    /// Adds `key: value` to every later `GET /state` answer.
+    pub fn set_state(&self, key: &str, value: Value) {
+        self.state_extra.lock().unwrap().insert(key.into(), value);
     }
 
     pub fn holds(&self) -> Vec<Value> {

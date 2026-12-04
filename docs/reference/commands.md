@@ -34,6 +34,15 @@ only the current session in `terms.session_id` and writes the replaced one nowhe
 lost. The banto's sessions are copied in from its `user-prompt` and `ask-answer` events, and Agent SDK conversations
 from `convs`. To lose nothing, update every running `bnt` together (restart the terminals after `bnt self install`).
 
+`bnt ask … --conv [<uuid>]` (both forms, `--ref <ID>` and `--question`) marks the ask with the conversation bubble it
+came from, so the UI can show the answer field under that bubble (`ask::conv_mark`). The mark is the terminal, session
+and generation of the banto's Agent SDK conversation (`ask::banto_sdk_conv`) and a uuid: the given one (checked for
+the 8-4-4-4-12 hex form, else exit 2), or for a bare `--conv` the host's `GET /state` `turn.text_uuid`, else
+`turn.assistant_uuid` (`sdk::host_turn`). Exit 5 when there is no such conversation, it is not the caller's session,
+the host answers with another `session_id`, or a bare `--conv` gets no uuid; the mark is never dropped silently. It is
+stored as JSON in `asks.conv` (ledger 1.12), a rerun of the same ask keeps the first mark, and every ask JSON has the
+key `conv` (`null` without a mark; `docs/reference/machine-codes.md`).
+
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
 
 ## Install and rollback
