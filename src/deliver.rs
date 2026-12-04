@@ -671,6 +671,11 @@ pub(crate) fn wake_asks(
     {
         return Ok(None);
     }
+    // a banto stopped on its usage limit is not woken: the ask stays un-woken, and the idle after its next normal turn
+    // (sdk::after_idle) wakes it
+    if l.read(|tx| crate::alarm::is_limited(tx, &Role::Banto, None))? {
+        return Ok(Some(Delivery::Limited { term: banto }));
+    }
     let Some(_lock) = try_deliver_lock(&l.root, &banto)? else {
         return Ok(Some(Delivery::Busy { term: banto }));
     };

@@ -2900,3 +2900,114 @@ fn sdk_tick_wakes_for_a_second_agent_of_the_same_task() {
     assert_eq!(texts.len(), 2, "{texts:?}");
     assert!(texts[1].contains("reviewer:a"), "{texts:?}");
 }
+
+// ---- the banto stopped on its usage limit gets no ask or free-slot wake ----------------------------------------------
+
+/// A turn of the SDK banto ends: on its usage limit (`limited`: the StopFailure hook writes the mark) or normally (the
+/// Stop hook takes the mark away)
+fn banto_turn_end(s: &Sandbox, limited: bool) {
+    let (event, hook) = if limited {
+        ("StopFailure", names::HOOK_STOP_FAILURE)
+    } else {
+        ("Stop", "stop")
+    };
+    let input = serde_json::json!({
+        "session_id": CONV_SID, "hook_event_name": event,
+        "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+    });
+    let mut c = s.cmd();
+    c.env("HC_TERMINAL_ID", TERM)
+        .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+        .env(names::env_var(names::SURFACE), "sdk")
+        .args(["hook", hook]);
+    run(&mut c, Some(&input.to_string()));
+}
+
+/// The SDK banto on its usage limit is not woken for an answered ask, neither at the answer nor at its host's idle;
+/// after its next normal turn the idle wakes it once
+#[test]
+fn limited_banto_gets_the_ask_wake_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, asker, questions, state) VALUES (1, ?1, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            [JOB],
+        )
+        .unwrap();
+    banto_turn_end(&s, true);
+    let mut ui = s.cmd();
+    ui.env(names::env_var("ROLE"), "ui")
+        .args(["ask", "answer", "a1", "--choice", "1=1"]);
+    run(&mut ui, None).ok();
+    let idle = |s: &Sandbox| {
+        run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    };
+    idle(&s);
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+
+    banto_turn_end(&s, false);
+    idle(&s);
+    idle(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("a1"),
+        "{inputs:?}"
+    );
+}
+
+/// The SDK banto on its usage limit gets no free-slot wake from its host's tick or idle; after its next normal turn
+/// the idle wakes it once
+#[test]
+fn limited_banto_gets_the_free_slot_wake_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(
+        s.banto().args([
+            "queue",
+            "add",
+            "--project",
+            "p",
+            "--kind",
+            "scratch",
+            "qa",
+            "qa-theme",
+        ]),
+        Some("queued request"),
+    )
+    .ok();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let load = s.dir.join("loadavg");
+    std::fs::write(&load, "10").unwrap();
+    let banto = |args: &[&str]| {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        gate_env(&mut c, "0", "0");
+        c.env(names::env_var(names::DEV_LOADAVG_FILE), &load)
+            .env(names::env_var("MAX_LEADS"), "4")
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .args(args);
+        run(&mut c, None).ok();
+    };
+    banto_turn_end(&s, true);
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]);
+    banto(&["sdk", "state", TERM, "idle"]);
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+
+    banto_turn_end(&s, false);
+    banto(&["sdk", "state", TERM, "idle"]);
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("free slot"),
+        "{inputs:?}"
+    );
+}
