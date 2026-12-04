@@ -1,6 +1,6 @@
 # Mark an ask with its conversation bubble (`bnt ask --conv`)
 
-Date: 2026-12-04. PR: (this PR)
+Date: 2026-12-04. PR: #76
 
 ## Context
 
