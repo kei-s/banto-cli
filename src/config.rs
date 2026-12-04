@@ -279,6 +279,8 @@ pub struct Config {
     hc_bin: Option<String>,
     /// `[limits] setup_timeout_s` (the limit of SETUP in seconds)
     setup_timeout_s: Option<u64>,
+    /// `[limits] verify_timeout_s` (the limit of the integration VERIFY of sync in seconds)
+    verify_timeout_s: Option<u64>,
     /// `[limits] trust_wait_ms` (how long to wait for the trust prompt, in ms)
     trust_wait_ms: Option<u64>,
     /// `[limits] git_timeout_s` (the limit of git in seconds)
@@ -487,6 +489,7 @@ impl Config {
             shell: None,
             hc_bin: None,
             setup_timeout_s: None,
+            verify_timeout_s: None,
             trust_wait_ms: None,
             git_timeout_s: None,
             gh_timeout_s: None,
@@ -639,6 +642,7 @@ impl Config {
                         CARGO_INCREMENTAL_KEY => c.cargo_incremental = r.boolean(k, v),
                         "banto_context_k" => c.banto_context_k = r.int(k, v, 1),
                         names::LIMITS_KEY_SETUP_TIMEOUT_S => c.setup_timeout_s = r.int(k, v, 1),
+                        names::LIMITS_KEY_VERIFY_TIMEOUT_S => c.verify_timeout_s = r.int(k, v, 1),
                         names::LIMITS_KEY_TRUST_WAIT_MS => c.trust_wait_ms = r.int(k, v, 1),
                         names::LIMITS_KEY_GIT_TIMEOUT_S => c.git_timeout_s = r.int(k, v, 1),
                         names::LIMITS_KEY_GH_TIMEOUT_S => c.gh_timeout_s = r.int(k, v, 1),
@@ -1209,6 +1213,15 @@ impl Config {
             .unwrap_or(crate::limits::SETUP_TIMEOUT.as_secs())
     }
 
+    /// The limit of the integration VERIFY that sync runs (seconds): `BANTO_VERIFY_TIMEOUT_S` → `[limits]
+    /// verify_timeout_s` → [`crate::verify::TIMEOUT_S`].
+    pub fn verify_timeout_s(&self, env: &Env) -> u64 {
+        env.banto_num::<u64>(names::VERIFY_TIMEOUT_S)
+            .filter(|n| *n > 0)
+            .or(self.verify_timeout_s)
+            .unwrap_or(crate::verify::TIMEOUT_S)
+    }
+
     /// How long to wait for the trust prompt (ms): `BANTO_TRUST_WAIT_MS` → `[limits] trust_wait_ms` →
     /// [`crate::limits::TRUST_WAIT_MS`].
     pub fn trust_wait_ms(&self, env: &Env) -> u64 {
@@ -1666,6 +1679,7 @@ schema = {SCHEMA}
 # sweep_dirs = [\"target\"] # folders removed from the worktree root at finish cleanup and after merge (relative paths. {env}{sweep_var}. Comma-separated. Absolute paths, paths with .., and paths through or to a link are not removed). Example: [\"target\", \"sdk-host/node_modules\", \".venv\"]. Anything but target is removed without a mark
 # {SWEEP_ON_MERGE_KEY} = {SWEEP_ON_MERGE_DEFAULT} # after a successful merge, remove sweep_dirs from that task's worktree (target holding a cargo lock stays. {env}{som_var})
 # {k_setup} = {setup_default}      # limit of a worker's SETUP (seconds). Raise it on a slow machine ({env}{setup_var})
+# {k_vto} = {vto_default}     # limit of the integration VERIFY that {BIN} sync runs (seconds) ({env}{vto_var})
 # {k_trust} = {trust_default}        # limit of waiting for the trust screen when launching a worker or reviewer (milliseconds) ({env}{trust_var})
 # {k_git} = {git_default}         # limit of one git run (seconds, push included) ({env}{git_var})
 # {k_gh} = {gh_default}           # limit of one gh run (seconds) ({env}{gh_var})
@@ -1755,6 +1769,9 @@ schema = {SCHEMA}
         k_setup = names::LIMITS_KEY_SETUP_TIMEOUT_S,
         setup_default = crate::limits::SETUP_TIMEOUT.as_secs(),
         setup_var = names::SETUP_TIMEOUT_S,
+        k_vto = names::LIMITS_KEY_VERIFY_TIMEOUT_S,
+        vto_default = crate::verify::TIMEOUT_S,
+        vto_var = names::VERIFY_TIMEOUT_S,
         k_trust = names::LIMITS_KEY_TRUST_WAIT_MS,
         trust_default = crate::limits::TRUST_WAIT_MS,
         trust_var = names::TRUST_WAIT_MS,

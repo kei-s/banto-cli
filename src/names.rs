@@ -267,6 +267,10 @@ pub const CARGO_LOCK_FILES: &[&str] = &[".cargo-lock", ".cargo-build-lock", ".ca
 /// The env suffix and the `[limits]` key of the SETUP time limit in seconds (default `limits::SETUP_TIMEOUT`).
 pub const SETUP_TIMEOUT_S: &str = "SETUP_TIMEOUT_S";
 pub const LIMITS_KEY_SETUP_TIMEOUT_S: &str = "setup_timeout_s";
+/// The env suffix and the `[limits]` key of the time limit in seconds of the integration VERIFY that sync runs (default
+/// `verify::TIMEOUT_S`).
+pub const VERIFY_TIMEOUT_S: &str = "VERIFY_TIMEOUT_S";
+pub const LIMITS_KEY_VERIFY_TIMEOUT_S: &str = "verify_timeout_s";
 /// The env suffix and the `[limits]` key of how long (ms) to wait for the trust prompt (default
 /// `limits::TRUST_WAIT_MS`).
 pub const TRUST_WAIT_MS: &str = "TRUST_WAIT_MS";
