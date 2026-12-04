@@ -514,7 +514,10 @@ pub fn queue(conn: &Connection, rows: &[QueueRow], all: bool) -> Res<Value> {
     let q: Vec<Value> = rows
         .iter()
         .map(|q| {
-            json!({
+            // whether next and the watcher skip it (false once its after: and until: conditions are met)
+            let effective =
+                crate::queue::hold_effective(q, crate::queue::hold_check(conn, q)?.as_ref());
+            Ok(json!({
                 "id": q.id,
                 "label": q.id.to_string(),
                 "at": q.at,
@@ -525,9 +528,10 @@ pub fn queue(conn: &Connection, rows: &[QueueRow], all: bool) -> Res<Value> {
                 "cancelled": q.cancelled,
                 "held": q.held,
                 "hold_reason": q.hold_reason,
-            })
+                "hold_effective": effective,
+            }))
         })
-        .collect();
+        .collect::<Res<_>>()?;
     v.insert("queue".into(), json!(q));
     Ok(Value::Object(v))
 }
