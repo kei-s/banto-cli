@@ -79,6 +79,9 @@ Wake WakeAlarmNoMark invariant:AlarmWakeOncePerEpisode
 Wake WakeAlarmNoTick invariant:AlarmWokenWithinK
 Wake WakeWakeWhileLimited invariant:NoWakeWhileLimited
 Wake WakeLimitMarkStays invariant:HeldWakeSentAfterLimit
+Wake WakeLimitedTick pass
+Wake WakeTickWhileLimited invariant:NoWakeWhileLimited
+Wake WakeTickLimitMarkStays invariant:HeldWakeSentAfterLimit
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
