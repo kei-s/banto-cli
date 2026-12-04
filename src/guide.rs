@@ -1525,7 +1525,7 @@ pub enum Step {
 }
 
 /// The rework limit (the third becomes a question).
-pub const REWORK_MAX: i64 = 2;
+pub use crate::workers::REWORK_MAX;
 
 /// The reason of [`Step::Rework`] and [`Step::Ask`]: verify failed.
 pub const WHY_VERIFY_FAILED: &str = "verify failed";
@@ -2126,7 +2126,7 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
         Step::Ask(why) => (
             format!("{why}. Rework reached {REWORK_MAX} times"),
             Some(format!(
-                "cat decision.md | {BIN} post question (ask the banto whether to stop)"
+                "cat decision.md | {BIN} post question (ask the banto whether to stop); after the banto answers to go on, cat rework.md | {BIN} post rework {task} --answered <question ID>"
             )),
         ),
         Step::Answer(st) => (
@@ -2138,7 +2138,7 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
         Step::StatusUnknown if rework >= REWORK_MAX => (
             format!("the worker report has no STATUS line. Rework reached {REWORK_MAX} times"),
             Some(format!(
-                "read the report with {BIN} inbox, then cat decision.md | {BIN} post question (ask the banto whether to stop)"
+                "read the report with {BIN} inbox, then cat decision.md | {BIN} post question (ask the banto whether to stop); after the banto answers to go on, cat rewrite.md | {BIN} post rework {task} --answered <question ID>"
             )),
         ),
         Step::StatusUnknown => (
