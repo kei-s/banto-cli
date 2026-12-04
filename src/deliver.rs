@@ -11,6 +11,7 @@
 //! | waiting for a permission | not sent (no `--force`) | 10 |
 //! | waiting for messages in `bnt wait` | not sent (wait returns and wakes it; [`wait::share_wait_lock`]) | 0 |
 //! | down or missing | not sent (`bnt reopen` passes it at start) | 6 |
+//! | its turn ended on a usage limit (the mark of `hook::limited`) | not sent (held until its next normal turn clears the mark; then a redelivery passes it) | 0 |
 //!
 //! Before sending, `hc read` reads the recipient's input box. When only bnt's own signal is left, it is cleared with
 //! `ctrl+u` before the send; an input box that does not start with `❯` (bash mode and so on) gets nothing (`draft`), and
@@ -106,6 +107,10 @@ pub enum Delivery {
     /// the recipient waits for messages in `bnt wait` (wait sees the unread message, returns and records the delivery; no
     /// hc send to wake it twice)
     Waiting { term: String },
+    /// the recipient's agent has the usage-limit mark ([`crate::alarm::is_limited`]): nothing is sent, so that bnt does
+    /// not start it after its limit (Claude Code's own continue or a person does). The message stays undelivered, and
+    /// a redelivery after its next normal turn (which clears the mark) passes it
+    Limited { term: String },
 }
 
 crate::word::word_enum! {
@@ -127,6 +132,8 @@ crate::word::word_enum! {
         Done => "done",
         Draft => "draft",
         Waiting => "waiting",
+        /// the recipient's agent had the usage-limit mark (nothing sent)
+        Limited => "limited",
         /// the recipient ended its continued turn past the Stop block with the message still unread ([`hand_back`]):
         /// the `sent` before it no longer counts, so the message is undelivered again
         Returned => "returned",
@@ -147,6 +154,7 @@ impl Delivery {
             Delivery::AlreadyDone { .. } => Attempt::Done,
             Delivery::Draft { .. } => Attempt::Draft,
             Delivery::Waiting { .. } => Attempt::Waiting,
+            Delivery::Limited { .. } => Attempt::Limited,
         }
     }
 
@@ -161,9 +169,10 @@ impl Delivery {
             Delivery::AlreadyDone { .. } => (true, Reason::AlreadyRead),
             Delivery::Working { .. } => (false, Reason::Working),
             Delivery::Draft { .. } => (false, Reason::Draft),
-            Delivery::Deferred(_) | Delivery::ToBanto | Delivery::Bundled => {
-                (false, Reason::Deferred)
-            }
+            Delivery::Deferred(_)
+            | Delivery::ToBanto
+            | Delivery::Bundled
+            | Delivery::Limited { .. } => (false, Reason::Deferred),
             Delivery::Blocked { .. } => (false, Reason::Blocked),
             Delivery::Gone { term: Some(_) } => (false, Reason::TermDown),
             Delivery::Gone { term: None } => (false, Reason::NoTerm),
@@ -213,6 +222,9 @@ impl Delivery {
             Delivery::Draft { term } => format!(
                 "Delivery: the input line of {term} does not start with ❯ (a draft, such as bash mode; not cleared, not sent. The recipient's Stop hook passes it)"
             ),
+            Delivery::Limited { term } => format!(
+                "Delivery: {term} stopped on its usage limit (not sent; passed after its next normal turn)"
+            ),
         }
     }
 
@@ -242,7 +254,17 @@ impl Delivery {
                 ),
                 gone_fix(job, recipient),
             )),
-            _ => None,
+            Delivery::Sent { .. }
+            | Delivery::Posted { .. }
+            | Delivery::Working { .. }
+            | Delivery::Deferred(_)
+            | Delivery::ToBanto
+            | Delivery::Bundled
+            | Delivery::Busy { .. }
+            | Delivery::AlreadyDone { .. }
+            | Delivery::Draft { .. }
+            | Delivery::Waiting { .. }
+            | Delivery::Limited { .. } => None,
         }
     }
 }
@@ -541,6 +563,16 @@ fn deliver_inner(
         let d = Delivery::Waiting { term };
         record_all(l, messages, None, &d)?;
         return Ok(d);
+    }
+    // an agent stopped on its usage limit gets nothing (neither hc send nor an SDK input) until its next normal turn
+    // clears the mark
+    if let Some(role) = Role::from_addr(recipient) {
+        let of_job = (!banto).then_some(job);
+        if l.read(|tx| crate::alarm::is_limited(tx, &role, of_job))? {
+            let d = Delivery::Limited { term };
+            record_all(l, messages, None, &d)?;
+            return Ok(d);
+        }
     }
     if let Some(c) = &conv {
         let d = sdk::deliver(l, env, c, messages)?;
