@@ -2367,7 +2367,9 @@ pub fn done(conn: &Connection, ctx: &Ctx, ids: &[i64]) -> Res<Vec<String>> {
                     Code::Guard,
                     format!("message {id} is a declaration info with no answer yet (nothing done)"),
                     format!(
-                        "answer continue, or hold and end, with {BIN} post answer {id}, then done"
+                        "answer {}, or {}, with {BIN} post answer {id}, then done",
+                        names::DECLARE_ANSWERS[0],
+                        names::DECLARE_ANSWERS[1]
                     ),
                 )
                 .with_reason(Reason::DeclareNeedsAnswer));

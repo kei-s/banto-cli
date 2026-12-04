@@ -1823,8 +1823,7 @@ fn status_alarms_answer_wait() {
 }
 
 /// A declaration info to the banto that it read, with an ask on it that the user answered and the banto did not relay:
-/// answer-wait 1 minute after the default 4 hours from the answer (spec/Wake.qnt UnrelayedIsAlarmed). The ask row is
-/// written by hand: `bnt ask --ref` builds its questions from the decisions of the message, and an info stores none.
+/// answer-wait 1 minute after the default 4 hours from the answer (spec/Wake.qnt UnrelayedIsAlarmed).
 #[test]
 fn status_alarms_answer_wait_for_unrelayed_ask_on_declare_info() {
     let s = Sandbox::seeded();
@@ -1833,14 +1832,21 @@ fn status_alarms_answer_wait_for_unrelayed_ask_on_declare_info() {
         Some("demox paths+=src/x\n"),
     );
     o.ok();
+    // an SDK banto on the ledger channel puts the ask (its conversation row is put after the post)
     s.db()
         .execute(
-            r#"INSERT INTO asks(at, job, ref, asker, questions, state) VALUES (1, ?1, ?2, 'banto',
-               '[{"question":"widen?","header":"","options":[{"label":"yes","description":""},{"label":"no","description":""}],"recommend_index":1,"multi_select":false}]',
-               'open')"#,
-            rusqlite::params![JOB, o.message_id()],
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state, state_at)
+             VALUES ('sid-ask', ?1, NULL, 'banto', 'sdk', 1, '/work', 'idle', 1)",
+            [BANTO_TERM],
         )
         .unwrap();
+    run(
+        s.banto()
+            .env(names::env_var(names::ASK_CHANNEL), "ledger")
+            .args(["ask", "--ref", &o.message_id().to_string()]),
+        None,
+    )
+    .ok();
     run(
         s.cmd()
             .env(names::env_var("ROLE"), banto_cli::context::UI)

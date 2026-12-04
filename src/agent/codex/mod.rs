@@ -64,7 +64,7 @@ pub const NO_MCP: &str = "mcp_servers={}";
 /// remove it (only a trust saved in config.toml does), so bnt answers it as it does Claude Code's.
 pub const TRUST_PROMPT: super::TrustPrompt = super::TrustPrompt {
     mark: "Trust this folder?",
-    keys: &["enter"],
+    answer: super::TrustAnswer::Enter,
     quit_mark: None,
     by_hand: "run codex in that folder, choose \"Trust and continue\" and quit it",
 };

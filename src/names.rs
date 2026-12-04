@@ -460,6 +460,9 @@ pub const DECLARE_INFO_MARK: &str = "Declare:";
 /// The events `ev` that marks a declare info (`bnt post info --declare` and the info of a widening declare write one
 /// row in the same transaction as the post; data `{"message"}`).
 pub const DECLARE_INFO_EVENT: &str = "declare-info";
+/// The two answers to a declaration info (go on with the widened scope, or hold the job and end): the options of an ask
+/// on one (`bnt ask --ref`), the body of its relay line and the hint of inbox and done.
+pub const DECLARE_ANSWERS: [&str; 2] = ["continue", "hold and end"];
 
 /// The head of a queue hold reason. With `after:<job|q<ID>>[,…] <text>`, next and the watcher treat the hold as gone
 /// once every named job has finished.

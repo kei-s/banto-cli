@@ -216,15 +216,37 @@ pub fn profile(kind: AgentKind) -> &'static Profile {
 /// kind).
 pub const PLUGIN_DIR_REL: &str = claude::PLUGIN_DIR_REL;
 
-/// The folder trust prompt of a kind: a text on its screen and the keys that answer "trust".
+/// The folder trust prompt of a kind: a text on its screen and how to answer "trust".
 #[derive(Debug, Clone, Copy)]
 pub struct TrustPrompt {
     pub mark: &'static str,
-    pub keys: &'static [&'static str],
+    pub answer: TrustAnswer,
     /// A text the agent leaves on the screen when it quits at the prompt (the "no" choice), when known.
     pub quit_mark: Option<&'static str>,
     /// How a person trusts the folder by hand (said in the failure when the prompt could not be passed).
     pub by_hand: &'static str,
+}
+
+/// How the trust choice of a prompt is answered.
+#[derive(Debug, Clone, Copy)]
+pub enum TrustAnswer {
+    /// The trust choice is under the cursor from the start: enter.
+    Enter,
+    /// The cursor starts on another choice: `down` while the screen does not show `selected` (the trust choice with the
+    /// cursor mark), and enter only when it does. Never both in one send: an enter lost right after the prompt shows
+    /// must not leave a second `down` to move the cursor off the trust choice.
+    Select { selected: &'static str },
+}
+
+impl TrustAnswer {
+    /// The keys to send for the screen `scr`.
+    pub fn keys(self, scr: &str) -> &'static [&'static str] {
+        match self {
+            TrustAnswer::Enter => &["enter"],
+            TrustAnswer::Select { selected } if scr.contains(selected) => &["enter"],
+            TrustAnswer::Select { .. } => &["down"],
+        }
+    }
 }
 
 /// The files the agent reads by itself from the folder it starts in (the banto home writes `main`; bnt never writes
