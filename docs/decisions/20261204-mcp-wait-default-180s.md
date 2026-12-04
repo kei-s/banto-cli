@@ -1,6 +1,6 @@
 # Wait up to 180 seconds for MCP servers by default
 
-Date: 2026-12-04. PR: #TBD
+Date: 2026-12-04. PR: #72
 
 ## Context
 
