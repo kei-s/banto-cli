@@ -5055,6 +5055,33 @@ fn land_stops_on_a_limited_worker() {
     );
 }
 
+/// A worker stopped on its usage limit whose terminal stays idle past the threshold: the lead's bare wait returns it as
+/// limited, not as stopped without a report (which tells the lead to start it again), and a second wait does not return
+/// for the same mark.
+#[test]
+fn wait_returns_a_limited_worker_as_limited_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "idle");
+    worker_limited(&s);
+    let wait = |timeout: &str| {
+        let mut c = herd(&s);
+        c.env(names::env_var("WAIT_POLL_MS"), "50")
+            .env(names::env_var(IDLE_MS), "100")
+            .args(["wait", "--timeout", timeout]);
+        run(&mut c, None)
+    };
+    let o = wait("5");
+    o.ok();
+    let got = format!("Got: terminal {T} is {} ", names::LIMITED_PHASE);
+    assert!(
+        o.stdout.lines().next().is_some_and(|l| l.starts_with(&got)),
+        "{}",
+        o.stdout
+    );
+    wait("0.5").fails(16);
+}
+
 /// Runs the worker's StopFailure hook (its turn ended on a usage limit): the limited mark of worker t1.
 fn worker_limited(s: &Sandbox) {
     let input = serde_json::json!({ "session_id": WORKER_SID, "error": "rate_limit" });

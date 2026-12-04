@@ -1666,6 +1666,16 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             });
             Ok(())
         }
+        Some(Came::Limited(who, term)) => {
+            let n = wait::limited_notice(&who, &term);
+            out.push(n.came);
+            out.push(if lead {
+                format!("For this worker: {}", n.hand)
+            } else {
+                format!("{NEXT_MARK}{}", n.hand)
+            });
+            Ok(())
+        }
         Some(Came::Gate(g)) => {
             out.push(format!(
                 "Got: the gate opened for {BIN} worker {} (refused for {}; not run from this wait)",
