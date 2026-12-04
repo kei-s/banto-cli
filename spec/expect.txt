@@ -11,7 +11,10 @@ Mail MailWorkerReadTerm pass
 Mail MailWorkerReadSdk pass
 Mail MailWorkerWait pass
 Mail MailLeadStop pass
-Mail MailLandWait pass
+Mail MailLandWaitTermRep pass
+Mail MailLandWaitTermNoRep pass
+Mail MailLandWaitSdkRep pass
+Mail MailLandWaitSdkNoRep pass
 Mail MailLandAfter pass
 Mail MailReadBeforePrint invariant:ReadIsDelivered
 Mail MailUnlockBeforeReread invariant:NoSendWhileWaiting
