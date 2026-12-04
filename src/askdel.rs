@@ -402,7 +402,7 @@ mod tests {
         let p = crate::decisions::parse(&body, false).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].options.len(), 2);
-        assert!(p[0].approve.is_empty());
+        assert!(p[0].approvals().is_empty());
         assert_eq!(p[0].recommend_index, Some(1));
         assert!(body.contains(r"rm -rf -- '/x/it'\''s'"));
         assert!(!body.lines().any(|l| l.starts_with("! ")), "{body}");
