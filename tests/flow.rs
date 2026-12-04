@@ -2528,6 +2528,17 @@ fn next_after_merged_pr_skips_install_when_contained_in_current_version() {
     history_line(&r, "ok", &other);
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: install ("), "{}", o.stdout);
+    // next keeps the merge commit it gives to the install (the gate of bnt self install takes it)
+    let kept: String =
+        r.s.db()
+            .query_row(
+                "SELECT json_extract(data, '$.merge') FROM events WHERE job=?1 AND ev='automerge'
+               AND json_extract(data, '$.op')='merged'",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap();
+    assert_eq!(kept, a);
     assert!(
         o.stdout.lines().last().unwrap().contains(&cmd),
         "{}",

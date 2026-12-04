@@ -667,6 +667,12 @@ pub fn lead_inputs(
         .as_deref()
         .is_some_and(|p| is_banto_repo(Path::new(p)));
     let merged = pr.as_ref().and_then(|p| MergedPr::of(p, head.as_deref()));
+    // the merge commit is what the install command gives: keep it, so that the gate of bnt self install takes it
+    // (approval::merged_head; with a squash or a rebase it does not contain the PR head)
+    if let Some((m, p)) = merged.as_ref().zip(pr.as_ref()) {
+        let pr_head = p.view.as_ref().and_then(|v| v.head.as_deref());
+        l.write(|tx| approval::note_merged(tx, job, m.number, &m.sha, pr_head))?;
+    }
     let history = merged
         .as_ref()
         .filter(|_| banto_repo)

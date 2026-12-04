@@ -157,11 +157,54 @@ pub fn not_asked<'a>(pts: &[Decision], kinds: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// The head the job merged, as the ledger knows it: the integration head `bnt merge --to-base` put in
-/// ([`crate::flow::base_merged`]), else the newest head auto-merge was turned on at (events `automerge` op enable or
-/// carry), else None. The gate of `bnt self install --sha` installs only this head or a commit on the base that contains
-/// it.
+/// The op of the events `automerge` that keeps the merge commit of a PR GitHub merged ([`note_merged`]).
+const OP_MERGED: &str = "merged";
+
+/// Keeps in the ledger the commit GitHub made on the base when it merged PR `pr` (`merge`; with a merge commit, a squash
+/// or a rebase alike) and the PR head it merged (`head`), once per merge commit. `bnt next` writes it where it reads the
+/// merged PR, so that [`merged_head`] is the commit `bnt next` gives to `bnt self install --sha`.
+pub fn note_merged(
+    conn: &Connection,
+    job: &str,
+    pr: u64,
+    merge: &str,
+    head: Option<&str>,
+) -> Res<()> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op')=?3
+           AND json_extract(data, '$.merge')=?4)",
+        params![job, EV_AUTOMERGE, OP_MERGED, merge],
+        |r| r.get(0),
+    )?;
+    if !known {
+        crate::message::event(
+            conn,
+            Some(job),
+            "lead",
+            EV_AUTOMERGE,
+            &serde_json::json!({"op": OP_MERGED, "pr": pr, "merge": merge, "head": head}),
+        )?;
+    }
+    Ok(())
+}
+
+/// The commit the job merged, as the ledger knows it: the merge commit of the PR GitHub merged ([`note_merged`]), else
+/// the integration head `bnt merge --to-base` put in ([`crate::flow::base_merged`]), else the newest head auto-merge
+/// was turned on at (events `automerge` op enable or carry; before `bnt next` saw the merge), else None. The gate of
+/// `bnt self install --sha` installs only this commit or a commit on the base that contains it.
 pub fn merged_head(conn: &Connection, job: &str) -> Res<Option<String>> {
+    let merge: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.merge') FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.op')=?3 AND json_extract(data, '$.merge') IS NOT NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE, OP_MERGED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if merge.is_some() {
+        return Ok(merge);
+    }
     if let Some((_, head)) = crate::flow::base_merged(conn, job)? {
         return Ok(Some(head));
     }

@@ -1,6 +1,6 @@
 # Close three holes in the approval gate
 
-Date: 2026-12-04. PR: #79
+Date: 2026-12-04. PR: #81
 
 ## Context
 
@@ -32,14 +32,17 @@ ApprovalHeadByAnswerTime, ApprovalExtraKinds and ApprovalInstallAnySha are broke
   is written, so nothing is approved for the new head. It compares SHAs, not changed lines, so a `bnt sync` between
   the final and the answer also asks again; the model's fixed branch was changed from "same changed lines" to "same
   head" to match.
-- The install SHA: `approval::merged_head` is the head the job merged as the ledger knows it (the head `bnt merge
-  --to-base` put in, else the newest head auto-merge was turned on or carried at). `gate_check` of `bnt self install`
-  passes a `--sha` only when it is that head, or a commit on the job's base (`refs/heads/<base>` or
-  `refs/remotes/origin/<base>`) that contains it, such as the merge commit that `bnt next` gives. Any other SHA, or a
-  job with no merged head, is ng-approval (exit 1). A release install (no `--sha`) is not changed.
+- The install SHA: when `bnt next` sees the merged PR (where it reads `MergedPr`), `approval::note_merged` keeps the
+  PR's merge commit in the ledger (events `automerge` op=merged, with the merge commit and the PR head), once per
+  merge commit. `approval::merged_head` is the commit the job merged as the ledger knows it: that merge commit, else
+  the head `bnt merge --to-base` put in, else the newest head auto-merge was turned on or carried at. `gate_check` of
+  `bnt self install` passes a `--sha` only when it is that commit, or a commit on the job's base (`refs/heads/<base>`
+  or `refs/remotes/origin/<base>`) that contains it. Any other SHA, or a job with no merged commit, is ng-approval
+  (exit 1). A release install (no `--sha`) is not changed.
 
-`bnt next` still gives the install command by the approval rule it shares with the gate (`approval(install)` and
-`merge_after`); the SHA it gives is the PR's merge commit, which contains the merged head.
+So the gate and `bnt next` follow one rule: the SHA `bnt next` gives is the merge commit it keeps, for every merge
+method (`flow::pick_method`: merge, squash or rebase; after a squash or a rebase the commit on the base does not
+contain the PR head). The approval rule they share is unchanged (`approval(install)` and `merge_after`).
 
 ## Options not chosen
 
@@ -49,15 +52,17 @@ ApprovalHeadByAnswerTime, ApprovalExtraKinds and ApprovalInstallAnySha are broke
   smaller change.
 - Compare changed lines (as `sync::carry` does) instead of SHAs for the shown head. It needs git in the answer path and
   keeps more answers, but costs code that no case needs now; asking again after a sync is cheap.
-- Read the merged head from GitHub (the PR's merge commit) in the install gate. The gate runs on a copy of the ledger
-  without gh, and the ledger already keeps the head auto-merge was turned on at.
+- Read the merge commit from GitHub in the install gate. The gate runs on a copy of the ledger without gh.
+- Take the PR head as the merged head and accept a commit on the base with the same patch (`git patch-id` or `git
+  cherry`). A squash of several commits or a rebase with a conflict resolved changes the patch, and the rule would then
+  differ from what `bnt next` gives.
 
 ## Unverified
 
 - The shown head is read from pr events. A push of the integration branch outside `bnt` (stopped by the pre-tool hook
   only while auto-merge is on) is not seen.
-- The merged head is the head auto-merge was turned on at. If GitHub merged a later head (a push that the hook did not
-  stop), the merge commit still contains the recorded head, so the install passes; `bnt next` already tells of such a
-  moved head.
+- Before `bnt next` has seen the merged PR, the merged head is the head auto-merge was turned on at, so the install of
+  a squash or rebase commit is refused until `bnt next` runs once (the install command comes from `bnt next`, so the
+  normal flow runs it first).
 - A base ref that is not fetched yet (for example `origin/main` before `git fetch` after a merge) refuses the merge
   commit. `scripts/install.sh` fetches origin when the SHA is not in the repository, which also updates the base ref.

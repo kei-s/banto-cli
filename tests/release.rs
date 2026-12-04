@@ -2815,6 +2815,22 @@ fn merged_at(db: &Path, job: &str, head: &str) {
         .unwrap();
 }
 
+/// Record in ledger `db` that GitHub merged PR head `head` of job `job` as commit `merge` on the base, as `bnt next`
+/// keeps it when it sees the merged PR (events automerge op=merged)
+fn pr_merged(db: &Path, job: &str, merge: &str, head: &str) {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT INTO events(at, job, actor, ev, data) VALUES (1, ?1, 'lead', 'automerge', ?2)",
+            rusqlite::params![
+                job,
+                serde_json::json!({"op": "merged", "pr": 7, "merge": merge, "head": head})
+                    .to_string()
+            ],
+        )
+        .unwrap();
+}
+
 /// Add a job with the real bnt in the default root of the throwaway HOME
 fn seed_job(sb: &Sandbox, name: &str) {
     let o = Command::new(REAL_BNT)
@@ -3126,6 +3142,28 @@ fn self_install_takes_only_the_merged_head_of_the_job() {
     assert_eq!(sb.history().last().unwrap().result, "ng-approval");
     sb.ok(gate_install(&sb, &merged, &approved));
     assert_eq!(sb.current(), merged);
+}
+
+/// After a squash (or rebase) merge, the commit GitHub made on the base does not contain the PR head. When `bnt next`
+/// kept it as the PR's merge commit, the install of that commit passes
+#[test]
+fn self_install_takes_the_squash_commit_of_the_merged_pr() {
+    let sb = Sandbox::new();
+    let h1 = sb.commit();
+    sb.ok(gate_install(&sb, &h1, &["--first-install"]));
+    seed_job(&sb, GATE_A);
+    let db = sb.state().join(DB_FILE);
+    let install = sb.answer(&db, GATE_A, Some("merge,install"));
+    let base = sb.ok(sb.git(&["rev-parse", "--abbrev-ref", "HEAD"]));
+    sb.ok(sb.git(&["checkout", "-q", "-b", "feature"]));
+    let pr_head = full_sha(&sb, &sb.commit());
+    merged_at(&db, GATE_A, &pr_head);
+    sb.ok(sb.git(&["checkout", "-q", base.trim()]));
+    let squash = sb.commit();
+    pr_merged(&db, GATE_A, &full_sha(&sb, &squash), &pr_head);
+    let approved = ["--approved", &install.to_string(), "--job", GATE_A];
+    sb.ok(gate_install(&sb, &squash, &approved));
+    assert_eq!(sb.current(), squash);
 }
 
 /// A SHA that is not in the repo is looked up again after git fetch origin (a SHA only on origin installs). Still

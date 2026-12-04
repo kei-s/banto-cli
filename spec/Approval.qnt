@@ -32,7 +32,7 @@
 // | GhMerge | GitHub merges the PR with auto-merge on, at whatever head the PR has then (--match-head-commit is checked when auto-merge is turned on) |
 // | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), approval::given_at (the head the approval was given at; the fix of stage 20c2), delegate::bound_head, the approval newer than the verify |
 // | Discard | flow::cleanup --discard: approval(discard) |
-// | Install(a, s) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after; s is the head it installs (--sha): approval::merged_head, or a commit on the job's base that contains it (the merge commit stands for the merged head) |
+// | Install(a, s) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after; s is the head it installs (--sha): approval::merged_head (the PR's merge commit that bnt next keeps with approval::note_merged, for a merge, a squash or a rebase alike; else the to-base head or the head auto-merge was turned on at), or a commit on the job's base that contains it; the merged commit stands for the merged head |
 // | GuardedTool(child) | pretool.rs approved(): an always-ask category of the config, run by the agent or by a child process it started (another claude) |
 //
 // guide.rs (bnt next) gives the install command by the same rule as gate_check (approval(install) and merge_after):
@@ -103,7 +103,7 @@ module Approval {
   // refuses them through approval::not_asked: src/message.rs check_user_grant and delegate::check_answer)
   const EXTRA_KINDS: bool
   // broken variant: the install gate does not look at which head it installs (fixed: src/cli/selfinstall.rs gate_check
-  // takes only approval::merged_head or a commit on the job's base that contains it)
+  // takes only approval::merged_head, the merge commit bnt next keeps, or a commit on the job's base that contains it)
   const INSTALL_ANY_SHA: bool
   // broken variant: when gh pr merge --auto fails after GitHub turned auto-merge on, the ledger keeps auto-merge off
   // (fixed: src/flow.rs automerge_enable and src/sync.rs reenable read the PR again and record auto-merge on)
