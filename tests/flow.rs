@@ -2107,6 +2107,52 @@ fn automerge_delegated_is_bound_to_approved_head() {
     answer(again).ok();
 }
 
+/// A merge approval by the user approves the PR head the question showed: when the PR head moved from A to B after the
+/// question, the answer with --approve merge is refused (nothing approves merge) and the merge of B is refused
+#[test]
+fn merge_answer_is_refused_when_the_pr_head_moved_after_the_question() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    let body = asking_body("merge", false);
+    let q = run(r.lead().args(["post", "question"]), Some(&body)).message_id();
+    r.merged_task("t2");
+    let pr_body = r.s.dir.join("pr-body.md").display().to_string();
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &pr_body])
+        .ok();
+    let b = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+    r.pr_json(&b);
+    r.s.approve_button(JOB);
+    run(
+        r.s.banto().env("PATH", path_with_git()).args([
+            "post",
+            "answer",
+            &q.to_string(),
+            "--approve",
+            "merge",
+        ]),
+        Some("merge it"),
+    )
+    .fails(15);
+    let merge_approvals: i64 = r
+        .s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE kind='answer' AND instr(coalesce(approve, ''), 'merge') > 0",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(merge_approvals, 0);
+    r.bnt(&["automerge", "enable"]).fails(5);
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        r.gh_calls()
+    );
+}
+
 #[test]
 fn automerge_refuses_approval_before_any_pr() {
     let r = Repo::new();
@@ -2482,6 +2528,17 @@ fn next_after_merged_pr_skips_install_when_contained_in_current_version() {
     history_line(&r, "ok", &other);
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: install ("), "{}", o.stdout);
+    // next keeps the merge commit it gives to the install (the gate of bnt self install takes it)
+    let kept: String =
+        r.s.db()
+            .query_row(
+                "SELECT json_extract(data, '$.merge') FROM events WHERE job=?1 AND ev='automerge'
+               AND json_extract(data, '$.op')='merged'",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap();
+    assert_eq!(kept, a);
     assert!(
         o.stdout.lines().last().unwrap().contains(&cmd),
         "{}",
@@ -2646,7 +2703,7 @@ fn one_answer_approves_merge_and_install() {
     r.s.after_last_record();
     let f = run(
         r.lead().args(["post", "final"]),
-        Some(&decisions_body(1, true)),
+        Some(&asking_body("merge, install", true)),
     );
     assert!(f.code == 0 || f.code == 6, "{}\n{}", f.stdout, f.stderr);
     let fid = f.message_id();
