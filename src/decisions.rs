@@ -306,6 +306,27 @@ pub fn approve_in_options(n: u32, opts: &str) -> Result<Vec<String>, ParseError>
         }
         got.extend(word.split(',').filter(|t| !t.is_empty()));
         rest = &val[end..];
+        // "merge, install" or "merge、install": after a separator and spaces, the next word is taken too when it is a
+        // kind of approval. Any other word ends the value ("merge, then wait" is only merge).
+        let mut after_sep = word.ends_with(',');
+        loop {
+            let next = if after_sep {
+                Some(rest)
+            } else {
+                rest.strip_prefix([',', '，', '、'])
+            };
+            let Some(next) = next else { break };
+            let next = next.trim_start_matches([' ', '\t']);
+            let e = next
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                .unwrap_or(next.len());
+            if !APPROVALS.contains(&&next[..e]) {
+                break;
+            }
+            got.push(&next[..e]);
+            rest = &next[e..];
+            after_sep = false;
+        }
     }
     order_approvals(n, &got)
 }
@@ -745,6 +766,22 @@ mod tests {
         );
         assert!(matches!(
             approve_in_options(1, "A --approve / B"),
+            Err(ParseError::Approve(_))
+        ));
+        assert_eq!(
+            approve_in_options(1, "A (--approve merge, install)").unwrap(),
+            vec!["merge", "install"]
+        );
+        assert_eq!(
+            approve_in_options(1, "A (--approve merge, then wait)").unwrap(),
+            vec!["merge"]
+        );
+        assert_eq!(
+            approve_in_options(1, "A (--approve merge、 install)").unwrap(),
+            vec!["merge", "install"]
+        );
+        assert!(matches!(
+            approve_in_options(1, "A --approve foo"),
             Err(ParseError::Approve(_))
         ));
         assert_eq!(
