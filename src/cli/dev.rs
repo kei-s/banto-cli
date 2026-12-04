@@ -14,10 +14,10 @@ use super::start::valid_job_name;
 /// Hidden; only with `BANTO_DEV=1`. Tests and e2e make jobs and bindings with it.
 pub(super) fn cmd_dev(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} dev seed-job <job-name> [--short S] [--kind K] [--state S] [--project P] | {BIN} dev bind --job R --role lead|worker|reviewer [--task T] --bind B [--term NAME] [--session SID] [--source startup] [--hc-term ID]"
+        "{BIN} dev seed-job <job-name> [--short S] [--kind K] [--state S] [--project P] | {BIN} dev bind --job R --role lead|worker|reviewer [--task T] --bind B [--term NAME] [--session SID] [--source startup] [--hc-term ID] | {BIN} dev seed-ask --job <job> --question '<question>' --option '<label>[=<description>]' … [--recommend N] [--json]"
     );
     let Some(sub) = rest.first().map(String::as_str) else {
-        return Err(Fail::usage("after dev: seed-job or bind", usage));
+        return Err(Fail::usage("after dev: seed-job, bind or seed-ask", usage));
     };
     match sub {
         "seed-job" => {
@@ -120,6 +120,7 @@ pub(super) fn cmd_dev(rest: &[String], env: &Env) -> Res<()> {
             println!("{}nothing to do", names::NEXT_MARK);
             Ok(())
         }
+        "seed-ask" => crate::ask::cmd_dev_seed(&rest[1..], env, &usage),
         other => Err(Fail::usage(format!("unknown dev kind: {other}"), usage)),
     }
 }
