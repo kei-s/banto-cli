@@ -528,7 +528,7 @@ fn run_verify(
         cmd,
         cwd: iwt.to_path_buf(),
         head,
-        timeout_s: verify::TIMEOUT_S,
+        timeout_s: cfg.verify_timeout_s(env),
         step: None,
     };
     // without a free VERIFY slot, do not run (record the run that did not happen, so that wait --integration can wait for a
