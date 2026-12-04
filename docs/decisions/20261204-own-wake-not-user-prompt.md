@@ -1,6 +1,6 @@
 # bnt's own wake texts are not the user's words
 
-Date: 2026-12-04. PR: not opened yet
+Date: 2026-12-04. PR: #84
 
 ## Context
 
