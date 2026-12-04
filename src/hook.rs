@@ -1493,7 +1493,7 @@ impl Watch {
                             .filter(|(id, _)| !u.wakers.iter().any(|(w, _)| w == id))
                             .count(),
                     );
-                    lines.push(wake_reason(&u.unread));
+                    lines.push(deliver::marked(&wake_reason(&u.unread)));
                 }
                 WakeReason::Stale(st) => {
                     self.l
@@ -1519,7 +1519,7 @@ impl Watch {
                         && let Some(n) = queue::wake_free(&mut self.l, self.hc_path.as_deref(), c)
                     {
                         let _ = self.l.write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR));
-                        lines.push(queue::wake_line(n, c));
+                        lines.push(deliver::marked(&queue::wake_line(n, c)));
                         count("queue", 1);
                     }
                 }
@@ -1571,7 +1571,7 @@ impl Watch {
                 let Some(r) = crate::askrelay::rewake(tx, now)? else {
                     return Ok(None);
                 };
-                let text = r.text.clone();
+                let text = deliver::marked(&r.text);
                 wake::mark(tx, &WakeReason::Rewake(r), now, WATCH_ACTOR)?;
                 Ok(Some(text))
             })
@@ -1591,14 +1591,14 @@ impl Watch {
 
 /// The wake text when waking up again after /clear (it points at the memo only when one was carried).
 fn kick_reason(memo: wake::KickMemo) -> String {
-    match memo {
+    deliver::marked(&match memo {
         wake::KickMemo::Carried => format!(
             "{BIN} wake: go on from the handoff memo (it is in the context). Check {BIN} status, inbox and queue"
         ),
         wake::KickMemo::Missing => format!(
             "{BIN} wake: this conversation started after /clear with no handoff memo. Check {BIN} inbox, status and queue"
         ),
-    }
+    })
 }
 
 /// The wake text (counts and kinds, `bnt inbox`).

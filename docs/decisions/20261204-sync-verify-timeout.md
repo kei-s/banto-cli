@@ -1,6 +1,6 @@
 # The time limit of the integration VERIFY of sync can be set
 
-Date: 2026-12-04. PR: #<n>
+Date: 2026-12-04. PR: #85
 
 ## Context
 

@@ -1,6 +1,6 @@
 # Hold delivery to an agent stopped on its usage limit
 
-Date: 2026-12-04. PR: #<n>
+Date: 2026-12-04. PR: #86
 
 ## Context
 
