@@ -491,6 +491,11 @@ pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
     let Some(n) = crate::queue::wake_free(l, hc_path.as_deref(), &cand) else {
         return Ok(None);
     };
+    // a banto stopped on its usage limit is not woken: the pair is not marked, so the free slot is still due after its
+    // next normal turn (the idle or the tick after it)
+    if l.read(|tx| crate::alarm::is_limited(tx, &context::Role::Banto, None))? {
+        return Ok(Some(Delivery::Limited { term: c.term }));
+    }
     let input_id = format!("{BIN}-queue-{}-{}", cand.id, timefmt::now_ms());
     let d = pass_text(
         l,
