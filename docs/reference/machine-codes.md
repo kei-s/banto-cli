@@ -11,7 +11,7 @@ Every JSON object bnt prints has the head keys:
 | key | type | meaning |
 |---|---|---|
 | `schema` | string | ledger schema version (when the ledger was not opened: the version this bnt writes) |
-| `json` | number | version of the JSON shape (`src/jsonout.rs` `JSON_VERSION`, now `3`). See [Version rules](#version-rules) |
+| `json` | number | version of the JSON shape (`src/jsonout.rs` `JSON_VERSION`, now `4`). See [Version rules](#version-rules) |
 | `generated_at` | number | epoch milliseconds |
 
 This includes `version --json` and `show <message id> --answer-line … --json`. When bnt does not open the ledger (`version --json`, the `--json` failure line, `help ask-rules --json`) the head is built without it and `schema` is the ledger version this bnt writes.
@@ -40,13 +40,14 @@ The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON 
   - list ids have one shape: `id` is a number and `label` is the display id. `backlog list --json` changed (`id` was the string `"B12"`, now `12` with `label` `"B12"`); `ask` objects already had this shape; `queue list --json` items gain `label` (the queue id as a string, the way the text shows it)
   - `version --json` and `show <message id> --answer-line … --json` carry the head
   - exit codes: a new code for "run again later", approval failures share `15`, `close` on a done job is `7`, the install lock is `14`. See [Exit codes](#exit-codes)
+- `4`: `conv.epoch` of the [`ask` object](#the-ask-object) changed from a string (`"3"`) to a number (`3`), the same type as `convs[].epoch`
 
 ## Failure of a `--json` command
 
 When a command that accepts `--json` is run with `--json` and fails, bnt prints exactly one JSON line to stdout:
 
 ```json
-{"schema":"1.12","json":3,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
+{"schema":"1.12","json":4,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
 ```
 
 - `ok`: always `false` in this shape
@@ -75,7 +76,7 @@ above are one object (`ask::ask_json`). Its key `conv` (ledger 1.12) is always t
 |---|---|---|
 | `term` | string | the terminal name of the banto's Agent SDK conversation |
 | `session_id` | string | the session of that conversation |
-| `epoch` | string | its generation (`convs.epoch`, as a string) |
+| `epoch` | number | its generation (`convs.epoch`) |
 | `uuid` | string | the bubble's uuid (8-4-4-4-12 hex) |
 
 ## Exit codes

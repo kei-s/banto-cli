@@ -3033,7 +3033,7 @@ fn show_status_and_json_mark_mcp_jobs() {
     o.ok();
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
     assert_eq!(v["json"], banto_cli::jsonout::JSON_VERSION);
-    assert_eq!(banto_cli::jsonout::JSON_VERSION, 3);
+    assert_eq!(banto_cli::jsonout::JSON_VERSION, 4);
     assert_eq!(v["job"]["mcp"], true, "{v}");
     let o = run(fore(&s).args(["status", "--json", "--no-hc"]), None);
     o.ok();
