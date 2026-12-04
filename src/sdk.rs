@@ -1851,6 +1851,37 @@ fn request(
     })
 }
 
+/// What the host's `GET /state` says about its current turn (`bnt ask --conv`): its session and the uuids of the turn's
+/// top-level assistant message (`turn.assistant_uuid`) and of the last one with text (`turn.text_uuid`). A key the host
+/// does not send is None.
+pub struct HostTurn {
+    pub session_id: Option<String>,
+    pub text_uuid: Option<String>,
+    pub assistant_uuid: Option<String>,
+}
+
+/// Reads [`HostTurn`] from the conversation's host; None when the host does not answer within `timeout` or answers other
+/// than 200.
+pub fn host_turn(root: &Path, c: &Conv, timeout: Duration) -> Option<HostTurn> {
+    let sock = c
+        .sock
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| sock_path(root, &c.term));
+    let (code, st) = request(&sock, "GET", "/state", None, timeout)
+        .and_then(json_of)
+        .ok()?;
+    if code != 200 {
+        return None;
+    }
+    let s = |v: &Value| v.as_str().map(str::to_string);
+    Some(HostTurn {
+        session_id: s(&st["session_id"]),
+        text_uuid: s(&st["turn"]["text_uuid"]),
+        assistant_uuid: s(&st["turn"]["assistant_uuid"]),
+    })
+}
+
 /// Reads the body as JSON.
 fn json_of(mut r: Resp) -> std::io::Result<(u16, Value)> {
     let mut b = Vec::new();
@@ -1923,7 +1954,7 @@ fn wait_passed(
     }
 }
 
-fn pass_timeout(env: &Env) -> Duration {
+pub(crate) fn pass_timeout(env: &Env) -> Duration {
     Duration::from_millis(
         env.banto("SDK_PASS_MS")
             .and_then(|v| v.trim().parse().ok())

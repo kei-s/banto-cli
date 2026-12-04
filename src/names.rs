@@ -1030,6 +1030,9 @@ pub const ASK_CMD: &str = "ask";
 pub const ASK_TABLE: &str = "asks";
 /// The head of an ask ID (`a12`). Apart from `q<N>` (queue) and `B<N>` (backlog), and not counted as a job name.
 pub const ASK_ID_PREFIX: &str = "a";
+/// The option of `bnt ask` that marks the ask with the conversation bubble it came from (`--conv [<uuid>]`; column
+/// `asks.conv`, key `conv` of the ask JSON).
+pub const ASK_CONV_FLAG: &str = "conv";
 /// The events `ev` of placing, answering and withdrawing (the `op` of data is one of the `OP_ASK_*` below).
 pub const ASK_EVENT: &str = "banto-ask";
 pub const OP_ASK_ASK: &str = "ask";

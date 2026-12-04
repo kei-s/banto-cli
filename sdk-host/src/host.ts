@@ -164,13 +164,18 @@ export type StateJson = {
   sdk_version: string;
   last_seq: number;
   hold: Hold | null;
+  /** The current turn (null before any input was passed) */
+  turn: Turn | null;
 };
+/** The assistant message uuids of the current turn: the last top-level one, and the last top-level one with text */
+export type Turn = { input_id: string; assistant_uuid: string | null; text_uuid: string | null };
 type Outgoing = { text: string; input_id: string; composed: boolean };
 type Unprocessed = { input_id: string; text: string };
 /** What the host reads from one SDK message (the whole message still goes to /events) */
 type SdkSignal =
   | { kind: 'init'; sessionId?: string; ccVersion?: string; apiKeySource: string | null }
-  | { kind: 'assistant' }
+  /** top: a top-level message (no parent_tool_use_id) with a string uuid; null for a sub-agent or no uuid */
+  | { kind: 'assistant'; top: { uuid: string; hasText: boolean } | null }
   | { kind: 'result' }
   | { kind: 'other' };
 
@@ -320,9 +325,25 @@ function readSdkMessage(m: unknown): SdkSignal {
   if (o.type === 'system' && o.subtype === 'init') {
     return { kind: 'init', sessionId: optString(o.session_id), ccVersion: optString(o.claude_code_version), apiKeySource: optString(o.apiKeySource) ?? null };
   }
-  if (o.type === 'assistant') return { kind: 'assistant' };
+  if (o.type === 'assistant') {
+    const uuid = optString(o.uuid);
+    const top = (o.parent_tool_use_id ?? null) === null && uuid !== undefined ? { uuid, hasText: hasText(o.message) } : null;
+    return { kind: 'assistant', top };
+  }
   if (o.type === 'result') return { kind: 'result' };
   return { kind: 'other' };
+}
+
+/** Whether the message content has a text block with non-blank text */
+function hasText(message: unknown): boolean {
+  if (message === null || typeof message !== 'object') return false;
+  const content = (message as Record<string, unknown>).content;
+  if (!Array.isArray(content)) return false;
+  return content.some((b) => {
+    if (b === null || typeof b !== 'object') return false;
+    const o = b as Record<string, unknown>;
+    return o.type === 'text' && typeof o.text === 'string' && o.text.trim() !== '';
+  });
 }
 
 function errorText(e: unknown): string {
@@ -474,6 +495,8 @@ export class Host {
   private ticking = false;
   /** Inputs passed to claude (input_passed) with no assistant or result after them yet */
   private passed: Unprocessed[] = [];
+  /** The current turn for /state (null before any input was passed) */
+  private turn: Turn | null = null;
   /** Fixed by the first /close, so a second /close returns the same */
   private unprocessed: Unprocessed[] | null = null;
 
@@ -680,6 +703,7 @@ export class Host {
       const item = this.outbox.shift() as Outgoing;
       this.passed.push({ input_id: item.input_id, text: item.text });
       this.setState('working');
+      this.turn = { input_id: item.input_id, assistant_uuid: null, text_uuid: null };
       this.emit({ event: 'input_passed', input_id: item.input_id });
       const m: SDKUserMessage = {
         type: 'user',
@@ -793,6 +817,10 @@ export class Host {
       case 'assistant':
         // an answer means the passed inputs were handled, so /close does not return them
         this.passed = [];
+        if (m.top !== null && this.turn !== null) {
+          this.turn.assistant_uuid = m.top.uuid;
+          if (m.top.hasText) this.turn.text_uuid = m.top.uuid;
+        }
         return;
       case 'result':
         this.passed = [];
@@ -1040,6 +1068,7 @@ export class Host {
       sdk_version: SDK_VERSION,
       last_seq: this.seq,
       hold: this.currentHold(),
+      turn: this.turn === null ? null : { ...this.turn },
     };
   }
 
