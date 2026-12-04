@@ -2170,6 +2170,28 @@ fn start_stuck_at_trust_dialog_records_what_it_saw() {
 }
 
 #[test]
+fn start_stuck_at_shell_prompt_records_agent_gone() {
+    // no hc status and only a shell prompt on the screen at the limit: the agent is not running, exit 5 (not pending)
+    let s = lc();
+    std::fs::write(s.dir.join("hc-run-status"), "nostatus").unwrap();
+    std::fs::write(s.dir.join("hc-run-screen"), "user@host ~ % \n").unwrap();
+    start_trust(&s, &["--kind", "scratch"], "sh", "sh-x").fails(5);
+    assert_eq!(
+        boot_stuck_rows(&s, "bnt-sh"),
+        vec![("agent-gone".to_string(), "none".to_string())]
+    );
+    let pending: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev='term' AND json_extract(data,'$.op')=?1 AND json_extract(data,'$.term')=?2",
+            [names::OP_BOOT_PENDING, "bnt-sh"],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 0);
+}
+
+#[test]
 fn trust_allowed_only_for_job_dir_or_named_repo() {
     use banto_cli::workers::trust_allowed;
     let s = Sandbox::new();

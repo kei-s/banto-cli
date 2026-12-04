@@ -567,7 +567,8 @@ crate::word::word_enum! {
     pub enum Seen {
         /// the trust prompt was still up
         TrustDialog => "trust-dialog",
-        /// the agent quit at the trust prompt and only the shell is left
+        /// only the shell is left: the agent quit at the trust prompt, or at the limit hc had no status and the screen
+        /// showed only a shell prompt ([`crate::hc::shows_only_shell`])
         AgentGone => "agent-gone",
         /// another prompt (an added-folder prompt bnt does not answer)
         Other => "other",
@@ -624,7 +625,8 @@ impl Boot<'_> {
 /// answered screen that stays is answered again (`should_answer`). When it cannot be confirmed within the limit:
 /// stopped at a prompt is exit 5 (with the end of the screen; the events row [`names::OP_BOOT_STUCK`] keeps the last hc
 /// status and the end of the screen; the agent's quit words on the screen end it at once with exit 5, as nothing more
-/// should be typed into the shell left), an ended terminal is exit 13, and otherwise (the
+/// should be typed into the shell left; at the limit, no hc status and a screen that shows only a shell prompt is exit
+/// 5 with [`Seen::AgentGone`] too), an ended terminal is exit 13, and otherwise (the
 /// terminal lives and shows no prompt; usually just slow under load) it is not a failure: it returns a `pending` line
 /// and writes [`names::OP_BOOT_PENDING`] in events (when it binds later, `bind_session` writes
 /// [`names::OP_BOOT_CONFIRMED`]). An agent that needs the SessionStart mark ([`Boot::needs_mark`]) counts as started
@@ -802,6 +804,23 @@ pub fn wait_started(
                 }
                 if boot.needs_mark() {
                     return Err(no_mark(path, term, max));
+                }
+                // no hc status and only a shell prompt on the screen: the agent is not running there (checked only at
+                // the limit, as the shell prompt shows right after launch before the agent draws)
+                if status.0 == "none" && hc::shows_only_shell(boot.agent, &scr) {
+                    return Err(stuck(
+                        l,
+                        Seen::AgentGone,
+                        &status,
+                        &scr,
+                        format!(
+                            "cannot confirm in {} s that terminal {term} started: hc has no status for it and the screen shows only a shell prompt (the agent is not running)",
+                            max.as_secs()
+                        ),
+                        format!(
+                            "look at the screen with hc read {term}. After fixing it, run the same command again"
+                        ),
+                    )?);
                 }
                 let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let pending = l.write(|tx| {
