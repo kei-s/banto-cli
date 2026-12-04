@@ -22,8 +22,9 @@
 // | SdkIdle | sdk::after_idle: message::banto_wakers, deliver::redeliver -> sdk::deliver; the mark is the sent delivery |
 // | SdkAskWake(a) | sdk::after_idle: deliver::wake_asks (ask::to_wake: once per conversation, woke_session, and at |
 // |   | most limits::ASK_WAKES_MAX times over all, asks.wakes; nothing while the banto has the usage-limit mark) |
-// | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted; |
-// |   | the free slot last (sdk::queue_wake: nothing and no mark while the banto has the usage-limit mark) |
+// | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted |
+// |   | (sdk::tick_wake: nothing and no mark while the banto has the usage-limit mark, alarm::is_limited); the free |
+// |   | slot last (sdk::queue_wake: the same hold) |
 // | BantoRead | the banto's bnt inbox (its messages read) and its post answer of an answered ask (ask::Relayed); its |
 // |   | bnt reopen of a held job it was woken for |
 // | BantoAnswer(a) | the banto's post answer to the question of an answered ask it has not read (ask::Relayed::Answered); |
@@ -56,9 +57,9 @@
 // - The alarm of an unrelayed ask is one step, Alarm(a), with no kind (banto-down and answer-wait are one alarm here),
 //   and once shown it stays until the ask is relayed: the model does not take it away when the banto works again.
 //   The other alarms of status (agent-blocked) are not in this model.
-// - The usage-limit mark (lmark) holds only the ask wakes and the free slot of an SDK banto (and its messages, which
-//   Mail models). The tick's other reasons (rewake, stale, held PR, alarm) are given only to an idle banto here;
-//   tick_wake does not read the mark (docs/decisions/20261205-hold-wakes-while-limited.md, Unverified).
+// - The usage-limit mark (lmark) holds every wake of an SDK banto: the ask wakes, the tick's reasons and the free slot
+//   (and its messages, which Mail models; docs/decisions/20261205-hold-wakes-while-limited.md,
+//   docs/decisions/20261205-tick-wakes-hold-while-limited.md). The SDK host's own queue of inputs is not modeled.
 // - The alarms that wake the banto (alarm::wakers; docs/decisions/20261204-wake-banto-on-alarm.md) are one alarm, one
 //   kind and subject, that may appear ALARMS times. Its mark is dropped only at a read of the wake check that sees it
 //   gone (AlarmDrop), so an alarm that goes away and comes back with no read between is one episode: it does not wake
@@ -144,6 +145,9 @@ module Wake {
   const WAKE_WHILE_LIMITED: bool
   // a normal turn of the banto does not remove its usage-limit mark (hook::limited::clear left out)
   const LIMIT_MARK_STAYS: bool
+  // the tick's reasons (rewake, stale, held PR, alarm) do not read the banto's usage-limit mark; only the free slot
+  // does (the code before docs/decisions/20261205-tick-wakes-hold-while-limited.md)
+  const TICK_WHILE_LIMITED: bool
 
   // "term" or "sdk", chosen at init
   var surf: str
@@ -207,7 +211,7 @@ module Wake {
   var aups: int
   var aAge: int
   // the banto's usage-limit mark (meta agent_limited:banto): written when its turn ends on the limit, removed by its
-  // next normal turn; history: an ask wake or free-slot wake was given while the mark was there
+  // next normal turn; history: a wake was given to the SDK banto while the mark was there
   var lmark: bool
   var wokeLimited: bool
 
@@ -221,8 +225,10 @@ module Wake {
   def sdkIdle: bool = surf == "sdk" and (banto == "idle" or banto == "limited")
   // the usage-limit mark holds the ask wakes and the free-slot wake (deliver::wake_asks, sdk::queue_wake)
   def limitHolds: bool = lmark and not(WAKE_WHILE_LIMITED)
-  // the tick runs: an idle banto (one stopped on its limit only in the code before the hold)
-  def tickOn: bool = surf == "sdk" and (banto == "idle" or (banto == "limited" and WAKE_WHILE_LIMITED))
+  // the usage-limit mark holds the tick's reasons (sdk::tick_wake)
+  def tickHolds: bool = limitHolds and not(TICK_WHILE_LIMITED)
+  // the tick runs while the SDK host is idle (also after a turn that ended on the limit)
+  def tickOn: bool = sdkIdle
   def wakers: Set[int] = M.filter(m => msg.get(m) == "unread" and not(marked.get(m)))
   def unrelayed: Set[int] = A.filter(a => ask.get(a) == "answered")
   // an answered ask waits on a banto that is gone or limited, or it is past its rewakes
@@ -245,9 +251,9 @@ module Wake {
   // the alarm is up and its mark is not in the ledger (wake::due: alarm::wakers less the alarm woken meta)
   def alarmDue: bool = alm and not(amark)
   // the alarm is gone but its mark is still there: the next read of the wake check drops it (wake::due), when one
-  // runs (the watcher of an idle terminal banto, the tick of an idle SDK banto)
+  // runs (the watcher of an idle terminal banto, the tick of an idle SDK host: wake::due reads before the mark)
   def alarmDropDue: bool = not(alm) and amark and
-    ((surf == "term" and watcher != "off") or (surf == "sdk" and banto == "idle"))
+    ((surf == "term" and watcher != "off") or tickOn)
   // the ask wake of a new conversation is due (to_wake)
   def askWakeDue(a: int): bool =
     GENS > 0 and ask.get(a) == "answered" and not(askWoke.get(a))
@@ -268,7 +274,8 @@ module Wake {
     and not(SDK_SKIPS_ALARM and x == "alarm"))
   // the reason the next tick gives
   val tickPick: Set[str] = {
-    val order = if (rewakeDue != Set()) Set("rewake")
+    val order = if (tickHolds) Set()
+      else if (rewakeDue != Set()) Set("rewake")
       else if (timedDue("stale")) Set("stale")
       else if (timedDue("held") and not(SDK_SKIPS_HELD)) Set("held")
       else if (alarmDue and not(SDK_SKIPS_ALARM)) Set("alarm")
@@ -441,7 +448,7 @@ module Wake {
       heldMark(x == "held" and not(isFlag(x)) and markIt, x == "held" and not(isFlag(x)) and posted),
       deaths' = if (posted) deaths else deaths + 1,
       misses' = misses,
-      wokeLimited' = (wokeLimited or (posted and lmark and x == "free")),
+      wokeLimited' = (wokeLimited or (posted and lmark)),
     },
     limits' = limits, gen' = gen, lmark' = lmark,
     raised' = raised, ask' = ask, stopNamed' = stopNamed, watcher' = watcher, keepMsg, keepConv,
@@ -811,12 +818,13 @@ module Wake {
   // an alarm is woken for within K_AWAKE steps while the banto can work (and the run does not stop before)
   val AlarmWokenWithinK = K_AWAKE < 0 or (aAge <= K_AWAKE and not(alarmDue and able and Stuck))
 
-  // no ask wake or free-slot wake reaches the banto while it has the usage-limit mark
+  // no ask wake, tick wake or free-slot wake reaches the banto while it has the usage-limit mark
   val NoWakeWhileLimited = not(wokeLimited)
-  // a held ask wake or free-slot wake goes out once the mark is gone: the run does not stop with one due to an idle SDK
-  // banto
+  // a held wake goes out once the mark is gone: the run does not stop with an ask wake or a reason of the tick (rewake,
+  // stale, held PR, alarm, free slot) due to an idle SDK banto
   val HeldWakeSentAfterLimit =
-    not(surf == "sdk" and banto == "idle" and (A.exists(a => askWakeDue(a)) or timedDue("free")) and Stuck)
+    not(surf == "sdk" and banto == "idle" and (A.exists(a => askWakeDue(a)) or SdkGives.exclude(Set("unread")) != Set())
+      and Stuck)
 
   val Safety = OneWakePerMessage and WokenIsReceived and BothSurfacesAgree and NoWakeForRelayed
     and EveryAnsweredAskNamed and NoLostAskAnswer and AskWakesBounded and HeldWakeOncePerEpisode and StopBlocksOncePerAsk
@@ -912,7 +920,8 @@ module WakeBase {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 2, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 
   // a terminal banto: the watcher settles, marks the message and wakes the banto once; a later read does not wake again
   run watcherWakesOnceTest =
@@ -1001,7 +1010,8 @@ module WakeAll {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // every state with the free slot as the only time-based reason (beside the stale notice and the held PR it made the
@@ -1014,7 +1024,8 @@ module WakeFreeSlot {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // every state with one message, one ask, a limit and a new conversation (no time-based reason)
@@ -1026,7 +1037,8 @@ module WakeLimited {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // every state with one message, one ask, a limit and an alarm that appears twice (no time-based reason)
@@ -1038,7 +1050,8 @@ module WakeAlarm {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 2, K_AWAKE = 20, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // every state with one message, one ask and the held job held twice
@@ -1050,7 +1063,8 @@ module WakeHeld {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // broken variants: each must break its property
@@ -1062,7 +1076,8 @@ module WakeNoUnreadMark {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 module WakeMarkBeforePost {
@@ -1073,7 +1088,8 @@ module WakeMarkBeforePost {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 module WakeSdkSkipsHeld {
@@ -1084,7 +1100,8 @@ module WakeSdkSkipsHeld {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeAll with no rewake
@@ -1096,7 +1113,8 @@ module WakeNoRewake {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // one rewake and one turn the banto ends without relaying: then only the block at Stop makes it relay (the same
@@ -1109,7 +1127,8 @@ module WakeNoStopBlock {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 module WakeRelayedRewake {
@@ -1120,7 +1139,8 @@ module WakeRelayedRewake {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeHeld with no look at the hold
@@ -1132,7 +1152,8 @@ module WakeHeldNoLiveCheck {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeHeld with the held mark of a deferred input
@@ -1144,7 +1165,8 @@ module WakeHeldMarkDeferred {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeHeld with no held mark: a trouble that stays wakes the banto at every read
@@ -1156,7 +1178,8 @@ module WakeHeldNoMark {
     HELD_NO_MARK = true, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm on
@@ -1168,7 +1191,8 @@ module WakeNoUnrelayedAlarm {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm off
@@ -1180,7 +1204,8 @@ module WakeNoUnrelayedAlarmUntimed {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // the Stop blocks at every Stop while an unrelayed ask is left (the code before this rule): a turn that does not relay
@@ -1193,7 +1218,8 @@ module WakeStopEveryTurn {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = true,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // two asks, one rewake each
@@ -1205,7 +1231,8 @@ module WakeRewakeNamesDue {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = true, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // one ask and a new conversation
@@ -1217,7 +1244,8 @@ module WakeAskWakeEachConversation {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
@@ -1230,7 +1258,8 @@ module WakeMergeWakesOnly {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // the banto relays an answer to a question without reading the answered ask on it first
@@ -1242,7 +1271,8 @@ module WakeAnswerBeforeRelay {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = true,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeAlarm with no alarm mark: an alarm that stays wakes the banto at every read
@@ -1254,7 +1284,8 @@ module WakeAlarmNoMark {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = true, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeAlarm where only the terminal watcher gives the alarm: an idle SDK banto is never woken for it
@@ -1266,7 +1297,8 @@ module WakeAlarmNoTick {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = 20, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = true,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // every state with one message, one ask, a limit, a new conversation and the free slot: the ask wake and the free
@@ -1279,7 +1311,8 @@ module WakeLimitedFree {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeLimitedFree with the code before the hold: the idle SDK host of a limited banto takes the ask wake and the free
@@ -1292,7 +1325,8 @@ module WakeWakeWhileLimited {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = true, LIMIT_MARK_STAYS = false).*
+    WAKE_WHILE_LIMITED = true, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
 }
 
 // WakeLimitedFree where a normal turn does not remove the mark: the held free slot never goes out
@@ -1304,5 +1338,47 @@ module WakeLimitMarkStays {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
-    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true).*
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true,
+    TICK_WHILE_LIMITED = false).*
+}
+
+// every state with one message, one ask, a limit and an alarm, the stale notice and the rewake (no new conversation):
+// the tick's reasons held while the banto has the usage-limit mark go out after its next normal turn
+module WakeLimitedTick {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set("stale"), LIMITS = 1, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false).*
+}
+
+// WakeLimitedTick with the tick before the hold (only the free slot read the mark): the idle SDK host of a limited
+// banto takes the stale notice, the rewake or the alarm
+module WakeTickWhileLimited {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set("stale"), LIMITS = 1, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = true).*
+}
+
+// WakeLimitedTick where a normal turn does not remove the mark: the held stale notice, rewake or alarm never goes out
+module WakeTickLimitMarkStays {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set("stale"), LIMITS = 1, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true,
+    TICK_WHILE_LIMITED = false).*
 }

@@ -3011,3 +3011,49 @@ fn limited_banto_gets_the_free_slot_wake_once_after_its_next_turn() {
         "{inputs:?}"
     );
 }
+
+/// The SDK banto on its usage limit gets no stale notice from its host's tick; after its next normal turn the tick
+/// gives it once
+#[test]
+fn limited_banto_gets_the_stale_notice_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let now = banto_cli::timefmt::now_ms();
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    let before = h.inputs().len();
+    banto_turn_end(&s, true);
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+
+    banto_turn_end(&s, false);
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].contains(&format!("{id} request → worker:a")),
+        "{texts:?}"
+    );
+}
+
+/// The SDK banto on its usage limit gets no alarm wake (a lead on its usage limit) from its host's tick; after its
+/// next normal turn the tick gives it once
+#[test]
+fn limited_banto_gets_the_alarm_wake_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    banto_turn_end(&s, true);
+    s.lead_turn_end(true);
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+
+    banto_turn_end(&s, false);
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(JOB), "{texts:?}");
+}

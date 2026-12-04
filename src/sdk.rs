@@ -1600,6 +1600,7 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 /// only what the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the
 /// banto's delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer
 /// due, the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
+/// While the banto has the usage-limit mark it gives `Delivery::Limited` and marks nothing.
 fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
         return Ok(None);
@@ -1637,6 +1638,11 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
         tried = Some(r);
     };
     let (r, _lock) = r;
+    // a banto stopped on its usage limit is not woken: the reason is not marked, so it is still due at the tick after
+    // its next normal turn
+    if l.read(|tx| crate::alarm::is_limited(tx, &context::Role::Banto, None))? {
+        return Ok(Some(Delivery::Limited { term: c.term }));
+    }
     let (text, what) = match &r {
         // marked like every wake text passed as input (the stale and held-PR lines are marked where they are built)
         WakeReason::Rewake(w) => (deliver::marked(&w.text), ("rewake", join_ids(&w.asks))),
