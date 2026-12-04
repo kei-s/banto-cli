@@ -1425,6 +1425,10 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             .banto(names::DEV_WAIT_READ_HOLD)
             .filter(|_| env.dev_enabled())
             .map(Path::new),
+        verify: env
+            .banto(names::DEV_WAIT_VERIFY_HOLD)
+            .filter(|_| env.dev_enabled())
+            .map(Path::new),
     };
     let started = std::time::Instant::now();
     // the lines of the verify run from inside the lead's wait (at the head of the output)
