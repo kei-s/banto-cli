@@ -1,6 +1,6 @@
 # Alarms wake the banto once while they stay
 
-Date: 2026-12-04. PR: #TBD
+Date: 2026-12-04. PR: #92
 
 ## Context
 
