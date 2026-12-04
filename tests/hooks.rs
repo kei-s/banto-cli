@@ -2031,6 +2031,11 @@ fn watch_kicks_the_banto_once_after_clear_with_handoff() {
         .wait_for(Duration::from_secs(5))
         .expect("wakes again");
     assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("handoff memo (it is in the context)"),
+        "{}",
+        o.stderr
+    );
 }
 
 /// When the user sent first and the turn went round (the Stop watcher ran first), the SessionStart watcher does not wake
@@ -2068,6 +2073,12 @@ fn banto_clear_without_note_tells_of_unread() {
         .wait_for(Duration::from_secs(5))
         .expect("wakes again");
     assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("no handoff memo"), "{}", o.stderr);
+    assert!(
+        !o.stderr.contains("go on from the handoff memo"),
+        "{}",
+        o.stderr
+    );
 }
 
 /// A /clear with no handoff note of a claude that is not the banto gets no context, even with unread messages for the

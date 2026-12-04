@@ -951,9 +951,13 @@ pub const START_SHORT_EXAMPLE: &str = "conv-cursor";
 pub const NEXT_CANDS_MAX: usize = 3;
 
 /// The wake mark after the banto's /clear (a meta key; the value is the session_id of the conversation that woke
-/// again). `handoff::wake` places it when it registers a terminal banto; the watcher uses it once and wakes with
-/// exit 2. The Stop watcher removes it quietly.
+/// again, followed by [`BANTO_KICK_NO_MEMO`] when no handoff memo was carried). `handoff::wake` places it when it
+/// registers a terminal banto, or on a /clear with no memo and unread messages; the watcher uses it once and wakes
+/// with exit 2. The Stop watcher removes it quietly. `wake::put_kick` writes it and `wake::kick` reads it.
 pub const BANTO_KICK_META: &str = "banto_kick";
+
+/// The tail of the [`BANTO_KICK_META`] value when the /clear carried no handoff memo (a session_id has no space).
+pub const BANTO_KICK_NO_MEMO: &str = " no-memo";
 
 /// The head of the meta key that tells a banto it was taken over (`banto_taken:<session_id of the earlier banto>`; the
 /// value is the terminal that took over). A `--take-over` registration (`context::register_banto`) places it; the Stop
