@@ -341,7 +341,8 @@ pub fn is_own_wake(input: &str) -> bool {
     true
 }
 
-/// Copies hc's state, read at `asked`, into terms.status (only when it changed and nothing newer was written).
+/// Copies hc's state, asked for at `asked`, into terms.status with that time (only when it changed and the stored
+/// status was asked for or written before it).
 pub fn store_status(
     conn: &Connection,
     term: &str,
@@ -352,7 +353,6 @@ pub fn store_status(
         conn,
         term,
         peer.into(),
-        timefmt::now_ms(),
         context::StatusWrite::Changed(asked),
     )
 }

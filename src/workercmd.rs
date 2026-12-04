@@ -1416,10 +1416,16 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         .banto(names::DEV_WAIT_TELL_HOLD)
         .filter(|_| env.dev_enabled())
         .map(Path::new);
-    let read_hold = env
-        .banto(names::DEV_WAIT_READ_HOLD)
-        .filter(|_| env.dev_enabled())
-        .map(Path::new);
+    let read_doors = wait::ReadDoors {
+        ask: env
+            .banto(names::DEV_WAIT_ASK_HOLD)
+            .filter(|_| env.dev_enabled())
+            .map(Path::new),
+        read: env
+            .banto(names::DEV_WAIT_READ_HOLD)
+            .filter(|_| env.dev_enabled())
+            .map(Path::new),
+    };
     let started = std::time::Instant::now();
     // the lines of the verify run from inside the lead's wait (at the head of the output)
     let mut out: Vec<String> = Vec::new();
@@ -1443,7 +1449,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             timeout_hold,
             reread_hold,
             tell_hold,
-            read_hold,
+            read_doors,
             idle,
         )?;
         // a lead's background wait: when a worker step was refused at a gate, and the gate opens and the turn is taken, run it

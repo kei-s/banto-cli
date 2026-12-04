@@ -47,8 +47,8 @@
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Term and Came::Gate (a lead's wait returns for a party) |
-// | ReadAsk(p) | a lead's wait asks hc for a party's state (wait.rs peer_now: context::AskedAt::now, then hc::get_peer); next, a delivery and the watcher read the same way (guide.rs worker_peers, deliver.rs, hook.rs mirror) |
-// | ReadStore(p) | it stores the answer (deliver::store_status -> context::set_status with StatusWrite::Changed(asked)): skipped when a status was written after the ask |
+// | ReadAsk(p), ReadAskNew(p) | a lead's wait asks hc for a party's state (wait.rs peer_now: context::AskedAt::now, then hc::get_peer), before or after the party stopped or ended; next, a delivery and the watcher read the same way (guide.rs worker_peers, deliver.rs, hook.rs mirror) |
+// | ReadStore(p), ReadStoreNew(p) | it stores the answer with its ask time as status_at (deliver::store_status -> context::set_status with StatusWrite::Changed(asked)): skipped when the stored status_at is not older than the ask |
 //
 // What the model leaves out, and why (also in the decision record):
 // - deliver_inner is one step: its look at the wait lock and its push are one step. In the code the look takes a
@@ -97,13 +97,16 @@
 //   stop judgment); tests/worker.rs holds both waits between the read and the write (BANTO_DEV_WAIT_TELL_HOLD) to check
 //   it (docs/decisions/20261204-two-lead-waits-tell-gone-once.md).
 // - The stop judgment matches the stop-told note by the stop's time (terms.status_at). A second wait (or next, a
-//   delivery, the watcher) may ask hc for a party's state and store the answer later (ReadAsk, ReadStore: READS). An
-//   answer asked before the party stopped or ended is old: stored over the newer status it would move status_at, and
-//   the next read would store the stop again with a new time, which the note no longer matches. With the fix the
-//   store loses to a status written after the ask; READS = "wins" puts the old store back, and its stop looks new
-//   again ("moved"). Asks and stores are inside the wait's poll, so they do not count on the clocks
-//   (docs/decisions/20261204-old-read-loses.md; tests/worker.rs holds a wait between hc get and the store,
-//   BANTO_DEV_WAIT_READ_HOLD).
+//   delivery, the watcher) may ask hc for a party's state and store the answer later (READS). An answer asked before
+//   the party stopped or ended is old (ReadAsk, ReadStore); a second reader may ask after the stop while the old one
+//   is still out (ReadAskNew, ReadStoreNew). Stored over the newer status, the old answer moves status_at, and the
+//   next read stores the stop again with a new time, which the note no longer matches. The code stores the ask time
+//   and compares ask times ("ask"), so an old answer never overwrites a newer one, in whichever order they are
+//   stored. "write" compares the stored write time with the ask (the first fix): an old answer stored first makes the
+//   newer one lose, and the stop is told with the old answer's time. "wins" always overwrites (the code before
+//   either). In both broken variants the told stop looks new again ("moved"). Asks and stores are inside the wait's
+//   poll, so they do not count on the clocks (docs/decisions/20261204-old-read-loses.md; tests/worker.rs holds waits
+//   before the ask and between hc get and the store, BANTO_DEV_WAIT_ASK_HOLD and BANTO_DEV_WAIT_READ_HOLD).
 module Mail {
   // The recipients: "lead" (its wait prints bodies and marks them read) and "worker" (its wait prints only the Got line)
   const R: Set[str]
@@ -157,9 +160,10 @@ module Mail {
   // a lead's wait returns for an ended worker each time, also when it already returned for it or the gate holds its
   // relaunch (fixed when wait::wait began to record the stops it told, events op=stop-told, wait::stop_unseen)
   const STALE_GONE: bool
-  // reads of a party's state that are stored later (ReadAsk, ReadStore): "none" (left out), "skip" (an old answer loses
-  // to a status written after the ask: the code) or "wins" (it overwrites it: the code before
-  // docs/decisions/20261204-old-read-loses.md, a broken variant)
+  // reads of a party's state that are stored later: "none" (left out), "ask" (status_at is the ask time, and an answer
+  // is stored only over an older ask: the code), "write" (status_at is the write time, compared with the ask: a broken
+  // variant) or "wins" (an answer is always stored: the code before docs/decisions/20261204-old-read-loses.md, a
+  // broken variant)
   const READS: str
 
   // Broken variants: each puts back a fault or adds a wait, to show that a property catches it (spec/expect.txt)
@@ -263,8 +267,9 @@ module Mail {
   // lead's wait has not returned for yet; how many party events so far
   var pst: str -> str
   var pnew: str -> bool
-  // a read of party p's state: "none", "asked" (asked, not stored), "old" (the party stopped or ended after the ask) or
-  // "moved" (READS = "wins": an old answer was stored after its stop was told, so the stop's time moved)
+  // the reads of party p's state that are out: "none", "asked" (asked, not stored), "old" (the party stopped or ended
+  // after the ask), "oldnew" (that, and a second read asked after the stop), "new" (only the second read), or "moved"
+  // (a broken variant stored an old answer so that the told stop's time moves)
   var rd: str -> str
   var partyEvents: int
   // history: a lead's wait ended at its limit while a stop was new; a lead's wait returned for no new stop; a wait
@@ -290,7 +295,7 @@ module Mail {
   // the phases that hold the wait lock and return on a message
   pure val Waiting = Set("loop", "seen", "land")
   pure val PartyStates = Set("run", "call", "stop", "gone")
-  pure val ReadStates = Set("none", "asked", "old", "moved")
+  pure val ReadStates = Set("none", "asked", "old", "oldnew", "new", "moved")
 
   def unreadTo(r: str): Set[int] = M.filter(m => rcpt.get(m) == r and st.get(m) == "unread")
   // the unread messages that make r's wait return: all of them, but a land passes the reports
@@ -817,8 +822,8 @@ module Mail {
     // a stop or end makes an answer asked before it old; running again makes it current, and a moved time no longer
     // matters
     rd' = rd.set(p, if (isNew and rd.get(p) == "asked") "old"
-      else if (not(isNew) and rd.get(p) == "old") "asked"
-      else if (not(isNew) and rd.get(p) == "moved") "none"
+      else if (not(isNew) and Set("old", "oldnew").contains(rd.get(p))) "asked"
+      else if (not(isNew) and Set("new", "moved").contains(rd.get(p))) "none"
       else rd.get(p)),
     partyEvents' = partyEvents + 1,
     missedStop' = missedStop, oldReturn' = oldReturn,
@@ -853,18 +858,40 @@ module Mail {
     pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
     keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
   }
-  // it stores the answer. An old one loses to the newer status ("skip"); under "wins" it overwrites it, and when the
-  // stop was already told, the next read stores the stop again with a new time
+  // a second reader asks hc after the stop or end while the old answer is still out
+  action ReadAskNew(p: str): bool = all {
+    rd.get(p) == "old",
+    rd' = rd.set(p, "oldnew"),
+    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
+    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+  }
+  // the old (or current) answer is stored. "ask": it never overwrites a newer status. "wins": it overwrites it; once
+  // the stop was told, the next read stores the stop with a new time. "write": stored before the second read's newer
+  // answer, it is written with a later time, the newer answer loses, the stop is told with the old answer's time, and
+  // the next read stores the stop with a new time
   action ReadStore(p: str): bool = all {
-    Set("asked", "old").contains(rd.get(p)),
-    rd' = rd.set(p, if (READS == "wins" and rd.get(p) == "old" and not(pnew.get(p))) "moved" else "none"),
+    Set("asked", "old", "oldnew").contains(rd.get(p)),
+    rd' = rd.set(p,
+      if (rd.get(p) == "asked") "none"
+      else if (READS == "wins" and not(pnew.get(p))) "moved"
+      else if (READS == "write" and rd.get(p) == "oldnew") "moved"
+      else if (rd.get(p) == "oldnew") "new"
+      else "none"),
+    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
+    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+  }
+  // the second read's answer (the stop) is stored first: the old answer then finds a newer status under "ask" and
+  // "write"
+  action ReadStoreNew(p: str): bool = all {
+    Set("oldnew", "new").contains(rd.get(p)),
+    rd' = rd.set(p, if (rd.get(p) == "oldnew") "old" else "none"),
     pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
     keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
   }
 
   action readSteps: bool = {
     nondet p = P.oneOf()
-    any { ReadAsk(p), ReadStore(p) }
+    any { ReadAsk(p), ReadAskNew(p), ReadStore(p), ReadStoreNew(p) }
   }
 
   action partySteps: bool = {
@@ -1117,9 +1144,9 @@ module Mail {
   }
 
   val Lemmas = all {
-    // reads are only with READS, and a moved stop time only under "wins"
+    // reads are only with READS, and a moved stop time only in the broken variants
     READS == "none" implies P.forall(p => rd.get(p) == "none"),
-    READS != "wins" implies P.forall(p => rd.get(p) != "moved"),
+    Set("none", "ask").contains(READS) implies P.forall(p => rd.get(p) != "moved"),
     // the banto is told of a stall only while its alarm is on
     R.forall(r => not(alarmed.get(r)) implies tells.get(r) == 0),
     // the reread after the lock went is only in the broken variant
@@ -1195,7 +1222,7 @@ module MailBase {
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
     STALE_GONE = false,
-    READS = "skip",
+    READS = "ask",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 
@@ -2218,6 +2245,36 @@ module MailOldReadWins {
     TELL_NO_MARK = false,
     STALE_GONE = false,
     READS = "wins",
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// status_at is the write time and a store compares it with its ask (the first fix): an old answer stored before a newer
+// one makes the newer one lose, and the told stop gets a new time (the reverse order of the vet's finding)
+module MailWriteTimeCompare {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    READS = "write",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 

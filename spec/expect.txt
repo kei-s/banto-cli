@@ -32,6 +32,7 @@ Mail MailSendGap invariant:NoSendWhileWaiting
 Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailOldReadWins invariant:NoReturnForOldStop
+Mail MailWriteTimeCompare invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
 Mail MailDeadSentSilent invariant:DeadRecipientIsTold

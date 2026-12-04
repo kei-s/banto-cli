@@ -109,7 +109,8 @@ impl From<crate::sdk::ConvState> for TermStatus {
 }
 
 /// When a copy of hc's state was asked for (epoch ms, taken right before `hc get`, or when the watcher read the event
-/// line). A store of that read loses to a status written after it ([`StatusWrite::Changed`]).
+/// line). A store of that read writes it as status_at, and loses to a status asked for or written at or after it
+/// ([`StatusWrite::Changed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskedAt(i64);
 
@@ -123,37 +124,32 @@ impl AskedAt {
 /// Which terms rows [`set_status`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusWrite<'a> {
-    /// only when the word changes, so status_at keeps when the state last changed (a copy of hc's state: the watcher, a
-    /// delivery, a wait, next), and only when no status was written since the read was asked for (an old read does
-    /// not overwrite a newer status; a tie keeps the stored one)
+    /// a copy of hc's state (the watcher, a delivery, a wait, next): only when the word changes, so status_at keeps
+    /// when the state last changed, and only when the stored status_at is older than the ask. status_at becomes the
+    /// ask time, so the row always holds the ask time of its value (or the time of a later Always or OfJob write), and
+    /// a read never overwrites one asked for after it, in whichever order they are stored (a tie keeps the stored one)
     Changed(AskedAt),
-    /// always, with status_at the time of the write (an SDK conversation's state, written with the same time as
+    /// always, with status_at the given time of the write (an SDK conversation's state, written with the same time as
     /// convs.state_at)
-    Always,
-    /// only while the row is still that job's (a stopped stray terminal)
-    OfJob(&'a str),
+    Always(i64),
+    /// only while the row is still that job's (a stopped stray terminal), with status_at the given time
+    OfJob(&'a str, i64),
 }
 
-/// x -> `status` in terms.status (transitions 57, 58 and 59 of stage 20a), with status_at `now`. True when a row was
-/// written.
-pub fn set_status(
-    conn: &Connection,
-    name: &str,
-    status: TermStatus,
-    now: i64,
-    w: StatusWrite,
-) -> Res<bool> {
+/// x -> `status` in terms.status (transitions 57, 58 and 59 of stage 20a), with the status_at of `w`. True when a row
+/// was written.
+pub fn set_status(conn: &Connection, name: &str, status: TermStatus, w: StatusWrite) -> Res<bool> {
     let n = match w {
         StatusWrite::Changed(AskedAt(asked)) => conn.execute(
             "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND status IS NOT ?1 \
-             AND (status_at IS NULL OR status_at < ?4)",
-            params![status, now, name, asked],
+             AND (status_at IS NULL OR status_at < ?2)",
+            params![status, asked, name],
         )?,
-        StatusWrite::Always => conn.execute(
+        StatusWrite::Always(now) => conn.execute(
             "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3",
             params![status, now, name],
         )?,
-        StatusWrite::OfJob(job) => conn.execute(
+        StatusWrite::OfJob(job, now) => conn.execute(
             "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND job=?4",
             params![status, now, name, job],
         )?,
