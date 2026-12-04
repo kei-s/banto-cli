@@ -1451,11 +1451,11 @@ impl Run<'_> {
             eprintln!("{why}");
             return Err(self.fail("ng-ledger", "cannot make a copy of the ledger"));
         }
-        let repo = match &self.opts.source {
-            Source::Commit { repo, .. } => Some(repo.as_path()),
+        let commit = match &self.opts.source {
+            Source::Commit { repo, sha, .. } => Some((repo.as_path(), sha.as_str())),
             Source::Release => None,
         };
-        if let Err(why) = gate_check(&db, id, &job, repo) {
+        if let Err(why) = gate_check(&db, id, &job, commit) {
             return Err(self.fail(
                 "ng-approval",
                 &format!("cannot confirm install approval: {why}"),
@@ -1994,9 +1994,10 @@ fn copy_ledger(db: &Path, dst: &Path, scratch: &Path) -> Result<(), String> {
 }
 
 /// The approval gate on the ledger copy: message `id` is an answer, not withdrawn, of job `job`, has install in
-/// approve, and is not older than the job's merge approval; for a source install, the job's repo is the same git as
-/// `repo`. Otherwise the reason.
-fn gate_check(db: &Path, id: i64, job: &str, repo: Option<&Path>) -> Result<(), String> {
+/// approve, and is not older than the job's merge approval; for a source install (`commit`: the repo and the SHA), the
+/// job's repo is the same git as the repo, and the SHA is the job's merged head ([`crate::approval::merged_head`]) or a
+/// commit on the job's base that contains it. Otherwise the reason.
+fn gate_check(db: &Path, id: i64, job: &str, commit: Option<(&Path, &str)>) -> Result<(), String> {
     let c =
         rusqlite::Connection::open(db).map_err(|e| format!("cannot open the ledger copy: {e}"))?;
     let row = c.query_row(
@@ -2050,14 +2051,14 @@ fn gate_check(db: &Path, id: i64, job: &str, repo: Option<&Path>) -> Result<(), 
             "message {id} is install approval older than the merge approval {merge} of job {job}"
         ));
     }
-    let Some(want) = repo else {
+    let Some((want, sha)) = commit else {
         return Ok(());
     };
-    let have: String = c
+    let (have, base): (String, Option<String>) = c
         .query_row(
-            "SELECT coalesce(repo, '') FROM jobs WHERE name=?1",
+            "SELECT coalesce(repo, ''), base FROM jobs WHERE name=?1",
             [job],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap_or_default();
     if have.is_empty() {
@@ -2084,6 +2085,26 @@ fn gate_check(db: &Path, id: i64, job: &str, repo: Option<&Path>) -> Result<(), 
         return Err(format!(
             "the repo of job {job} ({have}) is a different git from the repo to install ({})",
             want.display()
+        ));
+    }
+    let merged = crate::approval::merged_head(&c, job)
+        .map_err(|e| format!("cannot read the merged head in the ledger copy: {}", e.msg))?
+        .ok_or_else(|| format!("job {job} has no merged head in the ledger (installing {sha})"))?;
+    if crate::ext::git::same_sha(sha, &merged) {
+        return Ok(());
+    }
+    let base = base.unwrap_or_else(|| crate::ext::git::default_base(want));
+    let ancestor = |a: &str, b: &str| crate::ext::git::is_ancestor(want, a, b).unwrap_or(false);
+    let on_base = [
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/{}/{base}", crate::sync::REMOTE),
+    ]
+    .iter()
+    .any(|r| ancestor(sha, r));
+    if !(on_base && ancestor(&merged, sha)) {
+        return Err(format!(
+            "{sha} is not the merged head {} of job {job} or a commit on {base} that contains it",
+            crate::flow::short(&merged)
         ));
     }
     Ok(())

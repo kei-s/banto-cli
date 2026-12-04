@@ -2235,7 +2235,7 @@ fn banto_stop_makes_the_approval_line_reach_the_reply() {
     );
     let q = run(
         s.lead().args(["post", "question"]),
-        Some(&decisions_body(1, false)),
+        Some(&asking_body("merge", false)),
     );
     q.ok();
     let qid = q.message_id().to_string();

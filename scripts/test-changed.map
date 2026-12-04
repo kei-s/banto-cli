@@ -45,7 +45,8 @@ src/launch.rs lifecycle worker sdk codex
 # the feature table: doctor, the final check and the test marks
 src/reach.rs config cli delegate reach_marks reach_final
 src/reachfinal.rs reach_final
-src/message.rs message json hooks config cli lifecycle
+# message.rs: post answer checks the approval kinds and the PR head of a merge approval (the finals of flow and sync)
+src/message.rs message json hooks config cli lifecycle flow sync
 src/decisions.rs message json hooks config cli lifecycle
 src/deliver.rs deliver robust hooks worker lifecycle json sdk
 src/hc.rs deliver robust hooks worker lifecycle json
