@@ -223,6 +223,12 @@ pub struct PrView {
     /// the required checks that failed or were cancelled, `<name> (<bucket>)` ([`pr_watch`] sets it; empty from
     /// [`pr_view`])
     pub required_failed: Vec<String>,
+    /// the names of the required checks GitHub reports now ([`pr_watch`] sets it; empty from [`pr_view`] and when gh
+    /// reports none)
+    pub required_names: BTreeSet<String>,
+    /// the required checks read before for this head and missing now (`crate::flow::mark_missing` sets it from the
+    /// ledger): the PR is not read yet
+    pub required_missing: Vec<String>,
     /// the PR number ([`pr_view`] sets it; the JSON number is not read)
     pub number: u64,
     /// reviews and comments, without bodies (thread replies, reviewThreads, are not read)
@@ -261,6 +267,8 @@ impl PrView {
             merge_commit,
             head,
             required_failed: Vec::new(),
+            required_names: BTreeSet::new(),
+            required_missing: Vec::new(),
             number: 0,
             feedback,
         }
@@ -375,21 +383,21 @@ fn pr_view_with(gh: &Path, cwd: &Path, n: u64, bots: &mut BotLookup) -> Res<PrVi
     Ok(view)
 }
 
-/// [`pr_view_with`] and the required checks that failed ([`required_failed`]): what the waits for a PR judge with
+/// [`pr_view_with`] and the required checks ([`required_checks`]): what the waits for a PR judge with
 /// ([`PrView::change_in`]).
 pub fn pr_watch(gh: &Path, cwd: &Path, n: u64, bots: &mut BotLookup) -> Res<PrView> {
     let mut view = pr_view_with(gh, cwd, n, bots)?;
-    view.required_failed = required_failed(gh, cwd, n);
+    (view.required_names, view.required_failed) = required_checks(gh, cwd, n);
     Ok(view)
 }
 
-/// The required checks of PR `n` whose bucket is in [`REQUIRED_FAILED_BUCKETS`], from
+/// The names of the required checks of PR `n` and those whose bucket is in [`REQUIRED_FAILED_BUCKETS`], from
 /// `gh pr checks <n> --required --json name,bucket` (GitHub's isRequired for this PR, so bnt reads no branch protection
 /// or ruleset). The JSON decides, not the exit code: gh exits 1 on a failure and 8 while one is pending, and also 1 when
 /// the PR has no checks yet (no JSON). Output that is not JSON (no checks, a gh error) gives none: the waits then go on
-/// and read again. It does not tell that all required checks passed (gh leaves out a required check not reported yet);
-/// whether the PR can merge is GitHub's mergeStateStatus.
-pub fn required_failed(gh: &Path, cwd: &Path, n: u64) -> Vec<String> {
+/// and read again. It does not tell that all required checks passed (gh leaves out a required check not reported yet,
+/// and for a moment after a rerun of one); whether the PR can merge is GitHub's mergeStateStatus.
+pub fn required_checks(gh: &Path, cwd: &Path, n: u64) -> (BTreeSet<String>, Vec<String>) {
     let Ok(r) = run_ext(
         gh,
         &[
@@ -403,12 +411,18 @@ pub fn required_failed(gh: &Path, cwd: &Path, n: u64) -> Vec<String> {
         cwd,
         gh_timeout(),
     ) else {
-        return Vec::new();
+        return Default::default();
     };
     let Ok(Value::Array(a)) = serde_json::from_str::<Value>(r.stdout.trim()) else {
-        return Vec::new();
+        return Default::default();
     };
-    a.iter()
+    let names = a
+        .iter()
+        .filter_map(|c| c.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    let failed = a
+        .iter()
         .filter_map(|c| {
             let bucket = c.get("bucket").and_then(Value::as_str)?;
             REQUIRED_FAILED_BUCKETS.contains(&bucket).then(|| {
@@ -417,7 +431,8 @@ pub fn required_failed(gh: &Path, cwd: &Path, n: u64) -> Vec<String> {
                 format!("{} ({bucket})", crate::external::inline(name))
             })
         })
-        .collect()
+        .collect();
+    (names, failed)
 }
 
 /// The gh login (`gh api user` login). None when it cannot be read (then it goes on without the login match).

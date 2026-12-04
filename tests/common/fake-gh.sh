@@ -35,9 +35,12 @@ case "$1 $2" in
   "pr checks")
     # gh pr checks <n> --required --json name,bucket answers gh/pr-checks.json with the exit of the real gh (1 with a
     # fail bucket, else 8 with a pending one, else 0; cancel does not count); without it, gh's error for a PR with no
-    # checks (exit 1, no JSON)
+    # checks (exit 1, no JSON); with gh/pr-checks-none-required, gh's error for a PR whose checks are all not required
+    # yet (exit 1, no JSON)
     f="$D/gh/pr-checks.json"
-    if [ -f "$f" ]; then
+    if [ -f "$D/gh/pr-checks-none-required" ]; then
+      echo "no required checks reported on the 'bnt/x' branch" >&2; exit 1
+    elif [ -f "$f" ]; then
       cat "$f"
       if grep -q '"bucket":"fail"' "$f"; then exit 1; elif grep -q '"bucket":"pending"' "$f"; then exit 8; fi
     else echo "no checks reported on the 'bnt/x' branch" >&2; exit 1; fi ;;
