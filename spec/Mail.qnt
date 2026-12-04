@@ -105,7 +105,7 @@
 //   stored. "write" compares the stored write time with the ask (the first fix): an old answer stored first makes the
 //   newer one lose, and the stop is told with the old answer's time. "wins" always overwrites (the code before
 //   either). In both broken variants the told stop looks new again ("moved"). Asks and stores are inside the wait's
-//   poll, so they do not count on the clocks (docs/decisions/20261204-old-read-loses.md; tests/worker.rs holds waits
+//   poll, so they do not count on the clocks (docs/decisions/20261204-two-lead-waits-tell-gone-once.md; tests/worker.rs holds waits
 //   before the ask and between hc get and the store, BANTO_DEV_WAIT_ASK_HOLD and BANTO_DEV_WAIT_READ_HOLD).
 module Mail {
   // The recipients: "lead" (its wait prints bodies and marks them read) and "worker" (its wait prints only the Got line)
@@ -162,7 +162,7 @@ module Mail {
   const STALE_GONE: bool
   // reads of a party's state that are stored later: "none" (left out), "ask" (status_at is the ask time, and an answer
   // is stored only over an older ask: the code), "write" (status_at is the write time, compared with the ask: a broken
-  // variant) or "wins" (an answer is always stored: the code before docs/decisions/20261204-old-read-loses.md, a
+  // variant) or "wins" (an answer is always stored: the code before docs/decisions/20261204-two-lead-waits-tell-gone-once.md, a
   // broken variant)
   const READS: str
 
@@ -2219,7 +2219,7 @@ module MailStaleGone {
 }
 
 // a reader's answer asked before a party stopped or ended overwrites the newer status, so a told stop gets a new time
-// and looks new again (the code before docs/decisions/20261204-old-read-loses.md)
+// and looks new again (the code before docs/decisions/20261204-two-lead-waits-tell-gone-once.md)
 module MailOldReadWins {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
