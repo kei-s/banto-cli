@@ -609,8 +609,8 @@ pub(crate) fn lead_next_of(
     let wave_parallel = cfg.wave_parallel(env);
     let root = l.root.clone();
     let job = ctx.job_name()?.to_string();
-    let (stopped, blocked, install) = lead_inputs(l, env, cfg, &job)?;
-    let peers = (&stopped, &blocked, &install);
+    let (stopped, held, install) = lead_inputs(l, env, cfg, &job)?;
+    let peers = (&stopped, &held, &install);
     let mut n = l.read(|tx| lead_next(tx, &root, &job, wave_parallel, peers, reports))?;
     // building waves (the start phase) depends on the parallel count, so start keeps the default lines even though they
     // moved to --full
@@ -654,9 +654,9 @@ pub fn lead_inputs(
     env: &Env,
     cfg: &Config,
     job: &str,
-) -> Res<(StoppedWorkers, BlockedWorkers, Install)> {
+) -> Res<(StoppedWorkers, HeldWorkers, Install)> {
     let root = l.root.clone();
-    let (stopped, blocked) = worker_peers(l, env, job)?;
+    let (stopped, held) = worker_peers(l, env, job)?;
     let (r, head) = l.read(|tx| Ok((records::must_job_full(tx, job)?, flow::pr_head(tx, job)?)))?;
     let mut pr = head.as_ref().and_then(|_| read_pr(env, &root, &r));
     if let Some(v) = pr.as_mut().and_then(|p| p.view.as_mut()) {
@@ -723,7 +723,7 @@ pub fn lead_inputs(
         local: local_repo(&r),
         ask_merge: cfg.asks_id(flow::ASK_MERGE),
     };
-    Ok((stopped, blocked, install))
+    Ok((stopped, held, install))
 }
 
 /// The merge of a PR merged by auto-merge (number, URL, merge commit).
@@ -1219,8 +1219,18 @@ fn install_next(
     Ok(n)
 }
 
-/// Workers and reviewers waiting for a permission (task or `<task>-reviewer` → terminal name).
-pub type BlockedWorkers = BTreeMap<String, String>;
+/// Why a worker or reviewer is held: the lead does not answer it and does not start it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// it waits for a permission (hc blocked): the terminal name
+    Permission(String),
+    /// its turn ended on a usage limit (the mark of `hook::limited`, [`crate::alarm::is_limited`]); it goes on by itself
+    /// when the limit ends. The mark wins over the hc state
+    Limited,
+}
+
+/// Held workers and reviewers (task or `<task>-reviewer` → why).
+pub type HeldWorkers = BTreeMap<String, Held>;
 
 /// How an awaiting worker stopped without reporting ([`Step::WorkerStopped`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1237,29 +1247,36 @@ pub type StoppedWorkers = BTreeMap<String, WorkerStop>;
 
 /// From the states of the worker and reviewer terminals (`hc get`, 1-second limit each): (1) workers that stopped while
 /// awaiting a report ([`wait::unreported_workers`], reviewers too under `<task>-reviewer`; the terminal ended, or stayed
-/// idle past the threshold) and (2) workers and reviewers waiting for a permission (blocked). Whether and since when it
+/// idle past the threshold) and (2) held workers and reviewers (a usage-limit mark, or waiting for a permission). Whether and since when it
 /// stopped is [`wait::worker_stopped_since`] (terms.status_at for hc's idle, done and error; the last Stop hook when hc
 /// gives no state; neither goes back before the start of the span that owes the report). Without hc, or when it does
-/// not answer, it counts as neither (still working).
+/// not answer, only the usage-limit marks count (the rest is still working).
 fn worker_peers(
     l: &mut crate::ledger::Ledger,
     env: &Env,
     job: &str,
-) -> Res<(StoppedWorkers, BlockedWorkers)> {
-    let Some(path) = hc::check(l, env).ok().map(|i| i.path) else {
-        return Ok((BTreeMap::new(), BTreeMap::new()));
-    };
+) -> Res<(StoppedWorkers, HeldWorkers)> {
+    let path = hc::check(l, env).ok().map(|i| i.path);
     let idle_ms = i64::try_from(wait::worker_idle_after(env).as_millis()).unwrap_or(i64::MAX);
     let unreported = l.read(|tx| wait::unreported_workers(tx, job))?;
     let workers = l.read(|tx| wait::worker_terms(tx, job))?;
     let mut stopped = BTreeMap::new();
-    let mut blocked = BTreeMap::new();
+    let mut held = BTreeMap::new();
     for (key, term) in workers {
+        let role = match key.strip_suffix("-reviewer") {
+            Some(task) => Role::Reviewer(task.into()),
+            None => Role::Worker(key.clone()),
+        };
+        if l.read(|tx| crate::alarm::is_limited(tx, &role, Some(job)))? {
+            held.insert(key, Held::Limited);
+            continue;
+        }
+        let Some(path) = &path else { continue };
         let awaited = unreported.get(&key).filter(|a| a.term == term);
         // for a conversation of an Agent SDK host, the state from convs (the host writes terms.status)
         let sdk_peer = l.read(|tx| crate::sdk::conv_peer(tx, &term))?;
         let asked = crate::context::AskedAt::now();
-        let peer = sdk_peer.or_else(|| hc::get_peer(&path, &term));
+        let peer = sdk_peer.or_else(|| hc::get_peer(path, &term));
         // copy every state read, working included (the same as wait::peer_now; status_at keeps when it went back to idle)
         if let Some(p) = peer.filter(|_| sdk_peer.is_none()) {
             let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p, asked));
@@ -1269,7 +1286,7 @@ fn worker_peers(
                 stopped.insert(key, WorkerStop::Gone);
             }
             Some(Peer::Blocked) => {
-                blocked.insert(key, term);
+                held.insert(key, Held::Permission(term));
             }
             // The one judgment of a stopped worker (wait::worker_stopped_since)
             Some(p) if let Some(a) = awaited => {
@@ -1285,7 +1302,7 @@ fn worker_peers(
             _ => {}
         }
     }
-    Ok((stopped, blocked))
+    Ok((stopped, held))
 }
 
 /// The output of next (the first line is the phase, the last `Next: …`). By default only the phase, the grounds, the
@@ -2228,7 +2245,14 @@ fn help_of(s: &Step) -> &'static str {
 
 /// Workers and reviewers waiting for a permission (looked at after unread messages; the lead does not answer, but may
 /// cancel). None when there are none.
-fn blocked_next(blocked: &BlockedWorkers) -> Option<Next> {
+fn blocked_next(held: &HeldWorkers) -> Option<Next> {
+    let blocked: BTreeMap<&String, &String> = held
+        .iter()
+        .filter_map(|(k, h)| match h {
+            Held::Permission(t) => Some((k, t)),
+            Held::Limited => None,
+        })
+        .collect();
     let (key, term) = blocked.iter().next()?;
     // a reviewer (key `<task>-reviewer`) is not a rework target (reworks go to the worker); after a cancel, show it again
     // with reviewer --again
@@ -2247,14 +2271,48 @@ fn blocked_next(blocked: &BlockedWorkers) -> Option<Next> {
     )
     .help("worker");
     for (k, t) in blocked {
-        let who = if k.ends_with("-reviewer") {
-            "reviewer"
-        } else {
-            "worker"
-        };
-        let task = k.strip_suffix("-reviewer").unwrap_or(k);
+        let (task, who) = held_who(k);
         n.lines.push(format!(
             "- {task}: the {who} is waiting for permission (terminal {t}). Do not answer the permission prompt"
+        ));
+    }
+    Some(n)
+}
+
+/// The task and the role word of a key of [`HeldWorkers`].
+fn held_who(key: &str) -> (&str, &str) {
+    match key.strip_suffix("-reviewer") {
+        Some(task) => (task, "reviewer"),
+        None => (key, "worker"),
+    }
+}
+
+/// Workers and reviewers stopped on a usage limit (looked at after the permission waits). They go on by themselves when
+/// the limit ends (decision 20261204-remaining-today-lines.md, Limit resume A), so the step is to wait: not to answer
+/// them and not to start them again. None when there are none.
+fn limited_next(held: &HeldWorkers) -> Option<Next> {
+    let limited: Vec<&String> = held
+        .iter()
+        .filter_map(|(k, h)| match h {
+            Held::Limited => Some(k),
+            Held::Permission(_) => None,
+        })
+        .collect();
+    if limited.is_empty() {
+        return None;
+    }
+    let mut n = Next::new(
+        names::LIMITED_PHASE,
+        format!("stopped on a usage limit: {}", limited.len()),
+        format!(
+            "wait with {BIN} wait: it goes on by itself when the limit ends. Do not answer it and do not start it again"
+        ),
+    )
+    .help("worker");
+    for k in limited {
+        let (task, who) = held_who(k);
+        n.lines.push(format!(
+            "- {task}: the {who} stopped on a usage limit. Do not send it input and do not restart it"
         ));
     }
     Some(n)
@@ -2273,7 +2331,7 @@ fn lead_next(
     root: &Path,
     job: &str,
     wave_parallel: u32,
-    peers: (&StoppedWorkers, &BlockedWorkers, &Install),
+    peers: (&StoppedWorkers, &HeldWorkers, &Install),
     reports: Reports,
 ) -> Res<Next> {
     let mut n = lead_step(conn, root, job, wave_parallel, peers, reports)?;
@@ -2403,7 +2461,7 @@ pub fn lead_docs(phase: &str, r: &JobFull) -> Vec<&'static str> {
     let merges = no_merge_kind(r).is_none() && !flow::is_nogit_machine(r);
     match phase {
         "start" => vec![names::LEAD_START_DOC],
-        "workers" | "blocked" => vec![names::LEAD_WORKERS_DOC],
+        "workers" | "blocked" | names::LIMITED_PHASE => vec![names::LEAD_WORKERS_DOC],
         "merge-wait" | "merge-base" | "approved" => vec![names::LEAD_MERGE_DOC],
         "base-merged" => vec![names::LEAD_FINISH_DOC],
         "install" => vec![names::LEAD_INSTALL_DOC, names::LEAD_DECISION_DOC],
@@ -2471,7 +2529,7 @@ fn lead_step(
     root: &Path,
     job: &str,
     wave_parallel: u32,
-    (stopped, blocked, install): (&StoppedWorkers, &BlockedWorkers, &Install),
+    (stopped, held, install): (&StoppedWorkers, &HeldWorkers, &Install),
     reports: Reports,
 ) -> Res<Next> {
     let r = records::must_job_full(conn, job)?;
@@ -2581,7 +2639,7 @@ fn lead_step(
         )
         .help("finish"));
     }
-    if let Some(n) = blocked_next(blocked) {
+    if let Some(n) = blocked_next(held).or_else(|| limited_next(held)) {
         return Ok(n);
     }
     // an --mcp job does not go to worker before the MCP check (bnt mcp check) is done (the gate is in worker and reviewer)
