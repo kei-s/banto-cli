@@ -115,10 +115,47 @@ pub struct Ask {
     /// How many conversations it woke before it was seen (`wakes`; [`to_wake`] stops at [`crate::limits::ASK_WAKES_MAX`])
     pub wakes: i64,
     pub seen_at: Option<i64>,
+    /// The conversation bubble it came from (`bnt ask --conv`; column `conv`)
+    pub conv: Option<ConvMark>,
+}
+
+/// The uuid of a conversation bubble (`--conv <uuid>`, `turn.text_uuid` and `turn.assistant_uuid` of the host's
+/// `GET /state`): the 8-4-4-4-12 hex form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BubbleUuid(String);
+
+impl BubbleUuid {
+    pub fn parse(s: &str) -> Option<BubbleUuid> {
+        let parts: Vec<&str> = s.split('-').collect();
+        let ok = parts.len() == 5
+            && parts
+                .iter()
+                .zip([8, 4, 4, 4, 12])
+                .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()));
+        ok.then(|| BubbleUuid(s.to_string()))
+    }
+}
+
+/// The conversation bubble an ask came from (`asks.conv`, `conv` of [`ask_json`]): the banto's SDK conversation (its
+/// terminal, session and generation; the generation as a string) and the bubble's uuid in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConvMark {
+    pub term: String,
+    pub session_id: String,
+    pub epoch: String,
+    pub uuid: BubbleUuid,
+}
+
+/// `--conv` as given: bare (the uuid of the host's current turn) or with a uuid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvArg {
+    Turn,
+    Given(BubbleUuid),
 }
 
 /// The columns [`row`] reads (`session` and `woke_at` are written for the record but no judgment reads them).
-const COLS: &str = "id, at, job, ref, asker, questions, state, answers, answered_at, answered_by, withdrawn_why, woke_session, seen_at, wakes";
+const COLS: &str = "id, at, job, ref, asker, questions, state, answers, answered_at, answered_by, withdrawn_why, woke_session, seen_at, wakes, conv";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Ask> {
     let qs: String = r.get(5)?;
@@ -139,6 +176,10 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Ask> {
         woke_session: r.get(11)?,
         seen_at: r.get(12)?,
         wakes: r.get(13)?,
+        // like questions, an unreadable mark counts as none
+        conv: r
+            .get::<_, Option<String>>(14)?
+            .and_then(|c| serde_json::from_str(&c).ok()),
     })
 }
 
@@ -400,7 +441,14 @@ pub enum Spec {
 }
 
 /// The write of `bnt ask` (inside the caller's `BEGIN IMMEDIATE`). Returns the ask and whether it reran an earlier ask.
-pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> Res<(Ask, bool)> {
+/// A rerun keeps the first ask's `conv`.
+pub fn put(
+    conn: &Connection,
+    ctx: &Ctx,
+    session: Option<&str>,
+    spec: &Spec,
+    conv: Option<&ConvMark>,
+) -> Res<(Ask, bool)> {
     ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
     let (job, ref_, questions) = match spec {
         Spec::Ref { message: id, later } => {
@@ -535,12 +583,14 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
         )
         .with_reason(Reason::AskOpen));
     }
+    let conv = conv.map(serde_json::to_string).transpose()?;
     let id = transition::open(
         conn,
         job.as_deref(),
         ref_,
         session,
         &qjson,
+        conv.as_deref(),
         timefmt::now_ms(),
     )?;
     let a = get(conn, id)?.ok_or_else(|| no_ask(id))?;
@@ -845,11 +895,12 @@ pub(crate) mod transition {
         ref_: Option<i64>,
         session: Option<&str>,
         questions: &str,
+        conv: Option<&str>,
         now: i64,
     ) -> Res<i64> {
         conn.execute(
-            "INSERT INTO asks(at, job, ref, asker, session, questions, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![now, job, ref_, ASKER, session, questions, AskState::Open],
+            "INSERT INTO asks(at, job, ref, asker, session, questions, state, conv) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![now, job, ref_, ASKER, session, questions, AskState::Open, conv],
         )?;
         let id = conn.last_insert_rowid();
         message::event(
@@ -1041,6 +1092,7 @@ pub fn ask_json(conn: &Connection, a: &Ask) -> Res<Value> {
         "answered_by": a.answered_by,
         "withdrawn_why": a.withdrawn_why,
         "seen_at": a.seen_at,
+        "conv": a.conv,
     }))
 }
 
@@ -1113,8 +1165,9 @@ pub fn show(env: &Env, id: i64, as_json: bool) -> Res<()> {
 
 fn usage() -> String {
     let c = names::ASK_CMD;
+    let conv = names::ASK_CONV_FLAG;
     format!(
-        "{BIN} {c} --ref <message-id> [--json] | {BIN} {c} [--job <job>] --question '<question>' --option '<label>[=<description>]' … [--recommend N] [--json] | {BIN} {c} withdraw a<N> [--reason R] | {BIN} {c} answer a<N> [--choice 1=2,…] [--json] (text on stdin) | {BIN} {c} list [--all] [--json]"
+        "{BIN} {c} --ref <message-id> [--{conv} [<uuid>]] [--json] | {BIN} {c} [--job <job>] --question '<question>' --option '<label>[=<description>]' … [--recommend N] [--{conv} [<uuid>]] [--json] | {BIN} {c} withdraw a<N> [--reason R] | {BIN} {c} answer a<N> [--choice 1=2,…] [--json] (text on stdin) | {BIN} {c} list [--all] [--json]"
     )
 }
 
@@ -1219,9 +1272,125 @@ pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
     }
 }
 
+/// Takes `--conv [<uuid>]` out of the arguments (an option whose value may be left out, which [`Args`] does not read):
+/// `--conv=<uuid>`, `--conv <uuid>` (the next word, when it does not start with `--`) or a bare `--conv`. A uuid not in
+/// the 8-4-4-4-12 hex form is exit 2.
+fn take_conv(rest: &[String], usage: &str) -> Res<(Vec<String>, Option<ConvArg>)> {
+    let flag = format!("--{}", names::ASK_CONV_FLAG);
+    let given = |v: &str| {
+        BubbleUuid::parse(v.trim())
+            .map(ConvArg::Given)
+            .ok_or_else(|| {
+                Fail::usage(
+                    format!("{flag} takes a uuid in the 8-4-4-4-12 hex form: {v}"),
+                    usage.to_string(),
+                )
+            })
+    };
+    let mut out = Vec::new();
+    let mut conv = None;
+    let mut it = rest.iter().peekable();
+    while let Some(a) = it.next() {
+        if *a == flag {
+            conv = Some(match it.next_if(|n| !n.starts_with("--")) {
+                Some(v) => given(v)?,
+                None => ConvArg::Turn,
+            });
+        } else if let Some(v) = a.strip_prefix(&format!("{flag}=")) {
+            conv = Some(given(v)?);
+        } else {
+            out.push(a.clone());
+        }
+    }
+    Ok((out, conv))
+}
+
+/// The mark of `--conv` (before the write; it may ask the host). The banto's SDK conversation gives the terminal, session
+/// and generation; it must be the caller's session, and when its host answers `GET /state`, the host's session too. A
+/// bare `--conv` takes `turn.text_uuid` of the host, else `turn.assistant_uuid`. Anything else is exit 5: the mark is
+/// never dropped.
+fn conv_mark(
+    l: &mut crate::ledger::Ledger,
+    env: &Env,
+    session: Option<&str>,
+    arg: &ConvArg,
+) -> Res<ConvMark> {
+    let flag = format!("--{}", names::ASK_CONV_FLAG);
+    let c = l.read(|tx| banto_sdk_conv(tx))?.ok_or_else(|| {
+        Fail::new(
+            Code::Guard,
+            format!("{flag}: the banto has no Agent SDK conversation to mark"),
+            format!("leave out {flag}"),
+        )
+    })?;
+    if session != Some(c.session_id.as_str()) {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "{flag}: this session ({}) is not the banto's SDK conversation ({})",
+                session.unwrap_or("none"),
+                c.session_id
+            ),
+            format!(
+                "run {BIN} {} {flag} from the banto's SDK conversation, or leave out {flag}",
+                names::ASK_CMD
+            ),
+        ));
+    }
+    let wait = match arg {
+        ConvArg::Turn => sdk::pass_timeout(env),
+        ConvArg::Given(_) => sdk::CONNECT_TIMEOUT,
+    };
+    let host = sdk::host_turn(&l.root, &c, wait);
+    if let Some(sid) = host.as_ref().and_then(|h| h.session_id.as_deref())
+        && sid != c.session_id
+    {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "{flag}: the host of {} runs session {sid}, not the banto's conversation {}",
+                c.term, c.session_id
+            ),
+            format!("check the banto's conversation with {BIN} status, or leave out {flag}"),
+        ));
+    }
+    let uuid = match arg {
+        ConvArg::Given(u) => u.clone(),
+        ConvArg::Turn => host
+            .as_ref()
+            .and_then(|h| {
+                h.text_uuid
+                    .as_deref()
+                    .and_then(BubbleUuid::parse)
+                    .or_else(|| h.assistant_uuid.as_deref().and_then(BubbleUuid::parse))
+            })
+            .ok_or_else(|| {
+                Fail::new(
+                    Code::Guard,
+                    format!(
+                        "{flag}: the host of {} gives no uuid of the current turn",
+                        c.term
+                    ),
+                    format!("{BIN} {} … {flag} <uuid>", names::ASK_CMD),
+                )
+            })?,
+    };
+    Ok(ConvMark {
+        term: c.term,
+        session_id: c.session_id,
+        epoch: c.epoch.to_string(),
+        uuid,
+    })
+}
+
 fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    // a bad uuid with --json prints the failure JSON too (as a failure of Args::parse does)
+    if rest.iter().any(|a| a == "--json") {
+        crate::jsonout::mark_asked();
+    }
+    let (rest, conv) = take_conv(rest, usage)?;
     let a = Args::parse(
-        rest,
+        &rest,
         &["ref", "job", "question", "option", "recommend"],
         &["json"],
         usage,
@@ -1229,7 +1398,7 @@ fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     no_args(&a.pos, usage)?;
     let as_json = a.has("json");
     let mut led: Option<crate::ledger::Ledger> = None;
-    let res = put_do(&a, env, usage, &mut led);
+    let res = put_do(&a, conv.as_ref(), env, usage, &mut led);
     match res {
         Ok((ask, rerun, n_decisions)) => {
             if as_json {
@@ -1280,6 +1449,7 @@ fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 
 fn put_do(
     a: &Args,
+    conv: Option<&ConvArg>,
     env: &Env,
     usage: &str,
     led: &mut Option<crate::ledger::Ledger>,
@@ -1366,7 +1536,8 @@ fn put_do(
     ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
     require_ledger_channel(l, env)?;
     let session = crate::agent::session_id(crate::agent::running(env), env);
-    let (ask, rerun) = l.write(|tx| put(tx, &ctx, session, &spec))?;
+    let mark = conv.map(|c| conv_mark(l, env, session, c)).transpose()?;
+    let (ask, rerun) = l.write(|tx| put(tx, &ctx, session, &spec, mark.as_ref()))?;
     let n = ask.questions.len();
     Ok((ask, rerun, n))
 }
