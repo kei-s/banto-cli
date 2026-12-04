@@ -398,8 +398,7 @@ pub(crate) mod transition {
                 conn,
                 &c.term,
                 state.into(),
-                now,
-                context::StatusWrite::Always,
+                context::StatusWrite::Always(now),
             )?;
         }
         Ok(())

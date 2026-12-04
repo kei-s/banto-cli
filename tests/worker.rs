@@ -4227,55 +4227,317 @@ fn wait_does_not_tell_gone_worker_while_gate_holds_its_relaunch() {
     );
 }
 
-/// Two bare lead waits at the same time tell one gone worker once: exactly one of them returns for it, and the ledger
-/// has one stop-told note for the stop. There is no start signal before the ledger opens, so the pair runs again after
-/// a relaunch each round until the two reads before the write overlap (the limit is short: the first round of a wait
-/// always looks at the worker).
-#[test]
-fn two_lead_waits_at_the_same_time_tell_gone_worker_once() {
+/// Whether a wait's output tells that t1 ended or is gone: the stop of an awaiting worker or the change of its terminal
+fn tells_gone(out: &str) -> bool {
+    is_gone_notice(out) || out.contains("Got: terminal t1 is ended or gone")
+}
+
+/// The stop-told notes of the worker's terminal in the ledger
+fn stop_told_notes(s: &Sandbox) -> i64 {
+    s.db()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE ev='note' AND json_extract(data, '$.op')=?1
+               AND json_extract(data, '$.term')='bnt-demox-t1'",
+            [names::OP_STOP_TOLD],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A bare lead wait in its own process group that stops before it writes the stop-told note while `<name>-hold` exists
+/// (`BANTO_DEV_WAIT_TELL_HOLD`) and marks when its rereads begin (`BANTO_DEV_WAIT_READY`). Returns the wait, the hold
+/// file and the mark.
+fn held_lead_wait(s: &Sandbox, name: &str, timeout: &str) -> (Bg, PathBuf, PathBuf) {
+    held_lead_wait_with(s, name, timeout, |_| {})
+}
+
+/// [`held_lead_wait`] with more settings on the command (`more`)
+fn held_lead_wait_with(
+    s: &Sandbox,
+    name: &str,
+    timeout: &str,
+    more: impl FnOnce(&mut Command),
+) -> (Bg, PathBuf, PathBuf) {
     use std::os::unix::process::CommandExt;
-    let s = lab("scratch");
-    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
-    let told = |s: &Sandbox| -> i64 {
-        s.db()
-            .query_row(
-                "SELECT COUNT(*) FROM events WHERE ev='note' AND json_extract(data, '$.op')=?1
-                   AND json_extract(data, '$.term')='bnt-demox-t1'",
-                [names::OP_STOP_TOLD],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
-    for round in 1..=60 {
-        if round > 1 {
-            run(herd(&s).args(["worker", T]), None).ok();
-        }
-        s.set_status("bnt-demox-t1", "finished");
-        let mut waits: Vec<Bg> = (0..2)
-            .map(|_| {
-                let mut c = herd(&s);
-                c.env(names::env_var("WAIT_POLL_MS"), "50")
-                    .args(["wait", "--timeout", "0.1"])
-                    .process_group(0);
-                Bg::spawn(&mut c, "")
-            })
-            .collect();
-        let outs: Vec<Out> = waits
-            .iter_mut()
-            .map(|w| w.wait_for(Duration::from_secs(30)).expect("the wait ends"))
-            .collect();
-        let gone: Vec<&Out> = outs.iter().filter(|o| is_gone_notice(&o.stdout)).collect();
-        let seen: Vec<(i32, &str)> = outs.iter().map(|o| (o.code, o.stdout.as_str())).collect();
-        assert_eq!(gone.len(), 1, "round {round}: {seen:?}");
-        gone[0].ok();
-        let other = outs.iter().find(|o| !is_gone_notice(&o.stdout)).unwrap();
-        other.fails(16);
-        assert_eq!(
-            told(&s),
-            round,
-            "round {round}: one stop-told note for each stop"
+    let hold = s.dir.join(format!("{name}-hold"));
+    let ready = s.dir.join(format!("{name}-ready"));
+    fs::write(&hold, "").unwrap();
+    let mut c = herd(s);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_WAIT_TELL_HOLD), &hold)
+        .env(names::env_var("DEV_WAIT_READY"), &ready)
+        .env(names::env_var("WAIT_POLL_MS"), "50")
+        .args(["wait", "--timeout", timeout])
+        .process_group(0);
+    more(&mut c);
+    (Bg::spawn(&mut c, ""), hold, ready)
+}
+
+/// Both waits read the stop as not told and stop before the write; then the first goes on and ends, then the second.
+/// Returns their outputs in that order.
+fn race_two_held_waits(
+    s: &Sandbox,
+    a: (Bg, PathBuf, PathBuf),
+    b: (Bg, PathBuf, PathBuf),
+) -> (Out, Out) {
+    race_two_held_waits_then(s, a, b, || {})
+}
+
+/// [`race_two_held_waits`] that runs `held` once both waits stopped before the write, before either goes on
+fn race_two_held_waits_then(
+    s: &Sandbox,
+    a: (Bg, PathBuf, PathBuf),
+    b: (Bg, PathBuf, PathBuf),
+    held: impl FnOnce(),
+) -> (Out, Out) {
+    let (mut first, first_hold, _) = a;
+    let (mut second, second_hold, _) = b;
+    for h in [&first_hold, &second_hold] {
+        let r = h.with_extension("ready");
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "a wait reached the write of the note"
         );
     }
+    held();
+    fs::remove_file(&first_hold).unwrap();
+    let one = first
+        .wait_for(Duration::from_secs(30))
+        .expect("the first wait ends");
+    fs::remove_file(&second_hold).unwrap();
+    let two = second
+        .wait_for(Duration::from_secs(30))
+        .expect("the second wait ends");
+    (one, two)
+}
+
+/// Two bare lead waits at the same time tell one gone worker once: both read the stop as not told before either writes
+/// its note, and still exactly one of them returns for it; the other goes on waiting, and the ledger has one
+/// stop-told note for the stop.
+#[test]
+fn two_lead_waits_at_the_same_time_tell_gone_worker_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "finished");
+    let a = held_lead_wait(&s, "first", "0.5");
+    let b = held_lead_wait(&s, "second", "0.5");
+    let (one, two) = race_two_held_waits(&s, a, b);
+    one.ok();
+    assert!(is_gone_notice(&one.stdout), "{}", one.stdout);
+    two.fails(16);
+    assert!(!tells_gone(&two.stdout), "{}", two.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
+/// Two bare lead waits that both began while the worker was working, then it went away: exactly one of them tells it
+/// gone, the other goes on waiting (and returns on a later message), and the ledger has one stop-told note. The limit
+/// is far off: the second wait ends on the message, posted while both waits stop before the write, so no limit races
+/// the setup.
+#[test]
+fn two_lead_waits_begun_before_worker_is_gone_tell_it_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let a = held_lead_wait(&s, "first", "60");
+    let b = held_lead_wait(&s, "second", "60");
+    for r in [&a.2, &b.2] {
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "a wait began its rereads"
+        );
+    }
+    s.set_status("bnt-demox-t1", "finished");
+    let (one, two) = race_two_held_waits_then(&s, a, b, || {
+        let mut c = s.banto();
+        s.wire(&mut c);
+        run(c.args(["post", "request", JOB]), Some("a note")).ok();
+    });
+    one.ok();
+    assert!(is_gone_notice(&one.stdout), "{}", one.stdout);
+    two.ok();
+    assert!(two.stdout.starts_with("Got: 1 unread"), "{}", two.stdout);
+    assert!(!tells_gone(&two.stdout), "{}", two.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
+/// The status_at of the worker's terminal in the ledger
+fn status_at(s: &Sandbox) -> i64 {
+    s.db()
+        .query_row(
+            "SELECT status_at FROM terms WHERE name='bnt-demox-t1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A lead wait got "working" from hc get and stops before it stores it; meanwhile the worker goes away and a second
+/// wait stores gone and tells it. The old read does not overwrite the newer gone (the status and its time stay), so the
+/// first wait does not tell the same stop again: it returns on a later message, and the ledger has one stop-told note.
+#[test]
+fn old_hc_read_does_not_overwrite_newer_gone() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let read_hold = s.dir.join("read-hold");
+    let (mut a, tell_hold, ready) = held_lead_wait_with(&s, "old", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_READ_HOLD), &read_hold);
+    });
+    fs::remove_file(&tell_hold).unwrap();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the wait began its rereads"
+    );
+    fs::write(&read_hold, "").unwrap();
+    let at_store = read_hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || at_store.exists()),
+        "the wait read working and stopped before the store"
+    );
+    s.set_status("bnt-demox-t1", "finished");
+    let out = bare_wait(&s, None).expect("the second wait tells the stop");
+    assert!(is_gone_notice(&out), "{out}");
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    let gone_at = status_at(&s);
+    fs::remove_file(&read_hold).unwrap();
+    let stored = read_hold.with_extension("stored");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || stored.exists()),
+        "the wait stored its old read"
+    );
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    assert_eq!(status_at(&s), gone_at);
+    let mut c = s.banto();
+    s.wire(&mut c);
+    run(c.args(["post", "request", JOB]), Some("a note")).ok();
+    let o = a.wait_for(Duration::from_secs(30)).expect("the wait ends");
+    o.ok();
+    assert!(o.stdout.starts_with("Got: 1 unread"), "{}", o.stdout);
+    assert!(!tells_gone(&o.stdout), "{}", o.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
+/// The reverse order: wait A asks hc and gets working, the worker goes away, wait B asks and gets gone, then A stores
+/// its older answer before B stores its newer one. B's gone still lands (the stored time is the ask time of the value,
+/// so the newer ask wins in either order), B tells the end once, and A does not tell it again: A stops before its next
+/// ask until B ended, then judges the end in that round and returns on a later message; the ledger has one stop-told
+/// note. The ledger is set to an earlier idle first, so A's working is a change that it writes.
+#[test]
+fn newer_hc_read_stored_after_older_one_still_wins() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let a_read = s.dir.join("a-read-hold");
+    let a_ask = s.dir.join("a-ask-hold");
+    let b_ask = s.dir.join("b-ask-hold");
+    let b_read = s.dir.join("b-read-hold");
+    let (mut a, a_tell, a_ready) = held_lead_wait_with(&s, "a", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_READ_HOLD), &a_read)
+            .env(names::env_var(names::DEV_WAIT_ASK_HOLD), &a_ask);
+    });
+    let (mut b, b_tell, b_ready) = held_lead_wait_with(&s, "b", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_ASK_HOLD), &b_ask)
+            .env(names::env_var(names::DEV_WAIT_READ_HOLD), &b_read);
+    });
+    fs::remove_file(&a_tell).unwrap();
+    fs::remove_file(&b_tell).unwrap();
+    for r in [&a_ready, &b_ready] {
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "a wait began its rereads"
+        );
+    }
+    let held = |h: &PathBuf, what: &str| {
+        fs::write(h, "").unwrap();
+        let r = h.with_extension("ready");
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "{what}"
+        );
+    };
+    held(&a_read, "A asked and got working");
+    held(&b_ask, "B stopped before its ask");
+    s.db()
+        .execute(
+            "UPDATE terms SET status='idle', status_at=1 WHERE name='bnt-demox-t1'",
+            [],
+        )
+        .unwrap();
+    s.set_status("bnt-demox-t1", "finished");
+    fs::write(&b_read, "").unwrap();
+    fs::remove_file(&b_ask).unwrap();
+    let r = b_read.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || r.exists()),
+        "B asked and got gone"
+    );
+    fs::write(&a_ask, "").unwrap();
+    fs::remove_file(&a_read).unwrap();
+    let r = a_ask.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || r.exists()),
+        "A stored its older answer and stopped before its next ask"
+    );
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("working"));
+    fs::remove_file(&b_read).unwrap();
+    let two = b.wait_for(Duration::from_secs(30)).expect("B ends");
+    two.ok();
+    assert!(is_gone_notice(&two.stdout), "{}", two.stdout);
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    fs::remove_file(&a_ask).unwrap();
+    let mut c = s.banto();
+    s.wire(&mut c);
+    run(c.args(["post", "request", JOB]), Some("a note")).ok();
+    let one = a.wait_for(Duration::from_secs(30)).expect("A ends");
+    one.ok();
+    assert!(one.stdout.starts_with("Got: 1 unread"), "{}", one.stdout);
+    assert!(!tells_gone(&one.stdout), "{}", one.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
+/// A bare lead wait that began while the awaited worker was working: the worker goes away and the gate refuses its
+/// relaunch before the wait writes the stop-told note. The wait does not tell it gone and writes no note; it waits for
+/// the gate and returns when the gate opens. The load is read from a file, so the gate opens within the same wait, and
+/// the limit is far off (the wait ends on the gate, not on the limit).
+#[test]
+fn lead_wait_waits_for_gate_when_awaited_worker_goes_away_during_it() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let load = s.dir.join("loadavg");
+    fs::write(&load, "30.0").unwrap();
+    let (mut w, hold, ready) = held_lead_wait_with(&s, "gated", "60", |c| {
+        gate_env(c, "30.0", "0").env(names::env_var(names::DEV_LOADAVG_FILE), &load);
+    });
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the wait began its rereads"
+    );
+    s.set_status("bnt-demox-t1", "finished");
+    let at_write = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || at_write.exists()),
+        "the wait reached the write of the note"
+    );
+    // the gate refuses the relaunch while the wait stops before the write
+    let mut c = herd(&s);
+    gate_env(&mut c, "30.0", "0").args(["worker", T]);
+    run(&mut c, None).fails(12);
+    fs::remove_file(&hold).unwrap();
+    // the wait ends the round it was in before it reads the gate again
+    fs::write(&load, "0.5").unwrap();
+    let o = w.wait_for(Duration::from_secs(30)).expect("the wait ends");
+    o.ok();
+    assert!(!tells_gone(&o.stdout), "{}", o.stdout);
+    assert!(
+        o.stdout.starts_with(&format!(
+            "Got: the gate opened for {} worker {T}",
+            names::BIN
+        )),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(stop_told_notes(&s), 0);
 }
 
 #[test]
