@@ -300,14 +300,19 @@ impl Sandbox {
         c
     }
 
-    /// Point job `job` in ledger `db` at this repo, add the banto's answer (approve) and return the message ID
+    /// Point job `job` in ledger `db` at this repo (its base the current branch) merged at the current HEAD, add the
+    /// banto's answer (approve) and return the message ID. Later commits on the branch contain the merged head
     fn answer(&self, db: &Path, job: &str, approve: Option<&str>) -> i64 {
+        let base = self.ok(self.git(&["rev-parse", "--abbrev-ref", "HEAD"]));
         let c = rusqlite::Connection::open(db).unwrap();
         c.execute(
-            "UPDATE jobs SET kind='repo', repo=?1 WHERE name=?2",
-            rusqlite::params![self.repo().display().to_string(), job],
+            "UPDATE jobs SET kind='repo', repo=?1, base=?2 WHERE name=?3",
+            rusqlite::params![self.repo().display().to_string(), base.trim(), job],
         )
         .unwrap();
+        drop(c);
+        let head = self.ok(self.git(&["rev-parse", "HEAD"]));
+        merged_at(db, job, head.trim());
         install::add_answer(db, job, approve)
     }
 
@@ -2795,6 +2800,21 @@ fn gate_install(sb: &Sandbox, sha: &str, extra: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Record in ledger `db` that job `job` merged `head`: auto-merge turned on at it (events automerge op=enable), as
+/// `bnt automerge enable` writes it
+fn merged_at(db: &Path, job: &str, head: &str) {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT INTO events(at, job, actor, ev, data) VALUES (1, ?1, 'lead', 'automerge', ?2)",
+            rusqlite::params![
+                job,
+                serde_json::json!({"op": "enable", "head": head}).to_string()
+            ],
+        )
+        .unwrap();
+}
+
 /// Add a job with the real bnt in the default root of the throwaway HOME
 fn seed_job(sb: &Sandbox, name: &str) {
     let o = Command::new(REAL_BNT)
@@ -3081,6 +3101,31 @@ fn self_install_ignores_withdrawn_later_merge_approval() {
         &["--approved", &install.to_string(), "--job", GATE_A],
     ));
     assert_eq!(sb.current(), h2);
+}
+
+/// A source install with an install approval installs only the merged head of the approved job (or a commit on its base
+/// that contains it): a SHA on another branch that does not contain it is ng-approval (exit 1) with no switch, and the
+/// merged head itself passes
+#[test]
+fn self_install_takes_only_the_merged_head_of_the_job() {
+    let sb = Sandbox::new();
+    let h1 = sb.commit();
+    sb.ok(gate_install(&sb, &h1, &["--first-install"]));
+    seed_job(&sb, GATE_A);
+    let db = sb.state().join(DB_FILE);
+    let install = sb.answer(&db, GATE_A, Some("merge,install"));
+    let merged = sb.commit();
+    merged_at(&db, GATE_A, &full_sha(&sb, &merged));
+    sb.ok(sb.git(&["checkout", "-q", "-b", "side", &h1]));
+    let unrelated = sb.commit();
+    let approved = ["--approved", &install.to_string(), "--job", GATE_A];
+    let snap = sb.snapshot();
+    let (code, err) = code_and_err(&gate_install(&sb, &unrelated, &approved));
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(sb.snapshot(), snap, "switched");
+    assert_eq!(sb.history().last().unwrap().result, "ng-approval");
+    sb.ok(gate_install(&sb, &merged, &approved));
+    assert_eq!(sb.current(), merged);
 }
 
 /// A SHA that is not in the repo is looked up again after git fetch origin (a SHA only on origin installs). Still

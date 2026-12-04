@@ -1707,6 +1707,11 @@ pub fn post_answer(
         let kinds: Vec<&str> = g.kinds.split(',').collect();
         crate::delegate::check_answer(conn, &job.name, orig_id, &pts, &kinds, input, g.ask_fix)?;
     }
+    if let Some(g) = grant
+        && g.via != Some(VIA_DELEGATED)
+    {
+        check_user_grant(conn, &job.name, &orig, &pts, g)?;
+    }
     if let Some(c) = choice {
         for (n, k) in c {
             let ok = pts
@@ -1789,6 +1794,51 @@ pub fn post_answer(
         warns,
         decided.map(|(v, _)| v.to_string()),
     ))
+}
+
+/// The checks of an approval by the user's route (a delegation has its own in [`crate::delegate::check_answer`]), before
+/// anything is written (exit 15 when one fails):
+/// - every kind of `--approve` is one the question asked for ([`crate::approval::not_asked`])
+/// - a merge approval approves the PR head the question showed: it is refused when the PR head moved after the question
+///   was posted ([`crate::approval::shown_head_moved`])
+fn check_user_grant(
+    conn: &Connection,
+    job: &str,
+    orig: &MessageRow,
+    pts: &[decisions::Decision],
+    g: &Grant,
+) -> Res<()> {
+    let id = orig.id;
+    let kinds: Vec<&str> = g.kinds.split(',').collect();
+    let extra = crate::approval::not_asked(pts, &kinds);
+    if !extra.is_empty() {
+        return Err(Fail::new(
+            Code::Unanswerable,
+            format!(
+                "--approve {} is not asked for by message {id} (not in the \"- Approval:\" or the options' --approve of its decisions). Not posted",
+                extra.join(",")
+            ),
+            format!(
+                "give only the kinds the message asks for ({BIN} show {id}); for another kind, have the lead ask for it in a new question"
+            ),
+        ));
+    }
+    if kinds.contains(&"merge")
+        && let Some((shown, now)) = crate::approval::shown_head_moved(conn, job, orig.created_at)?
+    {
+        return Err(Fail::new(
+            Code::Unanswerable,
+            format!(
+                "message {id} showed PR head {}, but the PR head is now {}: a merge approval approves the head the message showed. Not posted",
+                crate::flow::short(&shown),
+                now.as_deref().map_or("unknown", crate::flow::short)
+            ),
+            format!(
+                "have the lead post the final again ({BIN} post request {job}), then answer the new one"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The route of the approval record (events op `approve`) of answer `message`.

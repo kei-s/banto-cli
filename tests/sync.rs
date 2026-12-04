@@ -536,7 +536,7 @@ fn sync_then_final_approval_enables_automerge_on_synced_head() {
     r.bnt(&["inbox"]).ok();
     let f = run(
         r.lead().args(["post", "final"]),
-        Some(&decisions_body(1, true)),
+        Some(&asking_body("merge", true)),
     );
     f.ok();
     let fid = f.message_id();

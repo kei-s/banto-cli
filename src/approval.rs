@@ -9,6 +9,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::decisions::{Decision, approve_in_options};
 use crate::error::Res;
 use crate::flow::{EV_AUTOMERGE, EV_PR};
 
@@ -88,18 +89,12 @@ impl Approval {
 
     /// The last head pushed by `bnt pr create` up to the time of this approval, whether or not it was delegated.
     pub fn pushed(&self, conn: &Connection, job: &str) -> Res<Option<String>> {
-        let data: Option<String> = conn
-            .query_row(
-                "SELECT e.data FROM events e, messages m WHERE m.id=?3 AND e.job=?1 AND e.ev=?2 AND e.at<=m.created_at
-                 ORDER BY e.seq DESC LIMIT 1",
-                params![job, EV_PR, self.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(data.and_then(|d| {
-            let v: Value = serde_json::from_str(&d).ok()?;
-            Some(v.get("head")?.as_str()?.to_string())
-        }))
+        let at: i64 = conn.query_row(
+            "SELECT created_at FROM messages WHERE id=?1",
+            params![self.id],
+            |r| r.get(0),
+        )?;
+        pushed_by(conn, job, at)
     }
 
     /// Whether `automerge enable` refused this approval because the head had changed (events `automerge` op=refuse
@@ -112,6 +107,73 @@ impl Approval {
             |r| r.get::<_, i64>(0),
         )? != 0)
     }
+}
+
+/// The last head pushed by `bnt pr create` or `bnt sync` (events `pr`) at or before time `at` (ms), or None.
+pub fn pushed_by(conn: &Connection, job: &str, at: i64) -> Res<Option<String>> {
+    let data: Option<String> = conn
+        .query_row(
+            "SELECT data FROM events WHERE job=?1 AND ev=?2 AND at<=?3 ORDER BY seq DESC LIMIT 1",
+            params![job, EV_PR, at],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(data.and_then(|d| {
+        let v: Value = serde_json::from_str(&d).ok()?;
+        Some(v.get("head")?.as_str()?.to_string())
+    }))
+}
+
+/// A merge approval by the user's route approves the PR head the question showed: the head of the last pr event when
+/// the question was posted (`asked_at`). When the PR head moved after that, (the head shown, the head now): the answer
+/// is refused and the lead asks again. None when it did not move or the question showed no PR head.
+pub fn shown_head_moved(
+    conn: &Connection,
+    job: &str,
+    asked_at: i64,
+) -> Res<Option<(String, Option<String>)>> {
+    let Some(shown) = pushed_by(conn, job, asked_at)? else {
+        return Ok(None);
+    };
+    let now = pushed_by(conn, job, i64::MAX)?;
+    Ok((now.as_deref() != Some(shown.as_str())).then_some((shown, now)))
+}
+
+/// The kinds of `kinds` that the question did not ask for: in none of its decisions' "- Approval:" kinds and none of
+/// the `--approve X` in their options. An answer approves only kinds its question asked for, by every route
+/// (`message::post_answer` and `delegate::check_answer` both refuse the rest).
+pub fn not_asked<'a>(pts: &[Decision], kinds: &[&'a str]) -> Vec<&'a str> {
+    let asked: Vec<String> = pts
+        .iter()
+        .flat_map(|p| {
+            let in_opts = approve_in_options(p.n, &p.options.join(" / ")).unwrap_or_default();
+            p.approvals().iter().cloned().chain(in_opts)
+        })
+        .collect();
+    kinds
+        .iter()
+        .copied()
+        .filter(|k| !asked.iter().any(|a| a == k))
+        .collect()
+}
+
+/// The head the job merged, as the ledger knows it: the integration head `bnt merge --to-base` put in
+/// ([`crate::flow::base_merged`]), else the newest head auto-merge was turned on at (events `automerge` op enable or
+/// carry), else None. The gate of `bnt self install --sha` installs only this head or a commit on the base that contains
+/// it.
+pub fn merged_head(conn: &Connection, job: &str) -> Res<Option<String>> {
+    if let Some((_, head)) = crate::flow::base_merged(conn, job)? {
+        return Ok(Some(head));
+    }
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(data, '$.head') FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.op') IN ('enable', 'carry') AND json_extract(data, '$.head') IS NOT NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?)
 }
 
 /// The integration head an approval was given at: the head the approve event of answer `ap` kept
