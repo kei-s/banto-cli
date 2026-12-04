@@ -391,7 +391,7 @@ fn status_json_all_no_hc_keys_and_read_only() {
     let v = read_only(&s, &["status", "--json", "--all", "--no-hc"]);
     assert_eq!(keys(&v), set(STATUS_TOP));
     assert_eq!(v["schema"], banto_cli::ledger::schema_version());
-    assert_eq!(v["json"], 3);
+    assert_eq!(v["json"], 4);
     assert_eq!(v["all"], true);
     assert_eq!(v["hc_skipped"], true);
     assert!(v["stray_workers"].is_null(), "--no-hc shows no strays");
@@ -546,7 +546,7 @@ fn show_job_json() {
             "project_records",
         ])
     );
-    assert_eq!(v["json"], 3);
+    assert_eq!(v["json"], 4);
     assert_eq!(
         keys(&v["job"]),
         set(&[
@@ -947,7 +947,7 @@ fn ui_role_reads_everything() {
     assert!(job_of(&v, JOB).is_some() && job_of(&v, DONE).is_some());
     assert_eq!(ui_cmd(&["show", JOB, "--json"])["job"]["name"], JOB);
     assert_eq!(ui_cmd(&["show", "1", "--json"])["message"]["id"], 1);
-    assert_eq!(ui_cmd(&["queue", "list", "--json"])["json"], 3);
+    assert_eq!(ui_cmd(&["queue", "list", "--json"])["json"], 4);
     assert_eq!(w.changed(), None, "wrote the ledger");
     assert!(hc_reads_only(&s.hc_calls()), "{:?}", s.hc_calls());
 }
@@ -1431,7 +1431,7 @@ fn task_states_and_report() {
         &["show", JOB, "--json"][..],
     ] {
         let v = read_only(&s, args);
-        assert_eq!(v["json"], 3, "{args:?}");
+        assert_eq!(v["json"], 4, "{args:?}");
         let tasks = if args[0] == "status" {
             job_of(&v, JOB).unwrap()["tasks"].clone()
         } else {
@@ -1537,7 +1537,7 @@ fn ask_rules_json_defaults() {
     let s = Sandbox::new();
     let v = ask_rules_json(&s, None);
     assert_eq!(keys(&v), set(ASK_RULES_KEYS));
-    assert_eq!(v["json"], 3);
+    assert_eq!(v["json"], 4);
     assert_eq!(v["schema"], banto_cli::ledger::schema_version());
     assert!(v["generated_at"].is_i64());
     let all: Vec<String> = banto_cli::config::ASK_ITEMS
@@ -1695,6 +1695,28 @@ fn status_open_asks_until_answered() {
     assert_eq!(m["last_ask"], 1, "{m}");
     assert_eq!(m["ask_state"], "answered", "{m}");
     assert!(m["ask_answered_at"].is_i64(), "{m}");
+}
+
+/// An ask row written before JSON 4 holds the generation of its `conv` as a string; `show a<N> --json` gives it as a number
+#[test]
+fn show_ask_reads_old_string_conv_epoch_as_number() {
+    let s = fixture();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, asker, questions, state, conv) VALUES (1, ?1, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""},{"label":"B","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open',
+               '{"term":"t-banto","session_id":"sid-old","epoch":"3","uuid":"0a1b2c3d-0000-4000-8000-00000000000a"}')"#,
+            [JOB],
+        )
+        .unwrap();
+    let v = read_only(&s, &["show", "a1", "--json", "--no-hc"]);
+    assert_eq!(
+        v["ask"]["conv"],
+        serde_json::json!({"term": "t-banto", "session_id": "sid-old", "epoch": 3,
+            "uuid": "0a1b2c3d-0000-4000-8000-00000000000a"}),
+        "{v}"
+    );
 }
 
 /// Whether alarms[] of `status --json` has kind (returns that item)
