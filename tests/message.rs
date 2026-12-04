@@ -2238,6 +2238,52 @@ fn show_answer_line_picks_approvals() {
     run(s.banto().args(["show", &i, "--answer-line", "1=1"]), None).fails(2);
 }
 
+/// On a declaration info, `show --answer-line 1=1|1=2` prints a `post answer` line that bnt takes, and it writes the
+/// chosen word as the answer; any other choice is a usage error.
+#[test]
+fn show_answer_line_on_declare_info_answers_the_chosen_word() {
+    for (choice, want) in [("1=1", "continue"), ("1=2", "hold and end")] {
+        let s = Sandbox::seeded();
+        let d = post_lead(&s, "info", "Declare: demox paths src/x\n").message_id();
+        let ds = d.to_string();
+        let o = run(s.banto().args(["show", &ds, "--answer-line", choice]), None);
+        o.ok();
+        let line = o
+            .stdout
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix(names::NEXT_MARK)
+                    .filter(|l| l.contains(&format!("post answer {d}")))
+            })
+            .unwrap_or_else(|| panic!("no answer line: {}", o.stdout));
+        // run the printed line: its printf gives the body, the words after the binary are the arguments
+        let (pipe, cmd) = line.split_once(" | ").unwrap();
+        let body = pipe
+            .strip_prefix("printf '%s' '")
+            .and_then(|b| b.strip_suffix('\''))
+            .unwrap_or_else(|| panic!("{line}"));
+        let args: Vec<&str> = cmd.split_whitespace().skip(1).collect();
+        run(s.banto().args(&args), Some(body)).ok();
+        let got: String = s
+            .db()
+            .query_row(
+                "SELECT body FROM messages WHERE kind='answer' AND ref=?1",
+                [d],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(got.trim(), want, "{choice}");
+    }
+    let s = Sandbox::seeded();
+    let d = post_lead(&s, "info", "Declare: demox paths src/x\n")
+        .message_id()
+        .to_string();
+    for c in ["1=3", "2=1", "1=1,2=1"] {
+        run(s.banto().args(["show", &d, "--answer-line", c]), None).fails(2);
+    }
+}
+
 /// Parts of the approval route tests: a job with PR #123, posting a question, an answer with `--approve merge`, the last approve events.
 struct ViaCase {
     s: Sandbox,
