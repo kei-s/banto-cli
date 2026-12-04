@@ -515,3 +515,64 @@ test('a new input resets turn', async (t) => {
   const turn = (await request(r.host.socketPath, 'GET', '/state')).json<StateJson>().turn;
   assert.deepEqual(turn, { input_id: 'in-2', assistant_uuid: null, text_uuid: null });
 });
+
+/** A turn that ends on an API error: the top-level assistant message with `error`, then a result with is_error */
+async function erroredTurn(r: ReturnType<typeof rig>, q: Awaited<ReturnType<typeof rig>['queried']>, error: string): Promise<void> {
+  q.emit({ ...assistant('u-err', [TEXT('You have hit your limit')]), error });
+  q.emit({ type: 'result', subtype: 'success', is_error: true, result: 'You have hit your limit', session_id: 's' });
+  await eventsUntil(r.host.socketPath, 0, (e) => e.event === 'sdk' && (e.message as Record<string, unknown>).type === 'result');
+}
+
+/** Starts a turn of in-1, queues `held` during it and ends the turn on the usage limit */
+async function limitedWithQueued(r: ReturnType<typeof rig>): Promise<Awaited<ReturnType<typeof rig>['queried']>> {
+  const q = await passedInput(r, 'in-1');
+  await request(r.host.socketPath, 'POST', '/input', { text: 'held', input_id: 'in-2' });
+  await erroredTurn(r, q, 'rate_limit');
+  return q;
+}
+
+test('an input queued during a turn that hit the usage limit stays queued', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await limitedWithQueued(r);
+  assert.equal(await settled(q.pull()), false, 'nothing is passed while the limit holds');
+  const st = (await request(r.host.socketPath, 'GET', '/state')).json<StateJson>();
+  assert.equal(st.state, 'idle');
+  assert.equal(st.queued, 1);
+  assert.equal(st.limit_hold, true);
+  const evs = await eventsNow(r.host.socketPath, 0);
+  assert.ok(!evs.some((e) => e.event === 'input_passed' && e.input_id === 'in-2'));
+  assert.ok(evs.some((e) => e.event === 'limit_hold'));
+});
+
+test('a new input after the usage limit passes the held input first', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await limitedWithQueued(r);
+  assert.equal((await request(r.host.socketPath, 'POST', '/input', { text: 'new', input_id: 'in-3' })).status, 202);
+  assert.equal((await q.pull()).message.content, 'held');
+  q.emit(result());
+  assert.equal((await q.pull()).message.content, 'new');
+  assert.equal((await request(r.host.socketPath, 'GET', '/state')).json<StateJson>().limit_hold, false);
+  assert.ok((await eventsNow(r.host.socketPath, 0)).some((e) => e.event === 'limit_released'));
+});
+
+test('a result without error releases the usage limit hold', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await limitedWithQueued(r);
+  const next = q.pull();
+  assert.equal(await settled(next), false);
+  q.emit(result());
+  assert.equal((await next).message.content, 'held');
+});
+
+test('an API error other than the usage limit passes the queued input at once', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await passedInput(r, 'in-1');
+  await request(r.host.socketPath, 'POST', '/input', { text: 'retry', input_id: 'in-2' });
+  await erroredTurn(r, q, 'overloaded');
+  assert.equal((await q.pull()).message.content, 'retry');
+  assert.equal((await request(r.host.socketPath, 'GET', '/state')).json<StateJson>().limit_hold, false);
+});
