@@ -303,7 +303,24 @@ pub fn gone_fix(job: &str, recipient: &str) -> String {
 /// the text before it, so that [`is_own_wake`] can tell it apart whatever the words.
 pub fn wake_text(messages: &[(i64, crate::message::MessageKind)]) -> String {
     let list: Vec<String> = messages.iter().map(|(id, k)| format!("{k} {id}")).collect();
-    let text = format!("{}{}{}", wake_head(), list.join(", "), wake_tail());
+    marked(&format!(
+        "{}{}{}",
+        wake_head(),
+        list.join(", "),
+        wake_tail()
+    ))
+}
+
+/// A wake text that bnt types into an agent, with the mark [`WAKE_MARK`] and the count at the end, so that
+/// [`is_own_wake`] tells it apart and the banto's UserPromptSubmit does not record it as the user's words
+/// (`apprledger::user_prompt`). A text that does not start with [`BIN`] gets `bnt: ` in front (the mark needs it).
+/// Every wake builder uses this; the format of the mark is decided only here.
+pub fn marked(text: &str) -> String {
+    let text = if text.starts_with(BIN) {
+        text.to_string()
+    } else {
+        format!("{BIN}: {text}")
+    };
     let n = squeeze(&text).chars().count();
     format!("{text} [{WAKE_MARK} {n}]")
 }
@@ -1096,7 +1113,7 @@ pub fn stale_wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<Sta
     if due.is_empty() {
         return Ok(None);
     }
-    let lines = crate::hook::stale_reason(&due);
+    let lines = vec![marked(&crate::hook::stale_reason(&due).join("\n"))];
     Ok(Some(StaleWake {
         message: due,
         lines,
@@ -1265,6 +1282,13 @@ mod tests {
         assert!(is_own_wake(
             "bnt message: answer 3. read with bnt inbox [bnt:wake 35]"
         ));
+    }
+
+    #[test]
+    fn marked_text_of_any_form_is_recognized() {
+        // a text that does not start with bnt, and one of several lines (the stale and rewake wakes)
+        assert!(is_own_wake(&marked("The user answered these asks:\n- a1")));
+        assert!(is_own_wake(&marked(&format!("{BIN} undelivered:\n- 2"))));
     }
 
     #[test]
