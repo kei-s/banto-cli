@@ -2469,3 +2469,45 @@ fn lead_next_before_final_carries_user_lang() {
     );
     assert!(o.stdout.contains(&rule), "{}", o.stdout);
 }
+
+/// The lead declares a wider scope (bnt posts a declaration info to the banto), the banto answers it with `answer`, and
+/// the lead reads the answer. Returns the lead's next after that.
+fn next_after_declare_answer(answer: &str) -> Out {
+    let s = Sandbox::seeded();
+    run(s.lead().args(["declare", "--paths", "src"]), None).ok();
+    let d: i64 = s
+        .db()
+        .query_row(
+            "SELECT id FROM messages WHERE job=?1 AND kind='info' AND sender='lead'",
+            [JOB],
+            |r| r.get(0),
+        )
+        .unwrap();
+    run(s.banto().arg("inbox"), None).ok();
+    run(
+        s.banto().args(["post", "answer", &d.to_string()]),
+        Some(answer),
+    )
+    .ok();
+    run(s.lead().arg("inbox"), None).ok();
+    out_next(&mut s.lead())
+}
+
+/// After the answer "hold and end" to its declaration info, the lead's next tells it to stop with finish hold.
+#[test]
+fn lead_next_after_declare_answer_hold_and_end_says_finish_hold() {
+    let o = next_after_declare_answer(names::DECLARE_ANSWERS[1]);
+    assert!(
+        o.stdout.contains(&format!("{} finish hold", names::BIN)),
+        "{}",
+        o.stdout
+    );
+}
+
+/// After the answer "continue", the lead's next goes on as before (no finish hold).
+#[test]
+fn lead_next_after_declare_answer_continue_goes_on() {
+    let o = next_after_declare_answer(names::DECLARE_ANSWERS[0]);
+    assert!(!o.stdout.contains("finish hold"), "{}", o.stdout);
+    assert!(o.stdout.contains("no tasks yet"), "{}", o.stdout);
+}

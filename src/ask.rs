@@ -989,12 +989,12 @@ pub fn inbox_lines(conn: &Connection, asks: &[Ask]) -> Res<Vec<String>> {
                 .answers
                 .iter()
                 .flatten()
-                .find_map(|x| names::DECLARE_ANSWERS.iter().find(|w| **w == x.answer));
+                .find_map(|x| message::DeclareAnswer::parse(&x.answer));
             if let Some(w) = word {
                 out.push(format!(
                     "  {}{}",
                     names::NEXT_MARK,
-                    declare_answer_line(id, w)
+                    declare_answer_line(id, w.word())
                 ));
             }
             continue;
