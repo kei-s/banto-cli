@@ -320,7 +320,7 @@ fn ask_of(s: &Sandbox, label: &str) -> Value {
 }
 
 fn mark(uuid: &str) -> Value {
-    serde_json::json!({"term": BANTO_TERM, "session_id": BANTO_SID, "epoch": "3", "uuid": uuid})
+    serde_json::json!({"term": BANTO_TERM, "session_id": BANTO_SID, "epoch": 3, "uuid": uuid})
 }
 
 /// `ask --conv <uuid>` needs no turn from the host: it marks the ask with the banto's conversation and that uuid, and a
