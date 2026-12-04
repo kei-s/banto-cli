@@ -976,7 +976,8 @@ fn decision_body(options: &str, recommend: &str, extra: &str, history: &str) -> 
 fn decision_approve_reaches_ledger_show_and_open_message() {
     let s = Sandbox::seeded();
     // (kind, body, approve (None: null), recommend_index (None: not checked))
-    let mut cases: Vec<(&str, String, Option<Vec<&str>>, Option<Value>)> = vec![
+    type Case<'a> = (&'a str, String, Option<Vec<&'a str>>, Option<Value>);
+    let mut cases: Vec<Case> = vec![
         // --approve in an option
         (
             "final",
