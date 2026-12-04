@@ -452,3 +452,66 @@ test('close returns inputs that got no response as unprocessed', async (t) => {
     { input_id: 'c', text: 'left over' },
   ]);
 });
+
+/** An assistant message as the SDK streams it: one content block per message */
+function assistant(uuid: string, content: unknown[], parent: string | null = null): Record<string, unknown> {
+  return { type: 'assistant', uuid, parent_tool_use_id: parent, message: { role: 'assistant', content }, session_id: SESSION_ID };
+}
+const TEXT = (text: string) => ({ type: 'text', text });
+const TOOL_USE = { type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'bnt ask --conv' } };
+
+/** Emits the messages and waits until the host handled the last one; returns /state turn */
+async function turnAfter(r: ReturnType<typeof rig>, q: Awaited<ReturnType<typeof rig>['queried']>, ms: Record<string, unknown>[]): Promise<StateJson['turn']> {
+  for (const m of ms) q.emit(m);
+  const last = ms[ms.length - 1];
+  await eventsUntil(r.host.socketPath, 0, (e) => e.event === 'sdk' && e.message !== null && (e.message as Record<string, unknown>).uuid === last.uuid);
+  return (await request(r.host.socketPath, 'GET', '/state')).json<StateJson>().turn;
+}
+
+async function passedInput(r: ReturnType<typeof rig>, input_id: string): Promise<Awaited<ReturnType<typeof rig>['queried']>> {
+  const q = await r.queried;
+  q.ready();
+  await untilIdle(r);
+  assert.equal((await request(r.host.socketPath, 'GET', '/state')).json<StateJson>().turn, null);
+  await request(r.host.socketPath, 'POST', '/input', { text: 'hi', input_id });
+  await q.pull();
+  return q;
+}
+
+test('turn keeps the text message uuid apart from the last assistant uuid', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await passedInput(r, 'in-1');
+  const turn = await turnAfter(r, q, [assistant('u-text', [TEXT('Which one?')]), assistant('u-tool', [TOOL_USE])]);
+  assert.deepEqual(turn, { input_id: 'in-1', assistant_uuid: 'u-tool', text_uuid: 'u-text' });
+});
+
+test('turn of a tool_use-only message has no text uuid', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await passedInput(r, 'in-1');
+  const turn = await turnAfter(r, q, [assistant('u-tool', [TOOL_USE, TEXT('  ')])]);
+  assert.deepEqual(turn, { input_id: 'in-1', assistant_uuid: 'u-tool', text_uuid: null });
+});
+
+test('a sub-agent assistant message does not change turn', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await passedInput(r, 'in-1');
+  await turnAfter(r, q, [assistant('u-text', [TEXT('Which one?')])]);
+  const turn = await turnAfter(r, q, [assistant('u-sub', [TEXT('sub-agent text')], 'tu9')]);
+  assert.deepEqual(turn, { input_id: 'in-1', assistant_uuid: 'u-text', text_uuid: 'u-text' });
+});
+
+test('a new input resets turn', async (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const q = await passedInput(r, 'in-1');
+  await turnAfter(r, q, [assistant('u-text', [TEXT('Which one?')])]);
+  q.emit(result());
+  await request(r.host.socketPath, 'POST', '/input', { text: 'next', input_id: 'in-2' });
+  await q.pull();
+  await eventsUntil(r.host.socketPath, 0, (e) => e.event === 'input_passed' && e.input_id === 'in-2');
+  const turn = (await request(r.host.socketPath, 'GET', '/state')).json<StateJson>().turn;
+  assert.deepEqual(turn, { input_id: 'in-2', assistant_uuid: null, text_uuid: null });
+});
