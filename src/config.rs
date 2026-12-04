@@ -100,7 +100,7 @@ pub const CARGO_INCREMENTAL_KEY: &str = "cargo_incremental";
 pub const CARGO_INCREMENTAL_DEFAULT: bool = false;
 
 /// The default of `[mcp] wait_s` (seconds an --mcp job waits for the MCP servers to load).
-pub const MCP_WAIT_S_DEFAULT: u64 = 90;
+pub const MCP_WAIT_S_DEFAULT: u64 = 180;
 
 /// An always-ask item (shipped; only these IDs may be written in add and remove).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
