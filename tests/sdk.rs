@@ -2707,3 +2707,66 @@ fn sdk_lead_wait_at_its_limit_does_not_wait_for_an_input_in_progress() {
         "{text}"
     );
 }
+
+// ---- alarms ----------------------------------------------------------------------------------------------------
+
+/// The texts the host got after the first `before` inputs.
+fn texts_after(h: &FakeHost, before: usize) -> Vec<String> {
+    h.inputs()[before..]
+        .iter()
+        .map(|i| i["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A lead stops on its usage limit (the alarm agent-limited): the next tick wakes the idle SDK banto once with the
+/// alarm, where the tick before it had nothing to give
+#[test]
+fn sdk_tick_wakes_once_for_a_new_alarm() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+    s.lead_turn_end(true);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(JOB), "{texts:?}");
+}
+
+/// While the same alarm stays, later ticks do not wake the banto for it again
+#[test]
+fn sdk_tick_does_not_wake_again_while_the_alarm_stays() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.lead_turn_end(true);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1);
+    tick(&s);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+}
+
+/// The alarm goes away (the lead's next turn ends normally) and comes back (the limit again): it wakes the banto once
+/// more
+#[test]
+fn sdk_tick_wakes_again_when_the_alarm_comes_back() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.lead_turn_end(true);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1);
+    s.lead_turn_end(false);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+    s.lead_turn_end(true);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[1].contains(JOB), "{texts:?}");
+}

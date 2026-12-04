@@ -8,18 +8,20 @@
 //! - the time the status of role ui last read is in a file under the root ([`mark_ui_seen`]), not in the ledger
 //! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`], [`agent_limited`]) read only rows the ledger
 //!   already has (agent-limited reads the meta marks of `hook::limited`)
+//! - some alarms wake the banto, once while they stay ([`wakes`], [`wake`], [`mark_woken`]; the reason
+//!   `wake::WakeReason::Alarm`)
 
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, params};
-use serde::Serialize;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::context::{Role, TermStatus};
 use crate::env::Env;
 use crate::error::{Fail, Res};
-use crate::ledger::Ledger;
+use crate::ledger::{self, Ledger};
 use crate::message::UNREAD_WHERE;
 use crate::names::{self, BIN};
 use crate::timefmt;
@@ -85,6 +87,110 @@ pub fn collect(l: &mut Ledger, env: &Env, lost: &crate::sdk::LostScan) -> Vec<Al
     );
     warn(names::ALARM_AGENT_LIMITED, agent_limited(l, now));
     out
+}
+
+/// The kind and subject of an alarm: what the mark of its wake names ([`names::WOKEN_ALARMS_META`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlarmKey {
+    kind: String,
+    job: Option<String>,
+    task: Option<String>,
+}
+
+impl Alarm {
+    fn key(&self) -> AlarmKey {
+        AlarmKey {
+            kind: self.kind.to_string(),
+            job: self.job.clone(),
+            task: self.task.clone(),
+        }
+    }
+}
+
+/// The alarms that wake the banto and were not woken for yet: their marks and the lines of the wake text.
+#[derive(Debug, Clone)]
+pub struct AlarmWake {
+    pub keys: Vec<AlarmKey>,
+    pub lines: Vec<String>,
+}
+
+/// The kinds of alarms that wake the banto. Not the alarms about the banto itself (banto-down, and sdk-lost and
+/// agent-limited of the banto, which has no job): a banto that is down or on its limit cannot take the wake. Not
+/// ui-stale: the screen may just be closed. Not answer-wait: the banto was woken for the question or final, and the
+/// ask rewake (`askrelay::rewake`) covers an answer it does not relay.
+const WAKE_KINDS: [&str; 6] = [
+    names::ALARM_SDK_LOST,
+    names::ALARM_VERIFY_STUCK,
+    names::ALARM_SPACE_LOW,
+    names::ALARM_LEDGER_CHECK,
+    names::ALARM_AGENT_BLOCKED,
+    names::ALARM_AGENT_LIMITED,
+];
+
+/// Whether `a` wakes the banto ([`WAKE_KINDS`], and not about the banto itself).
+pub fn wakes(a: &Alarm) -> bool {
+    let banto =
+        [names::ALARM_SDK_LOST, names::ALARM_AGENT_LIMITED].contains(&a.kind) && a.job.is_none();
+    WAKE_KINDS.contains(&a.kind) && !banto
+}
+
+/// The alarms that wake the banto now ([`wakes`]) and were not woken for ([`mark_woken`]), one per kind and subject.
+/// It first drops the marks of alarms that are gone (only those it read before it collected), so the same kind and
+/// subject wakes again when it comes back; when that write fails, the next read tries again.
+pub fn wake(l: &mut Ledger, env: &Env) -> Res<Option<AlarmWake>> {
+    let marks = l.read(|tx| woken(tx))?;
+    let alarms: Vec<Alarm> = collect(l, env, &crate::sdk::LostScan::default())
+        .into_iter()
+        .filter(wakes)
+        .collect();
+    let live: Vec<AlarmKey> = alarms.iter().map(Alarm::key).collect();
+    if marks.iter().any(|k| !live.contains(k)) {
+        let _ = l.write_quiet(|tx| {
+            let kept: Vec<AlarmKey> = woken(tx)?
+                .into_iter()
+                .filter(|k| live.contains(k) || !marks.contains(k))
+                .collect();
+            put_woken(tx, &kept)
+        });
+    }
+    let mut keys = Vec::new();
+    let mut lines = Vec::new();
+    for a in &alarms {
+        let k = a.key();
+        if marks.contains(&k) || keys.contains(&k) {
+            continue;
+        }
+        keys.push(k);
+        lines.extend(self::lines(std::slice::from_ref(a)));
+    }
+    Ok((!keys.is_empty()).then_some(AlarmWake { keys, lines }))
+}
+
+/// Writes the marks of `w`, so its alarms do not wake the banto again while they stay. Only after the wake was given.
+pub fn mark_woken(conn: &Connection, w: &AlarmWake) -> Res<()> {
+    let mut marks = woken(conn)?;
+    for k in &w.keys {
+        if !marks.contains(k) {
+            marks.push(k.clone());
+        }
+    }
+    put_woken(conn, &marks)
+}
+
+/// The marks of the alarms woken for ([`names::WOKEN_ALARMS_META`]; none when unreadable).
+fn woken(conn: &Connection) -> Res<Vec<AlarmKey>> {
+    Ok(ledger::meta_get(conn, names::WOKEN_ALARMS_META)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default())
+}
+
+fn put_woken(conn: &Connection, marks: &[AlarmKey]) -> Res<()> {
+    if marks.is_empty() {
+        ledger::meta_del(conn, names::WOKEN_ALARMS_META)?;
+        return Ok(());
+    }
+    let v = serde_json::to_string(marks).map_err(|e| Fail::internal(e.to_string()))?;
+    ledger::meta_put(conn, names::WOKEN_ALARMS_META, &v)
 }
 
 /// Minutes of a `[limits]` key to ms (saturating).
