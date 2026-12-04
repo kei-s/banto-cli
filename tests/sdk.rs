@@ -2782,3 +2782,121 @@ fn own_wake_text_is_not_evidence_for_an_approval() {
     answer(&s).ok();
     assert_eq!(count(&s, "approve"), 1);
 }
+
+// ---- alarms ----------------------------------------------------------------------------------------------------
+
+/// The texts the host got after the first `before` inputs.
+fn texts_after(h: &FakeHost, before: usize) -> Vec<String> {
+    h.inputs()[before..]
+        .iter()
+        .map(|i| i["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A lead stops on its usage limit (the alarm agent-limited): the next tick wakes the idle SDK banto once with the
+/// alarm, where the tick before it had nothing to give
+#[test]
+fn sdk_tick_wakes_once_for_a_new_alarm() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+    s.lead_turn_end(true);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(JOB), "{texts:?}");
+    // the wake reaches the banto's UserPromptSubmit, but it is not the user's words
+    let input = serde_json::json!({
+        "session_id": CONV_SID, "hook_event_name": "UserPromptSubmit", "prompt": texts[0],
+    });
+    let mut c = s.cmd();
+    c.env("HC_TERMINAL_ID", TERM)
+        .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+        .env(names::env_var(names::SURFACE), "sdk")
+        .args(["hook", names::HOOK_USER_PROMPT]);
+    run(&mut c, Some(&input.to_string())).ok();
+    let prompts: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev=?1",
+            [names::USER_PROMPT_EVENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(prompts, 0);
+}
+
+/// While the same alarm stays, later ticks do not wake the banto for it again
+#[test]
+fn sdk_tick_does_not_wake_again_while_the_alarm_stays() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.lead_turn_end(true);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1);
+    tick(&s);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+}
+
+/// The alarm goes away (the lead's next turn ends normally) and comes back (the limit again): it wakes the banto once
+/// more
+#[test]
+fn sdk_tick_wakes_again_when_the_alarm_comes_back() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.lead_turn_end(true);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1);
+    s.lead_turn_end(false);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+    s.lead_turn_end(true);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[1].contains(JOB), "{texts:?}");
+}
+
+/// The same alarm kind and task for a second agent (the reviewer of task a on its usage limit while the worker's alarm
+/// stays) is a new subject: it wakes the banto once more
+#[test]
+fn sdk_tick_wakes_for_a_second_agent_of_the_same_task() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, 'a', 1, 'true', 1)",
+            [JOB],
+        )
+        .unwrap();
+    let limited = |role: &str| {
+        let (bind, sid) = (format!("bind-{role}-a"), format!("sid-{role}-a"));
+        s.bind(JOB, role, Some("a"), &bind, Some(&sid));
+        let input = serde_json::json!({
+            "session_id": sid, "hook_event_name": "StopFailure",
+            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+        });
+        let mut c = s.worker("a", &bind, &sid);
+        c.env(names::env_var("ROLE"), role)
+            .args(["hook", names::HOOK_STOP_FAILURE]);
+        run(&mut c, Some(&input.to_string())).ok();
+    };
+    let before = h.inputs().len();
+    limited("worker");
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+    limited("reviewer");
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[1].contains("reviewer:a"), "{texts:?}");
+}

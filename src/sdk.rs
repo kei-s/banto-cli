@@ -1590,11 +1590,11 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     Ok(())
 }
 
-/// The tick's wake for the idle SDK banto: the first reason due of the rewake, the stale notice and the held jobs' PRs
-/// (`wake::due` with `wake::Surface::Sdk`; the held turn spawns the PR reader `bnt hook held-pr` and judges only what
-/// the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the banto's
-/// delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer due,
-/// the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
+/// The tick's wake for the idle SDK banto: the first reason due of the rewake, the stale notice, the held jobs' PRs and
+/// the alarms (`wake::due` with `wake::Surface::Sdk`; the held turn spawns the PR reader `bnt hook held-pr` and judges
+/// only what the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the
+/// banto's delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer
+/// due, the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
 fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
         return Ok(None);
@@ -1643,6 +1643,7 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
             let jobs: Vec<&str> = h.items.iter().map(|(j, _)| j.as_str()).collect();
             (h.lines.join("\n"), ("held-pr", jobs.join("-")))
         }
+        WakeReason::Alarm(a) => (a.lines.join("\n"), ("alarm", a.keys.len().to_string())),
         // `wake::due` gives none of these for the SDK tick (the unread messages come at the idle, the free slot from
         // queue_wake, and the kick is the terminal watcher's)
         WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => return Ok(None),

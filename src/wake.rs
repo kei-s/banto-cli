@@ -8,8 +8,8 @@
 //!   the rewake goes first and the free slot waits for the next read), and writes each mark just before the exit, so a
 //!   wake that does not arrive is not given again. Only it gives the kick (the wake after /clear)
 //! - An SDK banto: `bnt sdk tick` gives one input per tick (the rewake, else the stale notice, else the held PR, else
-//!   the free slot), and writes the mark only after the host took the input (Posted), so a wake that does not arrive is
-//!   given again on the next tick
+//!   the alarm, else the free slot), and writes the mark only after the host took the input (Posted), so a wake that
+//!   does not arrive is given again on the next tick
 //!
 //! The SDK banto gets its unread messages at its idle (`sdk::after_idle`), not from the tick; their judgment is
 //! [`message::banto_wakers`] for both.
@@ -19,6 +19,7 @@
 
 use rusqlite::{Connection, params};
 
+use crate::alarm::{self, AlarmWake};
 use crate::askrelay::{self, Rewake};
 use crate::deliver::{self, Pending, StaleWake};
 use crate::env::Env;
@@ -45,6 +46,8 @@ pub enum WakeReason {
     Queue(WakeCand),
     /// Held jobs' PRs changed ([`heldpr::wake`]; the reader `bnt hook held-pr` writes what it read)
     HeldPr(HeldWake),
+    /// Alarms that wake the banto and were not woken for while they stay ([`alarm::wake`])
+    Alarm(AlarmWake),
     /// The mark for waking up again after /clear ([`names::BANTO_KICK_META`]) holds this conversation's session_id
     Kick { session: String, memo: KickMemo },
 }
@@ -97,19 +100,19 @@ pub enum Surface<'a> {
     /// `timed` says this is the watcher's timed re-read (only it gives the rewake: at the read right after Stop, the
     /// Stop check has just named the same asks)
     Terminal { session: &'a str, timed: bool },
-    /// An SDK banto's `bnt sdk tick`: at most one, the first due of the rewake, the stale notice and the held PR, in
-    /// that order, after the turn of `after` (the reason the tick tried last, which was no longer due inside the
-    /// banto's delivery lock; None to start). The tick gives the free slot only when none of them is due, judging it
-    /// inside the lock ([`queue`]), as the end of a turn does
+    /// An SDK banto's `bnt sdk tick`: at most one, the first due of the rewake, the stale notice, the held PR and the
+    /// alarm, in that order, after the turn of `after` (the reason the tick tried last, which was no longer due inside
+    /// the banto's delivery lock; None to start). The tick gives the free slot only when none of them is due, judging
+    /// it inside the lock ([`queue`]), as the end of a turn does
     Sdk { after: Option<&'a WakeReason> },
 }
 
-/// The reasons due at `now`, in the order of the wake text (unread, stale, rewake, queue, held PR, kick).
+/// The reasons due at `now`, in the order of the wake text (unread, stale, rewake, queue, held PR, alarm, kick).
 ///
-/// For [`Surface::Terminal`] the stale notice, the rewake and the held PR are due only while the registered banto is
-/// not an SDK conversation (then `bnt sdk tick` gives them, so the two paths never both act for one ledger); it also
-/// writes the queue items that `after` released ([`queue::note_released`]). For [`Surface::Sdk`] the judgments run
-/// in turn and stop at the first that is due; the held PR's turn first spawns its reader ([`heldpr::spawn_read`]),
+/// For [`Surface::Terminal`] the stale notice, the rewake, the held PR and the alarm are due only while the registered
+/// banto is not an SDK conversation (then `bnt sdk tick` gives them, so the two paths never both act for one ledger);
+/// it also writes the queue items that `after` released ([`queue::note_released`]). For [`Surface::Sdk`] the judgments
+/// run in turn and stop at the first that is due; the held PR's turn first spawns its reader ([`heldpr::spawn_read`]),
 /// whose result a later tick picks up. Both remove the queue's wake mark when the load gate is closed
 /// ([`queue::wake_scan`]).
 pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<WakeReason>> {
@@ -136,12 +139,14 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
             } else {
                 l.read(|tx| heldpr::wake(tx, now, minute))?
             };
+            let alarm = if sdk { None } else { alarm::wake(l, env)? };
             Ok([
                 unread.map(WakeReason::Unread),
                 stale.map(WakeReason::Stale),
                 rewake.map(WakeReason::Rewake),
                 free.map(WakeReason::Queue),
                 held.map(WakeReason::HeldPr),
+                alarm.map(WakeReason::Alarm),
                 kick,
             ]
             .into_iter()
@@ -160,26 +165,32 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
             {
                 return Ok(vec![WakeReason::Stale(s)]);
             }
-            if turn > 2 {
+            if turn <= 2 {
+                let _ = l.read(|tx| heldpr::spawn_read(tx, env));
+                if let Some(h) = l.read(|tx| heldpr::wake(tx, now, minute))? {
+                    return Ok(vec![WakeReason::HeldPr(h)]);
+                }
+            }
+            if turn > 3 {
                 return Ok(Vec::new());
             }
-            let _ = l.read(|tx| heldpr::spawn_read(tx, env));
-            Ok(l.read(|tx| heldpr::wake(tx, now, minute))?
-                .map(WakeReason::HeldPr)
+            Ok(alarm::wake(l, env)?
+                .map(WakeReason::Alarm)
                 .into_iter()
                 .collect())
         }
     }
 }
 
-/// The turn of `r` in the SDK tick's order (the rewake, the stale notice, the held PR); the reasons the tick does not
-/// give come after them.
+/// The turn of `r` in the SDK tick's order (the rewake, the stale notice, the held PR, the alarm); the reasons the tick
+/// does not give come after them.
 fn tick_turn(r: &WakeReason) -> u8 {
     match r {
         WakeReason::Rewake(_) => 0,
         WakeReason::Stale(_) => 1,
         WakeReason::HeldPr(_) => 2,
-        WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => 3,
+        WakeReason::Alarm(_) => 3,
+        WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => 4,
     }
 }
 
@@ -200,6 +211,7 @@ pub fn again(l: &mut Ledger, env: &Env, now: i64, r: &WakeReason) -> Res<Option<
         WakeReason::HeldPr(_) => l
             .read(|tx| heldpr::wake(tx, now, minute))?
             .map(WakeReason::HeldPr),
+        WakeReason::Alarm(_) => alarm::wake(l, env)?.map(WakeReason::Alarm),
         WakeReason::Kick { session, .. } => l.read(|tx| kick(tx, session))?,
     })
 }
@@ -214,9 +226,9 @@ pub fn queue(l: &mut Ledger, env: &Env) -> Option<WakeCand> {
 
 /// Writes the mark of `r`, so the same reason does not wake the banto again: a `sent` delivery for each waker, the
 /// stale notice's message, one rewake of each ask at `now`, the woken queue pair, the held PR reason of this hold
-/// (events by `actor`), or the removal of the kick mark. Only after the wake was given (the watcher: just before exit
-/// 2; the SDK tick: after Posted). False only for the kick when its mark was already gone (another watcher used it):
-/// then the kick does not wake.
+/// (events by `actor`), the alarms' kind and subject, or the removal of the kick mark. Only after the wake was given
+/// (the watcher: just before exit 2; the SDK tick: after Posted). False only for the kick when its mark was already
+/// gone (another watcher used it): then the kick does not wake.
 pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<bool> {
     match r {
         WakeReason::Unread(u) => {
@@ -227,6 +239,7 @@ pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<boo
         WakeReason::Rewake(r) => askrelay::mark_rewoken(conn, &r.asks, now)?,
         WakeReason::Queue(c) => queue::mark_woken(conn, c)?,
         WakeReason::HeldPr(h) => heldpr::mark_woken(conn, &h.items, actor)?,
+        WakeReason::Alarm(a) => alarm::mark_woken(conn, a)?,
         WakeReason::Kick { session, .. } => return del_kick(conn, session),
     }
     Ok(true)

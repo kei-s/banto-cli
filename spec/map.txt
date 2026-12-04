@@ -29,7 +29,8 @@ src/heldpr.rs spec/Wake.qnt
 src/queue.rs spec/Wake.qnt
 src/sdk.rs spec/Wake.qnt
 sdk-host/src/host.ts spec/Wake.qnt
-# the alarms of status: an answered ask the banto does not relay (Wake), an agent that is blocked (Mail)
+# the alarms of status: an answered ask the banto does not relay and the alarms that wake the banto (Wake), an agent
+# that is blocked (Mail)
 src/alarm.rs spec/Wake.qnt
 src/alarm.rs spec/Mail.qnt
 

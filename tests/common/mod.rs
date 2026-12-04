@@ -332,6 +332,21 @@ impl Sandbox {
         self.lead_with(JOB, BIND, SID)
     }
 
+    /// The lead's turn ends on a usage limit (`limited`: the StopFailure hook, the alarm agent-limited of the job) or
+    /// normally (the Stop hook, which takes the alarm away).
+    pub fn lead_turn_end(&self, limited: bool) {
+        let (event, hook) = if limited {
+            ("StopFailure", names::HOOK_STOP_FAILURE)
+        } else {
+            ("Stop", "stop")
+        };
+        let input = serde_json::json!({
+            "session_id": SID, "hook_event_name": event,
+            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+        });
+        run(self.lead().args(["hook", hook]), Some(&input.to_string())).ok();
+    }
+
     /// One job, its bound lead and a registered banto.
     pub fn seeded() -> Sandbox {
         let s = Sandbox::new();
