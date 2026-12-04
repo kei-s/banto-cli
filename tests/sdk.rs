@@ -89,6 +89,48 @@ fn ask_is_put_only_by_sdk_banto_on_ledger_channel() {
     assert!(qs[0]["question"].as_str().unwrap().starts_with(JOB), "{qs}");
 }
 
+/// `dev seed-ask` puts an open ask of a job with no SDK banto and the default config, and `ask list --json` shows it
+#[test]
+fn dev_seed_ask_puts_an_open_ask_without_sdk_banto() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    run(
+        s.dev().args([
+            "dev",
+            "seed-ask",
+            "--job",
+            JOB,
+            "--question",
+            "Q",
+            "--option",
+            "A=desc",
+            "--option",
+            "B",
+        ]),
+        None,
+    )
+    .ok();
+    let o = run(s.cmd().args(["ask", "list", "--json"]), None);
+    let v: Value = serde_json::from_str(o.ok().stdout.trim()).unwrap();
+    let asks = v["asks"].as_array().unwrap();
+    assert_eq!(asks.len(), 1, "{v}");
+    let a = &asks[0];
+    assert_eq!(
+        (&a["job"], &a["state"]),
+        (&Value::from(JOB), &Value::from("open")),
+        "{v}"
+    );
+    let q = &a["questions"][0];
+    assert_eq!(q["question"], format!("{JOB}: Q"), "{v}");
+    let labels: Vec<&str> = q["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["A", "B"], "{v}");
+}
+
 /// `ask --json` prints one JSON with the head: refused, posted false with the reason word and a null ask; put, posted
 /// true with the ask; put again, rerun true
 #[test]

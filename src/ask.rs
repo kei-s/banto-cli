@@ -440,16 +440,14 @@ pub enum Spec {
     },
 }
 
-/// The write of `bnt ask` (inside the caller's `BEGIN IMMEDIATE`). Returns the ask and whether it reran an earlier ask.
-/// A rerun keeps the first ask's `conv`.
+/// The write of `bnt ask` (inside the caller's `BEGIN IMMEDIATE`; the caller checks who may ask). Returns the ask and
+/// whether it reran an earlier ask. A rerun keeps the first ask's `conv`.
 pub fn put(
     conn: &Connection,
-    ctx: &Ctx,
     session: Option<&str>,
     spec: &Spec,
     conv: Option<&ConvMark>,
 ) -> Res<(Ask, bool)> {
-    ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
     let (job, ref_, questions) = match spec {
         Spec::Ref { message: id, later } => {
             let m = message::get_message(conn, *id)?.ok_or_else(|| {
@@ -1223,6 +1221,20 @@ fn require_ledger_channel(l: &mut crate::ledger::Ledger, env: &Env) -> Res<()> {
     Ok(())
 }
 
+/// Who puts the ask: the banto with `bnt ask`, or a test with the hidden `bnt dev seed-ask`.
+#[derive(Clone, Copy)]
+enum Door {
+    Banto,
+    /// Skips the caller and channel checks; needs `--job`; no `--ref`.
+    Dev,
+}
+
+/// `bnt dev seed-ask` (only with `BANTO_DEV=1`): the free-form `bnt ask` with `--job`, written by the same `put`, without the
+/// checks of who asks and of the channel.
+pub fn cmd_dev_seed(rest: &[String], env: &Env, usage: &str) -> Res<()> {
+    cmd_put(rest, env, usage, Door::Dev)
+}
+
 pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
     let usage = usage();
     match rest.first().map(String::as_str) {
@@ -1272,7 +1284,7 @@ pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
             println!("{}nothing to do", names::NEXT_MARK);
             Ok(())
         }
-        _ => cmd_put(rest, env, &usage),
+        _ => cmd_put(rest, env, &usage, Door::Banto),
     }
 }
 
@@ -1387,22 +1399,27 @@ fn conv_mark(
     })
 }
 
-fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
-    // a bad uuid with --json prints the failure JSON too (as a failure of Args::parse does)
-    if rest.iter().any(|a| a == "--json") {
-        crate::jsonout::mark_asked();
-    }
-    let (rest, conv) = take_conv(rest, usage)?;
-    let a = Args::parse(
-        &rest,
-        &["ref", "job", "question", "option", "recommend"],
-        &["json"],
-        usage,
-    )?;
+fn cmd_put(rest: &[String], env: &Env, usage: &str, door: Door) -> Res<()> {
+    let opts: &[&str] = match door {
+        Door::Banto => &["ref", "job", "question", "option", "recommend"],
+        Door::Dev => &["job", "question", "option", "recommend"],
+    };
+    // --conv is only for the banto's door; a bad uuid with --json prints the failure JSON too (as a failure of
+    // Args::parse does)
+    let (rest, conv) = match door {
+        Door::Banto => {
+            if rest.iter().any(|a| a == "--json") {
+                crate::jsonout::mark_asked();
+            }
+            take_conv(rest, usage)?
+        }
+        Door::Dev => (rest.to_vec(), None),
+    };
+    let a = Args::parse(&rest, opts, &["json"], usage)?;
     no_args(&a.pos, usage)?;
     let as_json = a.has("json");
     let mut led: Option<crate::ledger::Ledger> = None;
-    let res = put_do(&a, conv.as_ref(), env, usage, &mut led);
+    let res = put_do(&a, conv.as_ref(), env, usage, door, &mut led);
     match res {
         Ok((ask, rerun, n_decisions)) => {
             if as_json {
@@ -1428,10 +1445,13 @@ fn cmd_put(rest: &[String], env: &Env, usage: &str) -> Res<()> {
                 } else {
                     println!("Put ask {}{what}", fmt_id(ask.id));
                 }
-                println!(
-                    "{}end the turn ({BIN} wakes you when the answer comes. Read it with {BIN} inbox)",
-                    names::NEXT_MARK
-                );
+                match door {
+                    Door::Banto => println!(
+                        "{}end the turn ({BIN} wakes you when the answer comes. Read it with {BIN} inbox)",
+                        names::NEXT_MARK
+                    ),
+                    Door::Dev => println!("{}nothing to do", names::NEXT_MARK),
+                }
             }
             Ok(())
         }
@@ -1456,6 +1476,7 @@ fn put_do(
     conv: Option<&ConvArg>,
     env: &Env,
     usage: &str,
+    door: Door,
     led: &mut Option<crate::ledger::Ledger>,
 ) -> Res<(Ask, bool, usize)> {
     let free = a.has("question") || !a.vals("option").is_empty() || a.has("recommend");
@@ -1527,8 +1548,14 @@ fn put_do(
                 ),
                 None => None,
             };
+            let job = match (door, a.val("job")) {
+                (Door::Dev, None) => {
+                    return Err(Fail::usage("--job is required", usage.to_string()));
+                }
+                (Door::Banto | Door::Dev, j) => j.map(str::to_string),
+            };
             Spec::Free {
-                job: a.val("job").map(str::to_string),
+                job,
                 question,
                 options,
                 recommend,
@@ -1537,11 +1564,16 @@ fn put_do(
     };
     let (l, ctx) = open_ctx(env)?;
     let l = led.insert(l);
-    ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
-    require_ledger_channel(l, env)?;
-    let session = crate::agent::session_id(crate::agent::running(env), env);
+    let session = match door {
+        Door::Banto => {
+            ctx.require_role(&[ASKER], &format!("{BIN} {}", names::ASK_CMD))?;
+            require_ledger_channel(l, env)?;
+            crate::agent::session_id(crate::agent::running(env), env)
+        }
+        Door::Dev => None,
+    };
     let mark = conv.map(|c| conv_mark(l, env, session, c)).transpose()?;
-    let (ask, rerun) = l.write(|tx| put(tx, &ctx, session, &spec, mark.as_ref()))?;
+    let (ask, rerun) = l.write(|tx| put(tx, session, &spec, mark.as_ref()))?;
     let n = ask.questions.len();
     Ok((ask, rerun, n))
 }
