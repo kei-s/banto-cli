@@ -21,6 +21,8 @@ fn doctor(s: &Sandbox, extra: &[(&str, &str)]) -> Out {
     s.hc();
     let mut c = s.cmd();
     s.with_hc(&mut c);
+    // the variable that stops the built-in nudge, so its doctor warning does not mix with the config warnings
+    c.env("CLAUDE_CODE_SILENT_TURN_REMINDER", "0");
     for (k, v) in extra {
         c.env(k, v);
     }

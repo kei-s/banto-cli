@@ -573,3 +573,54 @@ fn concurrent_redeliver_trace_lines_do_not_interleave() {
     assert!(bad.is_empty(), "mixed lines: {bad:?}");
     assert_eq!(lines.len(), WRITERS * LINES);
 }
+
+/// Runs a hook of the lead's agent (`bnt hook <name>`) with the lead's session ID.
+fn lead_hook(s: &Sandbox, name: &str) {
+    let input = serde_json::json!({ "session_id": SID, "error": "rate_limit" });
+    run(s.lead().args(["hook", name]), Some(&input.to_string())).ok();
+}
+
+/// Whether a deliveries row of `id` says sent (the message counts as delivered).
+fn was_sent(s: &Sandbox, id: i64) -> bool {
+    deliveries(s, id).iter().any(|(_, r)| r == "sent")
+}
+
+/// The lead's turn ended on its usage limit (StopFailure): a post to it sends nothing, and the message stays
+/// undelivered.
+#[test]
+fn a_limited_recipient_gets_no_send() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    lead_hook(&s, names::HOOK_STOP_FAILURE);
+    let id = request(&s, "while limited").ok().message_id();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    assert!(!was_sent(&s, id), "{:?}", deliveries(&s, id));
+}
+
+/// Once the lead's next normal turn (its Stop) clears the mark, a redelivery sends the held message once, and a second
+/// redelivery sends nothing more.
+#[test]
+fn a_message_held_while_limited_is_sent_once_after_the_mark_is_cleared() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    lead_hook(&s, names::HOOK_STOP_FAILURE);
+    let id = request(&s, "while limited").ok().message_id();
+    let redeliver = || {
+        run(
+            s.with_hc(s.cmd().args(["hook", "redeliver", &id.to_string()])),
+            None,
+        )
+        .ok();
+    };
+    redeliver();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    lead_hook(&s, "stop");
+    redeliver();
+    redeliver();
+    let sent = s.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, LEAD_TERM);
+    assert!(sent[0].1.contains(&id.to_string()), "{sent:?}");
+}

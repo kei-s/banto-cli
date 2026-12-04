@@ -496,7 +496,7 @@ pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
         l,
         env,
         &c,
-        &crate::queue::wake_line(n, &cand),
+        &deliver::marked(&crate::queue::wake_line(n, &cand)),
         &input_id,
         false,
     )?;
@@ -1633,7 +1633,8 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     };
     let (r, _lock) = r;
     let (text, what) = match &r {
-        WakeReason::Rewake(w) => (w.text.clone(), ("rewake", join_ids(&w.asks))),
+        // marked like every wake text passed as input (the stale and held-PR lines are marked where they are built)
+        WakeReason::Rewake(w) => (deliver::marked(&w.text), ("rewake", join_ids(&w.asks))),
         WakeReason::Stale(st) => {
             let ids: Vec<i64> = st.message.iter().map(|p| p.id).collect();
             (st.lines.join("\n"), ("stale", join_ids(&ids)))

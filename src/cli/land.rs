@@ -222,6 +222,12 @@ impl Land<'_> {
                         "a worker or reviewer waits for a permission",
                     )));
                 }
+                names::LIMITED_PHASE => {
+                    return Ok(End::Stop(Stop::new(
+                        land_why::LIMITED,
+                        "a worker or reviewer stopped on a usage limit",
+                    )));
+                }
                 _ => {}
             }
             if n.act != Act::WaitWorkers && did.as_ref() == Some(&n.act) {
