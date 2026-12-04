@@ -1094,7 +1094,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
     }
     if event == Some("Stop") {
         // the turn already ran (the user sent first): the wake for waking up again is not needed, remove it quietly
-        let _ = l.write_quiet(|tx| ledger::meta_del_if(tx, names::BANTO_KICK_META, sid));
+        let _ = l.write_quiet(|tx| wake::del_kick(tx, sid));
     }
     let Some(lock) = take_watch_lock(&root)? else {
         return Ok(HookOut::silent());
@@ -1531,13 +1531,13 @@ impl Watch {
                 }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)
-                WakeReason::Kick { .. } => {
+                WakeReason::Kick { memo, .. } => {
                     if self
                         .l
                         .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))
                         .unwrap_or(false)
                     {
-                        lines.insert(0, kick_reason());
+                        lines.insert(0, kick_reason(*memo));
                         count("kick", 1);
                     }
                 }
@@ -1589,11 +1589,16 @@ impl Watch {
     }
 }
 
-/// The wake text when waking up again after /clear.
-fn kick_reason() -> String {
-    format!(
-        "{BIN} wake: go on from the handoff memo (it is in the context). Check {BIN} status, inbox and queue"
-    )
+/// The wake text when waking up again after /clear (it points at the memo only when one was carried).
+fn kick_reason(memo: wake::KickMemo) -> String {
+    match memo {
+        wake::KickMemo::Carried => format!(
+            "{BIN} wake: go on from the handoff memo (it is in the context). Check {BIN} status, inbox and queue"
+        ),
+        wake::KickMemo::Missing => format!(
+            "{BIN} wake: this conversation started after /clear with no handoff memo. Check {BIN} inbox, status and queue"
+        ),
+    }
 }
 
 /// The wake text (counts and kinds, `bnt inbox`).

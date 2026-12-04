@@ -80,7 +80,7 @@ schema = 1
 [mcp]
 # For an --mcp job, after the lead starts, bnt mcp check checks from the conversation log whether the MCP tools work
 # required = ["example-mcp"]   # names of the servers to check (BANTO_MCP_REQUIRED. Comma-separated). Default all servers in the log
-# wait_s = 90              # limit of waiting for loading (seconds. BANTO_MCP_WAIT_S). Default 90
+# wait_s = 180             # limit of waiting for loading (seconds. BANTO_MCP_WAIT_S). Default 180
 
 # Below are arrays of tables and similar, not settable by environment variables. None of them exist by default
 
