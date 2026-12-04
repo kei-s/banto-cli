@@ -13,7 +13,7 @@
 // | Post(m) | message::insert_message (src/message.rs), from bnt post and bnt report |
 // | DeliverPost(m) | deliver::deliver_posted -> deliver_to -> deliver_inner (src/deliver.rs) |
 // | Redeliver(r) | deliver::redeliver -> deliver_inner (the watcher, the Stop hook's spawn_redeliver, the recheck child, sdk::after_idle) |
-// | (inside both) | deliver_inner: wait::share_wait_lock (held until the delivery ends), the reread (MessageState::Unread and was_sent), sdk::deliver with Passing { Passed, Kept }, send, record_all |
+// | (inside both) | deliver_inner: wait::share_wait_lock (held until the delivery ends), the reread (MessageState::Unread and was_sent), alarm::is_limited (Delivery::Limited: nothing is pushed while the mark is there), sdk::deliver with Passing { Passed, Kept }, send, record_all |
 // | WaitStart(r) | wait::wait: wait::begin_wait (src/wait.rs); while a delivery shares the wait lock it returns at once (Came::Sending) |
 // | WaitTake(r) | wait::wait: take_unread (records sent), then the lock goes when wait returns |
 // | WaitTimeout(r) | wait::wait at its limit: deliver::deliver_lock, take_unread, then drop(lock) |
@@ -40,10 +40,10 @@
 // | DeadWaitFound(r) | deliver::hand_back_lost_waits (the watcher's redeliver_due, sdk tick): a recipient that is idle with sent messages unread and no wait gets them handed back |
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | TellCapped(m) | deliver::stale_wake for a message pushed deliver::REDELIVER_MAX times (deliver::Pending::capped; its own once-per-message mark) |
-// | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
+// | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit (hook::limited::record writes the mark; hc shows the terminal as waiting for input) |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
 // | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record); for a permission prompt, hook::prompt::record posts one waking info to the banto (its once-per-prompt mark) |
-// | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn |
+// | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn, and delivery holds nothing more |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Term and Came::Gate (a lead's wait returns for a party) |
@@ -200,6 +200,12 @@ module Mail {
   const NO_CAP: bool
   // nothing tells the banto of a message that reached the push cap (that code before the same record)
   const NO_CAP_TELL: bool
+  // delivery does not read the usage-limit mark: it sends to an agent stopped on its limit, which hc shows as waiting
+  // for input (the code before docs/decisions/20261204-hold-delivery-while-limited.md)
+  const SEND_WHILE_LIMITED: bool
+  // the usage-limit mark stays after the agent's next normal turn (hook::limited::clear does not remove it), so
+  // delivery holds its messages for good
+  const MARK_STAYS: bool
   // the permission prompt notice does not look at its mark: the hook tells the banto every time it runs for one stall
   // (hook::prompt::record without names::AGENT_PROMPT_META)
   const TELL_NO_MARK: bool
@@ -257,6 +263,11 @@ module Mail {
   var pushedWithdrawn: bool
   // history: a push to an SDK host while the recipient's wait was waiting
   var sdkInWait: bool
+  // history: a push (an hc send or an SDK input) to an agent stopped on its usage limit
+  var pushedLimited: bool
+  // the usage-limit mark of the agent (meta names::AGENT_LIMITED_META: hook::limited::record writes it,
+  // hook::limited::clear removes it on the next normal turn)
+  var marked: str -> bool
   // SEND_GAP only: the messages a delivery looked at and will send, without a look at the wait lock again
   var gap: str -> Set[int]
   // a delivery that pushed to the recipient still holds its delivery lock and its share of the wait lock (its push
@@ -302,6 +313,8 @@ module Mail {
   pure val Agents = Set("idle", "working", "blocked", "limited", "lifted", "gone")
   // an agent that stopped inside its turn: it waits for a permission, or for its usage limit to end or for a start
   pure val Stalled = Set("blocked", "limited", "lifted")
+  // an agent stopped on its usage limit, before its next normal turn (hc shows its terminal as waiting for input)
+  pure val Limited = Set("limited", "lifted")
   pure val Phases = Set("none", "loop", "seen", "reread", "blocked", "land", "got", "shown")
   // the phases that hold the wait lock and return on a message
   pure val Waiting = Set("loop", "seen", "land")
@@ -320,8 +333,14 @@ module Mail {
   def waitWaits(r: str): bool = Set("loop", "seen", "reread", "blocked", "land").contains(wph.get(r))
   // the wait lock keeps delivery off: for a terminal, and for an SDK host too (not under SDK_IGNORES_WAIT)
   def waitHolds(r: str): bool = wlock.get(r) and (surf.get(r) == "term" or not(SDK_IGNORES_WAIT))
-  // a delivery to r would push now: the agent is idle, no wait holds it, and an idle terminal is sent to
-  def canPush(r: str): bool = agent.get(r) == "idle" and not(waitHolds(r)) and (surf.get(r) == "sdk" or not(LATE_SEND))
+  // hc shows r as waiting for input: idle, or stopped on its usage limit
+  def looksIdle(r: str): bool = agent.get(r) == "idle" or Limited.contains(agent.get(r))
+  // delivery holds r: the usage-limit mark is there (alarm::is_limited; not under SEND_WHILE_LIMITED)
+  def held(r: str): bool = marked.get(r) and not(SEND_WHILE_LIMITED)
+  // a delivery to r would push now: hc shows it waiting for input, no mark holds it, no wait holds it, and an idle
+  // terminal is sent to
+  def canPush(r: str): bool = looksIdle(r) and not(held(r)) and not(waitHolds(r))
+    and (surf.get(r) == "sdk" or not(LATE_SEND))
   // the unread messages a wait takes (all of them; WAIT_SKIPS_SENT leaves out the sent ones)
   def waitSees(r: str): Set[int] = unreadTo(r).filter(m => not(WAIT_SKIPS_SENT) or not(sent.get(m)))
   // the unread messages that were sent to an idle recipient with no wait and no host queue (a lost wait had them)
@@ -355,14 +374,15 @@ module Mail {
   action keepSend = all { sending' = sending, waitedOnSend' = waitedOnSend }
   action keepPush = all {
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, sdkInWait' = sdkInWait, gap' = gap, keepSend,
+    pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap, keepSend,
   }
   action keepCounts = all { deaths' = deaths, turns' = turns }
   action keepParty = all {
     pst' = pst, pnew' = pnew, rd' = rd, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
   }
   action keepOther = all {
-    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls,
+    marked' = marked, waitSkipped' = waitSkipped,
   }
 
   // ---- delivery: deliver_inner for recipient r and the given messages, in one step ----
@@ -372,11 +392,13 @@ module Mail {
     sent' = M.mapBy(m => sent.get(m) or (push and s.contains(m) and not(keptNow and KEPT_DEFERRED))),
     pushes' = M.mapBy(m => if (push and s.contains(m)) pushes.get(m) + 1 else pushes.get(m)),
     backs' = backs,
-    agent' = if (push and not(keptNow)) agent.set(r, "working") else agent,
+    // a push to an agent stopped on its limit does not move it (its next turn would hit the limit again)
+    agent' = if (push and not(keptNow) and agent.get(r) == "idle") agent.set(r, "working") else agent,
     hostq' = if (keptNow) hostq.set(r, true) else hostq,
     sendInWait' = (sendInWait or (push and surf.get(r) == "term" and waitWaits(r))),
     sdkInWait' = (sdkInWait or (push and surf.get(r) == "sdk" and waitWaits(r))),
     pushedWithdrawn' = (pushedWithdrawn or (push and s.exists(m => st.get(m) == "withdrawn"))),
+    pushedLimited' = (pushedLimited or (push and Limited.contains(agent.get(r)))),
     sending' = if (push) sending.set(r, true) else sending,
     waitedOnSend' = waitedOnSend,
   }
@@ -393,7 +415,7 @@ module Mail {
     if (push and SEND_GAP and surf.get(r) == "term") all {
       gap' = gap.set(r, s),
       sent' = sent, pushes' = pushes, backs' = backs, agent' = agent, hostq' = hostq, sendInWait' = sendInWait,
-      sdkInWait' = sdkInWait, pushedWithdrawn' = pushedWithdrawn, keepSend,
+      sdkInWait' = sdkInWait, pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, keepSend,
     } else all {
       gap' = gap,
       pushTo(r, s, push, keptNow),
@@ -450,7 +472,7 @@ module Mail {
       sent' = M.mapBy(m => sent.get(m) and not(lost.contains(m))),
       backs' = M.mapBy(m => if (lost.contains(m)) backs.get(m) + 1 else backs.get(m)),
       pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, sdkInWait' = sdkInWait,
-      pushedWithdrawn' = pushedWithdrawn, gap' = gap, keepSend,
+      pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, gap' = gap, keepSend,
       keepMsgs, keepWait, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
     }
   }
@@ -471,7 +493,7 @@ module Mail {
     waitedOnSend' = (waitedOnSend or sending.get(r)),
     sending' = sending,
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, sdkInWait' = sdkInWait, gap' = gap,
+    pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
     keepMsgs, keepCounts, keepParty, keepOther,
     agent' = agent, pend' = pend,
   }
@@ -490,9 +512,10 @@ module Mail {
     agent' = if (agent.get(r) == "idle") agent.set(r, "working") else agent,
     inCtx' = inCtx,
     pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     waits' = waits, pend' = pend, keepCounts,
-    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, marked' = marked,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
     pst' = pst, rd' = rd, partyEvents' = partyEvents,
     if (how != "msg" and watches(r)) all {
@@ -548,7 +571,7 @@ module Mail {
     sending' = sending.set(r, false),
     waitedOnSend' = waitedOnSend,
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, sdkInWait' = sdkInWait, gap' = gap,
+    pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
     keepMsgs, keepWait, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
   }
 
@@ -707,7 +730,8 @@ module Mail {
   action TellDead(m: int): bool = all {
     tellable(m),
     told' = told.set(m, true),
-    capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, waitSkipped' = waitSkipped,
+    capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls,
+    marked' = marked, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -715,7 +739,7 @@ module Mail {
   action TellCapped(m: int): bool = all {
     capTellable(m),
     capTold' = capTold.set(m, true),
-    told' = told, alarmed' = alarmed, tells' = tells, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, alarmed' = alarmed, tells' = tells, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -742,6 +766,7 @@ module Mail {
       sent' = M.mapBy(m => sent.get(m) and not(back.contains(m))),
       backs' = M.mapBy(m => if (back.contains(m)) backs.get(m) + 1 else backs.get(m)),
       pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+      pushedLimited' = pushedLimited,
       sdkInWait' = sdkInWait, gap' = gap, keepSend,
       keepMsgs, keepWait, keepParty, keepOther, pend' = pend,
     }
@@ -762,6 +787,7 @@ module Mail {
     hostq' = hostq.set(r, false),
     agent' = agent.set(r, "working"),
     sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     keepMsgs, keepWait, keepCounts, keepParty, keepOther, pend' = pend,
   }
@@ -779,6 +805,7 @@ module Mail {
     lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
     sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     keepMsgs, keepParty, keepOther, pend' = pend,
   }
@@ -790,6 +817,7 @@ module Mail {
     stalls < STALLS,
     stalls' = stalls + 1,
     agent' = agent.set(r, goal),
+    marked' = if (goal == "limited") marked.set(r, true) else marked,
     told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
@@ -802,6 +830,8 @@ module Mail {
     agent' = agent.set(r, goal),
     alarmed' = if (goal == "working") alarmed.set(r, false) else alarmed,
     tells' = tells.set(r, 0),
+    // the next normal turn after the limit clears the mark (hook::limited::clear)
+    marked' = if (from == "lifted" and not(MARK_STAYS)) marked.set(r, false) else marked,
     told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
@@ -820,7 +850,7 @@ module Mail {
     TELL_NO_MARK or not(alarmed.get(r)),
     alarmed' = alarmed.set(r, true),
     tells' = tells.set(r, tells.get(r) + 1),
-    told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -988,7 +1018,8 @@ module Mail {
     wlock' = R.mapBy(r => false),
     lsync' = R.mapBy(r => false),
     deaths' = 0, turns' = 0, waits' = 0,
-    sendInWait' = false, pushedWithdrawn' = false, sdkInWait' = false,
+    sendInWait' = false, pushedWithdrawn' = false, sdkInWait' = false, pushedLimited' = false,
+    marked' = R.mapBy(r => false),
     gap' = R.mapBy(r => Set()),
     sending' = R.mapBy(r => false), waitedOnSend' = false,
     told' = M.mapBy(m => false),
@@ -1125,12 +1156,19 @@ module Mail {
   val NoWaitOnSend = not(waitedOnSend)
   // 13. the banto is told of one stall of an agent (a permission prompt) once: the notice's mark keeps a second one out
   val OneTellPerStall = R.forall(r => tells.get(r) <= 1)
+  // 15. nothing is pushed (no hc send, no SDK input) to an agent stopped on its usage limit, until its next normal turn
+  // (bnt does not start it after its limit: docs/decisions/20261204-remaining-today-lines.md, Limit resume)
+  val NoSendWhileLimited = not(pushedLimited)
+  // 16. a message held while its recipient was limited is pushed once the mark is gone: the run does not stop with an
+  // idle recipient that has an unread message not sent and below the push cap
+  val HeldIsSentAfterLimit = not(Stuck and R.exists(r => agent.get(r) == "idle"
+    and unreadTo(r).exists(m => not(sent.get(m)) and belowCap(m))))
 
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop and NoWaitOnSend
-    and PushesWithinCap and OneTellPerStall
+    and PushesWithinCap and OneTellPerStall and NoSendWhileLimited
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
-    and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold
+    and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold and HeldIsSentAfterLimit
 
   // ---- the inductive invariant: the safety properties and the facts that keep them closed under step ----
   val TypeOK = all {
@@ -1155,6 +1193,8 @@ module Mail {
     sendInWait.in(Set(false, true)),
     pushedWithdrawn.in(Set(false, true)),
     sdkInWait.in(Set(false, true)),
+    pushedLimited.in(Set(false, true)),
+    marked.in(setOfMaps(R, Set(false, true))),
     gap.in(setOfMaps(R, M.powerset())),
     sending.in(setOfMaps(R, Set(false, true))),
     waitedOnSend.in(Set(false, true)),
@@ -1181,6 +1221,8 @@ module Mail {
     // reads are only with READS, and a moved stop time only in the broken variants
     READS == "none" implies P.forall(p => rd.get(p) == "none"),
     Set("none", "ask").contains(READS) implies P.forall(p => rd.get(p) != "moved"),
+    // an agent stopped on its usage limit has the mark (it goes only on the next normal turn)
+    R.forall(r => Limited.contains(agent.get(r)) implies marked.get(r)),
     // the banto is told of a stall only while its alarm is on
     R.forall(r => not(alarmed.get(r)) implies tells.get(r) == 0),
     // the reread after the lock went is only in the broken variant
@@ -1255,6 +1297,8 @@ module MailBase {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "ask",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
@@ -1473,6 +1517,8 @@ module MailLeadReadTerm {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1504,6 +1550,8 @@ module MailLeadReadSdk {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1535,6 +1583,8 @@ module MailLeadWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1564,6 +1614,8 @@ module MailWorkerReadTerm {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1595,6 +1647,8 @@ module MailWorkerReadSdk {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1626,6 +1680,8 @@ module MailWorkerWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1659,6 +1715,8 @@ module MailLandWaitTermRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1693,6 +1751,8 @@ module MailLandWaitTermNoRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1727,6 +1787,8 @@ module MailLandWaitSdkRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1761,6 +1823,8 @@ module MailLandWaitSdkNoRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
@@ -1798,6 +1862,8 @@ module MailLandAfter {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
@@ -1829,6 +1895,8 @@ module MailLeadStop {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1858,6 +1926,8 @@ module MailReadBeforePrint {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1887,6 +1957,8 @@ module MailUnlockBeforeReread {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1916,6 +1988,8 @@ module MailBgWaitDies {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1945,6 +2019,8 @@ module MailDeliverNoReread {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -1974,6 +2050,8 @@ module MailKeptDeferred {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2003,6 +2081,8 @@ module MailNoHandBack {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2032,6 +2112,8 @@ module MailLateSend {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2061,6 +2143,8 @@ module MailSlowWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2091,6 +2175,8 @@ module MailWaitSkipsSent {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2120,6 +2206,8 @@ module MailIdleInCall {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2149,6 +2237,8 @@ module MailWaitOnSend {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2179,6 +2269,8 @@ module MailLandBlocksOnSync {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2209,6 +2301,8 @@ module MailLandPrBlocks {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = true).*
@@ -2239,6 +2333,8 @@ module MailLandMarksEarly {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2269,6 +2365,8 @@ module MailWaitWorkerOnly {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2298,6 +2396,8 @@ module MailSendGap {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2327,6 +2427,8 @@ module MailSdkIgnoresWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2357,6 +2459,8 @@ module MailStaleGone {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = true,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2387,6 +2491,8 @@ module MailOldReadWins {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "wins",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2417,6 +2523,8 @@ module MailWriteTimeCompare {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "write",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2448,6 +2556,8 @@ module MailOldLineWins {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "line",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2477,13 +2587,16 @@ module MailBgWaitFound {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
-// every state with a blocked or limited agent and a recipient that may die: the bounded properties, with the tell
-// clocks (K_TELL = 3 is the smallest bound that passes: 2 breaks StuckAgentToldWithinK)
+// every state with a blocked or limited agent and a recipient that may die: the bounded properties (a message held
+// while limited goes out after the limit, HeldIsSentAfterLimit, among them), with the tell clocks (K_TELL = 3 is the
+// smallest bound that passes: 2 breaks StuckAgentToldWithinK)
 module MailStalls {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = 3, PUSH_CAP = 5,
@@ -2507,6 +2620,71 @@ module MailStalls {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    STALE_GONE = false,
+    READS = "none",
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// delivery sends to an agent stopped on its usage limit (the code before
+// docs/decisions/20261204-hold-delivery-while-limited.md)
+module MailSendWhileLimited {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = true,
+    MARK_STAYS = false,
+    STALE_GONE = false,
+    READS = "none",
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// the usage-limit mark stays after the next normal turn, so delivery holds the messages for good
+module MailMarkStays {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = true,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2536,6 +2714,8 @@ module MailDeadSentSilent {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2565,6 +2745,8 @@ module MailNoBlockedAlarm {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2596,6 +2778,8 @@ module MailPushCap {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2625,6 +2809,8 @@ module MailNoCap {
     NO_CAP = true,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2654,6 +2840,8 @@ module MailNoCapTell {
     NO_CAP = false,
     NO_CAP_TELL = true,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2683,6 +2871,8 @@ module MailTellNoMark {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = true,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
@@ -2712,6 +2902,8 @@ module MailBgWaitLost {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
     STALE_GONE = false,
     READS = "none",
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*

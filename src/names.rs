@@ -398,6 +398,10 @@ pub const MCP_CHECK_SUB: &str = "check";
 /// The events `ev` of the result of `bnt mcp check` (data `{"ok", "session", "transcript", "required", "servers":
 /// {name: {"state": "ok"|"failed"|"timeout", "errorCode"?, "reason"?}}, "question"}`).
 pub const MCP_CHECK_EVENT: &str = "mcp-check";
+/// The `bnt next` phase of the lead while a worker or reviewer is stopped on a usage limit (the mark
+/// [`AGENT_LIMITED_META`]): the lead waits, and `bnt land` stops with [`land_why::LIMITED`].
+pub const LIMITED_PHASE: &str = "limited";
+
 /// The `bnt next` phases of an `--mcp` job: the MCP check is still to do ([`MCP_CHECK_PHASE`]), or waiting for an
 /// answer ([`MCP_WAIT_PHASE`]).
 pub const MCP_CHECK_PHASE: &str = "mcp-check";
@@ -1154,6 +1158,8 @@ pub mod land_why {
     pub const WORKER_STOPPED: &str = "worker-stopped";
     /// a worker or reviewer waits for a permission
     pub const BLOCKED: &str = "blocked";
+    /// a worker or reviewer stopped on a usage limit (wait; do not answer it, do not restart it)
+    pub const LIMITED: &str = "limited";
     /// the reviewer asks for fixes (VERDICT: NEEDS_FIX)
     pub const REVIEWER_FIX: &str = "reviewer-fix";
     /// the reviewer's report has no VERDICT line

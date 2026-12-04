@@ -4,18 +4,18 @@
 //! login, ...); its input has `error` (the error type). `bnt hook stop-failure` ([`record`]) writes the mark meta
 //! `<AGENT_LIMITED_META>:<role addr>[:<job>]` for the banto (by session ID) or the bound lead, worker or reviewer. The
 //! next normal turn of the same role, its Stop or its UserPromptSubmit ([`clear`]), removes it. `alarm::collect` shows
-//! `agent-limited` while it is there.
+//! `agent-limited` while it is there, and delivery holds the messages to that role ([`crate::alarm::is_limited`]).
 
 use std::time::Instant;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::alarm;
 use crate::context::{self, Binding, Role};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::{self, Ledger};
-use crate::names;
 use crate::timefmt;
 
 /// The error type when the input has none.
@@ -37,10 +37,7 @@ struct Who {
 
 impl Who {
     fn key(&self) -> String {
-        match &self.job {
-            Some(job) => format!("{}:{}:{job}", names::AGENT_LIMITED_META, self.role.addr()),
-            None => format!("{}:{}", names::AGENT_LIMITED_META, self.role.addr()),
-        }
+        alarm::limited_key(&self.role, self.job.as_deref())
     }
 }
 

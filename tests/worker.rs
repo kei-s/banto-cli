@@ -5019,6 +5019,52 @@ fn next_shows_blocked_worker_and_how_to_cancel() {
     assert!(out.contains("- t1: the worker is working"), "{out}");
 }
 
+/// The worker's turn ended on its usage limit (StopFailure) while hc still shows it blocked: the mark wins, and next shows
+/// the phase limited (wait), not blocked (answer or cancel).
+#[test]
+fn next_shows_a_limited_worker_as_limited_not_blocked() {
+    let s = lab("repo");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "blocked");
+    worker_limited(&s);
+    let (out, _) = next_last(&s);
+    assert!(
+        out.starts_with(&format!("Phase: {} ", names::LIMITED_PHASE)),
+        "{out}"
+    );
+}
+
+/// bnt land stops on a worker stopped on its usage limit with its own stop kind (exit 17).
+#[test]
+fn land_stops_on_a_limited_worker() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "idle");
+    worker_limited(&s);
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .args([names::LAND_CMD, "--timeout", "5"]);
+    let o = run(&mut c, None);
+    o.fails(17);
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::LIMITED)),
+        "{}",
+        o.stdout
+    );
+}
+
+/// Runs the worker's StopFailure hook (its turn ended on a usage limit): the limited mark of worker t1.
+fn worker_limited(s: &Sandbox) {
+    let input = serde_json::json!({ "session_id": WORKER_SID, "error": "rate_limit" });
+    run(
+        bound_worker(s, T, WORKER_SID).args(["hook", names::HOOK_STOP_FAILURE]),
+        Some(&input.to_string()),
+    )
+    .ok();
+}
+
 #[test]
 fn next_for_blocked_reviewer_says_reviewer_again_not_rework() {
     let s = lab("repo");

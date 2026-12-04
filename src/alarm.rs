@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::config::Config;
@@ -539,11 +539,31 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
     Ok(out)
 }
 
+/// The head of the meta key of every usage-limit mark (`<head><role addr>[:<job>]`).
+fn limited_head() -> String {
+    format!("{}:", names::AGENT_LIMITED_META)
+}
+
+/// The meta key of the usage-limit mark of `role` in `job` (None for the banto), which `hook::limited` writes and
+/// removes.
+pub(crate) fn limited_key(role: &Role, job: Option<&str>) -> String {
+    match job {
+        Some(job) => format!("{}{}:{job}", limited_head(), role.addr()),
+        None => format!("{}{}", limited_head(), role.addr()),
+    }
+}
+
+/// Whether the agent of `role` in `job` (None for the banto) has the usage-limit mark: its turn ended on a usage limit
+/// or an API error and it has had no normal turn since. Delivery sends nothing to it while this is true.
+pub fn is_limited(conn: &Connection, role: &Role, job: Option<&str>) -> Res<bool> {
+    Ok(crate::ledger::meta_get(conn, &limited_key(role, job))?.is_some())
+}
+
 /// A role whose turn ended on a usage limit or an API error (the meta marks [`names::AGENT_LIMITED_META`] of
 /// `hook::limited`), with no normal turn after it: the banto, or a lead, worker or reviewer of a job that is not done
 /// (a worker or reviewer only while its task is neither removed nor merged).
 fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
-    let head = format!("{}:", names::AGENT_LIMITED_META);
+    let head = limited_head();
     let rows = l.read(|tx| {
         let mut st = tx.prepare(
             "SELECT json_extract(m.value, '$.role'), json_extract(m.value, '$.job'),
