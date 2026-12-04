@@ -37,6 +37,7 @@ use crate::limits;
 use crate::message;
 use crate::names::{self, BIN};
 use crate::sdk;
+use crate::wake::{self, KickMemo};
 
 /// The headings a handoff note needs (`#` lines, in any order), as (English, Japanese). Both are read; the guidance shows
 /// the English ones.
@@ -506,7 +507,7 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
         if !sdk {
             // a terminal banto gets no turn here; the watcher of the same SessionStart sees the mark and wakes it once (an SDK host
             // runs its own turns, so no mark for it)
-            crate::ledger::meta_put(tx, names::BANTO_KICK_META, sid)?;
+            wake::put_kick(tx, sid, KickMemo::Carried)?;
         }
         message::event(
             tx,
@@ -557,7 +558,7 @@ fn clear_without_note(root: &Path, env: &Env, me: &str, sid: &str) -> Res<Option
     let Some(text) = text else {
         return Ok(None);
     };
-    l.write_quiet(|tx| crate::ledger::meta_put(tx, names::BANTO_KICK_META, sid))?;
+    l.write_quiet(|tx| wake::put_kick(tx, sid, KickMemo::Missing))?;
     Ok(Some(format!(
         "{BIN} wake: this conversation started after /clear with no handoff memo. {text}"
     )))

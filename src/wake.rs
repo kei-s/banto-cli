@@ -46,7 +46,38 @@ pub enum WakeReason {
     /// Held jobs' PRs changed ([`heldpr::wake`]; the reader `bnt hook held-pr` writes what it read)
     HeldPr(HeldWake),
     /// The mark for waking up again after /clear ([`names::BANTO_KICK_META`]) holds this conversation's session_id
-    Kick { session: String },
+    Kick { session: String, memo: KickMemo },
+}
+
+/// Whether the /clear that placed the kick mark carried a handoff memo into the new conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KickMemo {
+    /// The memo is in the new conversation's context (`bnt banto handoff` before the /clear)
+    Carried,
+    /// No memo: the conversation was told only of the unread messages
+    Missing,
+}
+
+/// The value of the kick mark for `session`.
+fn kick_value(session: &str, memo: KickMemo) -> String {
+    match memo {
+        KickMemo::Carried => session.to_string(),
+        KickMemo::Missing => format!("{session}{}", names::BANTO_KICK_NO_MEMO),
+    }
+}
+
+/// Places the kick mark for `session` (the watcher of that conversation wakes it once).
+pub fn put_kick(conn: &Connection, session: &str, memo: KickMemo) -> Res<()> {
+    ledger::meta_put(conn, names::BANTO_KICK_META, &kick_value(session, memo))
+}
+
+/// Removes the kick mark while it still holds `session`. true when it was removed
+pub fn del_kick(conn: &Connection, session: &str) -> Res<bool> {
+    let mut gone = false;
+    for memo in [KickMemo::Carried, KickMemo::Missing] {
+        gone |= ledger::meta_del_if(conn, names::BANTO_KICK_META, &kick_value(session, memo))?;
+    }
+    Ok(gone)
 }
 
 /// The unread messages to the banto, and those among them that trigger a wake.
@@ -169,7 +200,7 @@ pub fn again(l: &mut Ledger, env: &Env, now: i64, r: &WakeReason) -> Res<Option<
         WakeReason::HeldPr(_) => l
             .read(|tx| heldpr::wake(tx, now, minute))?
             .map(WakeReason::HeldPr),
-        WakeReason::Kick { session } => l.read(|tx| kick(tx, session))?,
+        WakeReason::Kick { session, .. } => l.read(|tx| kick(tx, session))?,
     })
 }
 
@@ -196,9 +227,7 @@ pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<boo
         WakeReason::Rewake(r) => askrelay::mark_rewoken(conn, &r.asks, now)?,
         WakeReason::Queue(c) => queue::mark_woken(conn, c)?,
         WakeReason::HeldPr(h) => heldpr::mark_woken(conn, &h.items, actor)?,
-        WakeReason::Kick { session } => {
-            return ledger::meta_del_if(conn, names::BANTO_KICK_META, session);
-        }
+        WakeReason::Kick { session, .. } => return del_kick(conn, session),
     }
     Ok(true)
 }
@@ -240,13 +269,16 @@ fn waker_key(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> Res<&
 
 /// The kick when the wake-up mark holds `session`.
 fn kick(conn: &Connection, session: &str) -> Res<Option<WakeReason>> {
-    Ok(
-        (ledger::meta_get(conn, names::BANTO_KICK_META)?.as_deref() == Some(session)).then(|| {
-            WakeReason::Kick {
-                session: session.to_string(),
-            }
-        }),
-    )
+    let Some(v) = ledger::meta_get(conn, names::BANTO_KICK_META)? else {
+        return Ok(None);
+    };
+    let memo = [KickMemo::Carried, KickMemo::Missing]
+        .into_iter()
+        .find(|m| v == kick_value(session, *m));
+    Ok(memo.map(|memo| WakeReason::Kick {
+        session: session.to_string(),
+        memo,
+    }))
 }
 
 /// A redelivery the watcher handed to a child process and the child has not recorded yet: when, and how many attempts
