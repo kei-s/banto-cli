@@ -89,6 +89,48 @@ fn ask_is_put_only_by_sdk_banto_on_ledger_channel() {
     assert!(qs[0]["question"].as_str().unwrap().starts_with(JOB), "{qs}");
 }
 
+/// `dev seed-ask` puts an open ask of a job with no SDK banto and the default config, and `ask list --json` shows it
+#[test]
+fn dev_seed_ask_puts_an_open_ask_without_sdk_banto() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    run(
+        s.dev().args([
+            "dev",
+            "seed-ask",
+            "--job",
+            JOB,
+            "--question",
+            "Q",
+            "--option",
+            "A=desc",
+            "--option",
+            "B",
+        ]),
+        None,
+    )
+    .ok();
+    let o = run(s.cmd().args(["ask", "list", "--json"]), None);
+    let v: Value = serde_json::from_str(o.ok().stdout.trim()).unwrap();
+    let asks = v["asks"].as_array().unwrap();
+    assert_eq!(asks.len(), 1, "{v}");
+    let a = &asks[0];
+    assert_eq!(
+        (&a["job"], &a["state"]),
+        (&Value::from(JOB), &Value::from("open")),
+        "{v}"
+    );
+    let q = &a["questions"][0];
+    assert_eq!(q["question"], format!("{JOB}: Q"), "{v}");
+    let labels: Vec<&str> = q["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["A", "B"], "{v}");
+}
+
 /// `ask --json` prints one JSON with the head: refused, posted false with the reason word and a null ask; put, posted
 /// true with the ask; put again, rerun true
 #[test]
@@ -248,6 +290,162 @@ fn answered_declare_ask_is_relayed_by_the_inbox_line() {
         )
         .unwrap();
     assert_eq!(got.trim(), "hold and end");
+}
+
+const UUID_A: &str = "0a1b2c3d-0000-4000-8000-00000000000a";
+const UUID_B: &str = "0a1b2c3d-0000-4000-8000-00000000000b";
+
+/// The banto's SDK conversation (generation 3, the caller's session) with its host at `sock`, and a question from the
+/// lead; returns the message id.
+fn conv_banto_with_question(s: &Sandbox, sock: &std::path::Path) -> i64 {
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock, state, state_at)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 3, '/work', ?3, 'idle', 1)",
+            rusqlite::params![BANTO_SID, BANTO_TERM, sock.to_string_lossy()],
+        )
+        .unwrap();
+    run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .message_id()
+}
+
+fn ask_of(s: &Sandbox, label: &str) -> Value {
+    let o = run(ledger_banto(s).args(["show", label, "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.lines().next().unwrap()).unwrap();
+    v["ask"].clone()
+}
+
+fn mark(uuid: &str) -> Value {
+    serde_json::json!({"term": BANTO_TERM, "session_id": BANTO_SID, "epoch": "3", "uuid": uuid})
+}
+
+/// `ask --conv <uuid>` needs no turn from the host: it marks the ask with the banto's conversation and that uuid, and a
+/// rerun keeps the first mark. A uuid not in the 8-4-4-4-12 form is exit 2 and puts nothing.
+#[test]
+fn ask_conv_with_uuid_marks_the_ask() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    let q = conv_banto_with_question(&s, &h.path);
+    let q = q.to_string();
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &q, "--conv", "not-a-uuid"]),
+        None,
+    )
+    .fails(2);
+    run(
+        ledger_banto(&s).args(["ask", "--conv", UUID_A, "--ref", &q]),
+        None,
+    )
+    .ok();
+    assert_eq!(ask_of(&s, "a1")["conv"], mark(UUID_A));
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &q, &format!("--conv={UUID_B}")]),
+        None,
+    )
+    .ok();
+    assert_eq!(ask_of(&s, "a1")["conv"], mark(UUID_A));
+    let n: i64 = s
+        .db()
+        .query_row("SELECT count(*) FROM asks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// A bare `--conv` takes the uuid of the host's turn: `text_uuid`, else `assistant_uuid`
+#[test]
+fn ask_bare_conv_takes_the_turn_uuid_of_the_host() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    let q = conv_banto_with_question(&s, &h.path);
+    h.set_state("session_id", Value::from(BANTO_SID));
+    h.set_state(
+        "turn",
+        serde_json::json!({"input_id": "i1", "text_uuid": UUID_A, "assistant_uuid": UUID_B}),
+    );
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &q.to_string(), "--conv"]),
+        None,
+    )
+    .ok();
+    assert_eq!(ask_of(&s, "a1")["conv"], mark(UUID_A));
+    h.set_state(
+        "turn",
+        serde_json::json!({"input_id": "i1", "text_uuid": null, "assistant_uuid": UUID_B}),
+    );
+    run(
+        ledger_banto(&s).args([
+            "ask",
+            "--question",
+            "which?",
+            "--option",
+            "x",
+            "--option",
+            "y",
+            "--conv",
+            "--json",
+        ]),
+        None,
+    )
+    .ok();
+    assert_eq!(ask_of(&s, "a2")["conv"], mark(UUID_B));
+}
+
+/// `--conv` that cannot make the mark is exit 5 and puts nothing: a bare one with no turn uuid or no host answer, a host
+/// that runs another session, and a caller that is not the banto's conversation
+#[test]
+fn ask_conv_without_a_mark_is_refused() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    let q = conv_banto_with_question(&s, &h.path).to_string();
+    let n = |s: &Sandbox| -> i64 {
+        s.db()
+            .query_row("SELECT count(*) FROM asks", [], |r| r.get(0))
+            .unwrap()
+    };
+    run(ledger_banto(&s).args(["ask", "--ref", &q, "--conv"]), None).fails(5);
+    h.set_state(
+        "turn",
+        serde_json::json!({"input_id": "i1", "text_uuid": null, "assistant_uuid": null}),
+    );
+    run(ledger_banto(&s).args(["ask", "--ref", &q, "--conv"]), None).fails(5);
+    h.set_state("session_id", Value::from("session-other"));
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &q, "--conv", UUID_A]),
+        None,
+    )
+    .fails(5);
+    run(
+        ledger_banto(&s)
+            .env("CLAUDE_CODE_SESSION_ID", "session-other")
+            .args(["ask", "--ref", &q, "--conv", UUID_A]),
+        None,
+    )
+    .fails(5);
+    drop(h);
+    run(ledger_banto(&s).args(["ask", "--ref", &q, "--conv"]), None).fails(5);
+    assert_eq!(n(&s), 0);
+}
+
+/// An ask without `--conv` has `"conv": null` in `ask list --json`
+#[test]
+fn ask_without_conv_lists_null_conv() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    let q = conv_banto_with_question(&s, &h.path);
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &q.to_string()]),
+        None,
+    )
+    .ok();
+    let o = run(ledger_banto(&s).args(["ask", "list", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.lines().next().unwrap()).unwrap();
+    let a = v["asks"][0].as_object().unwrap();
+    assert_eq!(a.get("conv"), Some(&Value::Null), "{v}");
 }
 
 /// A claim with an --epoch other than the row's generation is exit 7 and the row stays; a matching one writes the owner and registers the banto.

@@ -2267,6 +2267,28 @@ fn show_answer_line_picks_approvals() {
     run(s.banto().args(["show", &i, "--answer-line", "1=1"]), None).fails(2);
 }
 
+/// `show <ID> --answer-line`: an option that says `--approve merge, install` (a space after the comma) gives both.
+#[test]
+fn show_answer_line_reads_approvals_after_comma_and_space() {
+    let s = Sandbox::seeded();
+    let body = "Background\n\n\
+        ## Decision 1: Ship\n- Decide: whether to ship\n- Options: A) ship (--approve merge, install) / B) wait\n- Recommend: A\n- Why: fast\n- If not chosen: wait\n";
+    let q = post_lead(&s, "question", body).message_id();
+    let o = run(
+        s.banto()
+            .args(["show", &q.to_string(), "--answer-line", "1=1"]),
+        None,
+    );
+    o.ok();
+    assert!(
+        o.stdout.contains(&format!(
+            "post answer {q} --choice 1=1 --approve merge,install"
+        )),
+        "{}",
+        o.stdout
+    );
+}
+
 /// On a declaration info, `show --answer-line 1=1|1=2` prints a `post answer` line that bnt takes, and it writes the
 /// chosen word as the answer; any other choice is a usage error.
 #[test]

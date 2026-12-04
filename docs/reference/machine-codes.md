@@ -46,7 +46,7 @@ The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON 
 When a command that accepts `--json` is run with `--json` and fails, bnt prints exactly one JSON line to stdout:
 
 ```json
-{"schema":"1.11","json":3,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
+{"schema":"1.12","json":3,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
 ```
 
 - `ok`: always `false` in this shape
@@ -64,6 +64,19 @@ Always one JSON line, success or failure: head + `posted` (bool), `notified` (bo
 ### `ask --json` / `ask answer --json`
 
 Head + `posted`, (`notified`, `rerun` for `ask answer`), `reason`, `ask`. Same `reason` rule.
+
+### The `ask` object
+
+`open_asks[]` of `status --json`, `ask` of `show a<N> --json`, `asks[]` of `ask list --json` and `ask` of the two shapes
+above are one object (`ask::ask_json`). Its key `conv` (ledger 1.12) is always there: `null` for an ask put without
+`--conv`, otherwise the conversation bubble the ask came from:
+
+| key | type | meaning |
+|---|---|---|
+| `term` | string | the terminal name of the banto's Agent SDK conversation |
+| `session_id` | string | the session of that conversation |
+| `epoch` | string | its generation (`convs.epoch`, as a string) |
+| `uuid` | string | the bubble's uuid (8-4-4-4-12 hex) |
 
 ## Exit codes
 

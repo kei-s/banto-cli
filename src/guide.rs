@@ -2414,7 +2414,7 @@ pub fn lead_docs(phase: &str, r: &JobFull) -> Vec<&'static str> {
             names::LEAD_FINISH_DOC,
         ],
         "final-ready" => vec![names::LEAD_DECISION_DOC, names::LEAD_FINISH_DOC],
-        "awaiting-final" | "waiting" | "closing" => vec![names::LEAD_FINISH_DOC],
+        "awaiting-final" | "waiting" | "closing" | "declare-hold" => vec![names::LEAD_FINISH_DOC],
         _ => Vec::new(),
     }
 }
@@ -2564,6 +2564,22 @@ fn lead_step(
             .help("finish"));
         }
         JobState::Starting | JobState::Active | JobState::Held | JobState::Done => {}
+    }
+    // the banto answered the declaration info "hold and end" (a held job returned above; a reopened one counts only
+    // newer answers)
+    if let Some((d, message::DeclareAnswer::HoldAndEnd)) = message::last_declare_answer(conn, job)?
+    {
+        return Ok(Next::new(
+            "declare-hold",
+            format!(
+                "the answer to declaration info {d} is \"{}\"",
+                message::DeclareAnswer::HoldAndEnd.word()
+            ),
+            format!(
+                "stop the work (start no more workers) and cat notice.md | {BIN} finish hold --result abort"
+            ),
+        )
+        .help("finish"));
     }
     if let Some(n) = blocked_next(blocked) {
         return Ok(n);

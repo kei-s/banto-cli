@@ -254,6 +254,63 @@ pub fn is_declare(conn: &Connection, id: i64, kind: MessageKind, body: &str) -> 
         && (is_declare_info(kind, body) || has_mark(conn, id, MarkKind::Declare)?))
 }
 
+/// The banto's answer to a declaration info ([`names::DECLARE_ANSWERS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclareAnswer {
+    /// go on with the widened scope
+    Continue,
+    /// stop the work and `finish hold`
+    HoldAndEnd,
+}
+
+impl DeclareAnswer {
+    /// Reads an answer body (decided here only): the first non-empty line, spaces around it ignored, equals one of
+    /// [`names::DECLARE_ANSWERS`] (ASCII case ignored). None for any other text.
+    pub fn parse(body: &str) -> Option<DeclareAnswer> {
+        let first = body.lines().map(str::trim).find(|l| !l.is_empty())?;
+        [DeclareAnswer::Continue, DeclareAnswer::HoldAndEnd]
+            .into_iter()
+            .find(|a| a.word().eq_ignore_ascii_case(first))
+    }
+
+    /// The word of the answer.
+    pub fn word(self) -> &'static str {
+        match self {
+            DeclareAnswer::Continue => names::DECLARE_ANSWERS[0],
+            DeclareAnswer::HoldAndEnd => names::DECLARE_ANSWERS[1],
+        }
+    }
+}
+
+/// The banto's last answer to a declaration info of the job's lead since the job was last held: the declaration info's
+/// ID and the answer read by [`DeclareAnswer::parse`] (None when no declaration info was answered since, or the last
+/// answer is not one of the words). A hold acts on the answers before it, so a reopened job starts clean.
+pub fn last_declare_answer(conn: &Connection, job: &str) -> Res<Option<(i64, DeclareAnswer)>> {
+    let mut st = conn.prepare(
+        "SELECT d.id, d.kind, d.body, a.body FROM messages a JOIN messages d ON d.id = a.ref
+         WHERE a.job=?1 AND a.kind='answer' AND a.recipient='lead' AND d.kind='info' AND d.sender='lead'
+           AND a.created_at > COALESCE((SELECT max(at) FROM events WHERE job=?1 AND ev='transition'
+             AND json_extract(data, '$.to')='held'), -1)
+         ORDER BY a.id DESC",
+    )?;
+    let rows = st
+        .query_map(params![job], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, MessageKind>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, kind, body, answer) in rows {
+        if is_declare(conn, id, kind, &body)? {
+            return Ok(DeclareAnswer::parse(&answer).map(|a| (id, a)));
+        }
+    }
+    Ok(None)
+}
+
 /// The events marks of one message (one entry of [`MessageMarks`]). code is the machine code: the `code` of a
 /// [`names::MESSAGE_CODE_EVENT`] or the `kind` of a [`names::ROUTINE_KIND_EVENT`], from the row with the smallest seq
 /// (its type is checked when it is read).
