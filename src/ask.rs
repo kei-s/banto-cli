@@ -1016,7 +1016,11 @@ pub fn inbox_lines(conn: &Connection, asks: &[Ask]) -> Res<Vec<String>> {
 
 /// Whether a decision of the ref message has an approval ("- Approval:").
 fn needs_approval(m: Option<&message::MessageRow>) -> bool {
-    m.is_some_and(|m| message_decisions(m).iter().any(|p| !p.approve.is_empty()))
+    m.is_some_and(|m| {
+        message_decisions(m)
+            .iter()
+            .any(|p| !p.approvals().is_empty())
+    })
 }
 
 /// The shape of an ask (the same in `open_asks[]`, `asks[]`, `ask` of `show a<N> --json` and `ask` of

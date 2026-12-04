@@ -451,13 +451,14 @@ fn status_json_all_no_hc_keys_and_read_only() {
     assert_eq!(om[0]["kind"], "question");
     assert_eq!(om[0]["needs_answer"], true);
     assert_eq!(om[0]["first_line"], "I want to ask");
-    // the decisions have every item, the same as show <message ID> --json (old messages too have approve and recommend_index)
+    // the decisions have every item, the same as show <message ID> --json (old messages too have approve (null: not
+    // written) and recommend_index)
     assert_eq!(
         om[0]["decisions"],
         serde_json::json!([{
             "n": 1, "title": "Title1", "decide": "what", "options": ["Plan A", "Plan B"],
             "recommend": "Plan A", "reason": "fast", "if_not": "go with Plan A",
-            "approve": [], "recommend_index": null
+            "approve": null, "recommend_index": null
         }])
     );
     for p in om[0]["decisions"].as_array().unwrap() {
@@ -974,13 +975,14 @@ fn decision_body(options: &str, recommend: &str, extra: &str, history: &str) -> 
 #[test]
 fn decision_approve_reaches_ledger_show_and_open_message() {
     let s = Sandbox::seeded();
-    // (kind, body, approve, recommend_index (None: not checked))
-    let mut cases: Vec<(&str, String, Vec<&str>, Option<Value>)> = vec![
+    // (kind, body, approve (None: null), recommend_index (None: not checked))
+    type Case<'a> = (&'a str, String, Option<Vec<&'a str>>, Option<Value>);
+    let mut cases: Vec<Case> = vec![
         // --approve in an option
         (
             "final",
             decision_body("A) merge it (--approve merge) / B) wait", "A", "", ""),
-            vec!["merge"],
+            Some(vec!["merge"]),
             Some(1.into()),
         ),
         // comma-separated; in the order of APPROVALS, not the order found
@@ -992,17 +994,17 @@ fn decision_approve_reaches_ledger_show_and_open_message() {
                 "",
                 "",
             ),
-            vec!["merge", "install"],
+            Some(vec!["merge", "install"]),
             Some(2.into()),
         ),
-        // a question without it is []; a recommendation that cannot be bound is null
+        // a question without it is null (not written); a recommendation that cannot be bound is null
         (
             "question",
             decision_body("fast / cheap", "either is fine", "", ""),
-            vec![],
+            None,
             Some(Value::Null),
         ),
-        // a final with --approve only in the history, recommendation or reason is []; the recommendation binds by its head label "A"
+        // a final with --approve only in the history, recommendation or reason is null; the recommendation binds by its head label "A"
         (
             "final",
             decision_body(
@@ -1011,7 +1013,7 @@ fn decision_approve_reaches_ledger_show_and_open_message() {
                 "",
                 "got --approve merge in the previous final",
             ),
-            vec![],
+            None,
             Some(1.into()),
         ),
         // the explicit line comes first (--approve merge in an option is not picked up); the recommendation is the option's text
@@ -1023,14 +1025,14 @@ fn decision_approve_reaches_ledger_show_and_open_message() {
                 "- Approval: install\n",
                 "",
             ),
-            vec!["install"],
+            Some(vec!["install"]),
             Some(1.into()),
         ),
         // ideographic comma and space separators
         (
             "question",
             decision_body("A / B", "A", "- Approval: install、 merge\n", ""),
-            vec!["merge", "install"],
+            Some(vec!["merge", "install"]),
             None,
         ),
     ];
@@ -1052,7 +1054,7 @@ fn decision_approve_reaches_ledger_show_and_open_message() {
                     line,
                     &format!("history {kind}"),
                 ),
-                vec![],
+                Some(vec![]),
                 None,
             ));
         }

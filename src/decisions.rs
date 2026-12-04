@@ -8,7 +8,7 @@
 //! - Why: …
 //! - If not chosen: …
 //! - Approval: merge, install (optional; without it, taken from `--approve X` in the options; "none" is [], and
-//!   "none (a note)" is fine too)
+//!   "none (a note)" is fine too; with neither, the decisions JSON has `"approve": null`)
 //!
 //! ## History
 //! … (required for final, optional for question; after the decisions)
@@ -60,13 +60,21 @@ pub struct Decision {
     pub recommend: String,
     pub reason: String,
     pub if_not: String,
-    /// the kinds of `--approve` the answer needs (only values of [`APPROVALS`], in that order, without duplicates); [] for
-    /// old messages
+    /// the kinds of `--approve` the answer needs (only values of [`APPROVALS`], in that order, without duplicates); None
+    /// when the decision says nothing about approval (no "Approval" line and no `--approve` in the options) and for old
+    /// messages. Read it through [`Decision::approvals`], where None needs no approval like [].
     #[serde(default)]
-    pub approve: Vec<String>,
+    pub approve: Option<Vec<String>>,
     /// the number of the option the recommendation points to (from 1); None when it cannot be tied, and for old messages
     #[serde(default)]
     pub recommend_index: Option<u32>,
+}
+
+impl Decision {
+    /// The kinds of `--approve` the answer needs; [] when the decision says nothing about approval.
+    pub fn approvals(&self) -> &[String] {
+        self.approve.as_deref().unwrap_or_default()
+    }
 }
 
 /// A failure to parse decisions. `Approve` is an unknown or empty value in "Approval" or in the `--approve` of an option
@@ -202,8 +210,8 @@ fn finish(mut d: Draft) -> Result<Decision, ParseError> {
         .into());
     }
     let approve = match explicit {
-        Some(v) => approve_explicit(d.n, &v)?,
-        None => approve_in_options(d.n, &vals[1])?,
+        Some(v) => Some(approve_explicit(d.n, &v)?),
+        None => Some(approve_in_options(d.n, &vals[1])?).filter(|a| !a.is_empty()),
     };
     let recommend_index = recommend_index(&vals[2], &options);
     let mut it = vals.into_iter();
@@ -329,7 +337,7 @@ pub fn answer_approvals(
         if !in_opt.is_empty() {
             got.extend(in_opt);
         } else if p.recommend_index == Some(*k) {
-            got.extend(p.approve.iter().cloned());
+            got.extend(p.approvals().iter().cloned());
         }
     }
     Ok(APPROVALS
@@ -641,6 +649,17 @@ mod tests {
     }
 
     #[test]
+    fn approve_unsaid_is_null_and_none_is_empty() {
+        let none = OK.replace(
+            "- 選ばない場合: x\n",
+            "- 選ばない場合: x\n- Approval: none\n",
+        );
+        let v = serde_json::to_value(parse(&none, true).unwrap()).unwrap();
+        assert_eq!(v[0]["approve"], serde_json::Value::Null);
+        assert_eq!(v[1]["approve"], serde_json::json!([]));
+    }
+
+    #[test]
     fn approve_none_then_prose_after_blank() {
         let body = "\
 ## 判断点 1: 順
@@ -662,7 +681,7 @@ mod tests {
 ## 経緯・試験詳細
 ";
         let p = parse(body, true).unwrap();
-        assert_eq!(p[0].approve, Vec::<String>::new());
+        assert_eq!(p[0].approve, Some(Vec::new()));
     }
 
     #[test]
@@ -759,7 +778,7 @@ mod tests {
             vec!["A: 作る", "B: 残す --approve merge 後で直す", "C: やめる"]
         );
         assert_eq!(p[0].recommend_index, Some(2));
-        assert_eq!(p[0].approve, vec!["merge"]);
+        assert_eq!(p[0].approve, Some(vec!["merge".to_string()]));
     }
 
     #[test]
@@ -781,7 +800,7 @@ mod tests {
     fn old_json_reads_with_defaults() {
         let old = r#"[{"n":1,"title":"t","decide":"d","options":["a"],"recommend":"a","reason":"r","if_not":"i"}]"#;
         let p: Vec<Decision> = serde_json::from_str(old).unwrap();
-        assert!(p[0].approve.is_empty());
+        assert_eq!(p[0].approve, None);
         assert_eq!(p[0].recommend_index, None);
         let v = serde_json::to_value(&p).unwrap();
         assert!(v[0]["recommend_index"].is_null());

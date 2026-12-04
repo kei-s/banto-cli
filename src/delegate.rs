@@ -349,7 +349,7 @@ pub fn check_answer(
 ) -> Res<()> {
     let wanted: Vec<&str> = pts
         .iter()
-        .flat_map(|p| p.approve.iter().map(String::as_str))
+        .flat_map(|p| p.approvals().iter().map(String::as_str))
         .collect();
     let lack: Vec<&str> = kinds
         .iter()
@@ -549,13 +549,13 @@ pub fn offer_line(l: &mut Ledger, cfg: &Config, m: &MessageRow, today: &str) -> 
         return None;
     }
     let pts: Vec<Decision> = serde_json::from_str(m.decisions.as_deref()?).ok()?;
-    if pts.is_empty() || pts.iter().any(|p| p.approve.is_empty()) {
+    if pts.is_empty() || pts.iter().any(|p| p.approvals().is_empty()) {
         return None;
     }
     let mut kinds: Vec<&str> = Vec::new();
     for k in pts
         .iter()
-        .flat_map(|p| p.approve.iter().map(String::as_str))
+        .flat_map(|p| p.approvals().iter().map(String::as_str))
     {
         if !kinds.contains(&k) {
             kinds.push(k);

@@ -1873,7 +1873,7 @@ pub(crate) fn check_answer_approvals(
         let in_opts =
             decisions::approve_in_options(p.n, &p.options.join(" / ")).unwrap_or_default();
         let lack: Vec<&str> = p
-            .approve
+            .approvals()
             .iter()
             .map(String::as_str)
             .filter(|x| !given.contains(x) && !in_opts.iter().any(|o| o == x))
