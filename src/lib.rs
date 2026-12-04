@@ -8,6 +8,7 @@ pub mod askdel;
 pub mod askrelay;
 pub mod backlog;
 pub mod basesha;
+pub mod branchrule;
 pub mod brief;
 pub mod briefcheck;
 pub mod bundle;

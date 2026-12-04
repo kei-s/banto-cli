@@ -653,10 +653,20 @@ pub const HOOK_USER_PROMPT: &str = "user-prompt";
 /// StopFailure; people do not run it). The mark is meta [`AGENT_LIMITED_META`].
 pub const HOOK_STOP_FAILURE: &str = "stop-failure";
 
+/// The hook that tells the banto once when a bound lead, worker or reviewer waits on a Claude Code permission prompt
+/// (`bnt hook <this>`; Claude Code's Notification, matcher `permission_prompt`; people do not run it). The mark is meta
+/// [`AGENT_PROMPT_META`].
+pub const HOOK_NOTIFICATION: &str = "notification";
+
 /// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on a usage limit or an API error.
 /// The value is JSON `{"at", "role", "job", "error"}`; a later Stop or UserPromptSubmit of the same role removes it, and
 /// `alarm::collect` shows [`ALARM_AGENT_LIMITED`] while it is there.
 pub const AGENT_LIMITED_META: &str = "agent_limited";
+
+/// The head of the meta key `<this>:<role addr>:<job>` of a role whose agent waits on a permission prompt and the banto
+/// was told of it. The value is JSON `{"at", "role", "job", "message"}` (the ID of the waking info); the next tool call,
+/// Stop or UserPromptSubmit of the same role removes it, so the next prompt is told again.
+pub const AGENT_PROMPT_META: &str = "agent_prompt";
 
 /// The events `ev` of a button answer of the banto (data `{"session","tool_use_id","answers":[{"question","answer"}]}`).
 pub const ASK_ANSWER_EVENT: &str = "ask-answer";
@@ -1080,8 +1090,9 @@ pub const STOPPED_MARK: &str = "Stopped: ";
 pub const NOT_YET_MARK: &str = "Not yet: ";
 /// The log of `bnt land` in the job's reports folder (one line per write; the output of the commands it ran).
 pub const LAND_LOG: &str = "land.log";
-/// The PR body `bnt land` writes in the job's reports folder when no `--file` is given.
-pub const LAND_PR_BODY: &str = "land-pr-body.md";
+/// The files of a target repository where its rules for PRs, commits and branches usually are (the lead reads them
+/// before it writes a PR title and body).
+pub const REPO_RULE_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"];
 
 /// The why words of `Stopped: <why>` of `bnt land` (docs/contributing/i18n-glossary.md).
 pub mod land_why {
@@ -1117,8 +1128,22 @@ pub mod land_why {
     pub const SYNC_MAX: &str = "sync-max";
     /// a message to the lead that is not a report arrived
     pub const MESSAGE: &str = "message";
-    /// a phase or step that land does not run (the lead's own step, or after the merge approval)
+    /// the PR step was reached without `--title` and `--file` (the lead writes them to the target repository's rules)
+    pub const PR_TEXT: &str = "pr-text";
+    /// a phase or step that land does not run (the lead's own step), or a step that did not move
     pub const PHASE: &str = "phase";
+    /// GitHub shows the PR conflicts with the base (DIRTY)
+    pub const PR_CONFLICT: &str = "pr-conflict";
+    /// a required check of the PR failed or was cancelled
+    pub const CHECKS_FAILED: &str = "checks-failed";
+    /// the PR was closed without merging
+    pub const PR_CLOSED: &str = "pr-closed";
+    /// auto-merge of the PR was turned off
+    pub const AUTO_OFF: &str = "auto-off";
+    /// a new review or comment on the PR
+    pub const PR_FEEDBACK: &str = "pr-feedback";
+    /// auto-merge is on and the PR did not merge within the land: hand the wait over to `bnt finish hold`
+    pub const HOLD: &str = "hold";
 }
 
 /// The form of one line of the project record pitfalls.md (next names it in phases final-ready and awaiting-final;
@@ -1133,3 +1158,15 @@ pub const POSTED_MARK: &str = "Posted: ";
 /// The head of a delegation line in the banto's inbox (`Delegation: <name> (until <deadline>): bnt post answer …`;
 /// tests read the line by this mark).
 pub const DELEGATE_MARK: &str = "Delegation: ";
+
+/// `bnt branch-rule <repo>` (anyone, read-only): the branch naming rule of a target repository from its docs and its
+/// GitHub rulesets, in fixed lines (src/cli/branchrule.rs).
+pub const BRANCH_RULE_CMD: &str = "branch-rule";
+/// The head of the line that names where a rule line was found (`<file>:<line>`; the `Rule: ` line follows).
+pub const RULE_SOURCE_MARK: &str = "Rule-source: ";
+/// The head of a rule line found in the docs (or `none`).
+pub const RULE_MARK: &str = "Rule: ";
+/// The head of a branch name pattern of the GitHub rulesets (or `none`, or `unknown (<reason>)`).
+pub const PATTERN_MARK: &str = "Pattern: ";
+/// The head of the name `bnt start` gives without `--branch`.
+pub const DEFAULT_MARK: &str = "Default: ";

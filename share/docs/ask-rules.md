@@ -14,7 +14,7 @@
 - It stops only for overlaps that involve a kind other than repo: declare refuses with exit 12. Then ask the banto with a question (the source of truth for which overlaps stop is the output of `bnt declare` and `bnt help`)
 
 ## Go on without asking (no info needed)
-- Merging into and merging in from the integration branch (`banto/<theme>`), and an ordinary push to the same PR
+- Merging into and merging in from the integration branch (the job's `jobs.branch`: the `branch` that `bnt show <job> --json` prints), and an ordinary push to the same PR
 - Running the verification again (up to once)
 - Cleaning up the worktrees, branches and terminals you made
 - Checks such as "may I go on?"

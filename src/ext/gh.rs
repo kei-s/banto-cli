@@ -1,4 +1,5 @@
-//! gh tools ([`gh_bin`], [`gh_ok`]) and reading `gh pr view` ([`pr_view`], [`PrView`]).
+//! gh tools ([`gh_bin`], [`gh_ok`]) and reading `gh pr view` ([`pr_view`], [`PrView`]) and the required checks of a PR
+//! ([`pr_watch`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ pub fn gh_json(r: &Ran, what: &str) -> Res<Value> {
 }
 
 /// The fields that `gh pr view` reads (shared by wait --pr, the merge-wait of next, install, sync and automerge enable).
-pub const PR_VIEW_FIELDS: &str = "state,mergeStateStatus,autoMergeRequest,mergeCommit,headRefOid,statusCheckRollup,reviewDecision,reviews,comments";
+pub const PR_VIEW_FIELDS: &str = "state,mergeStateStatus,autoMergeRequest,mergeCommit,headRefOid,statusCheckRollup,reviews,comments";
 
 /// The author_association values that count (also bots and the author that is the gh login).
 pub const FEEDBACK_ASSOC: &[&str] = &["OWNER", "MEMBER", "COLLABORATOR"];
@@ -149,20 +150,9 @@ pub fn check_name(c: &Value) -> &str {
         .unwrap_or("?")
 }
 
-/// True when a statusCheckRollup entry passed (conclusion, or the StatusContext state when empty, is one of
-/// [`CHECK_PASSED`]).
-pub fn check_passed(c: &Value) -> bool {
-    let word = c
-        .get("conclusion")
-        .and_then(Value::as_str)
-        .filter(|w| !w.is_empty())
-        .or_else(|| c.get("state").and_then(Value::as_str))
-        .unwrap_or("");
-    CHECK_PASSED.contains(&word)
-}
-
-/// Conclusions that count as passed (GitHub's required checks also count NEUTRAL and SKIPPED as passed).
-pub const CHECK_PASSED: &[&str] = &["SUCCESS", "NEUTRAL", "SKIPPED"];
+/// The `bucket` words of `gh pr checks --json bucket` that count as a failed required check: `fail` (FAILURE, ERROR,
+/// TIMED_OUT, ACTION_REQUIRED) and `cancel` (CANCELLED, which GitHub does not count as passed either).
+pub const REQUIRED_FAILED_BUCKETS: &[&str] = &["fail", "cancel"];
 
 /// `state` of a PR in the JSON of gh (OPEN, CLOSED, MERGED; any other word, or none, is kept as it is).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,15 +220,17 @@ pub struct PrView {
     pub merge_commit: Option<String>,
     /// headRefOid
     pub head: Option<String>,
-    pub failed_checks: Vec<String>,
-    /// the names of the passed checks (the wait of a serial merge, [`PrView::serial_ready`])
-    pub passed_checks: Vec<String>,
-    /// the names of the checks that neither passed nor failed yet
-    pub pending_checks: Vec<String>,
+    /// the required checks that failed or were cancelled, `<name> (<bucket>)` ([`pr_watch`] sets it; empty from
+    /// [`pr_view`])
+    pub required_failed: Vec<String>,
+    /// the names of the required checks GitHub reports now ([`pr_watch`] sets it; empty from [`pr_view`] and when gh
+    /// reports none)
+    pub required_names: BTreeSet<String>,
+    /// the required checks read before for this head and missing now (`crate::flow::mark_missing` sets it from the
+    /// ledger): the PR is not read yet
+    pub required_missing: Vec<String>,
     /// the PR number ([`pr_view`] sets it; the JSON number is not read)
     pub number: u64,
-    /// reviewDecision (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED; empty when absent)
-    pub review_decision: String,
     /// reviews and comments, without bodies (thread replies, reviewThreads, are not read)
     pub feedback: Vec<FeedbackItem>,
 }
@@ -257,25 +249,6 @@ impl PrView {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let mut failed_checks = Vec::new();
-        let mut passed_checks = Vec::new();
-        let mut pending_checks = Vec::new();
-        if let Some(a) = v.get("statusCheckRollup").and_then(Value::as_array) {
-            for c in a {
-                if let Some(word) = check_failed_word(c) {
-                    // the names are outside text (the YAML on the PR branch, outside services): shown on one line. The names of passed
-                    // and pending checks are not changed, since they are matched against the required checks
-                    failed_checks.push(format!(
-                        "{} ({word})",
-                        crate::external::inline(check_name(c))
-                    ));
-                } else if check_passed(c) {
-                    passed_checks.push(check_name(c).to_string());
-                } else {
-                    pending_checks.push(check_name(c).to_string());
-                }
-            }
-        }
         let mut feedback = Vec::new();
         for (key, review) in [("reviews", true), ("comments", false)] {
             let Some(a) = v.get(key).and_then(Value::as_array) else {
@@ -293,11 +266,10 @@ impl PrView {
             auto_merge,
             merge_commit,
             head,
-            failed_checks,
-            passed_checks,
-            pending_checks,
+            required_failed: Vec::new(),
+            required_names: BTreeSet::new(),
+            required_missing: Vec::new(),
             number: 0,
-            review_decision: s("reviewDecision"),
             feedback,
         }
     }
@@ -318,11 +290,6 @@ impl PrView {
     /// Whether an item needs the gh login to decide its kind (not a bot, and an author_association that does not count).
     pub fn needs_login(&self) -> bool {
         self.feedback.iter().any(FeedbackItem::undecided)
-    }
-
-    /// The key that dedups a changes-requested review (it goes into the ids of pr-seen, one per head).
-    pub fn changes_requested_key(&self) -> String {
-        format!("changes-requested:{}", self.head.as_deref().unwrap_or("-"))
     }
 }
 
@@ -400,7 +367,7 @@ pub fn pr_view(gh: &Path, cwd: &Path, n: u64) -> Res<PrView> {
 }
 
 /// [`pr_view`] that carries the bot lookup in `bots` (so that a re-read in wait --pr does not read REST again).
-pub fn pr_view_with(gh: &Path, cwd: &Path, n: u64, bots: &mut BotLookup) -> Res<PrView> {
+fn pr_view_with(gh: &Path, cwd: &Path, n: u64, bots: &mut BotLookup) -> Res<PrView> {
     let v = gh_json(
         &gh_ok(
             gh,
@@ -414,6 +381,58 @@ pub fn pr_view_with(gh: &Path, cwd: &Path, n: u64, bots: &mut BotLookup) -> Res<
     view.number = n;
     bots.apply(gh, cwd, &mut view);
     Ok(view)
+}
+
+/// [`pr_view_with`] and the required checks ([`required_checks`]): what the waits for a PR judge with
+/// ([`PrView::change_in`]).
+pub fn pr_watch(gh: &Path, cwd: &Path, n: u64, bots: &mut BotLookup) -> Res<PrView> {
+    let mut view = pr_view_with(gh, cwd, n, bots)?;
+    (view.required_names, view.required_failed) = required_checks(gh, cwd, n);
+    Ok(view)
+}
+
+/// The names of the required checks of PR `n` and those whose bucket is in [`REQUIRED_FAILED_BUCKETS`], from
+/// `gh pr checks <n> --required --json name,bucket` (GitHub's isRequired for this PR, so bnt reads no branch protection
+/// or ruleset). The JSON decides, not the exit code: gh exits 1 on a failure and 8 while one is pending, and also 1 when
+/// the PR has no checks yet (no JSON). Output that is not JSON (no checks, a gh error) gives none: the waits then go on
+/// and read again. It does not tell that all required checks passed (gh leaves out a required check not reported yet,
+/// and for a moment after a rerun of one); whether the PR can merge is GitHub's mergeStateStatus.
+pub fn required_checks(gh: &Path, cwd: &Path, n: u64) -> (BTreeSet<String>, Vec<String>) {
+    let Ok(r) = run_ext(
+        gh,
+        &[
+            "pr",
+            "checks",
+            &n.to_string(),
+            "--required",
+            "--json",
+            "name,bucket",
+        ],
+        cwd,
+        gh_timeout(),
+    ) else {
+        return Default::default();
+    };
+    let Ok(Value::Array(a)) = serde_json::from_str::<Value>(r.stdout.trim()) else {
+        return Default::default();
+    };
+    let names = a
+        .iter()
+        .filter_map(|c| c.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    let failed = a
+        .iter()
+        .filter_map(|c| {
+            let bucket = c.get("bucket").and_then(Value::as_str)?;
+            REQUIRED_FAILED_BUCKETS.contains(&bucket).then(|| {
+                // the names are outside text (the YAML on the PR branch, outside services): shown on one line
+                let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
+                format!("{} ({bucket})", crate::external::inline(name))
+            })
+        })
+        .collect();
+    (names, failed)
 }
 
 /// The gh login (`gh api user` login). None when it cannot be read (then it goes on without the login match).

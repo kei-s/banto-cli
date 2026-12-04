@@ -1,5 +1,5 @@
-//! `bnt land` (lead): runs the lead's fixed steps before the merge approval in one command
-//! (docs/decisions/20261202-lead-land.md).
+//! `bnt land` (lead): runs the lead's fixed steps in one command, before and after the merge approval
+//! (docs/decisions/20261202-lead-land.md, docs/decisions/20261204-land-after-approval.md).
 //!
 //! - Each round reads the ledger again and picks the step from the lead's Next ([`guide::lead_next_of`], the typed
 //!   [`Act`]). It keeps no task state of its own
@@ -10,8 +10,13 @@
 //!   returns land while the verify goes on (the next land picks it up)
 //! - A step refused for lack of a VERIFY slot: land takes a seat in the queue and runs the step again as soon as it
 //!   has the reservation; it does not hand it back (spec/Slots.qnt LandRun, ReservedRuns)
-//! - merge, cleanup, sync and pr create are the same functions as the commands (the gates are theirs). Nothing after the
-//!   merge approval: those Next stop with `phase`
+//! - merge, cleanup, sync, pr create, automerge enable and merge --to-base are the same functions as the commands (the
+//!   gates are theirs: the approval and the approved head are checked there, never here)
+//! - After the approval it waits for the PR as `bnt wait --pr --message` does ([`wait::wait`] with a [`wait::PrWatch`]):
+//!   GitHub's change picks the step ([`crate::ext::gh::PrView::change_in`]): merged and behind (sync) and mergeable on
+//!   the serial path (automerge enable) go on; conflict, failed required checks, closed, auto-merge off and new reviews or
+//!   comments stop. With auto-merge on it reads the PR once and does not wait: nothing changed stops with `hold` (the
+//!   lead hands the wait over with `bnt finish hold`, which closes the lead's terminal and frees its slot)
 //! - It stops with `Stopped: <why>` (exit 17) where the lead must decide, and with `Not yet: ` (exit 16) at its limit
 
 use std::path::{Path, PathBuf};
@@ -22,7 +27,7 @@ use crate::context::{Ctx, Role, RoleKind};
 use crate::ctx::{Args, no_args, open_ctx};
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
-use crate::flow;
+use crate::flow::{self, PrChange};
 use crate::guide::{self, Act, Next, Reports, Step};
 use crate::ledger::Ledger;
 use crate::message::MessageKind;
@@ -45,6 +50,8 @@ struct Stop {
     lines: Vec<String>,
     /// the next step in place of the Next of next (the fix of a merge or sync conflict, …)
     next: Option<String>,
+    /// the hand-over to `bnt finish hold` is the first option (land again would stop the same way)
+    hold: bool,
 }
 
 impl Stop {
@@ -54,6 +61,7 @@ impl Stop {
             msg: msg.into(),
             lines: Vec::new(),
             next: None,
+            hold: false,
         }
     }
 }
@@ -68,8 +76,8 @@ enum End {
     NotYet(String),
     /// in the base: the Next of next (install, installed, base-merged)
     Merged,
-    /// a delivery shared the wait lock as land began or waited (it pushes the messages now): it returns at once and
-    /// leaves them to the push, as bnt wait does ([`Came::Sending`])
+    /// a delivery shared the wait lock as land began or waited (it may push the messages, or find it should not): it
+    /// returns at once and leaves them unread in the inbox or to the push, as bnt wait does ([`Came::Sending`])
     Sending,
 }
 
@@ -83,8 +91,9 @@ struct Land<'a> {
     /// the background form (`--timeout` at or above [`wait::BG_TIMEOUT_S`]): waits for the reviewer's report itself
     long: bool,
     poll: Duration,
-    title: Option<String>,
-    file: Option<PathBuf>,
+    /// the PR title and body file (`--title` and `--file` go together), written by the lead to the target repository's
+    /// rules; without them land stops before the PR ([`land_why::PR_TEXT`])
+    pr: Option<(String, PathBuf)>,
     log: PathBuf,
     /// the `Ran: ` lines
     ran: Vec<String>,
@@ -112,14 +121,20 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     // the same limit as the lead's bnt wait without --worker (wait::limit); the long limit marks the background form
     let secs = wait::limit(&Role::Lead, false, given);
     let long = secs >= wait::LONG_MAX_S;
-    let file = match a.val("file") {
-        Some(f) => Some(std::path::absolute(PathBuf::from(f)).map_err(|e| {
-            Fail::usage(
-                format!("cannot make the body file path absolute: {f} ({e})"),
-                "pass an absolute path to --file",
-            )
-        })?),
-        None => None,
+    let pr = match (a.val("title"), a.val("file")) {
+        (Some(t), Some(f)) => Some((
+            t.to_string(),
+            std::path::absolute(PathBuf::from(f)).map_err(|e| {
+                Fail::usage(
+                    format!("cannot make the body file path absolute: {f} ({e})"),
+                    "pass an absolute path to --file",
+                )
+            })?,
+        )),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(Fail::usage("--title and --file go together", usage));
+        }
     };
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(&[RoleKind::Lead], &format!("{BIN} {}", names::LAND_CMD))?;
@@ -145,8 +160,7 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(wait::POLL_MS),
         ),
-        title: a.val("title").map(str::to_string),
-        file,
+        pr,
         ran: Vec::new(),
         syncs: 0,
     };
@@ -272,14 +286,74 @@ impl Land<'_> {
                     }
                 }
                 Act::Integrate { local } => return self.integrate(l, local),
-                Act::Enable | Act::PrWait | Act::ToBase => {
-                    return Ok(End::Stop(Stop::new(
-                        land_why::PHASE,
-                        format!(
-                            "phase {} comes after the merge approval (land runs the steps before it)",
-                            n.phase
-                        ),
-                    )));
+                Act::Enable => {
+                    came = None;
+                    self.enable(l)?;
+                    did = Some(Act::Enable);
+                }
+                Act::ToBase => {
+                    came = None;
+                    let o = flow::merge_to_base(l, self.env, &self.ctx)?;
+                    let what = match (&o.merge, o.already) {
+                        (Some(m), false) => format!("merge commit {}", flow::short(m)),
+                        _ => format!("already in {}", o.base),
+                    };
+                    self.ran(&format!("{BIN} merge --to-base ({what})"));
+                    did = Some(Act::ToBase);
+                }
+                Act::PrWait(change) => {
+                    let wait = match &change {
+                        None | Some(PrChange::Merged) | Some(PrChange::Feedback(..)) => true,
+                        Some(c) => {
+                            came = None;
+                            if let Some(end) = self.pr_change(l, c)? {
+                                return Ok(end);
+                            }
+                            did = Some(Act::PrWait(change.clone()));
+                            false
+                        }
+                    };
+                    if wait {
+                        did = None;
+                        let job = self.job.clone();
+                        let watch = l.read(|tx| flow::watch_of(tx, &job))?;
+                        match self.wait_pr(l, &watch)? {
+                            None => return Ok(pr_quiet(&watch)),
+                            Some(Came::Sending) => return Ok(End::Sending),
+                            Some(Came::Pr(PrChange::Feedback(n, counts))) => {
+                                let mut s = Stop::new(
+                                    land_why::PR_FEEDBACK,
+                                    format!("a new review or comment on PR #{n}"),
+                                );
+                                s.lines = vec![
+                                    counts
+                                        .iter()
+                                        .map(|(k, c)| format!("{k} {c}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ];
+                                return Ok(End::Stop(s));
+                            }
+                            Some(Came::Message(u))
+                                if u.iter().any(|(_, k, ..)| *k != MessageKind::Report) =>
+                            {
+                                return Ok(End::Stop(Stop::new(
+                                    land_why::MESSAGE,
+                                    "a message to the lead arrived (the body is below)",
+                                )));
+                            }
+                            Some(c) if came.as_ref() == Some(&c) => {
+                                return Ok(End::Stop(Stop::new(
+                                    land_why::PHASE,
+                                    format!("the wait returned twice for the same thing ({c:?})"),
+                                )));
+                            }
+                            Some(c) => {
+                                self.log_line(&format!("wait --pr returned: {c:?}"));
+                                came = Some(c);
+                            }
+                        }
+                    }
                 }
                 Act::Merged => return Ok(End::Merged),
                 Act::Task(step, task) => {
@@ -557,6 +631,97 @@ impl Land<'_> {
         Ok(None)
     }
 
+    /// `bnt automerge enable` (its gates: the merge approval and the approved head).
+    fn enable(&mut self, l: &mut Ledger) -> Res<()> {
+        let o = flow::automerge_enable(l, self.env, &self.ctx, None)?;
+        self.log_line(&o.line);
+        let what = match (&o.way, o.merged) {
+            (flow::Way::Auto, _) => format!(
+                "auto-merge on: PR {} at {}, {}",
+                o.number,
+                flow::short(&o.head),
+                o.method
+            ),
+            (flow::Way::Serial, true) => format!(
+                "merged serially: PR {} at {}, {}",
+                o.number,
+                flow::short(&o.head),
+                o.method
+            ),
+            (flow::Way::Serial, false) => format!(
+                "queued for the serial merge: PR {} at {}; GitHub shows: {}",
+                o.number,
+                flow::short(&o.head),
+                o.waiting
+            ),
+        };
+        self.ran(&format!("{BIN} automerge enable ({what})"));
+        Ok(())
+    }
+
+    /// A change of the PR that is not a wait: behind runs sync, mergeable on the serial path runs automerge enable (None:
+    /// the next round reads the PR again); the others are the lead's to decide.
+    fn pr_change(&mut self, l: &mut Ledger, c: &PrChange) -> Res<Option<End>> {
+        let stop = |why, msg: &str| Ok(Some(End::Stop(Stop::new(why, msg))));
+        match c {
+            PrChange::Behind => self.sync(l),
+            PrChange::Ready => {
+                self.enable(l)?;
+                Ok(None)
+            }
+            PrChange::Dirty => stop(
+                land_why::PR_CONFLICT,
+                "the PR conflicts with the base (DIRTY)",
+            ),
+            PrChange::ChecksFailed(names) => {
+                let mut s = Stop::new(land_why::CHECKS_FAILED, "required checks of the PR failed");
+                s.lines = names.clone();
+                Ok(Some(End::Stop(s)))
+            }
+            PrChange::Closed => stop(land_why::PR_CLOSED, "the PR was closed without merging"),
+            PrChange::AutoOff => stop(land_why::AUTO_OFF, "auto-merge of the PR was turned off"),
+            // the caller waits on these (the wait tells a review or comment once and records it told)
+            PrChange::Merged | PrChange::Feedback(..) => Ok(None),
+        }
+    }
+
+    /// Waits as `bnt wait --pr --message` does (the reports passed): a change of the PR or a message. With auto-merge on
+    /// (GitHub merges by itself) it reads the PR and the messages once and does not wait: the lead hands the wait over to
+    /// `bnt finish hold` and frees its slot; on the serial path (bnt merges) it waits up to the limit.
+    fn wait_pr(&mut self, l: &mut Ledger, watch: &flow::Watch) -> Res<Option<Came>> {
+        let job = self.job.clone();
+        let lead = Role::Lead.addr();
+        let pass: Vec<i64> = l
+            .read(|tx| wait::unread(tx, &lead, Some(&job)))?
+            .into_iter()
+            .filter(|(_, k, ..)| *k == MessageKind::Report)
+            .map(|(id, ..)| id)
+            .collect();
+        let want = wait::Want {
+            message: true,
+            pr: Some(crate::workercmd::pr_watch(l, self.env, &job)?),
+            pass,
+            ..wait::Want::default()
+        };
+        let hc_path = crate::hc::check(l, self.env).ok().map(|i| i.path);
+        wait::wait(
+            l,
+            hc_path.as_deref(),
+            &lead,
+            Some(&job),
+            &want,
+            match watch {
+                flow::Watch::Auto => Duration::ZERO,
+                flow::Watch::Serial | flow::Watch::Off => self.left(),
+            },
+            self.poll,
+            None,
+            None,
+            None,
+            wait::worker_idle_after(self.env),
+        )
+    }
+
     /// Everything merged: the integration verify, the readers, then (with a remote) sync and the PR, then the draft.
     fn integrate(&mut self, l: &mut Ledger, local: bool) -> Res<End> {
         if let Some(end) = self.verify(l, INTEGRATION)? {
@@ -586,11 +751,9 @@ impl Land<'_> {
             && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
                 .is_none();
         if r.pr_url.is_none() && !ask_pr {
-            let file = match &self.file {
-                Some(f) => f.clone(),
-                None => self.pr_body(l, &r)?,
+            let Some((title, file)) = self.pr.clone() else {
+                return Ok(End::Stop(self.pr_text()));
             };
-            let title = self.title.clone().unwrap_or_else(|| r.theme.clone());
             let o = flow::pr_create(l, self.env, &self.ctx, &title, &file)?;
             let what = if o.created { "created" } else { "exists" };
             self.ran(&format!("{BIN} pr create ({what}: {})", o.url));
@@ -781,29 +944,25 @@ impl Land<'_> {
         Ok(out)
     }
 
-    /// The PR body when no `--file` is given: the job's theme, the GOAL and verify of each merged task, the integration
-    /// verify. Written to the job's reports folder.
-    fn pr_body(&mut self, l: &mut Ledger, r: &records::JobFull) -> Res<PathBuf> {
-        let job = self.job.clone();
-        let mut body = vec![format!("## {}", r.theme), String::new()];
-        for t in l.read(|tx| records::list_tasks(tx, &job))? {
-            if t.merged_at.is_none() {
-                continue;
-            }
-            let goal = workers::load_brief(&self.root, &job, &t.task)
-                .map(|(b, _)| b.goal)
-                .unwrap_or_default();
-            let v = self.result(l, &t.task)?;
-            body.push(format!("- {}: {goal} ({v})", t.task));
-        }
-        body.push(String::new());
-        body.push(self.result(l, INTEGRATION)?);
-        let p = workers::reports_dir(&self.root, &job).join(names::LAND_PR_BODY);
-        if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        std::fs::write(&p, body.join("\n") + "\n")?;
-        Ok(p)
+    /// The stop before the PR when no `--title` and `--file` were given: the title and body follow the target
+    /// repository's rules, which only the lead reads (bnt does not make them up from the theme).
+    fn pr_text(&self) -> Stop {
+        let mut s = Stop::new(
+            land_why::PR_TEXT,
+            "the PR needs a title and body written by you (no --title and --file)",
+        );
+        s.lines = vec![format!(
+            "- read the rules of the target repository for PRs first (its {}); write the title and body in its language and form",
+            names::REPO_RULE_FILES.join(", ")
+        )];
+        s.next = Some(format!(
+            "write the body to a file, then run {}",
+            wait::bg_form(&format!(
+                "{} --title '<title>' --file <body.md>",
+                names::LAND_CMD
+            ))
+        ));
+        s
     }
 
     /// Waits as the lead's bnt wait with no name does, but passes the unread reports (it returns on a new one).
@@ -952,7 +1111,7 @@ impl Land<'_> {
                 out.push(format!("{NOT_YET_MARK}{SENDING_NOW}"));
                 Err(Fail::new(
                     Code::Later,
-                    "a delivery was sending messages when the land began",
+                    "a delivery was handling messages when the land began",
                     format!("{BIN} inbox"),
                 ))
             }
@@ -961,7 +1120,11 @@ impl Land<'_> {
                 out.push(s.msg.clone());
                 out.extend(s.lines);
                 out.push("Options:".into());
-                out.push(format!("1) the Next below, then {again}"));
+                if s.hold {
+                    out.push(format!("1) the Next below (hand the wait over to {BIN})"));
+                } else {
+                    out.push(format!("1) the Next below, then {again}"));
+                }
                 out.push(format!(
                     "2) ask the banto with cat question.md | {BIN} post question"
                 ));
@@ -979,7 +1142,7 @@ impl Land<'_> {
         for x in &out {
             self.log_line(x);
         }
-        // the push of a delivery has the messages (Sending): land does not return them too
+        // a delivery was handling the messages (Sending): land does not return them too (they stay for the push or inbox)
         if !sending && wait::take_unread(l, &lead, Some(&job), &[])?.is_some() {
             emit_lead_messages(l, &self.ctx, &mut out)?;
         }
@@ -1002,6 +1165,30 @@ impl Land<'_> {
     }
 }
 
+/// The PR wait returned with nothing: with auto-merge on, hand the wait over to `bnt finish hold` (bnt watches the PR
+/// while held); on the serial path the limit ran out (`Not yet: `).
+fn pr_quiet(watch: &flow::Watch) -> End {
+    match watch {
+        flow::Watch::Auto => {
+            let mut s = Stop::new(
+                land_why::HOLD,
+                "auto-merge is on and GitHub has not merged the PR yet",
+            );
+            s.lines = vec![format!(
+                "While held, {BIN} watches the PR: on the merge it reopens the job; on closed, behind, conflict, a failed required check or auto-merge off it wakes the banto"
+            )];
+            s.next = Some(format!(
+                "cat notice.md | {BIN} finish hold --result success (first line of the body: waiting for auto-merge; this closes your terminal)"
+            ));
+            s.hold = true;
+            End::Stop(s)
+        }
+        flow::Watch::Serial | flow::Watch::Off => {
+            End::NotYet("the PR is not merged yet; nothing changed".into())
+        }
+    }
+}
+
 /// The short words of a sync result.
 fn sync_line(o: &sync::SyncOut) -> String {
     if o.up_to_date {
@@ -1017,6 +1204,18 @@ fn sync_line(o: &sync::SyncOut) -> String {
     }
     if o.pushed.is_some() {
         v.push(format!("pushed {}", flow::short(&o.head)));
+    }
+    match &o.automerge {
+        Some(sync::AutoSync::Reenabled { pr, method, lines }) => {
+            v.push(format!("auto-merge on again: PR {pr}, {method}"));
+            v.extend(lines.iter().cloned());
+        }
+        Some(sync::AutoSync::Refused { why }) => {
+            v.push(format!(
+                "the approval does not carry over, auto-merge stays off: {why}"
+            ));
+        }
+        None => {}
     }
     v.join("; ")
 }

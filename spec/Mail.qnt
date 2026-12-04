@@ -27,7 +27,8 @@
 // | LandDone(r) | bnt land: the child of the long step ends |
 // | LandPoll(r) | (LAND_BLOCKS_ON_SYNC only) the land waits inside sync to its end and does not look at messages |
 // | LandTake(r) | bnt land: a message that is not a report it passes returns it (take_unread; the child of a long step goes on) |
-// | LandEnd(r) | bnt land stops or ends (Stopped:, the final draft, its limit): take_unread, then it prints and marks as a lead's wait does |
+// | LandPr(r) | bnt land after the merge approval: a change of the PR its wait read (as wait --pr --message) starts a step (automerge enable, merge --to-base, sync of a behind PR, whose VERIFY runs in a child) |
+// | LandEnd(r) | bnt land stops or ends (Stopped:, the final draft, after the merge, its limit or hold): take_unread, then it prints and marks as a lead's wait does |
 // | Inbox(r) | bnt inbox: messageview::worker_inbox -> message::inbox_claim -> inbox_mark -> mark_read |
 // | Withdraw(m) | message::withdraw -> withdraw_row -> set_withdrawn |
 // | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock, else the turn ends |
@@ -41,8 +42,8 @@
 // | TellCapped(m) | deliver::stale_wake for a message pushed deliver::REDELIVER_MAX times (deliver::Pending::capped; its own once-per-message mark) |
 // | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
-// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record) |
-// | Resume(r) | no code yet: the agent is started again after its usage limit ended |
+// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record); for a permission prompt, hook::prompt::record posts one waking info to the banto (its once-per-prompt mark) |
+// | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Term and Came::Gate (a lead's wait returns for a party) |
@@ -64,7 +65,8 @@
 // - The parties a lead's wait watches (P) are their own small state: a stop, an end, or an event that needs no hand.
 //   Their terminals are not recipients here; the messages between them are the messages of R.
 // - bnt land returns on a message only (LandTake, LandEnd): its own stops for a worker or reviewer are not modeled
-//   here, so a party's stop stays new for the next wait.
+//   here, so a party's stop stays new for the next wait. After the approval the PR is not modeled: a change of it may
+//   come at any step (LandPr), and the land's stops for it (conflict, failed checks, hold) are LandEnd.
 // - A blocked or limited agent does nothing until a person answers or the limit ends; STALLS bounds how often.
 // - The alarm (Alarm, and TellDead for a message to a recipient that is gone) is abstract: one step, "the status
 //   shows it", with no kind and no minutes (the code waits [limits] agent_blocked_min, or the stale minutes, first).
@@ -113,6 +115,8 @@ module Mail {
   const PUSH_CAP: int
   // the lead may run bnt land (a call counted with WAITS)
   const LAND: bool
+  // the land runs the steps after the merge approval too (LandPr; docs/decisions/20261204-land-after-approval.md)
+  const LAND_AFTER: bool
 
   // Broken variants fixed in docs/decisions/20261203-deliver-send-atomic.md (spec/expect.txt, broken variants)
   // delivery only looks at the wait lock and does not hold it, and the hc send comes in a step of its own (the code
@@ -130,10 +134,7 @@ module Mail {
   // hook::limited do)
   const NO_BLOCKED_ALARM: bool
 
-  // Today: each puts in the behavior of the code today (or the missing code), which breaks a property of the fixed
-  // design (spec/expect.txt, under "today")
-  // nothing starts an agent again after its usage limit ended (no code yet)
-  const NO_LIMIT_RESUME: bool
+  // Broken variants that were Today lines before their fix (spec/expect.txt, broken variants)
   // a lead's wait returns for a stopped worker only, not for a stopped reviewer (fixed when
   // wait::unreported_workers took in reviewers)
   const WAIT_WORKER_ONLY: bool
@@ -165,6 +166,9 @@ module Mail {
   const NO_CAP: bool
   // nothing tells the banto of a message that reached the push cap (that code before the same record)
   const NO_CAP_TELL: bool
+  // the permission prompt notice does not look at its mark: the hook tells the banto every time it runs for one stall
+  // (hook::prompt::record without names::AGENT_PROMPT_META)
+  const TELL_NO_MARK: bool
   // a lead's wait returns for an event of a party that needs no hand (an idle within a tool call, the end of the
   // worker's own verify, a gate step run again)
   const IDLE_IN_CALL: bool
@@ -172,6 +176,9 @@ module Mail {
   const LAND_BLOCKS_ON_SYNC: bool
   // the land marks a report read when it acts on it, before it prints it (a land command)
   const LAND_MARKS_EARLY: bool
+  // after the approval, the land waits for the PR and runs its steps without looking at messages (a wait --pr without
+  // --message)
+  const LAND_PR_BLOCKS: bool
   // a wait that starts while a delivery pushes waits for that delivery to end before it begins (instead of returning
   // at once; like a wait at its limit before docs/decisions/20261202-timed-out-wait-delivery-lock.md)
   const WAIT_ON_SEND: bool
@@ -230,6 +237,8 @@ module Mail {
   // the banto was told that the agent is blocked or limited; how many stalls so far
   var alarmed: str -> bool
   var stalls: int
+  // how often the banto was told of the agent's stall since it last moved on (hook::prompt::record)
+  var tells: str -> int
   // the parties a lead's wait watches: "run", "call" (an event that needs no hand), "stop" or "gone"; a stop or end the
   // lead's wait has not returned for yet; how many party events so far
   var pst: str -> str
@@ -310,7 +319,7 @@ module Mail {
   action keepCounts = all { deaths' = deaths, turns' = turns }
   action keepParty = all { pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn }
   action keepOther = all {
-    told' = told, capTold' = capTold, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, waitSkipped' = waitSkipped,
   }
 
   // ---- delivery: deliver_inner for recipient r and the given messages, in one step ----
@@ -440,7 +449,7 @@ module Mail {
     pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     waits' = waits, pend' = pend, keepCounts,
-    told' = told, capTold' = capTold, alarmed' = alarmed, stalls' = stalls,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
     pst' = pst, partyEvents' = partyEvents,
     if (how != "msg" and watches(r)) all {
@@ -591,11 +600,24 @@ module Mail {
     keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
   }
 
+  // after the merge approval: the PR changed (its wait reads the PR and the messages each poll), and the land runs the
+  // step for it; sync of a behind PR runs its VERIFY in a child. A message it does not pass comes first (LandTake),
+  // unless LAND_PR_BLOCKS
+  action LandPr(r: str): bool = all {
+    LAND_AFTER,
+    wph.get(r) == "land",
+    not(lsync.get(r)),
+    wanted(r) == Set() or LAND_PR_BLOCKS,
+    lsync' = lsync.set(r, true),
+    wph' = wph, wset' = wset, wlock' = wlock, waits' = waits,
+    keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+  }
+
   // the child of the long step ends (the land looks at it and at the messages each poll: a message comes first)
   action LandDone(r: str): bool = all {
     wph.get(r) == "land",
     lsync.get(r),
-    wanted(r) == Set() or LAND_BLOCKS_ON_SYNC,
+    wanted(r) == Set() or LAND_BLOCKS_ON_SYNC or LAND_PR_BLOCKS,
     lsync' = lsync.set(r, false),
     wph' = wph, wset' = wset, wlock' = wlock, waits' = waits,
     keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
@@ -642,7 +664,7 @@ module Mail {
   action TellDead(m: int): bool = all {
     tellable(m),
     told' = told.set(m, true),
-    capTold' = capTold, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
+    capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -650,7 +672,7 @@ module Mail {
   action TellCapped(m: int): bool = all {
     capTellable(m),
     capTold' = capTold.set(m, true),
-    told' = told, alarmed' = alarmed, stalls' = stalls, waitSkipped' = waitSkipped,
+    told' = told, alarmed' = alarmed, tells' = tells, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -725,7 +747,7 @@ module Mail {
     stalls < STALLS,
     stalls' = stalls + 1,
     agent' = agent.set(r, goal),
-    told' = told, capTold' = capTold, alarmed' = alarmed, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
   action AgentBlock(r: str): bool = stall(r, "blocked")
@@ -736,6 +758,7 @@ module Mail {
     agent.get(r) == from,
     agent' = agent.set(r, goal),
     alarmed' = if (goal == "working") alarmed.set(r, false) else alarmed,
+    tells' = tells.set(r, 0),
     told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
@@ -743,15 +766,17 @@ module Mail {
   action Unblock(r: str): bool = moveOn(r, "blocked", "working")
   // the usage limit ends (the environment)
   action LimitLift(r: str): bool = moveOn(r, "limited", "lifted")
-  // the agent is started again after its limit ended (no code yet)
-  action Resume(r: str): bool = all { not(NO_LIMIT_RESUME), moveOn(r, "lifted", "working") }
+  // the agent goes on after its limit ended (the environment: Claude Code's automatic continue, or a person who types
+  // to it, as BantoResume in spec/Wake.qnt); bnt does not start it, and its alarm stays until then
+  action Resume(r: str): bool = moveOn(r, "lifted", "working")
 
   // the banto is told that the agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited)
   action Alarm(r: str): bool = all {
     not(NO_BLOCKED_ALARM),
     Stalled.contains(agent.get(r)),
-    not(alarmed.get(r)),
+    TELL_NO_MARK or not(alarmed.get(r)),
     alarmed' = alarmed.set(r, true),
+    tells' = tells.set(r, tells.get(r) + 1),
     told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
@@ -822,7 +847,6 @@ module Mail {
     or (hostq.get(r) and ag == "idle")
     or (not(WAIT_DEATH_UNSEEN) and lostWait(r) != Set())
     or (not(NO_BLOCKED_ALARM) and Stalled.contains(ag) and not(alarmed.get(r)))
-    or (not(NO_LIMIT_RESUME) and ag == "lifted")
   })
   val Stuck = not(CanStep)
 
@@ -852,6 +876,7 @@ module Mail {
     told' = M.mapBy(m => false),
     capTold' = M.mapBy(m => false),
     alarmed' = R.mapBy(r => false),
+    tells' = R.mapBy(r => 0),
     stalls' = 0,
     pst' = P.mapBy(p => "run"),
     pnew' = P.mapBy(p => false),
@@ -905,7 +930,7 @@ module Mail {
     msgSteps(r), Redeliver(r), DeliverSend(r), DeadWaitFound(r),
     WaitStart(r), WaitTake(r), WaitSee(r), WaitTimeout(r), WaitUnblock(r), WaitReread(r), WaitStop(r), WaitPrint(r),
     WaitMark(r), WaitDie(r),
-    LandStart(r), LandAct(r), LandDone(r), LandPoll(r), LandTake(r), LandEnd(r),
+    LandStart(r), LandAct(r), LandPr(r), LandDone(r), LandPoll(r), LandTake(r), LandEnd(r),
     Inbox(r), AgentStop(r), AgentStopAgain(r), AgentTurn(r), HostPass(r), AgentDie(r),
     AgentBlock(r), AgentLimit(r), Unblock(r), LimitLift(r), Resume(r), Alarm(r),
     partySteps,
@@ -954,10 +979,9 @@ module Mail {
   // 8. the banto is told of an unread message whose recipient is gone, also when it was sent: within K_TELL steps of
   // its recipient (the clock follows message 1), and the run does not stop before
   val DeadRecipientIsTold = (K_TELL < 0 or tellAge <= K_TELL) and not(Stuck and M.exists(m => deadUntold(m)))
-  // 9. the banto is told of an agent that is blocked or limited, and an agent whose limit ended is started again (the
-  // run does not stop before)
-  val StuckAgentIsTold = not(Stuck and R.exists(r =>
-    (Stalled.contains(agent.get(r)) and not(alarmed.get(r))) or agent.get(r) == "lifted"))
+  // 9. the banto is told of an agent that is blocked or limited, also after its limit ended until it works again (the
+  // run does not stop before); the start after a limit is the environment's (Resume)
+  val StuckAgentIsTold = not(Stuck and R.exists(r => Stalled.contains(agent.get(r)) and not(alarmed.get(r))))
   // 12. an agent blocked or limited with a message unread is told to the banto (the alarm) within K_TELL steps of the
   // agent, and the run does not stop before
   val StuckAgentToldWithinK = K_TELL < 0 or R.forall(r => stuckAge.get(r) <= K_TELL and not(stuckUntold(r) and Stuck))
@@ -974,10 +998,12 @@ module Mail {
   val NoReturnForOldStop = not(oldReturn)
   // 12. a wait does not wait for a delivery that pushes (an hc send can take up to about 75 seconds)
   val NoWaitOnSend = not(waitedOnSend)
+  // 13. the banto is told of one stall of an agent (a permission prompt) once: the notice's mark keeps a second one out
+  val OneTellPerStall = R.forall(r => tells.get(r) <= 1)
 
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop and NoWaitOnSend
-    and PushesWithinCap
+    and PushesWithinCap and OneTellPerStall
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
     and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold
 
@@ -1010,6 +1036,7 @@ module Mail {
     told.in(setOfMaps(M, Set(false, true))),
     capTold.in(setOfMaps(M, Set(false, true))),
     alarmed.in(setOfMaps(R, Set(false, true))),
+    tells.in(setOfMaps(R, 0.to(2))),
     stalls.in(0.to(STALLS)),
     pst.in(setOfMaps(P, PartyStates)),
     pnew.in(setOfMaps(P, Set(false, true))),
@@ -1025,6 +1052,8 @@ module Mail {
   }
 
   val Lemmas = all {
+    // the banto is told of a stall only while its alarm is on
+    R.forall(r => not(alarmed.get(r)) implies tells.get(r) == 0),
     // the reread after the lock went is only in the broken variant
     not(UNLOCK_BEFORE_REREAD) implies R.forall(r => wph.get(r) != "reread"),
     // the wait lock is held exactly while the wait (or the land) waits, or a wait at its limit is blocked
@@ -1067,7 +1096,7 @@ module Mail {
 // ---- the instances (spec/expect.txt lists what each gives) ----
 // The bounds start from stage 20a, 5.3: two recipients, three messages, one death, two turns an agent starts by
 // itself, two waits. The clocks count the steps of one recipient, so the bounded properties are checked with one
-// recipient at a time, one clock at a time (MailLeadRead, MailLeadWait, MailWorkerRead, MailWorkerWait); K = -1
+// recipient at a time, one clock at a time (MailLeadRead*, MailLeadWait, MailWorkerRead*, MailWorkerWait); K = -1
 // turns a clock off. K_WAIT is the smallest bound that passes (10 breaks): an SDK host's wait now holds delivery off
 // too, so the longest wait is shorter than before (it was 14), and MailSlowWait keeps its one step over the bound.
 // The parties (P), the stalls (STALLS) and the other new parts are checked in small instances of their own; the
@@ -1093,12 +1122,12 @@ module MailBase {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 
   pure val toLead = Map(1 -> "lead", 2 -> "lead", 3 -> "worker")
@@ -1169,6 +1198,20 @@ module MailBase {
       .then(by("lead", WaitPrint("lead")))
       .then(by("lead", WaitMark("lead")))
       .expect(st.get(1) == "read" and st.get(2) == "read" and inCtx.get(1) and inCtx.get(2) and Safety)
+
+  // after the approval, a request during the sync of a behind PR returns the land, which prints it before it marks it
+  run landReturnsInItsPrStepTest =
+    initLand(toLead, Map(1 -> false, 2 -> false, 3 -> false), terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", LandStart("lead")))
+      .then(by("lead", LandPr("lead")))
+      .then(by("lead", Post(1)))
+      .then(by("lead", DeliverPost(1)))
+      .expect(lsync.get("lead") and pushes.get(1) == 0)
+      .then(by("lead", LandTake("lead")))
+      .then(by("lead", WaitPrint("lead")))
+      .then(by("lead", WaitMark("lead")))
+      .expect(st.get(1) == "read" and inCtx.get(1) and Safety)
 
   // a turn that ends past the Stop block without reading hands the message back, and the next redelivery sends it again
   run handBackAfterUnreadTurnTest =
@@ -1274,7 +1317,10 @@ module MailBase {
 }
 
 // every state with one recipient and one clock: the bounded properties
-module MailLeadRead {
+// The surface of the recipient (term or sdk) is chosen at init and never changes, so the states of one recipient are
+// those of its terminal and those of its SDK host: each is its own search (one took too long,
+// docs/decisions/20261204-spec-split-heavy-instances.md)
+module MailLeadReadTerm {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
@@ -1293,13 +1339,45 @@ module MailLeadRead {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "term"))
+  action step = L::step
+  val Bounded = L::Bounded
+}
 
+module MailLeadReadSdk {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 29, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "sdk"))
+  action step = L::step
+  val Bounded = L::Bounded
 }
 
 module MailLeadWait {
@@ -1321,16 +1399,16 @@ module MailLeadWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
-module MailWorkerRead {
+module MailWorkerReadTerm {
   import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
@@ -1349,13 +1427,45 @@ module MailWorkerRead {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "term"))
+  action step = L::step
+  val Bounded = L::Bounded
+}
 
+module MailWorkerReadSdk {
+  import Mail(R = Set("worker"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = 28, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "sdk"))
+  action step = L::step
+  val Bounded = L::Bounded
 }
 
 module MailWorkerWait {
@@ -1377,12 +1487,12 @@ module MailWorkerWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1406,12 +1516,43 @@ module MailLandWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+
+}
+
+// a lead whose bnt land also runs the steps after the merge approval (the PR wait, sync of a behind PR): its wait
+// returns on a message that is not a report, in those steps too, and prints before it marks (one land call, no deaths:
+// the bounds of MailLandBlocksOnSync, so that the search stays within minutes)
+module MailLandAfter {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 0, MISS = 1, WAITS = 1, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1436,12 +1577,12 @@ module MailLeadStop {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // broken variants: each must break its property
@@ -1464,12 +1605,12 @@ module MailReadBeforePrint {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1492,12 +1633,12 @@ module MailUnlockBeforeReread {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1520,12 +1661,12 @@ module MailBgWaitDies {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1548,12 +1689,12 @@ module MailDeliverNoReread {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1576,12 +1717,12 @@ module MailKeptDeferred {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1604,12 +1745,12 @@ module MailNoHandBack {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1632,12 +1773,12 @@ module MailLateSend {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1660,12 +1801,12 @@ module MailSlowWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1689,12 +1830,12 @@ module MailWaitSkipsSent {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // a lead's wait returns for an event that needs no hand
@@ -1717,12 +1858,12 @@ module MailIdleInCall {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // a wait that starts while a delivery pushes waits for it
@@ -1745,12 +1886,12 @@ module MailWaitOnSend {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // a land waits inside sync without looking at messages (smaller bounds than the others: the search reaches the
@@ -1774,12 +1915,41 @@ module MailLandBlocksOnSync {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false).*
+    LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+
+}
+
+// after the approval, a land waits for the PR and runs its steps without looking at messages
+module MailLandPrBlocks {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 0, MISS = 1, WAITS = 1, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = true).*
 
 }
 
@@ -1803,12 +1973,12 @@ module MailLandMarksEarly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true).*
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
 
@@ -1832,12 +2002,12 @@ module MailWaitWorkerOnly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = true,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // deliver_inner only looks at the wait lock and sends in a step of its own (the code before 20261203)
@@ -1860,12 +2030,12 @@ module MailSendGap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // delivery to an SDK host does not look at the wait lock (the code before 20261203)
@@ -1888,12 +2058,12 @@ module MailSdkIgnoresWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // a lead's wait returns for an ended worker each time, also when it already returned for it or the gate holds its
@@ -1917,12 +2087,12 @@ module MailStaleGone {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = true,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // the design with a background wait that may be killed: the lost wait is found, and the messages are still read
@@ -1945,12 +2115,12 @@ module MailBgWaitFound {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // every state with a blocked or limited agent and a recipient that may die: the bounded properties, with the tell
@@ -1974,12 +2144,12 @@ module MailStalls {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // the banto is told only of unread messages that were not sent, with the tell clock on
@@ -2002,12 +2172,12 @@ module MailDeadSentSilent {
     DEAD_SENT_SILENT = true,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // nothing tells the banto of a blocked or limited agent, with the tell clock on
@@ -2030,12 +2200,12 @@ module MailNoBlockedAlarm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = true,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // every state with a push cap the bounds reach (PUSH_CAP = 1: a message handed back once is
@@ -2060,12 +2230,12 @@ module MailPushCap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // redelivery pushes past the cap (the code before docs/decisions/20261203-redeliver-cap.md)
@@ -2088,12 +2258,12 @@ module MailNoCap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = true,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // nothing tells the banto of a message that reached the push cap
@@ -2116,12 +2286,40 @@ module MailNoCapTell {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = true,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// the permission prompt notice does not look at its mark (the hook tells the banto each time it runs)
+module MailTellNoMark {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = true,
+    STALE_GONE = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
 // a background wait may be killed, and nothing finds it
@@ -2144,40 +2342,10 @@ module MailBgWaitLost {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = true,
     NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
     STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
-}
-
-// today: the code does not hold these yet (each flag puts in the code today; the fix moves the instance to the broken
-// variants)
-// nothing starts an agent again after its limit ended
-module MailTodayNoLimitResume {
-  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
-    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 5,
-    READ_BEFORE_PRINT = false,
-    UNLOCK_BEFORE_REREAD = false,
-    BG_WAIT_DIES = false,
-    DELIVER_NO_REREAD = false,
-    KEPT_DEFERRED = false,
-    NO_HAND_BACK = false,
-    SLOW_WAIT = false,
-    LATE_SEND = false,
-    WAIT_SKIPS_SENT = false,
-    IDLE_IN_CALL = false,
-    WAIT_ON_SEND = false,
-    SEND_GAP = false,
-    SDK_IGNORES_WAIT = false,
-    DEAD_SENT_SILENT = false,
-    WAIT_DEATH_UNSEEN = false,
-    NO_BLOCKED_ALARM = false,
-    NO_LIMIT_RESUME = true,
-    WAIT_WORKER_ONLY = false,
-    NO_CAP = false,
-    NO_CAP_TELL = false,
-    STALE_GONE = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false).*
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }

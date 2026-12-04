@@ -698,8 +698,10 @@ fn event(conn: &Connection, job: Option<&str>, actor: &str, data: &serde_json::V
 }
 
 /// Writes the terminal and the bind in the ledger (start, reopen, worker and reviewer call it before they start the agent;
-/// there is no session_id yet). A restart clears the old terminal state (gone and so on).
+/// there is no session_id yet). A restart clears the old terminal state (gone and so on). A name that another (job, role)
+/// of a job not done holds is refused ([`refuse_held_name`]).
 pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind: &str) -> Res<()> {
+    refuse_held_name(conn, name, job, role)?;
     ledger::meta_del(conn, &term_addr_key(name))?;
     ledger::meta_del(conn, &term_pid_key(name))?;
     conn.execute(
@@ -714,6 +716,38 @@ pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind
         &role.addr(),
         &serde_json::json!({"op": "register", "term": name}),
     )
+}
+
+/// One terminal name belongs to one live (job, role): the delivery lock is keyed by the name and the wait lock by the
+/// (job, role), so two live owners of one name would share deliveries and fight over the row. [`JobTerm::name`] can give
+/// the same name to two roles (short `conv` with worker `cursor` and short `conv-cursor`; worker `x-reviewer` and
+/// reviewer `x`). The same (job, role) may register again (reopen, a restart), and a done job's name is free.
+/// [`register_term`] runs it as the last check in its transaction; worker and reviewer also run it before they look at or
+/// stop the terminal, so that they never stop or report on another role's terminal.
+pub fn refuse_held_name(conn: &Connection, name: &str, job: &str, role: &Role) -> Res<()> {
+    let held: Option<(String, Role, Option<crate::records::JobState>)> = conn
+        .query_row(
+            "SELECT t.job, t.role, j.state FROM terms t LEFT JOIN jobs j ON j.name = t.job
+             WHERE t.name = ?1 AND t.job IS NOT NULL",
+            [name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((owner, owner_role, state)) = held else {
+        return Ok(());
+    };
+    let live = state.is_some_and(|s| s != crate::records::JobState::Done);
+    if !live || (owner == job && owner_role == *role) {
+        return Ok(());
+    }
+    Err(Fail::new(
+        Code::Usage,
+        format!(
+            "terminal name {name} is held by the {} of job {owner}, which is not done",
+            owner_role.addr()
+        ),
+        "use another short or task name (no terminal was started)",
+    ))
 }
 
 fn term_addr_key(name: &str) -> String {

@@ -32,6 +32,18 @@ case "$1 $2" in
     # a numbered PR answers gh/pr-<number>.json when it exists (the PR of another job)
     if [ -n "$3" ] && [ -f "$D/gh/pr-$3.json" ]; then cat "$D/gh/pr-$3.json"
     elif [ -f "$D/gh/pr.json" ]; then cat "$D/gh/pr.json"; else echo "no pull requests found" >&2; exit 1; fi ;;
+  "pr checks")
+    # gh pr checks <n> --required --json name,bucket answers gh/pr-checks.json with the exit of the real gh (1 with a
+    # fail bucket, else 8 with a pending one, else 0; cancel does not count); without it, gh's error for a PR with no
+    # checks (exit 1, no JSON); with gh/pr-checks-none-required, gh's error for a PR whose checks are all not required
+    # yet (exit 1, no JSON)
+    f="$D/gh/pr-checks.json"
+    if [ -f "$D/gh/pr-checks-none-required" ]; then
+      echo "no required checks reported on the 'bnt/x' branch" >&2; exit 1
+    elif [ -f "$f" ]; then
+      cat "$f"
+      if grep -q '"bucket":"fail"' "$f"; then exit 1; elif grep -q '"bucket":"pending"' "$f"; then exit 8; fi
+    else echo "no checks reported on the 'bnt/x' branch" >&2; exit 1; fi ;;
   "pr create")
     # like the real gh, --body-file is opened from gh's cwd (fails when it cannot be read)
     prev=""; for a in "$@"; do
@@ -52,6 +64,11 @@ case "$1 $2" in
       prev=""; head=""; for a in "$@"; do [ "${prev}" = "--match-head-commit" ] && head="${a}"; prev="${a}"; done
       printf '{"url":"https://github.com/o/r/pull/%s","number":%s,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-11-16T00:00:00Z"},"mergeCommit":null,"headRefOid":"%s"}\n' "$3" "$3" "${head}" > "$D/gh/pr.json"
       echo "merge failed" >&2; exit 1
+    fi
+    # with gh/merge-auto-on, GitHub shows auto-merge on at the --match-head-commit head (BLOCKED: waiting for checks)
+    if [ -f "$D/gh/merge-auto-on" ] && [ "$4" = "--auto" ]; then
+      prev=""; head=""; for a in "$@"; do [ "${prev}" = "--match-head-commit" ] && head="${a}"; prev="${a}"; done
+      printf '{"url":"https://github.com/o/r/pull/%s","number":%s,"state":"OPEN","mergeStateStatus":"BLOCKED","autoMergeRequest":{"enabledAt":"2026-11-16T00:00:00Z"},"mergeCommit":null,"headRefOid":"%s"}\n' "$3" "$3" "${head}" > "$D/gh/pr.json"
     fi
     echo ok ;;
   *) echo "unknown: $*" >&2; exit 9 ;;

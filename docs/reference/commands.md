@@ -20,12 +20,19 @@ functions for the decisions.
 | workers | `bnt worker`, `bnt reviewer`, `bnt report`, `bnt verify`, `bnt wait` | lead, worker, reviewer | `src/workercmd.rs`, `src/workers.rs`, `src/verify.rs`, `src/wait.rs` |
 | VERIFY slots | `bnt slot` | anyone | `src/slot.rs`, `src/slotq.rs` |
 | integration and PR | `bnt merge`, `bnt cleanup`, `bnt pr`, `bnt automerge`, `bnt sync` | lead (cleanup --stray and --sweep-done: banto) | `src/flowcmd.rs`, `src/flow.rs`, `src/sync.rs` |
+| branch rule | `bnt branch-rule` (read-only: the branch rule lines of a repository's docs and the branch name patterns of its GitHub rulesets) | anyone (the banto before `bnt start --branch`) | `src/cli/branchrule.rs`, `src/branchrule.rs` |
 | MCP check | `bnt mcp check` | lead | `src/mcpcheck.rs` |
 | delete request | `bnt ask-delete` | lead, worker | `src/askdel.rs` |
 | banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff`, `bnt banto home` | banto (home: anyone; `bnt self install` runs it) | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs`, `src/handoff/home.rs` |
 | Agent SDK host | `bnt sdk` | the host | `src/sdk.rs` (`sdk::cmd_sdk`) |
 | hooks | `bnt hook` | the agent (Claude Code) | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
 | numbers | `bnt-stats` (a second, read-only binary; `--cache`: prompt cache misses per role from the conversation logs of every session each terminal had) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
+
+What `bnt-stats --cache` does not count: a terminal session of a lead, worker or reviewer that an older `bnt` (ledger
+1.9) replaced by a later session of the same terminal before a newer `bnt` opened the ledger. The older `bnt` keeps
+only the current session in `terms.session_id` and writes the replaced one nowhere else with its terminal, so it is
+lost. The banto's sessions are copied in from its `user-prompt` and `ask-answer` events, and Agent SDK conversations
+from `convs`. To lose nothing, update every running `bnt` together (restart the terminals after `bnt self install`).
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
 

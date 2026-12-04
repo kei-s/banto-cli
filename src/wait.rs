@@ -23,13 +23,16 @@
 //!   wait finds an unread message, it records it as delivered (deliveries result='sent') while still holding the lock,
 //!   then returns; a later redelivery (the sender's Stop hook, the watcher) sees the record and does not send. A
 //!   delivery that may push (to a terminal or an Agent SDK host) shares the lock (a shared flock, [`SendHold`]) from its
-//!   look until it ends; a wait that finds it shared returns at once ([`Came::Sending`])
+//!   look until it ends; a wait that finds it shared returns at once ([`Came::Sending`]). A look that only asks whether a
+//!   wait waits (the Stop hook, the lost-wait check) reads the wait's mark `locks/wait-<job>-<recipient>.mark` instead
+//!   ([`waiting_for_message`]), so the wait lock is shared only by deliveries
 //! - PR (`--pr`, after the lead turned on auto-merge): every `BANTO_WAIT_PR_POLL_MS` (60000 by default) it reads
-//!   `gh pr view` and returns when [`crate::ext::gh::PrView::change`] reports a change (merged, closed, behind,
-//!   conflict, a failed check, a review requesting changes, auto-merge off) or there is a new review or comment
-//!   ([`crate::ext::gh::PrView::new_feedback`]). The IDs of reviews requesting changes, reviews and comments it told are
-//!   written in the events pr-seen, so the same ones never return twice (bodies are not shown). Running wait --pr again
-//!   after it told writes pr-ack (which closes the "read" step of next). When gh fails or the JSON cannot be read, it
+//!   `gh pr view` and `gh pr checks --required` ([`crate::ext::gh::pr_watch`]) and returns when
+//!   [`crate::ext::gh::PrView::change_in`] reports a change (merged, closed, behind, conflict, a failed required check,
+//!   auto-merge off, mergeable on a serial wait) or there is a new review or comment
+//!   ([`crate::ext::gh::PrView::new_feedback`]). The IDs of the reviews and comments it told are written in the events
+//!   pr-seen, so the same ones never return twice (bodies are not shown). Running wait --pr again after it told writes
+//!   pr-ack (which closes the "read" step of next). When gh fails or the JSON cannot be read, it
 //!   tries again next round (until the limit)
 //! - Gate (a lead's wait without a name, [`GateWatch`]): returns when the gate opens for a worker step that the gate
 //!   refused (load exit 12, space exit 11) and that was not run again yet ([`loadgate::pending_refusals`]),
@@ -230,8 +233,9 @@ pub enum Came {
     Stopped(Party, String, Peer),
     /// the gate opened for a worker step it refused (a wait that will run it again has taken the token)
     Gate(loadgate::GateWait),
-    /// at its start, a delivery that looked at the wait lock before this wait was pushing messages to the recipient
-    /// (they come as a new prompt; returning keeps this wait from getting them a second time)
+    /// at its start, a delivery that looked at the wait lock before this wait was handling messages for the recipient
+    /// (it may push them as a new prompt or find it should not; either way they stay in the inbox until read, and
+    /// returning keeps this wait from getting them a second time)
     Sending,
 }
 
@@ -288,9 +292,8 @@ pub fn stopped_notice(who: &Party, term: &str, peer: Peer, idle: Duration) -> St
     StoppedNotice { came, hand }
 }
 
-/// The change returned from a PR read. Reviews requesting changes and new reviews and comments are returned only when
-/// not in pr-seen; when returned, the IDs told (for reviews requesting changes also a key per head) are written in
-/// pr-seen, so the same ones never return twice.
+/// The change returned from a PR read ([`crate::ext::gh::PrView::change_in`]). New reviews and comments are returned
+/// only when not in pr-seen; when returned, the IDs told are written in pr-seen, so the same ones never return twice.
 fn pr_came(
     l: &mut Ledger,
     job: &str,
@@ -298,27 +301,18 @@ fn pr_came(
     login: Option<&str>,
 ) -> Res<Option<PrChange>> {
     let watch = l.read(|tx| flow::watch_of(tx, job))?;
+    if let Some(c) = v.change_in(&watch) {
+        return Ok(Some(c));
+    }
     let seen = l.read(|tx| flow::pr_seen_ids(tx, job, v.number))?;
     let fresh = v.new_feedback(&seen, login);
-    let mut ids: Vec<String> = fresh.iter().map(|(id, _)| id.clone()).collect();
-    let counts = flow::feedback_counts(fresh.iter().map(|(_, k)| *k));
-    let came = match v.change_in(&watch) {
-        Some(PrChange::ChangesRequested(n)) => {
-            let key = v.changes_requested_key();
-            if seen.contains(&key) {
-                (!fresh.is_empty()).then(|| PrChange::Feedback(n, counts.clone()))
-            } else {
-                ids.push(key);
-                Some(PrChange::ChangesRequested(n))
-            }
-        }
-        Some(c) => return Ok(Some(c)),
-        None => (!fresh.is_empty()).then(|| PrChange::Feedback(v.number, counts.clone())),
-    };
-    if came.is_some() {
-        l.write(|tx| flow::record_pr_seen(tx, job, v.number, &ids, &counts))?;
+    if fresh.is_empty() {
+        return Ok(None);
     }
-    Ok(came)
+    let ids: Vec<String> = fresh.iter().map(|(id, _)| id.clone()).collect();
+    let counts = flow::feedback_counts(fresh.iter().map(|(_, k)| *k));
+    l.write(|tx| flow::record_pr_seen(tx, job, v.number, &ids, &counts))?;
+    Ok(Some(PrChange::Feedback(v.number, counts)))
 }
 
 /// Unread messages (recipient, job; with job None, the banto: all of them).
@@ -458,11 +452,32 @@ pub fn wait_lock_path(root: &Path, job: &str, addr: &str) -> PathBuf {
     root.join(names::LOCKS_DIR).join(format!("wait-{safe}"))
 }
 
-/// The held lock of a wait for messages (job, recipient): while it lives, delivery leaves new messages to the wait
-/// ([`waiting_for_message`]) instead of waking the recipient. Taken by [`begin_wait`] and [`try_wait_lock`]; dropping it
-/// lets it go.
+/// The path of the mark of a wait for messages: the holder of the wait lock also holds it, and [`waiting_for_message`]
+/// looks at it, so that a look shares only the mark, not the wait lock (whose share means a delivery, [`SendHold`]).
+pub fn wait_mark_path(root: &Path, job: &str, addr: &str) -> PathBuf {
+    let mut p = wait_lock_path(root, job, addr).into_os_string();
+    p.push(".mark");
+    PathBuf::from(p)
+}
+
+/// The held lock of a wait for messages (job, recipient) and its mark: while it lives, delivery leaves new messages to
+/// the wait instead of waking the recipient, and [`waiting_for_message`] is true. Taken by [`begin_wait`] and
+/// [`try_wait_lock`]; dropping it lets both go (the mark first).
 #[derive(Debug)]
-pub struct WaitLock(#[expect(dead_code, reason = "held for its flock until dropped")] File);
+pub struct WaitLock {
+    #[expect(dead_code, reason = "held for its flock until dropped")]
+    mark: File,
+    #[expect(dead_code, reason = "held for its flock until dropped")]
+    lock: File,
+}
+
+/// Held lock -> held lock and mark. Only the holder of the wait lock takes the mark, and a look shares it only for the
+/// instant of one flock call ([`waiting_for_message`]), so this waits at most for that instant.
+fn hold(root: &Path, job: &str, addr: &str, lock: File) -> Res<WaitLock> {
+    let mark = crate::sys::open_lock(&wait_mark_path(root, job, addr))?;
+    mark.lock()?;
+    Ok(WaitLock { mark, lock })
+}
 
 /// Free -> held: takes the lock of a wait for messages without waiting. None when another wait holds it (that wait
 /// returns) or a delivery shares it.
@@ -477,7 +492,7 @@ pub fn try_wait_lock(root: &Path, job: &str, addr: &str) -> Res<Option<WaitLock>
         .write(true)
         .open(&path)?;
     match f.try_lock() {
-        Ok(()) => Ok(Some(WaitLock(f))),
+        Ok(()) => Ok(Some(hold(root, job, addr, f)?)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
@@ -490,7 +505,7 @@ pub enum Begin {
     Held(WaitLock),
     /// another wait holds the wait lock (that wait returns with the messages); this one waits without it
     Other,
-    /// a delivery shares the wait lock ([`SendHold`]): it looked before this wait began and pushes now
+    /// a delivery shares the wait lock ([`SendHold`]): it looked before this wait began and may push now
     Sending,
 }
 
@@ -499,25 +514,28 @@ pub enum Begin {
 pub fn begin_wait(root: &Path, job: &str, addr: &str) -> Res<Begin> {
     let f = crate::sys::open_lock(&wait_lock_path(root, job, addr))?;
     if crate::sys::try_lock(&f)? {
-        return Ok(Begin::Held(WaitLock(f)));
+        return Ok(Begin::Held(hold(root, job, addr, f)?));
     }
     match f.try_lock_shared() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Ok(Begin::Other),
         Err(fs::TryLockError::Error(e)) => return Err(e.into()),
     }
-    // no wait holds it: deliveries share it (or let it go meanwhile). Turn the share into the lock, or leave
+    // no wait holds it: deliveries share it (or let it go meanwhile; looks share only the mark). Turn the share into the
+    // lock, or leave
     Ok(if crate::sys::try_lock(&f)? {
-        Begin::Held(WaitLock(f))
+        Begin::Held(hold(root, job, addr, f)?)
     } else {
         Begin::Sending
     })
 }
 
-/// Whether the recipient (job, recipient) is waiting for messages in `bnt wait` now (a wait holds the lock). False when
-/// the lock file is missing or cannot be opened, and while only deliveries share it.
+/// Whether the recipient (job, recipient) is waiting for messages in `bnt wait` now (a wait holds the lock and its mark).
+/// False when the mark file is missing or cannot be opened. It shares the mark, not the wait lock, for an instant: a
+/// share of the wait lock means a delivery to [`begin_wait`], so a wait that began in that instant would return
+/// [`Came::Sending`] with no delivery running.
 pub fn waiting_for_message(root: &Path, job: &str, addr: &str) -> bool {
-    let path = wait_lock_path(root, job, addr);
+    let path = wait_mark_path(root, job, addr);
     let Ok(f) = fs::OpenOptions::new().write(true).open(&path) else {
         return false;
     };
@@ -930,7 +948,8 @@ pub fn wait(
             if pr_read.is_none_or(|t| t.elapsed() >= w.poll) {
                 pr_read = Some(Instant::now());
                 // a gh failure or unreadable JSON: try again next round
-                if let Ok(v) = crate::ext::gh::pr_view_with(&w.gh, &w.cwd, w.number, &mut bots) {
+                if let Ok(mut v) = crate::ext::gh::pr_watch(&w.gh, &w.cwd, w.number, &mut bots) {
+                    flow::note_checks(l, r, &mut v)?;
                     let login = if v.needs_login() {
                         login.get_or_init(|| crate::ext::gh::gh_login(&w.gh, &w.cwd))
                     } else {

@@ -1822,6 +1822,46 @@ fn status_alarms_answer_wait() {
     assert_eq!(a["since"], old, "{a}");
 }
 
+/// A declaration info to the banto that it read, with an ask on it that the user answered and the banto did not relay:
+/// answer-wait 1 minute after the default 4 hours from the answer (spec/Wake.qnt UnrelayedIsAlarmed). The ask row is
+/// written by hand: `bnt ask --ref` builds its questions from the decisions of the message, and an info stores none.
+#[test]
+fn status_alarms_answer_wait_for_unrelayed_ask_on_declare_info() {
+    let s = Sandbox::seeded();
+    let o = run(
+        s.lead().args(["post", "info", "--declare"]),
+        Some("demox paths+=src/x\n"),
+    );
+    o.ok();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, ref, asker, questions, state) VALUES (1, ?1, ?2, 'banto',
+               '[{"question":"widen?","header":"","options":[{"label":"yes","description":""},{"label":"no","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            rusqlite::params![JOB, o.message_id()],
+        )
+        .unwrap();
+    run(
+        s.cmd()
+            .env(names::env_var("ROLE"), banto_cli::context::UI)
+            .args(["ask", "answer", "a1", "--choice", "1=1"]),
+        None,
+    )
+    .ok();
+    run(s.banto().arg("inbox"), None).ok();
+    let old = banto_cli::timefmt::now_ms() - 4 * 60 * MIN_MS - MIN_MS;
+    s.db()
+        .execute("UPDATE asks SET answered_at=?1", [old])
+        .unwrap();
+    let v = status_json(&s);
+    let a = alarm_of(&v, "answer-wait").unwrap_or_else(|| panic!("no answer-wait: {v}"));
+    assert_eq!(
+        (&a["job"], &a["since"]),
+        (&Value::from(JOB), &Value::from(old)),
+        "{a}"
+    );
+}
+
 /// A message to the banto is unread: no banto-down while the banto terminal is live or went gone less than 5 minutes ago,
 /// banto-down once it has been gone longer
 #[test]
@@ -1984,6 +2024,89 @@ fn status_alarms_agent_limited() {
             .unwrap();
         assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
     }
+}
+
+/// The banto's unread waking infos of the job (`bnt show --json`): the sender of each.
+fn waking_infos_to_banto(s: &Sandbox) -> Vec<Value> {
+    let v = json_of(&run(s.cmd().args(["show", JOB, "--json"]), None));
+    v["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| {
+            m["recipient"] == "banto"
+                && m["kind"] == "info"
+                && m["wake"] == true
+                && m["read_at"].is_null()
+        })
+        .map(|m| m["sender"].clone())
+        .collect()
+}
+
+/// A lead waits on a permission prompt (the Notification hook): the banto gets one waking info from the lead; the same
+/// notification again adds none; after the lead's next tool call, the next prompt adds one more
+#[test]
+fn permission_prompt_tells_banto_once_per_prompt() {
+    let s = Sandbox::seeded();
+    let notify = |prompt: &str| {
+        let input = serde_json::json!({
+            "session_id": SID, "hook_event_name": "Notification",
+            "notification_type": "permission_prompt", "message": prompt,
+        });
+        run(
+            s.lead().args(["hook", names::HOOK_NOTIFICATION]),
+            Some(&input.to_string()),
+        )
+        .ok();
+    };
+    assert_eq!(waking_infos_to_banto(&s), Vec::<Value>::new());
+    notify("Claude needs your permission to use Bash");
+    assert_eq!(waking_infos_to_banto(&s), vec![Value::from("lead")]);
+    notify("Claude needs your permission to use Bash");
+    assert_eq!(waking_infos_to_banto(&s), vec![Value::from("lead")]);
+    let tool = serde_json::json!({
+        "session_id": SID, "hook_event_name": "PreToolUse",
+        "tool_name": "Read", "tool_input": {"file_path": "/tmp/x"},
+    });
+    run(s.lead().args(["hook", "pre-tool"]), Some(&tool.to_string())).ok();
+    // the next prompt (the same words while the first notice is unread would be the same message: body dedup)
+    notify("Claude needs your permission to use Write");
+    assert_eq!(
+        waking_infos_to_banto(&s),
+        vec![Value::from("lead"), Value::from("lead")]
+    );
+}
+
+/// Another notification type, and the banto's own permission prompt, tell nobody (the lead's permission prompt after
+/// them is told)
+#[test]
+fn other_notifications_tell_banto_nothing() {
+    let s = Sandbox::seeded();
+    let input = |sid: &str, kind: &str| {
+        serde_json::json!({
+            "session_id": sid, "hook_event_name": "Notification",
+            "notification_type": kind, "message": "Claude is waiting for your input",
+        })
+        .to_string()
+    };
+    run(
+        s.lead().args(["hook", names::HOOK_NOTIFICATION]),
+        Some(&input(SID, "idle_prompt")),
+    )
+    .ok();
+    run(
+        s.banto().args(["hook", names::HOOK_NOTIFICATION]),
+        Some(&input(BANTO_SID, "permission_prompt")),
+    )
+    .ok();
+    assert_eq!(waking_infos_to_banto(&s), Vec::<Value>::new());
+    // the lead's permission prompt after them is told
+    run(
+        s.lead().args(["hook", names::HOOK_NOTIFICATION]),
+        Some(&input(SID, "permission_prompt")),
+    )
+    .ok();
+    assert_eq!(waking_infos_to_banto(&s), vec![Value::from("lead")]);
 }
 
 /// The tables of docs/reference/machine-codes.md match the codes (exit codes and reason words of src/error.rs, ALARM_* and

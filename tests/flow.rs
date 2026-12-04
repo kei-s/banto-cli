@@ -712,8 +712,13 @@ fn next_in_local_repo_points_to_merge_to_base() {
     r.approve("merge");
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: merge-base"), "{}", o.stdout);
+    let next = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default();
     assert!(
-        o.stdout.contains("Next: bnt merge --to-base"),
+        next.contains("bnt land --timeout 1800") && next.contains("bnt merge --to-base"),
         "{}",
         o.stdout
     );
@@ -723,7 +728,9 @@ fn next_in_local_repo_points_to_merge_to_base() {
     assert!(o.stdout.starts_with("Phase: base-merged"), "{}", o.stdout);
     assert!(o.stdout.contains("cleanup --merged"), "{}", o.stdout);
     assert!(
-        !o.stdout.contains("Next: bnt merge --to-base"),
+        !o.stdout
+            .lines()
+            .any(|l| l.starts_with(names::NEXT_MARK) && l.contains("merge --to-base")),
         "{}",
         o.stdout
     );
@@ -1285,6 +1292,99 @@ fn cleanup_repo_task_verified_but_unmerged_is_refused() {
 
 // ---------------------------------------------------------------- pr create
 
+/// A job started with `--branch fix/x` pushes fix/x and opens the PR with it as the head (not `banto/<theme>`).
+#[test]
+fn pr_create_pushes_the_branch_given_to_start() {
+    let r = Repo::new();
+    r.s.fake_claude();
+    let mut c = r.s.banto();
+    r.s.with_claude(&mut c).env("PATH", path_with_git()).args([
+        "start",
+        "--project",
+        "proj",
+        "--branch",
+        "fix/x",
+        r.repo().to_str().unwrap(),
+        "fixx",
+        "fix-x",
+    ]);
+    run(&mut c, Some("job")).ok();
+    let job = r.s.job_name("fix-x");
+    r.s.bind(&job, "lead", None, "bind-fix-1", Some("session-fix-1"));
+    r.s.db()
+        .execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at) VALUES (?1, 'answer', 'banto', 'lead', 'go ahead', 'pr', ?2)",
+            rusqlite::params![job, banto_cli::timefmt::now_ms()],
+        )
+        .unwrap();
+    // one task of the job, verified, taken in with bnt merge (it makes the integration branch from the base)
+    let lead = || {
+        let mut c = r.s.lead_with(&job, "bind-fix-1", "session-fix-1");
+        c.env("PATH", path_with_git())
+            .env(names::env_var("HC_BIN"), r.s.dir.join("hc-flow"))
+            .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"));
+        c
+    };
+    let wt = r.dir().join("wt-fix-t1");
+    let tb = "banto/fix-x--t1";
+    r.git(
+        &r.repo(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            tb,
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(wt.join("t1.txt"), "x\n").unwrap();
+    r.git(&wt, &["add", "."]);
+    r.git(&wt, &["commit", "-q", "-m", "change of t1"]);
+    let head = r.git(&wt, &["rev-parse", "HEAD"]);
+    r.s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, worker, wt, branch, verify_rc, verify_head) VALUES (?1, 't1', 'true', 0, 'bnt-fixx-t1', ?2, ?3, 0, ?4)",
+            rusqlite::params![job, wt.display().to_string(), tb, head],
+        )
+        .unwrap();
+    r.s.set_job_term("bnt-fixx-t1", &job, "idle");
+    run(lead().args(["merge", "t1"]), None).ok();
+    let body = r.s.dir.join("pr-body.md");
+    std::fs::write(&body, "## Summary\ntest\n").unwrap();
+    run(
+        lead().args([
+            "pr",
+            "create",
+            "--title",
+            "Title",
+            "--file",
+            body.to_str().unwrap(),
+        ]),
+        None,
+    )
+    .ok();
+    let origin = r.dir().join("origin.git");
+    assert_eq!(
+        r.git(&origin, &["rev-parse", "refs/heads/fix/x"]),
+        r.git(&r.repo(), &["rev-parse", "refs/heads/fix/x"])
+    );
+    assert!(!r.git_ok(
+        &origin,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/banto/fix-x"]
+    ));
+    let create = r
+        .gh_calls()
+        .into_iter()
+        .find(|c| c.starts_with("pr create"))
+        .unwrap();
+    assert!(
+        create.contains("--base main --head fix/x --title Title"),
+        "{create}"
+    );
+}
+
 #[test]
 fn pr_create_needs_approval_then_pushes_and_records() {
     let r = Repo::new();
@@ -1600,12 +1700,7 @@ fn automerge_prechecks_block_enable() {
     r.with_pr();
     r.approve("merge");
     r.gh_ready();
-    std::fs::remove_file(r.s.dir.join("gh/api_repos_o_r_rules_branches_main.json")).unwrap();
-    // It also passes with the required checks of protection. A --method that is not allowed is refused
-    r.gh_file(
-        "api_repos_o_r_branches_main_protection.json",
-        r#"{"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci"}]}}"#,
-    );
+    // A --method that is not allowed is refused
     r.gh_file(
         "api_repos_o_r.json",
         r#"{"allow_auto_merge":true,"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":false}"#,
@@ -1627,8 +1722,9 @@ fn automerge_prechecks_block_enable() {
     );
 }
 
-/// A repo that does not allow auto-merge, or a base without required checks, falls back to one after another: no gh pr
-/// merge until the checks to wait for pass, then a merge without --auto at the approved head
+/// A repo that does not allow auto-merge falls back to one after another: no gh pr merge while GitHub shows the PR
+/// BLOCKED, then a merge without --auto at the approved head once it shows it mergeable (UNSTABLE: only a check that is
+/// not required failed). A failed merge reads the PR again: still mergeable is the error
 #[test]
 fn automerge_falls_back_to_serial_merge() {
     let r = Repo::new();
@@ -1647,7 +1743,11 @@ fn automerge_falls_back_to_serial_merge() {
     assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
     assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
 
-    set_pr(&r, &head, "OPEN", "BLOCKED", false, CHECK_OK);
+    r.gh_file("merge-fail", "");
+    set_pr(&r, &head, "OPEN", "UNSTABLE", false, CHECK_FAILED_OTHER);
+    set_required(&r, r#"[{"name":"ci","bucket":"pass"}]"#);
+    r.bnt(&["automerge", "enable"]).fails(13);
+    std::fs::remove_file(r.s.dir.join("gh/merge-fail")).unwrap();
     r.bnt(&["automerge", "enable"]).ok();
     let merges: Vec<String> = r
         .gh_calls()
@@ -1656,36 +1756,24 @@ fn automerge_falls_back_to_serial_merge() {
         .collect();
     assert_eq!(
         merges,
-        vec![format!("pr merge 7 --match-head-commit {head} --squash")]
+        vec![format!("pr merge 7 --match-head-commit {head} --squash"); 2]
     );
+}
 
-    // Even with auto-merge allowed, a base without required checks goes one after another (waits for all the PR's checks)
+/// A repo that allows auto-merge turns it on whatever the base's protection (bnt reads none): GitHub decides
+#[test]
+fn automerge_auto_without_reading_protection() {
     let r = Repo::new();
     r.with_pr();
     r.approve("merge");
     r.gh_ready();
-    std::fs::remove_file(r.s.dir.join("gh/api_repos_o_r_rules_branches_main.json")).unwrap();
     let head = r.git(&r.repo(), &["rev-parse", INT]);
-    set_pr(&r, &head, "OPEN", "CLEAN", false, CHECK_PENDING);
-    r.bnt(&["automerge", "enable"]).ok();
-    assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
-
-    // The PR has no checks yet (right after a push): it waits when base has CI or that cannot be read. Only a repo without CI merges
     set_pr(&r, &head, "OPEN", "CLEAN", false, "");
     r.bnt(&["automerge", "enable"]).ok();
-    assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
-    r.gh_file(
-        "api_repos_o_r_commits_main_check-runs.json",
-        r#"{"total_count":0,"check_runs":[]}"#,
-    );
-    r.gh_file(
-        "api_repos_o_r_commits_main_status.json",
-        r#"{"state":"pending","statuses":[]}"#,
-    );
-    r.bnt(&["automerge", "enable"]).ok();
     assert!(
-        r.gh_calls()
-            .contains(&format!("pr merge 7 --match-head-commit {head} --squash")),
+        r.gh_calls().contains(&format!(
+            "pr merge 7 --auto --match-head-commit {head} --squash"
+        )),
         "{:?}",
         r.gh_calls()
     );
@@ -2056,10 +2144,10 @@ fn automerge_needs_pr() {
 
 // ---------------------------------------------------------------- the automerge precheck
 
-/// When the base requires up-to-date branches (strict) and the head is behind base, it is not turned on, and it points
-/// to bnt sync
+/// A head behind base is still turned on, also when the base requires up-to-date branches: GitHub's own rules decide
+/// (a wait returns BEHIND when GitHub shows it)
 #[test]
-fn automerge_refuses_when_head_is_behind_base() {
+fn automerge_enables_when_behind() {
     let r = Repo::new();
     r.with_pr();
     r.approve("merge");
@@ -2073,54 +2161,12 @@ fn automerge_refuses_when_head_is_behind_base() {
         r#"{"status":"diverged","ahead_by":2,"behind_by":1}"#,
     );
     let head = r.git(&r.repo(), &["rev-parse", INT]);
-    let o = r.bnt(&["automerge", "enable"]);
-    o.fails(5);
-    assert!(
-        o.stderr.contains(&format!("{} sync", names::BIN)),
-        "{}",
-        o.stderr
-    );
-    assert!(
-        r.gh_calls()
-            .contains(&format!("api repos/o/r/compare/main...{head}")),
-        "{:?}",
-        r.gh_calls()
-    );
-    assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
-    assert_eq!(r.job_col("pr_head"), None);
-
-    // Once caught up, it is turned on
-    r.gh_file(
-        "compare.json",
-        r#"{"status":"ahead","ahead_by":2,"behind_by":0}"#,
-    );
-    r.bnt(&["automerge", "enable"]).ok();
-    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
-}
-
-/// When the base does not require up-to-date branches (strict false), a head behind base is still turned on: GitHub's
-/// own rules decide
-#[test]
-fn automerge_enables_when_behind_and_base_is_not_strict() {
-    let r = Repo::new();
-    r.with_pr();
-    r.approve("merge");
-    r.gh_ready();
-    r.gh_file(
-        "api_repos_o_r_rules_branches_main.json",
-        r#"[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"ci"}]}}]"#,
-    );
-    r.gh_file(
-        "compare.json",
-        r#"{"status":"diverged","ahead_by":2,"behind_by":1}"#,
-    );
-    let head = r.git(&r.repo(), &["rev-parse", INT]);
     r.bnt(&["automerge", "enable"]).ok();
     assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
 }
 
 /// It is turned on even while another job of the same repo is on auto-merge (pr_head set and its PR open); GitHub's
-/// strict mode and required checks keep the merge order. The PRs of other jobs are not read
+/// branch rules decide when each PR merges. The PRs of other jobs are not read
 #[test]
 fn automerge_enables_even_if_other_job_in_same_repo_is_on_automerge() {
     let r = Repo::new();
@@ -2963,6 +3009,13 @@ const CHECK_PENDING: &str =
     r#"{"__typename":"CheckRun","name":"ci","status":"IN_PROGRESS","conclusion":""}"#;
 const CHECK_OK: &str =
     r#"{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}"#;
+/// A check that is not required failed (the required ci passed)
+const CHECK_FAILED_OTHER: &str = r#"{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"FAILURE"}"#;
+
+/// What `gh pr checks --required --json name,bucket` returns (GitHub's required checks of the PR)
+fn set_required(r: &Repo, json: &str) {
+    r.gh_file("pr-checks.json", json);
+}
 
 /// `wait --pr` (with a short BANTO_WAIT_PR_POLL_MS)
 fn wait_pr(r: &Repo, args: &[&str]) -> Command {
@@ -2973,67 +3026,66 @@ fn wait_pr(r: &Repo, args: &[&str]) -> Command {
     c
 }
 
-/// wait --pr returns on a change of the PR (merged, closed, behind, conflict, a failed check, auto-merge off) with one line for the reason
+/// wait --pr returns on a change of the PR (merged, closed, behind, conflict, a failed or cancelled required check,
+/// auto-merge off) with one line for the reason
 #[test]
 fn wait_pr_returns_on_each_change() {
     let r = Repo::new();
     let head = auto_on(&r);
-    let failed_run =
-        r#"{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"}"#;
-    let failed_ctx = r#"{"__typename":"StatusContext","context":"ext","state":"ERROR"}"#;
-    let cases: Vec<(&str, &str, bool, String, &str)> = vec![
+    let cases: Vec<(&str, &str, bool, &str, &str)> = vec![
         (
             "MERGED",
             "UNKNOWN",
-            true,
-            String::new(),
+            false,
+            "",
             "Got: the PR was merged (MERGED)",
         ),
         (
             "CLOSED",
             "UNKNOWN",
             true,
-            String::new(),
+            "",
             "Got: the PR was closed without merging (CLOSED)",
         ),
         (
             "OPEN",
             "BEHIND",
             true,
-            CHECK_OK.into(),
+            "",
             "Got: the PR is behind main (BEHIND)",
         ),
         (
             "OPEN",
             "DIRTY",
             true,
-            String::new(),
+            "",
             "Got: the PR conflicts with main (DIRTY)",
         ),
         (
             "OPEN",
             "BLOCKED",
             true,
-            format!("{CHECK_OK},{failed_run}"),
-            "Got: PR checks failed: test (FAILURE)",
+            r#"[{"name":"spec","bucket":"pass"},{"name":"ci","bucket":"fail"}]"#,
+            "Got: PR required checks failed: ci (fail)",
         ),
         (
             "OPEN",
             "BLOCKED",
             true,
-            failed_ctx.into(),
-            "Got: PR checks failed: ext (ERROR)",
+            r#"[{"name":"ci","bucket":"cancel"}]"#,
+            "Got: PR required checks failed: ci (cancel)",
         ),
         (
             "OPEN",
             "CLEAN",
             false,
-            CHECK_OK.into(),
+            "",
             "Got: PR auto-merge was turned off",
         ),
     ];
-    for (state, ms, auto, checks, want) in cases {
-        set_pr(&r, &head, state, ms, auto, &checks);
+    for (state, ms, auto, required, want) in cases {
+        set_pr(&r, &head, state, ms, auto, CHECK_OK);
+        set_required(&r, required);
         let o = run(&mut wait_pr(&r, &["--timeout", "5"]), None);
         o.ok();
         let first = o.stdout.lines().next().unwrap_or_default();
@@ -3049,13 +3101,17 @@ fn wait_pr_returns_on_each_change() {
     assert!(
         calls.iter().any(|c| c.starts_with("pr view 7 --json")
             && c.contains("mergeStateStatus")
-            && c.contains("autoMergeRequest")
-            && c.contains("statusCheckRollup")),
+            && c.contains("autoMergeRequest")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&"pr checks 7 --required --json name,bucket".to_string()),
         "{calls:?}"
     );
 }
 
-/// BLOCKED (no failure), CLEAN, UNSTABLE, HAS_HOOKS and UNKNOWN do not return; it keeps reading. A timeout is exit 16
+/// BLOCKED (no failed required check), CLEAN, UNSTABLE, HAS_HOOKS and UNKNOWN do not return; nor does a failed check that
+/// is not required, or a required one pending; it keeps reading. A timeout is exit 16
 ///
 /// The reads are counted from the record of gh calls, not by a fixed time: one read takes as long as starting gh, so
 /// counting reads inside a short --timeout falls short on a slow machine. After seeing three reads without a return,
@@ -3065,15 +3121,37 @@ fn wait_pr_keeps_waiting_without_change() {
     let r = Repo::new();
     let head = auto_on(&r);
     let max = std::time::Duration::from_secs(30);
-    for (ms, checks) in [
-        ("BLOCKED", CHECK_PENDING),
-        ("BLOCKED", ""),
-        ("CLEAN", CHECK_OK),
-        ("UNSTABLE", CHECK_OK),
-        ("HAS_HOOKS", CHECK_OK),
-        ("UNKNOWN", CHECK_PENDING),
+    for (ms, checks, required) in [
+        (
+            "BLOCKED",
+            CHECK_PENDING,
+            r#"[{"name":"ci","bucket":"pending"}]"#,
+        ),
+        ("BLOCKED", "", ""),
+        ("CLEAN", CHECK_OK, r#"[{"name":"ci","bucket":"pass"}]"#),
+        (
+            "UNSTABLE",
+            CHECK_FAILED_OTHER,
+            r#"[{"name":"ci","bucket":"pass"}]"#,
+        ),
+        (
+            "BLOCKED",
+            CHECK_FAILED_OTHER,
+            r#"[{"name":"ci","bucket":"pass"}]"#,
+        ),
+        (
+            "HAS_HOOKS",
+            CHECK_OK,
+            r#"[{"name":"ci","bucket":"skipping"}]"#,
+        ),
+        ("UNKNOWN", CHECK_PENDING, ""),
     ] {
         set_pr(&r, &head, "OPEN", ms, true, checks);
+        if required.is_empty() {
+            let _ = std::fs::remove_file(r.s.dir.join("gh/pr-checks.json"));
+        } else {
+            set_required(&r, required);
+        }
         let before = r.gh_calls().len();
         let mut bg = Bg::spawn(&mut wait_pr(&r, &["--timeout", "60"]), "");
         let start = std::time::Instant::now();
@@ -3258,60 +3336,17 @@ fn pr_seen(r: &Repo) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// A review requesting changes (reviewDecision=CHANGES_REQUESTED, BLOCKED) makes wait --pr return, and not twice for the
-/// same one. next gives the one step: read it, then fix or ask
+/// reviewDecision=CHANGES_REQUESTED alone (BLOCKED, no new review or comment) does not make wait --pr return: GitHub
+/// shows whether it blocks the merge. The review itself returns once as a new review, and next gives its step
 #[test]
-fn wait_pr_returns_on_changes_requested() {
+fn wait_pr_does_not_return_on_changes_requested_alone() {
     let r = Repo::new();
     let head = auto_on(&r);
     set_pr_feedback(&r, &head, "CHANGES_REQUESTED", "", "");
-    let o = run(&mut wait_pr(&r, &["--timeout", "5"]), None);
-    o.ok();
-    assert!(o.stdout.contains("requesting changes"), "{}", o.stdout);
-    assert!(
-        o.stdout.contains("post rework <task> --from-pr"),
-        "{}",
-        o.stdout
-    );
-    assert!(
-        r.gh_calls()
-            .iter()
-            .any(|c| c.starts_with("pr view 7 --json")
-                && c.contains("reviewDecision")
-                && c.contains("reviews")
-                && c.contains("comments")),
-        "{:?}",
-        r.gh_calls()
-    );
-    // next gives the step for a review requesting changes (until back to wait --pr)
+    run(&mut wait_pr(&r, &["--timeout", "0.5"]), None).fails(16);
     let bin = names::BIN;
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: merge-wait"), "{}", o.stdout);
-    assert!(o.stdout.contains("requesting changes"), "{}", o.stdout);
-    let next = o.stdout.lines().last().unwrap();
-    let help = r.bnt(&["help", "merge-wait"]);
-    for w in [
-        format!("{bin} post rework <task> --from-pr"),
-        format!("{bin} post rework"),
-        format!("{bin} merge"),
-        format!("{bin} sync"),
-        "final".into(),
-        format!("{bin} post question"),
-    ] {
-        assert!(next.contains(&w), "{w}: {}", o.stdout);
-        let in_help = w.clone();
-        assert!(
-            help.stdout.contains(&in_help),
-            "{in_help} in help: {}",
-            help.stdout
-        );
-    }
-    assert!(help.stdout.contains("data"), "{}", help.stdout);
-    assert!(!o.stdout.contains(BODY_MARK), "{}", o.stdout);
-    // Not again for the same one. After going back to wait --pr, next gives the waiting step (one line saying it was told)
-    run(&mut wait_pr(&r, &["--timeout", "0.5"]), None).fails(16);
-    let o = lead_next(&r);
-    assert!(o.stdout.contains("already told"), "{}", o.stdout);
     assert!(
         o.stdout
             .lines()
@@ -3321,11 +3356,17 @@ fn wait_pr_returns_on_changes_requested() {
         "{}",
         o.stdout
     );
-    // A review requesting changes after the head changed (fixed and pushed) is a new one
-    set_pr_feedback(&r, "0123abcd", "CHANGES_REQUESTED", "", "");
+    let rv = review("PRR_1", "alice", "MEMBER", "CHANGES_REQUESTED", BODY_MARK);
+    set_pr_feedback(&r, &head, "CHANGES_REQUESTED", &rv, "");
     let o = run(&mut wait_pr(&r, &["--timeout", "5"]), None);
     o.ok();
-    assert!(o.stdout.contains("requesting changes"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("post rework <task> --from-pr"),
+        "{}",
+        o.stdout
+    );
+    assert!(!o.stdout.contains(BODY_MARK), "{}", o.stdout);
+    run(&mut wait_pr(&r, &["--timeout", "0.5"]), None).fails(16);
 }
 
 /// It returns on new reviews and comments (OWNER, MEMBER, COLLABORATOR, bot, and the author of the gh login) and does
@@ -3369,7 +3410,7 @@ fn wait_pr_returns_on_new_feedback() {
     for w in [
         format!("{bin} post rework <task> --from-pr"),
         format!("{bin} post rework"),
-        format!("{bin} wait --pr --message"),
+        format!("{bin} land --timeout 1800"),
     ] {
         assert!(next.contains(&w), "{w}: {}", o.stdout);
     }
@@ -3609,24 +3650,23 @@ fn next_merge_wait_branches() {
     r.bnt(&["automerge", "enable"]).ok();
     let head = r.job_col("pr_head").expect("pr_head is set");
     let bin = names::BIN;
-    let failed =
-        r#"{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"TIMED_OUT"}"#;
+    let failed = r#"[{"name":"ci","bucket":"fail"}]"#;
     let cases: Vec<(&str, &str, bool, &str, Vec<String>)> = vec![
         (
             "OPEN",
             "BLOCKED",
             true,
-            CHECK_PENDING,
+            "",
             vec![
                 "run_in_background".into(),
-                format!("{bin} wait --pr --message --timeout 1800"),
+                format!("{bin} land --timeout 1800"),
             ],
         ),
         (
             "OPEN",
             "CLEAN",
             true,
-            CHECK_OK,
+            "",
             vec![format!("{bin} wait --pr --message")],
         ),
         (
@@ -3640,7 +3680,7 @@ fn next_merge_wait_branches() {
             "OPEN",
             "BEHIND",
             true,
-            CHECK_OK,
+            "",
             vec![format!("{bin} sync"), "post info".into()],
         ),
         (
@@ -3667,7 +3707,7 @@ fn next_merge_wait_branches() {
             "OPEN",
             "CLEAN",
             false,
-            CHECK_OK,
+            "",
             vec![format!("{bin} automerge enable")],
         ),
         (
@@ -3686,8 +3726,13 @@ fn next_merge_wait_branches() {
         "{}",
         help.stdout
     );
-    for (state, ms, auto, checks, wants) in cases {
-        set_pr(&r, &head, state, ms, auto, checks);
+    for (state, ms, auto, required, wants) in cases {
+        set_pr(&r, &head, state, ms, auto, CHECK_OK);
+        if required.is_empty() {
+            let _ = std::fs::remove_file(r.s.dir.join("gh/pr-checks.json"));
+        } else {
+            set_required(&r, required);
+        }
         let o = lead_next(&r);
         assert!(
             o.stdout.starts_with("Phase: merge-wait"),
@@ -3710,14 +3755,11 @@ fn next_merge_wait_branches() {
             o.stdout
         );
     }
-    // A failed check is shown by name
-    set_pr(&r, &head, "OPEN", "BLOCKED", true, failed);
+    // A failed required check is shown by name
+    set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_OK);
+    set_required(&r, failed);
     let o = lead_next(&r);
-    assert!(
-        o.stdout.contains("Failed checks: test (TIMED_OUT)"),
-        "{}",
-        o.stdout
-    );
+    assert!(o.stdout.contains("ci (fail)"), "{}", o.stdout);
 
     // merge-wait even when gh cannot be read (wait --pr reads again)
     std::fs::remove_file(r.s.dir.join("gh/pr.json")).unwrap();
@@ -4058,12 +4100,30 @@ fn land_merges_reported_tasks_and_creates_the_pr() {
     r.task("t2", "t2.txt", "2\n");
     let a = report(&r, "t1", "STATUS: DONE\nreport body of t1\n");
     let b = report(&r, "t2", "STATUS: DONE\nreport body of t2\n");
-    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    let body = r.dir().join("body.md");
+    std::fs::write(&body, "what and why\n").unwrap();
+    let f = body.display().to_string();
+    let o = run(
+        &mut land(
+            &r,
+            &[
+                "--timeout",
+                "90",
+                "--title",
+                "feat: add t1 and t2",
+                "--file",
+                &f,
+            ],
+        ),
+        None,
+    );
     o.ok();
     assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
     assert!(r.task_col("t2", "merged_at").is_some(), "{}", o.stdout);
     assert!(
-        r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        r.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr create") && c.contains("--title feat: add t1 and t2")),
         "{:?}",
         r.gh_calls()
     );
@@ -4084,6 +4144,25 @@ fn land_merges_reported_tasks_and_creates_the_pr() {
         assert!(o.stdout.contains(body), "{}", o.stdout);
         assert!(read_at(&r, id).is_some());
     }
+}
+
+/// Without --title and --file, land runs up to the PR and stops (exit 17) there: it does not create a PR with a title or
+/// body of its own (the lead writes them to the target repository's rules)
+#[test]
+fn land_stops_before_the_pr_without_title_and_file() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"pr-create\"]\n");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.fails(17);
+    assert!(r.task_col("t1", "merged_at").is_some(), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_url"), None);
 }
 
 /// A task whose VERIFY fails: land stops (exit 17) with the rework as the next step and does not merge it
@@ -4163,7 +4242,7 @@ fn land_returns_at_once_while_a_delivery_pushes() {
     assert!(matches!(hold, banto_cli::wait::WaitLook::Shared(_)));
     let o = run(&mut land(&r, &["--timeout", "90"]), None);
     o.fails(16);
-    assert!(o.stdout.contains("a delivery is sending"), "{}", o.stdout);
+    assert!(o.stdout.contains("a delivery was handling"), "{}", o.stdout);
     assert!(
         !o.stdout.contains("a request from the banto"),
         "{}",
@@ -4202,4 +4281,280 @@ fn land_stops_when_the_readers_cannot_be_compared() {
         r.gh_calls()
     );
     assert_eq!(r.job_col("pr_url"), None);
+}
+
+/// `bnt land` that reads the PR every 50 ms (`wait --pr` and the PR wait of land)
+fn land_pr(r: &Repo, args: &[&str]) -> Command {
+    let mut c = land(r, args);
+    c.env(names::env_var(names::WAIT_PR_POLL_MS), "50");
+    c
+}
+
+/// After the merge approval, land turns auto-merge on at the approved head and, with the PR not merged yet, hands the
+/// wait over to hold at once (it does not wait in the lead's slot). Once GitHub merged it, land goes on to the step after
+/// the merge
+#[test]
+fn land_after_approval_enables_auto_merge_and_hands_over_to_hold() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    r.approve("merge");
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_PENDING);
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::HOLD)),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        r.gh_calls().contains(&format!(
+            "pr merge 7 --auto --match-head-commit {head} --squash"
+        )),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    r.gh_file(
+        "pr.json",
+        &format!(
+            r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"headRefOid":"{head}","mergeCommit":{{"oid":"{head}"}},"statusCheckRollup":[]}}"#
+        ),
+    );
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Phase: base-merged"), "{}", o.stdout);
+}
+
+/// A PR that is behind the base: land runs sync (merges the base in, VERIFY, pushes; auto-merge goes on again at the
+/// new head), then hands the wait over to hold
+#[test]
+fn land_syncs_a_behind_pr() {
+    let r = Repo::new();
+    let head = auto_on(&r);
+    let repo = r.repo();
+    std::fs::write(repo.join("base.txt"), "base\n").unwrap();
+    r.git(&repo, &["add", "."]);
+    r.git(&repo, &["commit", "-q", "-m", "base moves"]);
+    r.git(&repo, &["push", "-q", "origin", "main"]);
+    let base = r.git(&repo, &["rev-parse", "HEAD"]);
+    set_pr(&r, &head, "OPEN", "BEHIND", true, CHECK_OK);
+    r.gh_file("merge-auto-on", "");
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    let pushed = r.git(
+        &r.dir().join("origin.git"),
+        &["rev-parse", "refs/heads/banto/demo-x"],
+    );
+    assert_ne!(pushed, head);
+    assert!(r.git_ok(
+        &r.dir().join("origin.git"),
+        &["merge-base", "--is-ancestor", &base, &pushed]
+    ));
+    assert!(
+        r.gh_calls().contains(&format!(
+            "pr merge 7 --auto --match-head-commit {pushed} --squash"
+        )),
+        "{:?}",
+        r.gh_calls()
+    );
+}
+
+/// A failed required check is the lead's to decide: land stops (exit 17) with the why word and merges nothing
+#[test]
+fn land_stops_on_failed_required_checks() {
+    let r = Repo::new();
+    let head = auto_on(&r);
+    set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_OK);
+    set_required(&r, r#"[{"name":"ci","bucket":"fail"}]"#);
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| l == format!("{}{}", names::STOPPED_MARK, names::land_why::CHECKS_FAILED)),
+        "{}",
+        o.stdout
+    );
+}
+
+/// Without the merge approval, land stops before it: the final draft, and nothing is merged or turned on
+#[test]
+fn land_without_approval_ends_before_the_merge() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    read_all(&r);
+    let o = run(&mut land_pr(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// The moments real GitHub reports no checks on the PR head (PR #56): right after a push every check is gone (an empty
+/// statusCheckRollup, `gh pr checks --required` says "no checks reported", exit 1), then the new run has checks that
+/// are not required while the required ones are not attached yet ("no required checks reported", exit 1). GitHub shows
+/// the PR BLOCKED. Neither counts as a failed check or as mergeable: on auto-merge land hands the wait over to hold,
+/// on the serial path it merges nothing and keeps waiting until its limit (Not yet)
+#[test]
+fn land_waits_while_github_reports_no_checks() {
+    const CHECK_OTHER_PENDING: &str =
+        r#"{"__typename":"CheckRun","name":"verify","status":"IN_PROGRESS","conclusion":""}"#;
+    for serial in [false, true] {
+        for (rollup, none_required) in [("", false), (CHECK_OTHER_PENDING, true)] {
+            let r = Repo::new();
+            r.with_pr();
+            r.gh_ready();
+            if serial {
+                r.gh_file(
+                    "api_repos_o_r.json",
+                    r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+                );
+            } else {
+                r.gh_file("merge-auto-on", "");
+            }
+            r.approve("merge");
+            let head = r.git(&r.repo(), &["rev-parse", INT]);
+            set_pr(&r, &head, "OPEN", "BLOCKED", !serial, rollup);
+            if none_required {
+                r.gh_file("pr-checks-none-required", "");
+            }
+            read_all(&r);
+            let o = run(&mut land_pr(&r, &["--timeout", "1"]), None);
+            let case = format!("serial {serial}, none required {none_required}");
+            let (code, mark) = if serial {
+                (16, names::NOT_YET_MARK.to_string())
+            } else {
+                (
+                    17,
+                    format!("{}{}", names::STOPPED_MARK, names::land_why::HOLD),
+                )
+            };
+            assert_eq!(o.code, code, "{case}: {}\n{}", o.stdout, o.stderr);
+            assert!(
+                o.stdout.lines().any(|l| l.starts_with(&mark)),
+                "{case}: {}",
+                o.stdout
+            );
+            let calls = r.gh_calls();
+            assert!(
+                calls.contains(&"pr checks 7 --required --json name,bucket".to_string()),
+                "{case}: {calls:?}"
+            );
+            if serial {
+                assert!(
+                    !calls.iter().any(|c| c.starts_with("pr merge")),
+                    "{case}: {calls:?}"
+                );
+            }
+        }
+    }
+}
+
+/// GitHub shows the PR CLEAN for a moment after a rerun of a required check, while the check is not attached again. A
+/// required check read before for the PR head and missing now is "not read yet": no merge on the serial path, and no
+/// `gh pr merge --auto` (gh merges a CLEAN PR at once) on the auto path
+#[test]
+fn land_waits_while_a_required_check_seen_for_the_head_is_missing() {
+    const BOTH_PASSED: &str = r#"[{"name":"ci","bucket":"pass"},{"name":"spec","bucket":"pass"}]"#;
+    const ONLY_SPEC: &str = r#"[{"name":"spec","bucket":"pass"}]"#;
+    for serial in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        if serial {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+        } else {
+            r.gh_file("merge-auto-on", "");
+        }
+        r.approve("merge");
+        let head = r.git(&r.repo(), &["rev-parse", INT]);
+        // the first read of the head: both required checks passed, the PR waits on GitHub (BLOCKED)
+        set_pr(&r, &head, "OPEN", "BLOCKED", false, "");
+        set_required(&r, BOTH_PASSED);
+        read_all(&r);
+        let o = if serial {
+            run(&mut land_pr(&r, &["--timeout", "1"]), None)
+        } else {
+            r.bnt(&["automerge", "enable"])
+        };
+        assert_eq!(
+            o.code,
+            if serial { 16 } else { 0 },
+            "serial {serial}: {}\n{}",
+            o.stdout,
+            o.stderr
+        );
+        // the rerun of ci: GitHub lists only spec and shows CLEAN (on the auto path, auto-merge is off again)
+        let before = r.gh_calls().len();
+        set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        set_required(&r, ONLY_SPEC);
+        read_all(&r);
+        let o = if serial {
+            run(&mut land_pr(&r, &["--timeout", "1"]), None)
+        } else {
+            r.bnt(&["automerge", "enable"])
+        };
+        assert_eq!(o.code, 16, "serial {serial}: {}\n{}", o.stdout, o.stderr);
+        if serial {
+            assert!(
+                o.stdout.lines().any(|l| l.starts_with(names::NOT_YET_MARK)),
+                "{}",
+                o.stdout
+            );
+        }
+        let calls = r.gh_calls().split_off(before);
+        assert!(
+            calls.contains(&"pr checks 7 --required --json name,bucket".to_string()),
+            "serial {serial}: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("pr merge")),
+            "serial {serial}: {calls:?}"
+        );
+    }
+}
+
+/// After the merge, land says when GitHub merged a PR head other than the approved one (auto-merge stays on through a
+/// push by a writer); with the approved head it says nothing about it
+#[test]
+fn land_tells_when_the_merged_head_differs_from_the_approved_head() {
+    for moved in [false, true] {
+        let r = Repo::new();
+        let head = auto_on(&r);
+        let merged = if moved {
+            "1234567890abcdef1234567890abcdef12345678".to_string()
+        } else {
+            head.clone()
+        };
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"headRefOid":"{merged}","mergeCommit":{{"oid":"{head}"}},"statusCheckRollup":[]}}"#
+            ),
+        );
+        read_all(&r);
+        let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+        assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+        let told = o
+            .stdout
+            .lines()
+            .any(|l| l.contains("1234567") && l.contains(&head[..7]));
+        assert_eq!(told, moved, "{}", o.stdout);
+    }
 }

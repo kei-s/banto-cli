@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::context::{Binding, Ctx, Role};
 use crate::deliver;
@@ -146,85 +146,20 @@ fn word(c: &PrChange) -> &'static str {
         PrChange::Behind => "behind",
         PrChange::Dirty => "dirty",
         PrChange::ChecksFailed(_) => "checks-failed",
-        PrChange::ChangesRequested(_) => "changes-requested",
         PrChange::AutoOff => "auto-off",
         PrChange::Feedback(..) => "feedback",
         PrChange::Ready => "ready",
     }
 }
 
-/// The required checks recorded when auto-merge was enabled (the `required` of the last automerge enable or carry that
-/// has one). None when none is recorded (older records) or the list is empty.
-pub fn recorded_required(conn: &Connection, job: &str) -> Res<Option<Vec<String>>> {
-    let data: Option<String> = conn
-        .query_row(
-            "SELECT data FROM events WHERE job=?1 AND ev=?2
-               AND json_extract(data, '$.op') IN ('enable', 'carry')
-               AND json_extract(data, '$.required') IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
-            params![job, flow::EV_AUTOMERGE],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let v: Value = data
-        .and_then(|d| serde_json::from_str(&d).ok())
-        .unwrap_or(Value::Null);
-    let list: Vec<String> = v
-        .get("required")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
-    Ok((!list.is_empty()).then_some(list))
-}
-
-/// Whether the base requires the branch to be up to date (strict) for its required checks, as recorded at automerge
-/// enable (`strict` of the last enable or carry that has one). None when not recorded or not known.
-pub fn recorded_strict(conn: &Connection, job: &str) -> Res<Option<bool>> {
-    Ok(conn
-        .query_row(
-            "SELECT json_extract(data, '$.strict') FROM events WHERE job=?1 AND ev=?2
-               AND json_extract(data, '$.op') IN ('enable', 'carry')
-               AND json_extract(data, '$.strict') IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
-            params![job, flow::EV_AUTOMERGE],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten()
-        .map(|v| v != 0))
-}
-
-/// Whether the failed-check entry (`<name> (<conclusion>)`, [`PrView::failed_checks`]) is the check `name`.
-fn is_check(entry: &str, name: &str) -> bool {
-    entry
-        .strip_prefix(&crate::external::inline(name))
-        .is_some_and(|rest| rest.starts_with(" ("))
-}
-
-/// The change bnt wakes the banto for (None: keep waiting). [`PrView::change_in`] with the job's way of waiting
-/// ([`flow::watch_of`]), where a failed check counts only when it is a required one: the serial wait's checks, else the
-/// required checks recorded at automerge enable ([`recorded_required`]), else every failed check. BEHIND counts only
-/// when the base is known to be strict ([`recorded_strict`]): without strict, auto-merge goes on while behind, and the
-/// base moving would wake the banto again and again.
+/// The change bnt wakes the banto for (None: keep waiting): [`PrView::change_in`] with the job's way of waiting
+/// ([`flow::watch_of`]; Off counts as auto-merge), the same judgment as `bnt wait --pr`.
 pub fn judge(conn: &Connection, job: &str, view: &PrView) -> Res<Option<PrChange>> {
-    let w = flow::watch_of(conn, job)?;
-    let required = match &w {
-        Watch::Serial(r, _) if !r.is_empty() => Some(r.clone()),
-        Watch::Off | Watch::Auto | Watch::Serial(..) => recorded_required(conn, job)?,
+    let w = match flow::watch_of(conn, job)? {
+        Watch::Off | Watch::Auto => Watch::Auto,
+        Watch::Serial => Watch::Serial,
     };
-    let mut v = view.clone();
-    if v.merge_state == "BEHIND" && recorded_strict(conn, job)? != Some(true) {
-        v.merge_state.clear();
-    }
-    if let Some(r) = required {
-        v.failed_checks
-            .retain(|f| r.iter().any(|name| is_check(f, name)));
-    }
-    let w = if w == Watch::Off { Watch::Auto } else { w };
-    Ok(v.change_in(&w))
+    Ok(view.change_in(&w))
 }
 
 fn cwd_of(t: &Target, root: &Path) -> PathBuf {
@@ -236,7 +171,7 @@ fn cwd_of(t: &Target, root: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// Read the PRs of the targets that are due with gh, one `gh pr view` per target, and record each result as it comes. A
+/// Read the PRs of the targets that are due with gh, one `gh pr view` and one `gh pr checks` per target ([`gh::pr_watch`]), and record each result as it comes. A
 /// target is due when its last read is at least half of `tick_ms` ago: the callers (the watcher's tick, the SDK host's
 /// tick) come once per `tick_ms`, and the half keeps a read that started a little late from being skipped. No target,
 /// no gh. A failed read (gh missing, an error, a timeout) changes nothing but the times. Returns the number of reads.
@@ -263,10 +198,13 @@ pub fn refresh(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
         {
             continue;
         }
-        let view = match &gh {
-            Ok(gh) => gh::pr_view(gh, &cwd_of(t, &l.root), t.pr).ok(),
+        let mut view = match &gh {
+            Ok(gh) => gh::pr_watch(gh, &cwd_of(t, &l.root), t.pr, &mut Default::default()).ok(),
             Err(_) => None,
         };
+        if let Some(v) = view.as_mut() {
+            flow::note_checks(l, &t.job, v)?;
+        }
         n += 1;
         let change = match &view {
             Some(v) => Some(l.read(|tx| judge(tx, &t.job, v))?),

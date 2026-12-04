@@ -11,6 +11,7 @@ use crate::hook;
 use crate::message;
 use crate::names::{self, BIN};
 
+mod branchrule;
 mod dev;
 mod doctor;
 mod finish;
@@ -23,6 +24,7 @@ mod show;
 mod start;
 mod task;
 
+use branchrule::cmd_branch_rule;
 use dev::cmd_dev;
 use doctor::cmd_doctor;
 use finish::cmd_finish;
@@ -72,7 +74,7 @@ Commands:
   post request <job> [--wait-ok] [--external-file <path>]
                                       banto → lead (body on stdin)
   post stop <job>                     banto → lead (body on stdin)
-  start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B]
+  start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--branch <name>]
         [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--rollback '<how to roll back>'] [--force]
         [--external-file <path>] [<repo>] <short> <theme>
                                       start a lead (banto. Job text on stdin. --mcp allows MCP. --web allows WebFetch and the like. --artifact
@@ -146,10 +148,10 @@ Commands:
                                       turn on auto-merge for the PR at the approved head, or turn it off (lead)
   sync                                merge origin/<base> into the integration branch, rerun VERIFY and push (lead)
   land [--title T] [--file F] [--timeout <sec>]
-                                      run the fixed steps up to the final in one command (lead): verify, reviewer, merge,
-                                      cleanup, verify --integration, sync and pr create, then the final draft (exit 0). Where
-                                      you must decide it prints Stopped: <why>, the options and the next step (exit 17). In the
-                                      background: --timeout 1800 once with run_in_background (without it, 100 seconds, then exit 16)
+                                      run the lead's fixed steps in one command: verify, reviewer, merge, cleanup, verify --integration, sync,
+                                      pr create, then the final draft (exit 0); after the merge approval automerge enable, the serial PR wait and
+                                      merge, sync of a behind PR, then exit 0 after the merge or Stopped: hold (hand over with finish hold). Where you
+                                      decide: Stopped: <why>, options, next step (exit 17). Background: --timeout 1800 once (else 100 s, then exit 16)
   inbox [--full]                      read your unread messages (--full also shows the standard lines: counts and the always-ask note)
   done <ID>…                          mark messages as processed (an info whose first line is a declaration goes after its answer)
   done --digest                       mark the info bundled in the inbox as processed (banto)
@@ -188,6 +190,10 @@ Commands:
   sdk closed <terminal>               record that the host closed the conversation (the host runs it. People do not)
   sdk close <terminal>                close an Agent SDK host, check that the agent ended and remove the terminal (finish runs it;
                                       lead: run it again when finish left the terminal)
+  branch-rule <repo>                  the branch naming rule of a repository, read-only (anyone): Rule-source: <file>:<line>
+                                      and Rule: <line> for each line of its docs that names a branch rule (or Rule: none),
+                                      Pattern: [not] <operator> <pattern> from its GitHub rulesets (or none, or unknown (<reason>)),
+                                      then Default: the name start gives without --branch
   doctor                              check yourself, the ledger, hc and the personal config
   self install (--approved <ID> --job <job>|--first-install) [--force]
                                       install this {BIN} (a release put in a throwaway folder by the installer) into $HOME: smoke test,
@@ -260,6 +266,7 @@ pub enum Cmd {
     Automerge,
     Sync,
     Land,
+    BranchRule,
     Doctor,
     Dev,
 }
@@ -319,6 +326,7 @@ const CMD_WORDS: &[(&str, Cmd)] = &[
     ("automerge", Cmd::Automerge),
     ("sync", Cmd::Sync),
     (names::LAND_CMD, Cmd::Land),
+    (names::BRANCH_RULE_CMD, Cmd::BranchRule),
     ("doctor", Cmd::Doctor),
     ("dev", Cmd::Dev),
 ];
@@ -501,6 +509,7 @@ fn run(cmd: Cmd, word: &str, rest: &[String], env: &Env) -> Res<()> {
         Cmd::Automerge => flowcmd::cmd_automerge(rest, env),
         Cmd::Sync => flowcmd::cmd_sync(rest, env),
         Cmd::Land => cmd_land(rest, env),
+        Cmd::BranchRule => cmd_branch_rule(rest, env),
         Cmd::Doctor => cmd_doctor(rest, env),
         Cmd::Dev if env.dev_enabled() => cmd_dev(rest, env),
         // dev exists only in a development build; elsewhere it is no command
