@@ -49,6 +49,11 @@ pub struct Alarm {
     pub kind: &'static str,
     pub job: Option<String>,
     pub task: Option<String>,
+    /// The address of the agent it is about (`lead`, `worker:<task>`, ...; None when it is about no agent). Only the
+    /// key of its wake mark ([`AlarmKey`]) reads it: the lead and a worker of one job, or a worker and a reviewer of
+    /// one task, are different subjects. Not in `status --json`
+    #[serde(skip)]
+    pub agent: Option<String>,
     /// When it began (epoch ms; None when not known).
     pub since: Option<i64>,
     /// One line that says what it is (after the alarm mark of the text status).
@@ -95,6 +100,7 @@ pub struct AlarmKey {
     kind: String,
     job: Option<String>,
     task: Option<String>,
+    agent: Option<String>,
 }
 
 impl Alarm {
@@ -103,6 +109,7 @@ impl Alarm {
             kind: self.kind.to_string(),
             job: self.job.clone(),
             task: self.task.clone(),
+            agent: self.agent.clone(),
         }
     }
 }
@@ -256,6 +263,7 @@ fn sdk_lost(l: &mut Ledger, unwritten: &[String]) -> Res<Vec<Alarm>> {
                     ),
                     job,
                     task: None,
+                    agent: Some(role),
                     since: at,
                 }
             })
@@ -313,6 +321,7 @@ fn verify_stuck(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
             ),
             job: Some(job),
             task: Some(task),
+            agent: None,
             since: Some(at),
         });
     }
@@ -344,6 +353,7 @@ fn space_low(root: &Path, cfg: &Config, env: &Env) -> Vec<Alarm> {
         kind: names::ALARM_SPACE_LOW,
         job: None,
         task: None,
+        agent: None,
         since: None,
         text: format!(
             "free space under the state root, {free_mb} MB, {state} {gate} MB{refuse}. Delete the target dirs of unneeded worktrees and old releases"
@@ -364,6 +374,7 @@ fn ui_stale(root: &Path, now: i64) -> Vec<Alarm> {
         kind: names::ALARM_UI_STALE,
         job: None,
         task: None,
+        agent: None,
         since: Some(at),
         text: format!(
             "the UI (ui) has not read status for {} min (check that the UI is not stopped)",
@@ -413,6 +424,7 @@ fn ledger_check(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
         kind: names::ALARM_LEDGER_CHECK,
         job: None,
         task: None,
+        agent: None,
         since: Some(at),
         text: format!(
             "the ledger's quick_check is not ok ({res}). Check with {BIN} doctor and decide whether to restore from a backup"
@@ -473,6 +485,7 @@ fn answer_wait(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
         ),
         job: Some(job),
         task: None,
+        agent: None,
         since: Some(at),
     });
     let declares = declares.into_iter().map(|(u, at)| {
@@ -486,6 +499,7 @@ fn answer_wait(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
             ),
             job: Some(u.job),
             task: None,
+            agent: None,
             since: Some(at),
         }
     });
@@ -547,6 +561,7 @@ fn banto_down(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
         kind: names::ALARM_BANTO_DOWN,
         job: None,
         task: None,
+        agent: None,
         since: Some(since),
         text: format!(
             "messages to the banto are unread and {what} ({} min). Start it with {BIN} banto start --sdk, or run {BIN} banto register in the banto's terminal",
@@ -618,6 +633,7 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
                 timefmt::minutes_since(at, now)
             ),
             task: role.task().map(str::to_string),
+            agent: Some(role.addr()),
             job: Some(job),
             since: Some(at),
         });
@@ -639,6 +655,7 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
             ),
             job: Some(job),
             task: Some(task),
+            agent: Some(sender),
             since: Some(at),
         });
     }
@@ -702,6 +719,7 @@ fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
         out.push(Alarm {
             kind: names::ALARM_AGENT_LIMITED,
             task: role.task().map(str::to_string),
+            agent: Some(role.addr()),
             job,
             since: Some(at),
             text,

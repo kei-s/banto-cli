@@ -10,14 +10,18 @@ status. The banto's wakes (`src/wake.rs`) had no reason for an alarm.
 
 ## Decision
 
-A new wake reason, `WakeReason::Alarm`, wakes the banto once for each alarm kind and subject (job and task) while the
-alarm stays, on both paths (the terminal watcher and `bnt sdk tick`).
+A new wake reason, `WakeReason::Alarm`, wakes the banto once for each alarm kind and subject (job, task and agent)
+while the alarm stays, on both paths (the terminal watcher and `bnt sdk tick`).
 
 - `alarm::wake` collects the alarms (`alarm::collect`, with no SDK lost scan of its own) and keeps those that wake
   (`alarm::wakes`). The ones whose kind and subject are not in the meta `alarm_woken` (`names::WOKEN_ALARMS_META`, a
-  JSON list of kind, job and task) are due; their lines (`Alarm: <text>`, as in the text status) are the wake text.
+  JSON list of kind, job, task and agent) are due; their lines (`Alarm: <text>`, as in the text status) are the wake
+  text.
 - `wake::mark` writes the kind and subject into the meta (`alarm::mark_woken`), at the same point as the other reasons:
   the watcher just before its exit 2, the tick only after the host took the input (Posted).
+- The agent is the address of the agent the alarm is about (`Alarm::agent`, filled by sdk-lost, agent-blocked and
+  agent-limited; not in `status --json`), so the lead and a worker of one job, or a worker and a reviewer of one task,
+  are different subjects.
 - Each read of `alarm::wake` first drops the marks of alarms that are gone, so the same kind and subject wakes again
   when it comes back. It drops only marks it read before it collected, so a mark another process wrote for an alarm it
   did not see yet stays. The drop is best effort: when its write fails, the next read tries again.

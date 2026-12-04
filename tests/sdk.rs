@@ -2770,3 +2770,39 @@ fn sdk_tick_wakes_again_when_the_alarm_comes_back() {
     assert_eq!(texts.len(), 2, "{texts:?}");
     assert!(texts[1].contains(JOB), "{texts:?}");
 }
+
+/// The same alarm kind and task for a second agent (the reviewer of task a on its usage limit while the worker's alarm
+/// stays) is a new subject: it wakes the banto once more
+#[test]
+fn sdk_tick_wakes_for_a_second_agent_of_the_same_task() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, 'a', 1, 'true', 1)",
+            [JOB],
+        )
+        .unwrap();
+    let limited = |role: &str| {
+        let (bind, sid) = (format!("bind-{role}-a"), format!("sid-{role}-a"));
+        s.bind(JOB, role, Some("a"), &bind, Some(&sid));
+        let input = serde_json::json!({
+            "session_id": sid, "hook_event_name": "StopFailure",
+            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+        });
+        let mut c = s.worker("a", &bind, &sid);
+        c.env(names::env_var("ROLE"), role)
+            .args(["hook", names::HOOK_STOP_FAILURE]);
+        run(&mut c, Some(&input.to_string())).ok();
+    };
+    let before = h.inputs().len();
+    limited("worker");
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+    limited("reviewer");
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[1].contains("reviewer:a"), "{texts:?}");
+}
