@@ -340,6 +340,45 @@ pub fn questions_from_decisions(
         .collect()
 }
 
+/// The one question of an ask on a declaration info ([`message::is_declare`]): its first line after the naming, the
+/// options [`names::DECLARE_ANSWERS`] (and "later" with `later`), no recommendation (the banto judges by its guide).
+fn declare_questions(name: &str, body: &str, later: bool) -> Vec<Question> {
+    let mut options: Vec<Opt> = names::DECLARE_ANSWERS
+        .iter()
+        .map(|w| Opt {
+            label: (*w).into(),
+            description: String::new(),
+        })
+        .collect();
+    if later {
+        options.push(Opt {
+            label: names::ASK_LATER_LABEL.into(),
+            description: String::new(),
+        });
+    }
+    vec![Question {
+        question: format!("{name}: {}", first_line(body, 200)),
+        header: names::DECLARE_INFO_MARK
+            .trim_end_matches(':')
+            .chars()
+            .take(HEADER_MAX)
+            .collect(),
+        options,
+        recommend_index: None,
+        multi_select: false,
+    }]
+}
+
+/// The `post answer` line that relays the answer `word` (one of [`names::DECLARE_ANSWERS`]) to the declaration info
+/// `id`: the word is the body (an info has no decisions, so `--choice` does not apply). Used by `show --answer-line` and
+/// by the line of an answered ask in inbox ([`inbox_lines`]).
+pub(crate) fn declare_answer_line(id: i64, word: &str) -> String {
+    format!(
+        "printf '%s' '{word}' | ~/{} post answer {id}",
+        names::BIN_LINK_REL
+    )
+}
+
 fn message_decisions(m: &message::MessageRow) -> Vec<decisions::Decision> {
     m.decisions
         .as_deref()
@@ -349,7 +388,7 @@ fn message_decisions(m: &message::MessageRow) -> Vec<decisions::Decision> {
 
 /// What the ask is built from.
 pub enum Spec {
-    /// from the decisions of the ref message
+    /// from the decisions of the ref message (a declaration info: from [`names::DECLARE_ANSWERS`])
     Ref { message: i64, later: bool },
     /// a question without decisions (job is None when it is not tied to a job)
     Free {
@@ -373,9 +412,8 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
                 )
                 .with_reason(Reason::NoMessage)
             })?;
-            let answerable =
-                m.kind.needs_answer() || message::is_declare(conn, m.id, m.kind, &m.body)?;
-            if m.recipient != "banto" || !answerable {
+            let declare = message::is_declare(conn, m.id, m.kind, &m.body)?;
+            if m.recipient != "banto" || !(m.kind.needs_answer() || declare) {
                 return Err(Fail::new(
                     Code::Unanswerable,
                     format!(
@@ -424,8 +462,13 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
                 )
             })?;
             message::require_open(&r)?;
-            let pts = message_decisions(&m);
-            if pts.is_empty() {
+            let name = naming(conn, &r.name)?;
+            let questions = if declare {
+                declare_questions(&name, &m.body, *later)
+            } else {
+                questions_from_decisions(&name, &message_decisions(&m), *later)
+            };
+            if questions.is_empty() {
                 return Err(Fail::usage(
                     format!("message {id} has no decisions (--ref cannot build the ask)"),
                     format!(
@@ -434,12 +477,7 @@ pub fn put(conn: &Connection, ctx: &Ctx, session: Option<&str>, spec: &Spec) -> 
                     ),
                 ));
             }
-            let name = naming(conn, &r.name)?;
-            (
-                Some(r.name),
-                Some(*id),
-                questions_from_decisions(&name, &pts, *later),
-            )
+            (Some(r.name), Some(*id), questions)
         }
         Spec::Free {
             job,
@@ -946,6 +984,21 @@ pub fn inbox_lines(conn: &Connection, asks: &[Ask]) -> Res<Vec<String>> {
         let Some(m) = message::get_message(conn, id)? else {
             continue;
         };
+        if message::is_declare(conn, m.id, m.kind, &m.body)? {
+            let word = a
+                .answers
+                .iter()
+                .flatten()
+                .find_map(|x| names::DECLARE_ANSWERS.iter().find(|w| **w == x.answer));
+            if let Some(w) = word {
+                out.push(format!(
+                    "  {}{}",
+                    names::NEXT_MARK,
+                    declare_answer_line(id, w)
+                ));
+            }
+            continue;
+        }
         let pts = message_decisions(&m);
         let choice = choice_of(a, &pts);
         if choice.is_empty() {
