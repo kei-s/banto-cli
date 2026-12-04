@@ -82,9 +82,14 @@ fn wait_holds_message_lock(s: &Sandbox) -> bool {
     })
 }
 
-/// Makes `bnt wait` write a mark when it starts reading again (`BANTO_DEV_WAIT_READY`) and returns the path of the mark
+/// Makes `bnt wait` write a mark when it starts reading again (`BANTO_DEV_WAIT_READY`) and returns the path of the mark.
+/// The mark of an earlier wait in the same sandbox is removed first: a stale mark would let the test go on before this
+/// wait has read its start state.
 fn wait_ready(s: &Sandbox, c: &mut Command) -> PathBuf {
     let ready = s.dir.join("wait-ready");
+    if ready.exists() {
+        fs::remove_file(&ready).unwrap();
+    }
     c.env(names::env_var("DEV"), "1")
         .env(names::env_var("DEV_WAIT_READY"), &ready);
     ready
