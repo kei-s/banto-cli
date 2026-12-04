@@ -16,7 +16,10 @@
 //!   [`loadgate::pending_refusals`]; the wait waits for the gate instead). bnt next still shows it. When its terminal
 //!   stays stopped ([`worker_stopped_since`]) for `BANTO_WORKER_IDLE_MS` ([`WORKER_IDLE_MS`] by default), it returns
 //!   without a name (once per stop, as above) and with `--worker` ([`Came::Stopped`]; the time is counted within the
-//!   call)
+//!   call). An awaiting worker or reviewer with the usage-limit mark ([`crate::alarm::is_limited`], read in the same
+//!   transaction as the awaiting ones, [`limited_marks`]) is never told as stopped: the mark wins over the terminal state
+//!   (as in bnt next), and the wait returns once per mark ([`Came::Limited`], the note [`names::OP_LIMIT_TOLD`] with the
+//!   terminal and the mark), then waits on; it goes on by itself when the limit ends
 //! - A wait for messages (`--message` or no name, within a job) holds `locks/wait-<job>-<recipient>` while it waits.
 //!   Delivery ([`deliver::deliver_to`]) does not hc send while the lock is held ([`waiting_for_message`]): when the lead
 //!   runs wait with run_in_background and is idle, the hc send and the wait's completion would wake it twice. When the
@@ -231,6 +234,9 @@ pub enum Came {
     /// an awaiting worker or reviewer stopped without reporting (who, terminal name, state). The state is Gone (ended),
     /// or idle or Other (done, error) that stayed idle past the threshold
     Stopped(Party, String, Peer),
+    /// an awaiting worker or reviewer stopped on its usage limit (who, terminal name): it goes on by itself when the
+    /// limit ends, so the lead does not start it again
+    Limited(Party, String),
     /// the gate opened for a worker step it refused (a wait that will run it again has taken the token)
     Gate(loadgate::GateWait),
     /// at its start, a delivery that looked at the wait lock before this wait was handling messages for the recipient
@@ -292,6 +298,25 @@ pub fn stopped_notice(who: &Party, term: &str, peer: Peer, idle: Duration) -> St
     StoppedNotice { came, hand }
 }
 
+/// What bnt wait prints for [`Came::Limited`] (the "Got: …" line and the hand; the same step as the limited phase of
+/// bnt next, [`names::LIMITED_PHASE`]).
+pub fn limited_notice(who: &Party, term: &str) -> StoppedNotice {
+    let role = match who {
+        Party::Worker(_) => "worker",
+        Party::Reviewer(_) => "reviewer",
+    };
+    StoppedNotice {
+        came: format!(
+            "Got: terminal {} is {} (the {role} stopped on a usage limit; terminal {term})",
+            who.key(),
+            names::LIMITED_PHASE
+        ),
+        hand: format!(
+            "wait with {BIN} wait: it goes on by itself when the limit ends. Do not answer it and do not start it again"
+        ),
+    }
+}
+
 /// The change returned from a PR read ([`crate::ext::gh::PrView::change_in`]). New reviews and comments are returned
 /// only when not in pr-seen; when returned, the IDs told are written in pr-seen, so the same ones never return twice.
 fn pr_came(
@@ -343,6 +368,14 @@ impl Party {
         match self {
             Party::Worker(t) => t.clone(),
             Party::Reviewer(t) => format!("{t}-reviewer"),
+        }
+    }
+
+    /// Its role (whose usage-limit mark [`limited_marks`] reads).
+    pub fn role(&self) -> Role {
+        match self {
+            Party::Worker(t) => Role::Worker(t.clone()),
+            Party::Reviewer(t) => Role::Reviewer(t.clone()),
         }
     }
 }
@@ -431,6 +464,23 @@ pub fn unreported_workers(conn: &Connection, job: &str) -> Res<BTreeMap<String, 
         for row in rows {
             let a = row?;
             out.insert(a.party.key(), a);
+        }
+    }
+    Ok(out)
+}
+
+/// The usage-limit marks of the awaiting workers and reviewers (key → the value of the mark; [`Party::key`]), the same
+/// mark as [`crate::alarm::is_limited`]. Its value names the mark: the wait returns once for each ([`tell_limited`]).
+pub fn limited_marks(
+    conn: &Connection,
+    job: &str,
+    awaited: &BTreeMap<String, Awaited>,
+) -> Res<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (k, a) in awaited {
+        let key = crate::alarm::limited_key(&a.party.role(), Some(job));
+        if let Some(v) = crate::ledger::meta_get(conn, &key)? {
+            out.insert(k.clone(), v);
         }
     }
     Ok(out)
@@ -748,6 +798,41 @@ fn tell_stop(
     })
 }
 
+/// Untold -> told: writes that `addr`'s wait told the usage-limit mark `mark` of `party` (terminal `term`), when the
+/// mark is still there and no wait told it yet (both read again inside the write). False otherwise.
+fn tell_limited(
+    l: &mut Ledger,
+    addr: &str,
+    job: &str,
+    party: &Party,
+    term: &str,
+    mark: &str,
+) -> Res<bool> {
+    l.write_quiet(|tx| {
+        let key = crate::alarm::limited_key(&party.role(), Some(job));
+        if crate::ledger::meta_get(tx, &key)?.as_deref() != Some(mark) {
+            return Ok(false);
+        }
+        let told: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev='note' AND json_extract(data, '$.op')=?2
+               AND json_extract(data, '$.term')=?3 AND json_extract(data, '$.mark')=?4)",
+            params![job, names::OP_LIMIT_TOLD, term, mark],
+            |r| r.get(0),
+        )?;
+        if told {
+            return Ok(false);
+        }
+        crate::message::event(
+            tx,
+            Some(job),
+            addr,
+            "note",
+            &json!({"op": names::OP_LIMIT_TOLD, "term": term, "mark": mark}),
+        )?;
+        Ok(true)
+    })
+}
+
 /// Returns the oldest worker step of the job that the gate refused, when the gate is open for it. A wait that will run
 /// it again returns only when it gets the token.
 fn gate_opened(l: &mut Ledger, g: &GateWatch, job: &str) -> Res<Option<loadgate::GateWait>> {
@@ -945,12 +1030,30 @@ pub fn wait(
         {
             return Ok(Some(Came::Gate(w)));
         }
-        // the awaiting workers (read again each round; a report that comes meanwhile takes it off)
-        let unreported: BTreeMap<String, Awaited> = match job {
-            Some(r) if !terms.is_empty() => l.read(|tx| unreported_workers(tx, r))?,
-            _ => BTreeMap::new(),
+        // the awaiting workers and their usage-limit marks (read again each round in one transaction; a report that
+        // comes meanwhile takes it off)
+        let (unreported, limited) = match job {
+            Some(r) if !terms.is_empty() => l.read(|tx| {
+                let u = unreported_workers(tx, r)?;
+                let m = limited_marks(tx, r, &u)?;
+                Ok((u, m))
+            })?,
+            _ => (BTreeMap::new(), BTreeMap::new()),
         };
         for (k, t) in &terms {
+            // an awaiting worker or reviewer with the usage-limit mark: the mark wins over the terminal state (as bnt
+            // next, guide::worker_peers). Told once per mark, never as a stop; then the wait waits on
+            if let (Some(r), Some(a), Some(mark)) = (
+                job,
+                unreported.get(k).filter(|a| a.term == *t),
+                limited.get(k),
+            ) {
+                idle_since.remove(k);
+                if tell_limited(l, addr, r, &a.party, t, mark)? {
+                    return Ok(Some(Came::Limited(a.party.clone(), t.clone())));
+                }
+                continue;
+            }
             let now = peer_now(l, hc_path, t, read_doors)?;
             let was = base.get(k).copied().flatten();
             let explicit = want.worker.is_some();
