@@ -1991,6 +1991,68 @@ fn banto_wake_reads_the_memo_once_and_registers() {
     assert!(!again.contains("counting swallow nests"), "{again}");
 }
 
+/// Waking again while another banto is alive: the registration is refused and the handoff mark stays as it was. After
+/// that banto has ended, the next SessionStart gets the note and the mark is gone. The SDK banto's SessionStart is used:
+/// its conversation is found in convs, so only the registration itself refuses
+#[test]
+fn banto_wake_refused_by_a_live_banto_keeps_the_mark() {
+    use std::os::unix::process::CommandExt;
+    let s = Sandbox::new();
+    // the other banto's claude: alive until it is dropped
+    let mut other = std::process::Command::new("/bin/cat");
+    other.env_clear().process_group(0);
+    let other = Bg::spawn(&mut other, "");
+    let other_pid = other.pid().to_string();
+    let as_other = |c: &mut std::process::Command| {
+        c.env(names::env_var("DEV"), "1")
+            .env(names::env_var("DEV_CLAUDE_PID"), &other_pid);
+    };
+    let mut c = s.banto();
+    as_other(&mut c);
+    run(c.args(["banto", "register"]), None).ok();
+    let p = s.dir.join("memo.md");
+    std::fs::write(&p, MEMO_OK.replace("working on A", "sorting acorns")).unwrap();
+    let mut h = s.banto();
+    as_other(&mut h);
+    run(h.args(["banto", "handoff", "--file"]).arg(&p), None).ok();
+    let mark = s
+        .root()
+        .join(names::BANTO_DIR)
+        .join(names::HANDOFF_PENDING_FILE);
+    let before = std::fs::read(&mark).unwrap();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES ('NEW', 'term-sdk-1', NULL, 'banto', 'sdk', 1, '/work', '/no/such.sock')",
+            [],
+        )
+        .unwrap();
+    let wake = || {
+        let mut c = s.cmd();
+        c.env(names::env_var("DEV"), "1")
+            .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
+            .env(names::env_var(names::SURFACE), "sdk")
+            .args(["hook", "session-start"]);
+        let o = run(
+            &mut c,
+            Some(&input(
+                &json!({"session_id": "NEW", "source": "startup", "hook_event_name": "SessionStart"}),
+            )),
+        );
+        o.ok();
+        context_of(&o).unwrap_or_default()
+    };
+
+    let refused = wake();
+    assert!(!refused.contains("sorting acorns"), "{refused}");
+    assert_eq!(std::fs::read(&mark).ok(), Some(before));
+
+    drop(other);
+    let woke = wake();
+    assert!(woke.contains("sorting acorns"), "{woke}");
+    assert!(!mark.exists());
+}
+
 /// Registers the banto with PARENT_PID, puts a handoff note, then wakes it again with the clear SessionStart (NEW)
 fn banto_cleared_after_handoff() -> Sandbox {
     let s = Sandbox::new();
