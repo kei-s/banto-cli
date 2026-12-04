@@ -1621,6 +1621,7 @@ const ASK_KEYS: &[&str] = &[
     "answered_by",
     "withdrawn_why",
     "seen_at",
+    "conv",
 ];
 
 /// `status --json`: an open ask is in open_asks in the ask shape, and open_messages[].ask of its message is its ID.
@@ -1663,6 +1664,7 @@ fn status_open_asks_until_answered() {
     assert_eq!(asks[0]["ref"], q);
     assert_eq!(asks[0]["ref_kind"], "question");
     assert_eq!(asks[0]["state"], "open");
+    assert_eq!(asks[0]["conv"], Value::Null);
     assert_eq!(asks[0]["answers"], Value::Null);
     assert_eq!(ask_of(&v), 1);
     let m = message_of(&v);
