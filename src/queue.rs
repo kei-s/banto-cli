@@ -12,9 +12,11 @@
 //!   job's name in `started`)
 //! - hold, unhold: the banto's mark to put an item back on purpose. Like cancel it is written only in events (ev=queue,
 //!   op=hold|unhold), and the last hold or unhold decides (the queue table and SCHEMA do not change). next skips held
-//!   items and the watcher does not wake for them. A hold whose reason is `after:<job name|q<ID>>[,…]` counts as none
-//!   once all named jobs have finished ([`after_check`]), and that is written once per item in events
-//!   (ev=queue-after-released)
+//!   items and the watcher does not wake for them. A hold whose reason starts with `after:<job name|q<ID>>[,…]`,
+//!   `until:<YYYY-MM-DD[THH:MM]>` (local time) or both (`after:a until:2026-12-05T09:00 text`, either order) counts as
+//!   none once all named jobs have finished and the time has come ([`hold_check`]), and that is written once per item
+//!   in events (ev=queue-after-released). hold checks the after: names with the rule of `queue add --after`
+//!   ([`resolve_after`]) and refuses a time it cannot read, so the stored reason is already checked
 //! - The watcher's wake ([`wake_check`], [`mark_woken`], [`clear_woken`]): wakes the banto when there is room and next
 //!   would show an item that can start
 
@@ -230,27 +232,92 @@ pub fn set_hold(conn: &Connection, id: i64, on: bool, reason: Option<&str>) -> R
     Ok(q)
 }
 
-/// The parsed hold reason `after:<name>[,<name>…] <text>[／<another condition>]`.
+/// The head of a hold reason that keeps the hold until a local time (`until:2026-12-05` or `until:2026-12-05T09:00`).
+const UNTIL_PREFIX: &str = "until:";
+
+/// The parsed conditions of a hold reason
+/// `[after:<name>[,<name>…]] [until:<time>] <text>[／<another condition>]` (after: and until: in either order).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldSpec {
+    pub after: Option<AfterSpec>,
+    pub until: Option<Until>,
+    /// another condition after `／` (with one, it is not removed automatically even when the conditions are met)
+    pub other: Option<String>,
+}
+
+/// The names of `after:`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AfterSpec {
     /// job names or `q<ID>` (in the order written)
     pub names: Vec<String>,
-    /// another condition after `／` (with one, it is not removed automatically even when every name has finished)
-    pub other: Option<String>,
     /// the list of names ends with `,` and no name follows (it cannot be read, so it is not removed)
     pub malformed: bool,
 }
 
-/// Reads the reason text. None (an ordinary hold) when it does not start with `after:` or has no name (and the list is
-/// not broken). Spaces right after `after:` are allowed. A name runs up to a space, `,` or `／`, and spaces around `,`
+/// The time of `until:`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// epoch ms ([`timefmt::parse_local`])
+    At(i64),
+    /// not a time [`timefmt::parse_local`] reads (it is not removed)
+    Unreadable,
+}
+
+/// Reads the reason text. None (an ordinary hold) when it starts with neither `after:` with a name (or a broken list)
+/// nor `until:`. See [`read_after`] for the names.
+pub fn parse_hold(reason: &str) -> Option<HoldSpec> {
+    read_hold(reason).map(|(h, _)| h)
+}
+
+/// [`parse_hold`] and the byte range of the after: names in `reason`.
+fn read_hold(reason: &str) -> Option<(HoldSpec, Option<std::ops::Range<usize>>)> {
+    let sep = names::QUEUE_AFTER_OTHER_SEP;
+    let mut rest = reason.trim_start();
+    let mut after = None;
+    let mut span = None;
+    let mut until = None;
+    for _ in 0..2 {
+        if after.is_none()
+            && let Some(r) = rest.strip_prefix(names::QUEUE_AFTER_PREFIX)
+        {
+            let r = r.trim_start();
+            let at = reason.len() - r.len();
+            let (a, r) = read_after(r);
+            span = a.is_some().then(|| at..reason.len() - r.len());
+            after = a;
+            rest = r.trim_start();
+        } else if until.is_none()
+            && let Some(r) = rest.strip_prefix(UNTIL_PREFIX)
+        {
+            let end = r
+                .find(|c: char| c.is_whitespace() || c == sep)
+                .unwrap_or(r.len());
+            until = Some(timefmt::parse_local(&r[..end]).map_or(Until::Unreadable, Until::At));
+            rest = r[end..].trim_start();
+        } else {
+            break;
+        }
+    }
+    if after.is_none() && until.is_none() {
+        return None;
+    }
+    let other = rest.split_once(sep).map(|(_, o)| o.trim().to_string());
+    Some((
+        HoldSpec {
+            after,
+            until,
+            other,
+        },
+        span,
+    ))
+}
+
+/// Reads the names after `after:` and returns them with the rest. None when there is no name (and the list is not
+/// broken). Spaces right after `after:` are allowed. A name runs up to a space, `,` or `／`, and spaces around `,`
 /// continue the list (`after:a, b text` is a and b). A list that ends after `,` or meets `／` is `malformed`. Empty names
 /// (`a,,b`) are dropped.
-pub fn parse_after(reason: &str) -> Option<AfterSpec> {
+fn read_after(mut rest: &str) -> (Option<AfterSpec>, &str) {
     let sep = names::QUEUE_AFTER_OTHER_SEP;
-    let mut rest = reason
-        .trim_start()
-        .strip_prefix(names::QUEUE_AFTER_PREFIX)?
-        .trim_start();
     let mut names = Vec::new();
     let mut malformed = false;
     loop {
@@ -272,14 +339,52 @@ pub fn parse_after(reason: &str) -> Option<AfterSpec> {
         }
     }
     if names.is_empty() && !malformed {
-        return None;
+        return (None, rest);
     }
-    let other = rest.split_once(sep).map(|(_, o)| o.trim().to_string());
-    Some(AfterSpec {
-        names,
-        other,
-        malformed,
-    })
+    (Some(AfterSpec { names, malformed }), rest)
+}
+
+/// Checks the reason of `queue hold` (inside its write transaction): an unreadable list of after: names or until:
+/// time is exit 2, and the after: names go through [`resolve_after`] (a title becomes its `q<ID>` in the stored
+/// reason). Returns the reason to store and the rewrites.
+fn hold_reason(conn: &Connection, reason: &str) -> Res<(String, Resolved)> {
+    let Some((h, span)) = read_hold(reason) else {
+        return Ok((reason.to_string(), Vec::new()));
+    };
+    let form = format!(
+        "write {}<job|{}<ID>|queued title>[,…] and/or {UNTIL_PREFIX}<YYYY-MM-DD[THH:MM]> (local time) before the text",
+        names::QUEUE_AFTER_PREFIX,
+        names::QUEUE_AFTER_QID_PREFIX
+    );
+    if h.until == Some(Until::Unreadable) {
+        return Err(Fail::usage(
+            format!("cannot read the {UNTIL_PREFIX} time in the reason (not held)"),
+            form,
+        ));
+    }
+    let (Some(a), Some(span)) = (h.after, span) else {
+        return Ok((reason.to_string(), Vec::new()));
+    };
+    if a.malformed {
+        return Err(Fail::usage(
+            format!(
+                "cannot read the {} names in the reason (not held)",
+                names::QUEUE_AFTER_PREFIX
+            ),
+            form,
+        ));
+    }
+    let (out, resolved) = resolve_after(conn, &a.names, AfterFrom::Hold)?;
+    if resolved.is_empty() {
+        return Ok((reason.to_string(), resolved));
+    }
+    let r = format!(
+        "{}{}{}",
+        &reason[..span.start],
+        out.join(","),
+        &reason[span.end..]
+    );
+    Ok((r, resolved))
 }
 
 /// The state of one after name.
@@ -354,11 +459,28 @@ fn title_matches(conn: &Connection, name: &str) -> Res<Vec<i64>> {
         .collect())
 }
 
-/// Checks the names of `queue add --after`. Job names and existing `q<ID>` stay; a name that matches the title of exactly
-/// one queued item becomes that `q<ID>`. Any name that matches nothing or the titles of two or more items is exit 2 (the
-/// caller's transaction rolls back). Returns (the list after the rewrite, the rewrites (name, q<ID>)).
-fn resolve_after(conn: &Connection, after: &[String]) -> Res<(Vec<String>, Resolved)> {
-    let flag = format!("--{}", names::QUEUE_AFTER_FLAG);
+/// Where the after names come from (only the words of the refusal differ).
+#[derive(Debug, Clone, Copy)]
+enum AfterFrom {
+    /// `queue add --after`
+    Add,
+    /// the `after:` of a `queue hold` reason
+    Hold,
+}
+
+/// Checks the names of `queue add --after` and of a `queue hold` reason. Job names and existing `q<ID>` stay; a name
+/// that matches the title of exactly one queued item becomes that `q<ID>`. Any name that matches nothing or the titles of
+/// two or more items is exit 2 (the caller's transaction rolls back). Returns (the list after the rewrite, the rewrites
+/// (name, q<ID>)).
+fn resolve_after(
+    conn: &Connection,
+    after: &[String],
+    from: AfterFrom,
+) -> Res<(Vec<String>, Resolved)> {
+    let (flag, outcome) = match from {
+        AfterFrom::Add => (format!("--{}", names::QUEUE_AFTER_FLAG), "not queued"),
+        AfterFrom::Hold => (names::QUEUE_AFTER_PREFIX.to_string(), "not held"),
+    };
     let qp = names::QUEUE_AFTER_QID_PREFIX;
     let mut out: Vec<String> = Vec::new();
     let mut resolved = Vec::new();
@@ -406,38 +528,54 @@ fn resolve_after(conn: &Connection, after: &[String]) -> Res<(Vec<String>, Resol
         ));
     }
     Err(Fail::usage(
-        format!("{} (not queued)", msg.join(". ")),
+        format!("{} ({outcome})", msg.join(". ")),
         format!(
             "find the ID with {BIN} queue list --all and run again with {flag} {qp}<ID> (for a job, use the name in {BIN} status as is)"
         ),
     ))
 }
 
-/// The check of an after: hold.
+/// The check of a hold with after: or until:.
 #[derive(Debug, Clone)]
-pub struct AfterCheck {
-    pub spec: AfterSpec,
+pub struct HoldCheck {
+    pub spec: HoldSpec,
     /// the names of finished jobs (`q<ID>` rewritten to the name of the job it started)
     pub done: Vec<String>,
     /// the names not yet finished (`name (state)`)
     pub pending: Vec<String>,
     /// the names not found in the ledger
     pub missing: Vec<String>,
+    /// epoch ms of the check (compared with until:)
+    pub now: i64,
 }
 
-impl AfterCheck {
-    /// Whether the hold counts as none (every name has finished and there is no other condition).
+impl HoldCheck {
+    /// Whether the after: names (if any) have all finished.
+    fn after_met(&self) -> bool {
+        self.spec
+            .after
+            .as_ref()
+            .is_none_or(|a| !a.malformed && self.pending.is_empty() && self.missing.is_empty())
+    }
+
+    /// Whether the until: time (if any) has come.
+    fn until_met(&self) -> bool {
+        match self.spec.until {
+            None => true,
+            Some(Until::At(t)) => self.now >= t,
+            Some(Until::Unreadable) => false,
+        }
+    }
+
+    /// Whether the hold counts as none (every condition is met and there is no other condition).
     pub fn released(&self) -> bool {
-        !self.spec.malformed
-            && self.pending.is_empty()
-            && self.missing.is_empty()
-            && self.spec.other.is_none()
+        self.after_met() && self.until_met() && self.spec.other.is_none()
     }
 
     /// The state shown in list and next.
     pub fn note(&self) -> String {
         let mut v = Vec::new();
-        if self.spec.malformed {
+        if self.spec.after.as_ref().is_some_and(|a| a.malformed) {
             v.push("cannot read the after names (no name after `,`)".to_string());
         }
         if !self.missing.is_empty() {
@@ -449,33 +587,55 @@ impl AfterCheck {
         if !self.pending.is_empty() {
             v.push(format!("after waiting for: {}", self.pending.join(", ")));
         }
+        match self.spec.until {
+            Some(Until::Unreadable) => v.push("cannot read the until time".to_string()),
+            Some(Until::At(t)) if self.now < t => {
+                v.push(format!("until {}", timefmt::local_full(t)));
+            }
+            _ => {}
+        }
         if v.is_empty() {
+            let met = [
+                self.spec.after.as_ref().map(|_| "after done"),
+                self.spec.until.map(|_| "until passed"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
             match &self.spec.other {
-                Some(o) => v.push(format!("after done, other condition left ({o})")),
-                None => v.push("after done (the hold counts as off)".into()),
+                Some(o) => v.push(format!("{met}, other condition left ({o})")),
+                None => v.push(format!("{met} (the hold counts as off)")),
             }
         }
         v.join(". ")
     }
 }
 
-/// Checks a held item whose reason is after: (None when not held or not after:).
-pub fn after_check(conn: &Connection, q: &QueueRow) -> Res<Option<AfterCheck>> {
+/// Checks a held item whose reason has after: or until: (None when not held or an ordinary hold).
+pub fn hold_check(conn: &Connection, q: &QueueRow) -> Res<Option<HoldCheck>> {
     let Some(spec) = q
         .held
         .then_some(q.hold_reason.as_deref())
         .flatten()
-        .and_then(parse_after)
+        .and_then(parse_hold)
     else {
         return Ok(None);
     };
-    let mut c = AfterCheck {
+    let mut c = HoldCheck {
         spec,
         done: Vec::new(),
         pending: Vec::new(),
         missing: Vec::new(),
+        now: timefmt::now_ms(),
     };
-    for n in &c.spec.names {
+    let names = c
+        .spec
+        .after
+        .as_ref()
+        .map(|a| a.names.clone())
+        .unwrap_or_default();
+    for n in &names {
         match name_state(conn, n)? {
             NameState::Done(r) => c.done.push(r),
             NameState::Pending(w) => c.pending.push(format!("{n} ({w})")),
@@ -485,9 +645,9 @@ pub fn after_check(conn: &Connection, q: &QueueRow) -> Res<Option<AfterCheck>> {
     Ok(Some(c))
 }
 
-/// Whether the hold is in effect (held, and not removed by after:).
-fn hold_effective(q: &QueueRow, after: Option<&AfterCheck>) -> bool {
-    q.held && !after.is_some_and(AfterCheck::released)
+/// Whether the hold is in effect (held, and not removed by its after: and until: conditions).
+pub fn hold_effective(q: &QueueRow, check: Option<&HoldCheck>) -> bool {
+    q.held && !check.is_some_and(HoldCheck::released)
 }
 
 fn after_recorded(conn: &Connection, id: i64) -> Res<bool> {
@@ -499,11 +659,11 @@ fn after_recorded(conn: &Connection, id: i64) -> Res<bool> {
     Ok(n > 0)
 }
 
-/// The queued, held items removed by after: that are not recorded in events yet.
-pub fn pending_released(conn: &Connection) -> Res<Vec<(i64, AfterCheck)>> {
+/// The queued, held items removed by after: or until: that are not recorded in events yet.
+pub fn pending_released(conn: &Connection) -> Res<Vec<(i64, HoldCheck)>> {
     let mut out = Vec::new();
     for q in list(conn, false)? {
-        if let Some(a) = after_check(conn, &q)?
+        if let Some(a) = hold_check(conn, &q)?
             && a.released()
             && !after_recorded(conn, q.id)?
         {
@@ -513,7 +673,7 @@ pub fn pending_released(conn: &Connection) -> Res<Vec<(i64, AfterCheck)>> {
     Ok(out)
 }
 
-/// Writes the items removed by after: in events once (it looks again inside the write transaction, so next and the
+/// Writes the items removed by after: or until: in events once (it looks again inside the write transaction, so next and the
 /// watcher looking at the same time never write twice). Returns how many it wrote.
 pub fn record_released(conn: &Connection) -> Res<usize> {
     let rel = pending_released(conn)?;
@@ -523,7 +683,15 @@ pub fn record_released(conn: &Connection) -> Res<usize> {
             None,
             "banto",
             names::QUEUE_AFTER_RELEASED_EVENT,
-            &json!({"id": id, "after": a.spec.names, "jobs": a.done}),
+            &json!({
+                "id": id,
+                "after": a.spec.after.as_ref().map(|x| x.names.clone()).unwrap_or_default(),
+                "jobs": a.done,
+                "until": match a.spec.until {
+                    Some(Until::At(t)) => Some(t),
+                    Some(Until::Unreadable) | None => None,
+                },
+            }),
         )?;
     }
     Ok(rel.len())
@@ -574,8 +742,8 @@ pub struct NextPick {
     pub limit: u32,
     /// the first item that can start
     pub pick: Option<QueueRow>,
-    /// the after: check, when the first item that can start was released from an after: hold
-    pub pick_after: Option<AfterCheck>,
+    /// the hold check, when the first item that can start was released from an after: or until: hold
+    pub pick_hold: Option<HoldCheck>,
     /// the overlaps told and let through for the first item that can start
     pub overlaps: Vec<records::Overlap>,
     /// the skipped items (ID and reason)
@@ -592,11 +760,11 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
     let waiting = rows.len();
     let mut skipped = Vec::new();
     let mut pick = None;
-    let mut pick_after = None;
+    let mut pick_hold = None;
     let mut overlaps = Vec::new();
     if running < limit {
         for q in rows {
-            let after = after_check(conn, &q)?;
+            let after = hold_check(conn, &q)?;
             if hold_effective(&q, after.as_ref()) {
                 let why = match &after {
                     Some(a) => format!(
@@ -623,7 +791,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
                 Err(why) => skipped.push((q.id, why)),
                 Ok(o) => {
                     pick = Some(q);
-                    pick_after = after;
+                    pick_hold = after;
                     overlaps = o;
                     break;
                 }
@@ -634,7 +802,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
         running,
         limit,
         pick,
-        pick_after,
+        pick_hold,
         overlaps,
         skipped,
         waiting,
@@ -841,7 +1009,7 @@ pub fn wake_line(running: u32, c: &WakeCand) -> String {
     )
 }
 
-fn row_line(q: &QueueRow, after: Option<&AfterCheck>) -> String {
+fn row_line(q: &QueueRow, after: Option<&HoldCheck>) -> String {
     let mut s = format!(
         "{} {} {}",
         q.id,
@@ -989,7 +1157,7 @@ fn split_reason(rest: &[String], usage: &str) -> Res<(Option<String>, Vec<String
 
 pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} queue add [--after <job|q<ID>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>; a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] | {BIN} queue unhold <ID>"
+        "{BIN} queue add [--after <job|q<ID>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>; a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] (a reason that starts with after:<job|q<ID>|queued title>[,…] and/or {UNTIL_PREFIX}<YYYY-MM-DD[THH:MM]> (local time), e.g. 'after:q3 {UNTIL_PREFIX}2026-12-05T09:00 <text>', counts as none once every named job finishes (done, success) and the time has come; the names are checked as in --after and a name that matches none or two or more is not held; text after ／ is another condition that keeps the hold) | {BIN} queue unhold <ID>"
     );
     let Some(sub) = rest.first().map(String::as_str) else {
         return Err(Fail::usage(
@@ -1027,7 +1195,7 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             let body = append_external(&body, external.as_deref());
             let (id, after, resolved) = l.write(|tx| {
                 // a name that matches nothing is refused with exit 2 before queueing (a title becomes q<ID>)
-                let (after, resolved) = resolve_after(tx, &after)?;
+                let (after, resolved) = resolve_after(tx, &after, AfterFrom::Add)?;
                 let id = add(tx, &args, &body, reason.as_deref())?;
                 // a closed or missing item is exit 2 and rolls back the queued item too
                 crate::backlog::link_queue(tx, &closes, id)?;
@@ -1119,9 +1287,25 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 &[crate::context::RoleKind::Banto],
                 &format!("{BIN} queue {sub}"),
             )?;
-            let q = l.write(|tx| set_hold(tx, id, on, reason.as_deref()))?;
+            let (q, resolved) = l.write(|tx| {
+                // the after: names and the until: time are checked before the hold is written (exit 2 writes nothing)
+                let (reason, resolved) = match reason.as_deref() {
+                    Some(r) if on => {
+                        let (r, resolved) = hold_reason(tx, r)?;
+                        (Some(r), resolved)
+                    }
+                    _ => (reason.clone(), Vec::new()),
+                };
+                Ok((set_hold(tx, id, on, reason.as_deref())?, resolved))
+            })?;
             if on {
                 println!("On hold: queue {id} ({})", q.args.join(" "));
+                for (n, q) in &resolved {
+                    println!(
+                        "Resolved: {n} in {} is a queued title, so {q}",
+                        names::QUEUE_AFTER_PREFIX
+                    );
+                }
                 println!(
                     "{NEXT}nothing to do ({BIN} queue next and the watcher skip it; when it may start: {BIN} queue unhold {id})"
                 );
@@ -1144,7 +1328,7 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             let rows = l.read(|tx| {
                 list(tx, a.has("all"))?
                     .into_iter()
-                    .map(|q| Ok((after_check(tx, &q)?, q)))
+                    .map(|q| Ok((hold_check(tx, &q)?, q)))
                     .collect::<Res<Vec<_>>>()
             })?;
             for (after, q) in &rows {
@@ -1248,7 +1432,7 @@ fn print_next(p: &NextPick, paused: Option<&str>) -> Res<()> {
     }
     match &p.pick {
         Some(q) => {
-            println!("{CAN_START_MARK}{}", row_line(q, p.pick_after.as_ref()));
+            println!("{CAN_START_MARK}{}", row_line(q, p.pick_hold.as_ref()));
             for x in records::overlap_notice(&p.overlaps) {
                 println!("{x}");
             }
@@ -1273,44 +1457,82 @@ fn print_next(p: &NextPick, paused: Option<&str>) -> Res<()> {
 mod tests {
     use super::*;
 
-    fn spec(names: &[&str], other: Option<&str>) -> AfterSpec {
-        AfterSpec {
-            names: names.iter().map(|s| s.to_string()).collect(),
+    fn spec(names: &[&str], other: Option<&str>) -> HoldSpec {
+        HoldSpec {
+            after: Some(AfterSpec {
+                names: names.iter().map(|s| s.to_string()).collect(),
+                malformed: false,
+            }),
+            until: None,
             other: other.map(String::from),
-            malformed: false,
         }
     }
 
     #[test]
     fn parse_after_reads_names_and_other_condition() {
-        assert_eq!(parse_after("after:a"), Some(spec(&["a"], None)));
-        assert_eq!(parse_after("after:a,q3 文"), Some(spec(&["a", "q3"], None)));
+        assert_eq!(parse_hold("after:a"), Some(spec(&["a"], None)));
+        assert_eq!(parse_hold("after:a,q3 文"), Some(spec(&["a", "q3"], None)));
         // spaces around `,` continue the list
-        assert_eq!(parse_after(" after: a, 文"), Some(spec(&["a", "文"], None)));
+        assert_eq!(parse_hold(" after: a, 文"), Some(spec(&["a", "文"], None)));
         assert_eq!(
-            parse_after("after:a, b 両方の後"),
+            parse_hold("after:a, b 両方の後"),
             Some(spec(&["a", "b"], None))
         );
-        assert_eq!(parse_after("after:a ,b"), Some(spec(&["a", "b"], None)));
+        assert_eq!(parse_hold("after:a ,b"), Some(spec(&["a", "b"], None)));
         assert_eq!(
-            parse_after("after:a , b／答え"),
+            parse_hold("after:a , b／答え"),
             Some(spec(&["a", "b"], Some("答え")))
         );
         // a list ending with `,` cannot be read (it stays held)
         for r in ["after:a,", "after:a, ", "after:a,／答え", "after:,"] {
-            assert!(parse_after(r).is_some_and(|x| x.malformed), "{r}");
+            assert!(
+                parse_hold(r)
+                    .and_then(|x| x.after)
+                    .is_some_and(|a| a.malformed),
+                "{r}"
+            );
         }
-        assert_eq!(parse_after("after:a,,b"), Some(spec(&["a", "b"], None)));
+        assert_eq!(parse_hold("after:a,,b"), Some(spec(&["a", "b"], None)));
         assert_eq!(
-            parse_after("after:a 文／答え待ち"),
+            parse_hold("after:a 文／答え待ち"),
             Some(spec(&["a"], Some("答え待ち")))
         );
-        assert_eq!(parse_after("after:a／b"), Some(spec(&["a"], Some("b"))));
-        assert_eq!(parse_after("after:"), None);
+        assert_eq!(parse_hold("after:a／b"), Some(spec(&["a"], Some("b"))));
+        assert_eq!(parse_hold("after:"), None);
         // spaces right after it are allowed, so a text without names is read as a name (not in the ledger, it shows in list and
         // stays held)
-        assert_eq!(parse_after("after: 文"), Some(spec(&["文"], None)));
-        assert_eq!(parse_after("a の後 after:b"), None);
-        assert_eq!(parse_after("After:a"), None);
+        assert_eq!(parse_hold("after: 文"), Some(spec(&["文"], None)));
+        assert_eq!(parse_hold("a の後 after:b"), None);
+        assert_eq!(parse_hold("After:a"), None);
+    }
+
+    #[test]
+    fn parse_hold_reads_until_alone_and_with_after() {
+        let at = timefmt::parse_local("2026-12-05T09:00").map(Until::At);
+        let until = |after: Option<&[&str]>, other: Option<&str>| HoldSpec {
+            after: after.map(|n| AfterSpec {
+                names: n.iter().map(|s| s.to_string()).collect(),
+                malformed: false,
+            }),
+            until: at,
+            other: other.map(String::from),
+        };
+        assert_eq!(
+            parse_hold("until:2026-12-05T09:00 later"),
+            Some(until(None, None))
+        );
+        assert_eq!(
+            parse_hold("after:a until:2026-12-05T09:00 text"),
+            Some(until(Some(&["a"]), None))
+        );
+        assert_eq!(
+            parse_hold("until:2026-12-05T09:00 after:a,b／答え"),
+            Some(until(Some(&["a", "b"]), Some("答え")))
+        );
+        assert_eq!(
+            parse_hold("until:tomorrow").and_then(|h| h.until),
+            Some(Until::Unreadable)
+        );
+        assert_eq!(parse_hold("wait until:2026-12-05"), None);
     }
 }
