@@ -47,6 +47,8 @@ Mail MailPushCap pass
 Mail MailNoCap invariant:PushesWithinCap
 Mail MailNoCapTell invariant:CappedIsTold
 Mail MailTellNoMark invariant:OneTellPerStall
+Mail MailSendWhileLimited invariant:NoSendWhileLimited
+Mail MailMarkStays invariant:HeldIsSentAfterLimit
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass

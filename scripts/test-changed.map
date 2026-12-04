@@ -104,7 +104,7 @@ src/stray.rs worker
 src/apprnotice.rs message hooks
 # approval.rs: the one read of the banto's approvals (the pre-tool gate, merge, automerge, sync, next, self install)
 src/approval.rs pretool flow sync guide release self_install message
-src/apprledger.rs hooks delegate
+src/apprledger.rs hooks delegate sdk
 src/ask.rs message sdk ledger cli delegate
 src/askrelay.rs hooks sdk
 # wake.rs: the wake reasons of the watcher and the SDK tick, their marks and the redelivery hand-off

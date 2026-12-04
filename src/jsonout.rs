@@ -32,7 +32,7 @@ use crate::timefmt;
 use crate::workers;
 
 /// The version of the JSON shape (up when a key is removed or changes meaning; not for added keys).
-pub const JSON_VERSION: i64 = 3;
+pub const JSON_VERSION: i64 = 4;
 /// At most this many done jobs in `status --json --all` (newest closed first).
 pub const DONE_LIMIT: i64 = 50;
 /// The events that `show <job>` prints (all with `--all`; the same as the text show).

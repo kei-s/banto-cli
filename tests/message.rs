@@ -1195,7 +1195,7 @@ fn answer_json(o: &Out) -> serde_json::Value {
     let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
     assert_eq!(keys, ANSWER_JSON_KEYS);
-    assert_eq!(v["json"], 3);
+    assert_eq!(v["json"], 4);
     assert!(v["schema"].is_string(), "{v}");
     assert!(v["generated_at"].is_i64(), "{v}");
     v

@@ -1106,3 +1106,35 @@ fn doctor_warns_for_a_banto_cwd_outside_the_home() {
     assert_eq!(warn(&s.dir), 1);
     assert_eq!(warn(&home), 0);
 }
+
+/// doctor warns when nothing gives a hand-started terminal banto the variable that stops the built-in nudge (neither
+/// the environment nor the personal settings.json), and not when either one has it.
+#[test]
+fn doctor_warns_when_the_nudge_is_not_stopped() {
+    let var = "CLAUDE_CODE_SILENT_TURN_REMINDER";
+    let s = Sandbox::new();
+    s.hc();
+    let warn = |extra: Option<(&str, &str)>| {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        if let Some((k, v)) = extra {
+            c.env(k, v);
+        }
+        let o = run(c.arg("doctor"), None);
+        o.stdout
+            .lines()
+            .filter(|l| l.starts_with("Warning:") && l.contains(var))
+            .count()
+    };
+    let settings = s.dir.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"env": {"OTHER": "1"}}"#).unwrap();
+    assert_eq!(warn(None), 1);
+    assert_eq!(warn(Some((var, "0"))), 0);
+    std::fs::write(
+        &settings,
+        r#"{"env": {"CLAUDE_CODE_SILENT_TURN_REMINDER": "0"}}"#,
+    )
+    .unwrap();
+    assert_eq!(warn(None), 0);
+}
