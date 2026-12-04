@@ -108,8 +108,9 @@ impl From<crate::sdk::ConvState> for TermStatus {
     }
 }
 
-/// When a copy of hc's state was asked for (epoch ms, taken right before `hc get`, or when the watcher read the event
-/// line). A store of that read writes it as status_at, and loses to a status asked for or written at or after it
+/// When a copy of hc's state was known (epoch ms): taken right before `hc get`, or, for a line of hc events, the time hc
+/// gives with the state ([`AskedAt::of_hc`]; else when the watcher read the line). It is never newer than the state it
+/// describes. A store of that read writes it as status_at, and loses to a status asked for or written at or after it
 /// ([`StatusWrite::Changed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskedAt(i64);
@@ -118,6 +119,12 @@ impl AskedAt {
     /// Now: take it before the ask.
     pub fn now() -> AskedAt {
         AskedAt(timefmt::now_ms())
+    }
+
+    /// A time hc gives with a state (`status_ms`: when the status word last changed; `finished_ms`: when it ended). The
+    /// state was hc's at that time, so a line that waited in the pipe keeps the time of its state, not of its read.
+    pub fn of_hc(ms: i64) -> AskedAt {
+        AskedAt(ms)
     }
 }
 

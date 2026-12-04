@@ -14,6 +14,8 @@ src/deliver.rs spec/Mail.qnt
 src/wait.rs spec/Mail.qnt
 src/workercmd.rs spec/Mail.qnt
 src/cli/land.rs spec/Mail.qnt
+# the watcher's copy of hc's events lines into terms.status (LineWrite, LineStore)
+src/hook.rs spec/Mail.qnt
 
 # The banto's wakes, on the terminal (the watcher) and the Agent SDK (the host and its tick)
 src/wake.rs spec/Wake.qnt

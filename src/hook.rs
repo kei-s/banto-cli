@@ -1128,6 +1128,10 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         idle_terms: HashSet::new(),
         hc_path: hc_path.clone(),
         held_child: None,
+        line_hold: env
+            .banto(names::DEV_WATCH_LINE_HOLD)
+            .filter(|_| env.dev_enabled())
+            .map(PathBuf::from),
     };
     let out = w.run(hc_path.as_deref(), settle, poll, max, tick);
     w.stop_events();
@@ -1156,7 +1160,7 @@ fn signal_pid(pid: u32) -> Option<libc::pid_t> {
 
 pub(crate) struct Events {
     pub(crate) child: Child,
-    /// the lines of hc events, each with when it was read
+    /// the lines of hc events, each with when it was read (the time of a state whose line gives none)
     pub(crate) rx: Receiver<(context::AskedAt, String)>,
     pub(crate) last: Instant,
 }
@@ -1182,6 +1186,8 @@ struct Watch {
     hc_path: Option<PathBuf>,
     /// The child reading the PRs of held jobs (`bnt hook held-pr`; at most one at a time)
     held_child: Option<Child>,
+    /// the test door of the events reader ([`names::DEV_WATCH_LINE_HOLD`]; only with `BANTO_DEV=1`)
+    line_hold: Option<PathBuf>,
 }
 
 impl Watch {
@@ -1237,7 +1243,7 @@ impl Watch {
                 && let Some(p) = hc_path
                 && Instant::now() >= self.reconnect_at
             {
-                self.events = spawn_events(p);
+                self.events = spawn_events(p, self.line_hold.clone());
                 self.reconnect_at = Instant::now() + RECONNECT_WAIT;
             }
             match self.events.as_mut() {
@@ -1402,16 +1408,18 @@ impl Watch {
         true
     }
 
-    /// Copies terminal states into terms.status (only for terminals in the ledger).
-    fn mirror(&mut self, terms: &[Value], asked: context::AskedAt) -> Res<()> {
-        let mut writes: Vec<(String, Peer)> = Vec::new();
+    /// Copies terminal states into terms.status (only for terminals in the ledger), each with the time of its state
+    /// ([`known_at`]), so a line that waited in the pipe does not overwrite a newer state another reader stored.
+    fn mirror(&mut self, terms: &[Value], read: context::AskedAt) -> Res<()> {
+        let mut writes: Vec<(String, Peer, context::AskedAt)> = Vec::new();
         for t in terms {
             let peer = hc::peer_of_terminal(t);
+            let at = known_at(t, peer, read);
             for key in ["name", "address"] {
                 if let Some(n) = t.get(key).and_then(Value::as_str)
                     && self.known.contains(n)
                 {
-                    writes.push((n.to_string(), peer));
+                    writes.push((n.to_string(), peer, at));
                 }
             }
         }
@@ -1420,8 +1428,8 @@ impl Watch {
         }
         let changed = self.l.write_quiet(|tx| {
             let mut changed = Vec::new();
-            for (n, p) in &writes {
-                if deliver::store_status(tx, n, *p, asked)? {
+            for (n, p, at) in &writes {
+                if deliver::store_status(tx, n, *p, *at)? {
                     changed.push((n.clone(), *p));
                 }
             }
@@ -1683,13 +1691,31 @@ pub fn stale_reason(stale: &[deliver::Pending]) -> Vec<String> {
     out
 }
 
-pub(crate) fn spawn_events(hc_path: &Path) -> Option<Events> {
+/// The time of the state in an hc Terminal of an events line: hc's own time of it (`finished_ms` for an ended one,
+/// `status_ms`, when its status word last changed, for a live one), else `read` (when the watcher read the line). The
+/// state was hc's at its own time, so a store with it loses to a newer state asked for after that, however long the
+/// line waited before the watcher read it.
+fn known_at(t: &Value, peer: Peer, read: context::AskedAt) -> context::AskedAt {
+    let key = match peer {
+        Peer::Gone => "finished_ms",
+        Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other => "status_ms",
+    };
+    t.get(key)
+        .and_then(Value::as_i64)
+        .map_or(read, context::AskedAt::of_hc)
+}
+
+pub(crate) fn spawn_events(hc_path: &Path, hold: Option<PathBuf>) -> Option<Events> {
     let mut child = hc::spawn_events(hc_path)?;
     let out = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
+            // the test door between the read of a line and its time (`BANTO_DEV_WATCH_LINE_HOLD`)
+            if let Some(h) = &hold {
+                crate::sys::dev_hold(h);
+            }
             if tx.send((context::AskedAt::now(), line)).is_err() {
                 break;
             }
