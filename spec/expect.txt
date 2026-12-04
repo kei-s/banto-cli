@@ -82,6 +82,9 @@ Wake WakeLimitMarkStays invariant:HeldWakeSentAfterLimit
 Wake WakeLimitedTick pass
 Wake WakeTickWhileLimited invariant:NoWakeWhileLimited
 Wake WakeTickLimitMarkStays invariant:HeldWakeSentAfterLimit
+Wake WakeLimitedQueue pass
+Wake WakeHostPassWhileLimited invariant:NoHostPassWhileLimited
+Wake WakeHostHoldStays invariant:QueuedPassedAfterLimit
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass

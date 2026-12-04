@@ -2113,11 +2113,15 @@ fn pass_text(
     if st["pending"].as_array().is_some_and(|a| !a.is_empty()) {
         return Ok(Delivery::Blocked { term });
     }
+    // An idle host that holds its queue after a usage limit (`limit_hold`) is ready too: the post releases the hold, and
+    // the held inputs pass before it. Without this, a host whose limit mark is missing would look busy forever.
+    let queued = st["queued"].as_i64().unwrap_or(0);
+    let limit_hold = st["limit_hold"].as_bool() == Some(true);
     match st["state"].as_str().and_then(ConvState::parse) {
         Some(ConvState::Lost | ConvState::Closed) => {
             return Ok(Delivery::Gone { term: Some(term) });
         }
-        Some(ConvState::Idle) if st["queued"].as_i64().unwrap_or(0) == 0 => {}
+        Some(ConvState::Idle) if queued == 0 || limit_hold => {}
         _ => return Ok(Delivery::Working { term }),
     }
     let after = st["last_seq"].as_i64().unwrap_or(0);
@@ -2150,6 +2154,10 @@ fn pass_text(
                 "cannot POST /input to the {term} host: {e}"
             )));
         }
+    }
+    // Behind held inputs, it passes only after their turns: it is in the queue, so it is delivered without a wait.
+    if queued > 0 {
+        return Ok(Delivery::Posted { term });
     }
     // A host that took it but did not pass it within the limit still holds it in its queue and passes it at its next idle
     // (it was idle with an empty queue before the POST); it is delivered, so the next idle does not post it again

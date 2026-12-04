@@ -35,7 +35,8 @@ agent (its UserPromptSubmit or Stop), and that turn runs inside the host's own c
   call from `bnt` would carry nothing new and would need a second sending path (`hook::limited::clear`), which #86 and
   #93 did not take.
 - GET /state gets `limit_hold` (true while held). `sdk::pass_text` treats an idle host with `limit_hold` as ready even
-  when `queued` is not 0, so a post of `bnt` releases the hold. Without it, a host that holds a queue while the mark is
+  when `queued` is not 0, so a post of `bnt` releases the hold. Its input then waits behind the held ones, so
+  `pass_text` counts it as posted without waiting for its `input_passed` (no new wait). Without it, a host that holds a queue while the mark is
   missing (the StopFailure hook is best-effort and may not run) would look busy forever, and nothing would pass.
 - A restart (a handoff relaunch, a reopen) starts a host without the hold. The old host's queue goes back as
   `unprocessed` from POST /close and is carried, as now; if the limit is still on, the first turn fails and the new host
@@ -44,9 +45,10 @@ agent (its UserPromptSubmit or Stop), and that turn runs inside the host's own c
   `limit_hold` and a `limit_released` line in /events), `src/sdk.rs` (`pass_text`). `src/hook.rs`, `src/alarm.rs` and
   `src/deliver.rs` do not change.
 - `spec/Wake.qnt`: the host's queue enters the model. New variables `hq` (the host holds an input that came during a
-  turn) and `hlim` (the host's limit hold), and history `passedLimited`. New actions `HostQueue` (an input arrives
-  while the banto works, at most `QUEUED` times) and `HostPassQueued` (the host passes it while idle, which removes the
-  mark like `BantoTurn`). `BantoLimit` sets `hlim` on the SDK path; `BantoResume` (the user types or Claude Code goes
+  turn), `queues` (the inputs queued so far, bounded by `QUEUED`) and `hlim` (the host's limit hold), and history
+  `passedLimited`. New actions `HostQueue` (an input arrives while the banto works, at most `QUEUED` times) and
+  `HostPassQueued` (the host passes it while idle, which removes the mark like `BantoTurn`). A conversation that ends
+  (`BantoDie`) takes its host's queue and hold with it. `BantoLimit` sets `hlim` on the SDK path; `BantoResume` (the user types or Claude Code goes
   on) clears it. New safety `NoHostPassWhileLimited` (in `Ind`) and bounded property `QueuedPassedAfterLimit` (the run
   does not stop with a held input and an idle SDK banto). New instance `WakeLimitedQueue`; broken variants
   `WakeHostPassWhileLimited` (const `HOST_PASS_WHILE_LIMITED`, the code before this record) and `WakeHostHoldStays`
