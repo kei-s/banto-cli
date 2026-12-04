@@ -29,7 +29,8 @@ src/branchrule.rs branch_rule
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker
 src/startargs.rs cli lifecycle message json hooks guide sdk
-src/context.rs cli lifecycle hooks pretool codex
+# context.rs: set_status, whose write of a read state loses to a newer status (worker holds a wait between the two)
+src/context.rs cli lifecycle hooks pretool codex worker
 src/env.rs cli config robust
 src/error.rs cli message
 src/names.rs cli release config guide

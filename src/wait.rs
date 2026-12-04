@@ -574,15 +574,29 @@ fn stored_peer(conn: &Connection, term: &str) -> Option<Peer> {
         .and_then(crate::context::TermStatus::peer)
 }
 
-fn peer_now(l: &mut Ledger, hc_path: Option<&Path>, term: &str) -> Res<Option<Peer>> {
+fn peer_now(
+    l: &mut Ledger,
+    hc_path: Option<&Path>,
+    term: &str,
+    read_hold: Option<&Path>,
+) -> Res<Option<Peer>> {
     // for a conversation of an Agent SDK host, the state from convs (hc get only gives the state of the host's terminal)
     if let Some(p) = l.read(|tx| crate::sdk::conv_peer(tx, term))? {
         return Ok(Some(p));
     }
+    let asked = crate::context::AskedAt::now();
     if let Some(p) = hc_path
         && let Some(peer) = hc::get_peer(p, term)
     {
-        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer));
+        // the test door between hc get and the store of its answer (`BANTO_DEV_WAIT_READ_HOLD`)
+        let held = read_hold.filter(|h| h.exists());
+        if let Some(h) = held {
+            crate::sys::dev_hold(h);
+        }
+        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer, asked));
+        if let Some(h) = held {
+            let _ = fs::write(h.with_extension("stored"), "");
+        }
         return Ok(Some(peer));
     }
     l.read(|tx| Ok(stored_peer(tx, term)))
@@ -778,6 +792,7 @@ pub fn wait(
     timeout_hold: Option<&Path>,
     reread_hold: Option<&Path>,
     tell_hold: Option<&Path>,
+    read_hold: Option<&Path>,
     idle: Duration,
 ) -> Res<Option<Came>> {
     let start = Instant::now();
@@ -812,7 +827,7 @@ pub fn wait(
     };
     let mut base: BTreeMap<String, Option<Peer>> = BTreeMap::new();
     for (k, t) in &terms {
-        base.insert(k.clone(), peer_now(l, hc_path, t)?);
+        base.insert(k.clone(), peer_now(l, hc_path, t, read_hold)?);
     }
     // when an awaiting worker's terminal became idle (done and error too), counted within this call
     let mut idle_since: BTreeMap<String, Instant> = BTreeMap::new();
@@ -902,7 +917,7 @@ pub fn wait(
             _ => BTreeMap::new(),
         };
         for (k, t) in &terms {
-            let now = peer_now(l, hc_path, t)?;
+            let now = peer_now(l, hc_path, t, read_hold)?;
             let was = base.get(k).copied().flatten();
             let explicit = want.worker.is_some();
             let awaited = unreported.get(k).filter(|a| a.term == *t);

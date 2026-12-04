@@ -108,12 +108,25 @@ impl From<crate::sdk::ConvState> for TermStatus {
     }
 }
 
+/// When a copy of hc's state was asked for (epoch ms, taken right before `hc get`, or when the watcher read the event
+/// line). A store of that read loses to a status written after it ([`StatusWrite::Changed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskedAt(i64);
+
+impl AskedAt {
+    /// Now: take it before the ask.
+    pub fn now() -> AskedAt {
+        AskedAt(timefmt::now_ms())
+    }
+}
+
 /// Which terms rows [`set_status`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusWrite<'a> {
     /// only when the word changes, so status_at keeps when the state last changed (a copy of hc's state: the watcher, a
-    /// delivery, a wait, next)
-    Changed,
+    /// delivery, a wait, next), and only when no status was written since the read was asked for (an old read does
+    /// not overwrite a newer status; a tie keeps the stored one)
+    Changed(AskedAt),
     /// always, with status_at the time of the write (an SDK conversation's state, written with the same time as
     /// convs.state_at)
     Always,
@@ -131,9 +144,10 @@ pub fn set_status(
     w: StatusWrite,
 ) -> Res<bool> {
     let n = match w {
-        StatusWrite::Changed => conn.execute(
-            "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND status IS NOT ?1",
-            params![status, now, name],
+        StatusWrite::Changed(AskedAt(asked)) => conn.execute(
+            "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3 AND status IS NOT ?1 \
+             AND (status_at IS NULL OR status_at < ?4)",
+            params![status, now, name, asked],
         )?,
         StatusWrite::Always => conn.execute(
             "UPDATE terms SET status=?1, status_at=?2 WHERE name=?3",
