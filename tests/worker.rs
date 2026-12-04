@@ -1467,6 +1467,74 @@ fn rework_up_to_two_then_exit_5_and_worker_reads_it() {
     );
 }
 
+/// Posts a question from the lead and returns its id (answered by the banto when `answer` is set).
+fn lead_question(s: &Sandbox, answer: bool) -> String {
+    run(herd(s).args(["inbox"]), None).ok();
+    let q = run(
+        herd(s).args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    );
+    q.ok();
+    let id = q.message_id().to_string();
+    if answer {
+        run(s.banto().args(["post", "answer", &id]), Some("go on")).ok();
+    }
+    id
+}
+
+#[test]
+fn rework_past_limit_needs_an_answered_question_once() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    fs::write(job_dir(&s).join("reports/t1.md"), "STATUS: DONE\n").unwrap();
+    run(bound_worker(&s, T, WORKER_SID).args(["report"]), None).ok();
+    run(herd(&s).args(["post", "rework", T]), Some("fix 1")).ok();
+    run(herd(&s).args(["post", "rework", T]), Some("fix 2")).ok();
+    // no answer: refused as before
+    run(herd(&s).args(["post", "rework", T]), Some("fix 3")).fails(5);
+    // a question without an answer yet: refused
+    let open = lead_question(&s, false);
+    run(
+        herd(&s).args(["post", "rework", T, "--answered", &open]),
+        Some("fix 3"),
+    )
+    .fails(5);
+    // an answered question lets one rework through, recorded in events
+    let q = lead_question(&s, true);
+    run(
+        herd(&s).args(["post", "rework", T, "--answered", &q]),
+        Some("fix 3"),
+    )
+    .ok();
+    assert_eq!(s.task_col::<i64>(T, "rework"), 3);
+    let ev: (String, i64) = s
+        .db()
+        .query_row(
+            "SELECT json_extract(data, '$.task'), json_extract(data, '$.question') FROM events
+              WHERE ev='note' AND json_extract(data, '$.op')='rework-over-limit'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ev, (T.to_string(), q.parse::<i64>().unwrap()));
+    // the same answer again: refused
+    run(
+        herd(&s).args(["post", "rework", T, "--answered", &q]),
+        Some("fix 4"),
+    )
+    .fails(5);
+    assert_eq!(s.task_col::<i64>(T, "rework"), 3);
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE kind='rework' AND recipient='worker:t1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 3);
+}
+
 #[test]
 fn rework_to_gone_worker_suggests_worker_not_reopen() {
     // when the worker's terminal is down, it suggests restarting the worker, not the lead's reopen

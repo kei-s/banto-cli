@@ -63,6 +63,7 @@ schema = 1
 # sweep_dirs = ["target"]  # folders removed from the worktree root at finish cleanup and after merge (relative paths. BANTO_SWEEP_DIRS). Default ["target"]. Example ["target", "node_modules"]
 # sweep_on_merge = true    # after a successful merge, remove sweep_dirs from that task's worktree (BANTO_SWEEP_ON_MERGE). Default true
 # setup_timeout_s = 1200   # limit of a worker's SETUP (seconds). Raise it on a slow machine (BANTO_SETUP_TIMEOUT_S). Default 1200
+# verify_timeout_s = 1200  # limit of the integration VERIFY that bnt sync runs (seconds. BANTO_VERIFY_TIMEOUT_S). Default 1200
 # trust_wait_ms = 40000    # limit of waiting for the trust screen when launching a worker or reviewer (milliseconds. BANTO_TRUST_WAIT_MS). Default 40000
 # git_timeout_s = 120      # limit of one git run (seconds, push included. BANTO_GIT_TIMEOUT_S). Default 120
 # gh_timeout_s = 60        # limit of one gh run (seconds. BANTO_GH_TIMEOUT_S). Default 60
