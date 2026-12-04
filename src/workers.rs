@@ -456,8 +456,8 @@ fn real_path(p: &Path) -> Option<PathBuf> {
 /// The prompts answered while checking the start.
 #[derive(Debug, Default)]
 pub struct Answered {
-    /// the keys that answered the trust prompt, when it was answered
-    pub trust: Option<&'static [&'static str]>,
+    /// the keys sent to the trust prompt, one entry per send in order (empty when it was not answered)
+    pub trust: Vec<&'static [&'static str]>,
     /// the folders whose added-folder prompt was answered (the paths on the screen)
     pub add_dirs: Vec<PathBuf>,
     /// The start could not be confirmed within the limit (no SessionStart binding, the terminal live and not at a
@@ -469,10 +469,10 @@ impl Answered {
     /// The notice of what was answered (one line each; empty when nothing was).
     pub fn lines(&self) -> Vec<String> {
         let mut v = Vec::new();
-        if let Some(keys) = self.trust {
+        if !self.trust.is_empty() {
             v.push(format!(
                 "Answered the trust prompt (hc keys {})",
-                keys.join(" ")
+                trust_keys(&self.trust)
             ));
         }
         for d in &self.add_dirs {
@@ -484,6 +484,14 @@ impl Answered {
         v.extend(self.pending.clone());
         v
     }
+}
+
+/// The sends to the trust prompt in order ("down, then enter").
+fn trust_keys(sent: &[&[&str]]) -> String {
+    sent.iter()
+        .map(|k| k.join(" "))
+        .collect::<Vec<_>>()
+        .join(", then ")
 }
 
 /// The prompts that show during the start.
@@ -525,11 +533,18 @@ fn add_dir_matches(shown: &Path, add_dirs: &[PathBuf]) -> bool {
     })
 }
 
-/// Whether to answer the current screen (None for the trust prompt, the path for an added-folder prompt). A screen seen
-/// for the first time is answered. When an answered screen is still there past the rereads right after the answer (two
+/// What is answered: the trust prompt with its keys for the screen (a new selection is a new screen), or the
+/// added-folder prompt of a path.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Trust(&'static [&'static str]),
+    AddDir(PathBuf),
+}
+
+/// Whether to answer the current screen. A screen seen for the first time is answered. When an answered screen is still there past the rereads right after the answer (two
 /// of `BANTO_TRUST_POLL_MS`), the answer is taken as lost (it came before input was accepted) and sent again. The reread
 /// right after an answer does not send (a slow redraw must not send twice).
-fn should_answer(last: &mut Option<(Option<PathBuf>, u32)>, key: Option<PathBuf>) -> bool {
+fn should_answer(last: &mut Option<(Answer, u32)>, key: Answer) -> bool {
     match last {
         Some((k, n)) if *k == key => {
             *n += 1;
@@ -552,7 +567,8 @@ crate::word::word_enum! {
     pub enum Seen {
         /// the trust prompt was still up
         TrustDialog => "trust-dialog",
-        /// the agent quit at the trust prompt and only the shell is left
+        /// only the shell is left: the agent quit at the trust prompt, or at the limit hc had no status and the screen
+        /// showed only a shell prompt ([`crate::hc::shows_only_shell`])
         AgentGone => "agent-gone",
         /// another prompt (an added-folder prompt bnt does not answer)
         Other => "other",
@@ -603,13 +619,14 @@ impl Boot<'_> {
 
 /// Checks that the started agent is running: the SessionStart hook bound the bind (terms.session_id), or a state shows
 /// that is not the blocked of the trust prompt. When the trust prompt of the agent is up, it answers with `hc keys
-/// <terminal>` and the agent's keys ([`crate::agent::Profile::trust_prompt`]) only with `allow_trust`. When the added-folder
+/// <terminal>` and the keys for the screen ([`crate::agent::TrustAnswer::keys`]) only with `allow_trust`. When the added-folder
 /// prompt is up (state null), it answers with `down enter` only when the folder on the screen is one of the `add_dirs`
 /// bnt passed (the path is checked on every send; any other is not answered and is told about at the timeout). An
 /// answered screen that stays is answered again (`should_answer`). When it cannot be confirmed within the limit:
 /// stopped at a prompt is exit 5 (with the end of the screen; the events row [`names::OP_BOOT_STUCK`] keeps the last hc
 /// status and the end of the screen; the agent's quit words on the screen end it at once with exit 5, as nothing more
-/// should be typed into the shell left), an ended terminal is exit 13, and otherwise (the
+/// should be typed into the shell left; at the limit, no hc status and a screen that shows only a shell prompt is exit
+/// 5 with [`Seen::AgentGone`] too), an ended terminal is exit 13, and otherwise (the
 /// terminal lives and shows no prompt; usually just slow under load) it is not a failure: it returns a `pending` line
 /// and writes [`names::OP_BOOT_PENDING`] in events (when it binds later, `bind_session` writes
 /// [`names::OP_BOOT_CONFIRMED`]). An agent that needs the SessionStart mark ([`Boot::needs_mark`]) counts as started
@@ -641,8 +658,8 @@ pub fn wait_started(
     let poll = ms_env(env, "TRUST_POLL_MS", TRUST_POLL_MS);
     let start = Instant::now();
     let mut answered = Answered::default();
-    // the last screen answered (kind and path) and the rereads since the answer
-    let mut last: Option<(Option<PathBuf>, u32)> = None;
+    // the last screen answered (kind and keys or path) and the rereads since the answer
+    let mut last: Option<(Answer, u32)> = None;
     // the last hc status seen (state, msg; `none` when it had none)
     let mut status: (String, String);
     // writes what was seen in events and gives the failure (exit 5)
@@ -754,13 +771,16 @@ pub fn wait_started(
                         ),
                     )?);
                 }
-                if should_answer(&mut last, None) {
-                    let _ = hc::keys(path, term, prompt.keys);
-                    answered.trust = Some(prompt.keys);
+                // the keys follow the selection on the screen (down until the trust choice is selected, then enter
+                // only), so a resend never moves the cursor off it
+                let keys = prompt.answer.keys(&scr);
+                if should_answer(&mut last, Answer::Trust(keys)) {
+                    let _ = hc::keys(path, term, keys);
+                    answered.trust.push(keys);
                 }
             }
             Some(Dialog::AddDir(Some(d))) if add_dir_matches(&d, add_dirs) => {
-                if should_answer(&mut last, Some(d.clone())) {
+                if should_answer(&mut last, Answer::AddDir(d.clone())) {
                     let _ = hc::keys(path, term, &["down", "enter"]);
                     if !answered.add_dirs.contains(&d) {
                         answered.add_dirs.push(d);
@@ -784,6 +804,23 @@ pub fn wait_started(
                 }
                 if boot.needs_mark() {
                     return Err(no_mark(path, term, max));
+                }
+                // no hc status and only a shell prompt on the screen: the agent is not running there (checked only at
+                // the limit, as the shell prompt shows right after launch before the agent draws)
+                if status.0 == "none" && hc::shows_only_shell(boot.agent, &scr) {
+                    return Err(stuck(
+                        l,
+                        Seen::AgentGone,
+                        &status,
+                        &scr,
+                        format!(
+                            "cannot confirm in {} s that terminal {term} started: hc has no status for it and the screen shows only a shell prompt (the agent is not running)",
+                            max.as_secs()
+                        ),
+                        format!(
+                            "look at the screen with hc read {term}. After fixing it, run the same command again"
+                        ),
+                    )?);
                 }
                 let waited = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let pending = l.write(|tx| {
@@ -812,7 +849,7 @@ pub fn wait_started(
                     format!(
                         "cannot confirm in {secs} s that terminal {term} started: the trust prompt is still up (hc state {}; the answer {} did not take)",
                         status.0,
-                        prompt.keys.join(" ")
+                        trust_keys(&answered.trust)
                     ),
                     by_hand(),
                 )?
@@ -2102,15 +2139,18 @@ mod tests {
         let mut last = None;
         // a screen seen first is answered; the reread right after does not send; when it is still there after that, it sends
         // again
-        assert!(should_answer(&mut last, None));
+        let down = || Answer::Trust(&["down"]);
+        assert!(should_answer(&mut last, down()));
         for _ in 0..3 {
-            assert!(!should_answer(&mut last, None));
-            assert!(should_answer(&mut last, None));
+            assert!(!should_answer(&mut last, down()));
+            assert!(should_answer(&mut last, down()));
         }
+        // the selection moved (other keys): a new screen, answered at once
+        assert!(should_answer(&mut last, Answer::Trust(&["enter"])));
         // another screen (the added-folder prompt) is seen for the first time, so it is answered; counted the same way
-        let d = Some(PathBuf::from("/r/x"));
-        assert!(should_answer(&mut last, d.clone()));
-        assert!(!should_answer(&mut last, d.clone()));
-        assert!(should_answer(&mut last, d));
+        let d = || Answer::AddDir(PathBuf::from("/r/x"));
+        assert!(should_answer(&mut last, d()));
+        assert!(!should_answer(&mut last, d()));
+        assert!(should_answer(&mut last, d()));
     }
 }

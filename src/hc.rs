@@ -562,28 +562,35 @@ pub enum Presence {
 }
 
 /// Whether the agent of `kind` runs in the terminal, read from `hc get` and the screen (`hc read`). None when hc does not
-/// answer. A live terminal is [`Presence::Shell`] only when the screen shows a shell: it has no input box of the agent
-/// and either shows the words the agent leaves when it quits at the trust prompt, or its last line is a shell prompt
-/// ([`is_shell_prompt`]) and no frame of the agent is on it. Any other screen without an input box (a panel, a prompt,
-/// the screen right after start) is [`Presence::Agent`]: it is not stopped by guess.
+/// answer. A live terminal is [`Presence::Shell`] only when the screen shows a shell ([`shows_only_shell`]). Any other
+/// screen without an input box (a panel, a prompt, the screen right after start) is [`Presence::Agent`]: it is not
+/// stopped by guess.
 pub fn presence(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Option<Presence> {
-    use crate::agent::InputBox;
     let peer = get_peer(path, term)?;
     if peer == Peer::Gone {
         return Some(Presence::Gone);
     }
     let screen = read_screen(path, term)?;
-    let quit = crate::agent::profile(kind).trust_prompt.quit_mark;
-    Some(match crate::agent::input_box(kind, &screen) {
-        InputBox::Text(_) | InputBox::Unreadable(_) | InputBox::NotRead => Presence::Agent,
-        InputBox::Missing if quit.is_some_and(|m| screen.contains(m)) => Presence::Shell,
-        InputBox::Missing
-            if is_shell_prompt(&screen) && !crate::agent::shows_frame(kind, &screen) =>
-        {
-            Presence::Shell
-        }
-        InputBox::Missing => Presence::Agent,
+    Some(if shows_only_shell(kind, &screen) {
+        Presence::Shell
+    } else {
+        Presence::Agent
     })
+}
+
+/// Whether a screen shows only the shell, not the agent of `kind`: it has no input box of the agent and either shows the
+/// words the agent leaves when it quits at the trust prompt, or its last line is a shell prompt ([`is_shell_prompt`])
+/// and no frame of the agent is on it. Used by [`presence`] and by the start check (`workers::wait_started`).
+pub(crate) fn shows_only_shell(kind: crate::agent::AgentKind, screen: &str) -> bool {
+    use crate::agent::InputBox;
+    let quit = crate::agent::profile(kind).trust_prompt.quit_mark;
+    match crate::agent::input_box(kind, screen) {
+        InputBox::Text(_) | InputBox::Unreadable(_) | InputBox::NotRead => false,
+        InputBox::Missing => {
+            quit.is_some_and(|m| screen.contains(m))
+                || (is_shell_prompt(screen) && !crate::agent::shows_frame(kind, screen))
+        }
+    }
 }
 
 /// Whether the last non-empty line of a screen is a shell prompt: it ends with `$`, `%` or `#` (hc may drop the space

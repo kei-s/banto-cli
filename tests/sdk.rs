@@ -146,6 +146,110 @@ fn ask_put_json_tells_refused_put_and_rerun() {
     );
 }
 
+/// An SDK banto on the ledger channel, and a declaration info from the lead to it; returns the message id.
+fn ledger_banto_with_declare_info(s: &Sandbox) -> i64 {
+    let d = run(
+        s.lead().args(["post", "info", "--declare"]),
+        Some("demox paths+=src/x\n"),
+    )
+    .message_id();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state, state_at)
+             VALUES ('sid-ask', ?1, NULL, 'banto', 'sdk', 1, '/work', 'idle', 1)",
+            [BANTO_TERM],
+        )
+        .unwrap();
+    d
+}
+
+fn ledger_banto(s: &Sandbox) -> std::process::Command {
+    let mut c = s.banto();
+    c.env(names::env_var(names::ASK_CHANNEL), "ledger");
+    c
+}
+
+/// `ask --ref` on a declaration info puts one ask on it with the two answers (and "Later") as options and no
+/// recommendation
+#[test]
+fn ask_ref_on_declare_info_offers_continue_or_hold() {
+    let s = Sandbox::seeded();
+    let d = ledger_banto_with_declare_info(&s);
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &d.to_string()]),
+        None,
+    )
+    .ok();
+    let o = run(ledger_banto(&s).args(["show", "a1", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.lines().next().unwrap()).unwrap();
+    let a = &v["ask"];
+    assert_eq!(
+        (&a["ref"], &a["state"]),
+        (&Value::from(d), &Value::from("open")),
+        "{v}"
+    );
+    let qs = a["questions"].as_array().unwrap();
+    assert_eq!(qs.len(), 1, "{v}");
+    let labels: Vec<&str> = qs[0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    // "Later" is on by default ([ask] later_option)
+    assert_eq!(labels, ["continue", "hold and end", "Later"], "{v}");
+    assert_eq!(qs[0]["recommend_index"], Value::Null, "{v}");
+    assert!(qs[0]["question"].as_str().unwrap().starts_with(JOB), "{v}");
+}
+
+/// The user answers the ask on a declaration info; the line inbox gives the banto is a `post answer` that bnt takes,
+/// and it writes the chosen word as the answer
+#[test]
+fn answered_declare_ask_is_relayed_by_the_inbox_line() {
+    let s = Sandbox::seeded();
+    let d = ledger_banto_with_declare_info(&s);
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &d.to_string()]),
+        None,
+    )
+    .ok();
+    run(
+        s.cmd()
+            .env(names::env_var("ROLE"), "ui")
+            .args(["ask", "answer", "a1", "--choice", "1=2"]),
+        None,
+    )
+    .ok();
+    let o = run(ledger_banto(&s).arg("inbox"), None);
+    o.ok();
+    let line = o
+        .stdout
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix(names::NEXT_MARK)
+                .filter(|l| l.contains(&format!("post answer {d}")))
+        })
+        .unwrap_or_else(|| panic!("no relay line: {}", o.stdout));
+    let (pipe, cmd) = line.split_once(" | ").unwrap();
+    let body = pipe
+        .strip_prefix("printf '%s' '")
+        .and_then(|b| b.strip_suffix('\''))
+        .unwrap_or_else(|| panic!("{line}"));
+    let args: Vec<&str> = cmd.split_whitespace().skip(1).collect();
+    run(ledger_banto(&s).args(&args), Some(body)).ok();
+    let got: String = s
+        .db()
+        .query_row(
+            "SELECT body FROM messages WHERE kind='answer' AND ref=?1",
+            [d],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(got.trim(), "hold and end");
+}
+
 /// A claim with an --epoch other than the row's generation is exit 7 and the row stays; a matching one writes the owner and registers the banto.
 #[test]
 fn sdk_claim_refuses_other_epoch() {

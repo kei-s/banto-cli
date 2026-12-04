@@ -240,7 +240,9 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         );
         if declare {
             next.push_str(&format!(
-                " (a declaration info: answer continue, or hold and end, with {BIN} post answer <ID>, then done)"
+                " (a declaration info: answer {}, or {}, with {BIN} post answer <ID>, then done)",
+                names::DECLARE_ANSWERS[0],
+                names::DECLARE_ANSWERS[1]
             ));
         }
         if declare_held {

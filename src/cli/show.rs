@@ -18,7 +18,8 @@ use super::inbox::parse_id;
 
 /// `show <message ID> --answer-line 1=2,…`: builds the banto's `post answer` line from the options chosen for the
 /// decisions and prints it (read only). The approvals come from [`crate::decisions::answer_approvals`]. It does not
-/// build the body (stdin).
+/// build the body (stdin), except for a declaration info, whose chosen answer is the body
+/// ([`crate::ask::declare_answer_line`]).
 fn show_answer_line(target: Option<&str>, sel: &str, json: bool, env: &Env) -> Res<()> {
     let fix = format!(
         "{BIN} show <message-id> --answer-line <decision>=<option>,… (e.g. --answer-line 1=1,2=2)"
@@ -36,10 +37,38 @@ fn show_answer_line(target: Option<&str>, sel: &str, json: bool, env: &Env) -> R
         Fail::usage(format!("no message {id}"), fix.clone())
             .with_reason(crate::error::Reason::NoMessage)
     })?;
+    if l.read(|tx| message::is_declare(tx, m.id, m.kind, &m.body))? {
+        // a declaration info: one question whose options are names::DECLARE_ANSWERS, relayed as the body
+        let word = match choice.iter().collect::<Vec<_>>().as_slice() {
+            [(1, k)] => (**k as usize)
+                .checked_sub(1)
+                .and_then(|i| names::DECLARE_ANSWERS.get(i)),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Fail::usage(
+                format!(
+                    "message {id} is a declaration info: choose 1=1 ({}) or 1=2 ({})",
+                    names::DECLARE_ANSWERS[0],
+                    names::DECLARE_ANSWERS[1]
+                ),
+                format!("{BIN} show {id} --answer-line 1=1"),
+            )
+        })?;
+        let line = crate::ask::declare_answer_line(id, word);
+        if json {
+            let mut v = head;
+            v.insert("line".into(), serde_json::json!(line));
+            println!("{}", serde_json::Value::Object(v));
+        } else {
+            println!("{}{line}", names::NEXT_MARK);
+        }
+        return Ok(());
+    }
     if !m.kind.needs_answer() {
         return Err(Fail::usage(
             format!(
-                "message {id} is a {} (--answer-line is only for a question or final)",
+                "message {id} is a {} (--answer-line is only for a question, final or declaration info)",
                 m.kind
             ),
             format!("find the id of a question or final with {BIN} inbox"),
