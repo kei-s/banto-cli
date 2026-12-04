@@ -341,14 +341,19 @@ pub fn is_own_wake(input: &str) -> bool {
     true
 }
 
-/// Copies hc's state into terms.status (only when it changed).
-pub fn store_status(conn: &Connection, term: &str, peer: Peer) -> Res<bool> {
+/// Copies hc's state, asked for at `asked`, into terms.status with that time (only when it changed and the stored
+/// status was asked for or written before it).
+pub fn store_status(
+    conn: &Connection,
+    term: &str,
+    peer: Peer,
+    asked: context::AskedAt,
+) -> Res<bool> {
     context::set_status(
         conn,
         term,
         peer.into(),
-        timefmt::now_ms(),
-        context::StatusWrite::Changed,
+        context::StatusWrite::Changed(asked),
     )
 }
 
@@ -550,9 +555,10 @@ fn deliver_inner(
             return Ok(d);
         }
     };
+    let asked = context::AskedAt::now();
     let live = hc::get_peer(&path, &term);
     if let Some(p) = live {
-        l.write_quiet(|tx| store_status(tx, &term, p))?;
+        l.write_quiet(|tx| store_status(tx, &term, p, asked))?;
     }
     let peer = live.or_else(|| stored.and_then(context::TermStatus::peer));
     let d = match peer {

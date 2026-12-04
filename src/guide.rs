@@ -1252,10 +1252,11 @@ fn worker_peers(
         let awaited = unreported.get(&key).filter(|a| a.term == term);
         // for a conversation of an Agent SDK host, the state from convs (the host writes terms.status)
         let sdk_peer = l.read(|tx| crate::sdk::conv_peer(tx, &term))?;
+        let asked = crate::context::AskedAt::now();
         let peer = sdk_peer.or_else(|| hc::get_peer(&path, &term));
         // copy every state read, working included (the same as wait::peer_now; status_at keeps when it went back to idle)
         if let Some(p) = peer.filter(|_| sdk_peer.is_none()) {
-            let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p));
+            let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p, asked));
         }
         match peer {
             Some(Peer::Gone) if awaited.is_some() => {

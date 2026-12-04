@@ -719,6 +719,7 @@ impl Land<'_> {
             None,
             None,
             None,
+            wait::ReadDoors::default(),
             wait::worker_idle_after(self.env),
         )
     }
@@ -996,6 +997,7 @@ impl Land<'_> {
             None,
             None,
             None,
+            wait::ReadDoors::default(),
             wait::worker_idle_after(self.env),
         )
     }

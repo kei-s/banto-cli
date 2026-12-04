@@ -4354,6 +4354,141 @@ fn two_lead_waits_begun_before_worker_is_gone_tell_it_once() {
     assert_eq!(stop_told_notes(&s), 1);
 }
 
+/// The status_at of the worker's terminal in the ledger
+fn status_at(s: &Sandbox) -> i64 {
+    s.db()
+        .query_row(
+            "SELECT status_at FROM terms WHERE name='bnt-demox-t1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A lead wait got "working" from hc get and stops before it stores it; meanwhile the worker goes away and a second
+/// wait stores gone and tells it. The old read does not overwrite the newer gone (the status and its time stay), so the
+/// first wait does not tell the same stop again: it returns on a later message, and the ledger has one stop-told note.
+#[test]
+fn old_hc_read_does_not_overwrite_newer_gone() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let read_hold = s.dir.join("read-hold");
+    let (mut a, tell_hold, ready) = held_lead_wait_with(&s, "old", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_READ_HOLD), &read_hold);
+    });
+    fs::remove_file(&tell_hold).unwrap();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the wait began its rereads"
+    );
+    fs::write(&read_hold, "").unwrap();
+    let at_store = read_hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || at_store.exists()),
+        "the wait read working and stopped before the store"
+    );
+    s.set_status("bnt-demox-t1", "finished");
+    let out = bare_wait(&s, None).expect("the second wait tells the stop");
+    assert!(is_gone_notice(&out), "{out}");
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    let gone_at = status_at(&s);
+    fs::remove_file(&read_hold).unwrap();
+    let stored = read_hold.with_extension("stored");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || stored.exists()),
+        "the wait stored its old read"
+    );
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    assert_eq!(status_at(&s), gone_at);
+    let mut c = s.banto();
+    s.wire(&mut c);
+    run(c.args(["post", "request", JOB]), Some("a note")).ok();
+    let o = a.wait_for(Duration::from_secs(30)).expect("the wait ends");
+    o.ok();
+    assert!(o.stdout.starts_with("Got: 1 unread"), "{}", o.stdout);
+    assert!(!tells_gone(&o.stdout), "{}", o.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
+/// The reverse order: wait A asks hc and gets working, the worker goes away, wait B asks and gets gone, then A stores
+/// its older answer before B stores its newer one. B's gone still lands (the stored time is the ask time of the value,
+/// so the newer ask wins in either order), B tells the end once, and A does not tell it again: A stops before its next
+/// ask until B ended, then judges the end in that round and returns on a later message; the ledger has one stop-told
+/// note. The ledger is set to an earlier idle first, so A's working is a change that it writes.
+#[test]
+fn newer_hc_read_stored_after_older_one_still_wins() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let a_read = s.dir.join("a-read-hold");
+    let a_ask = s.dir.join("a-ask-hold");
+    let b_ask = s.dir.join("b-ask-hold");
+    let b_read = s.dir.join("b-read-hold");
+    let (mut a, a_tell, a_ready) = held_lead_wait_with(&s, "a", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_READ_HOLD), &a_read)
+            .env(names::env_var(names::DEV_WAIT_ASK_HOLD), &a_ask);
+    });
+    let (mut b, b_tell, b_ready) = held_lead_wait_with(&s, "b", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_ASK_HOLD), &b_ask)
+            .env(names::env_var(names::DEV_WAIT_READ_HOLD), &b_read);
+    });
+    fs::remove_file(&a_tell).unwrap();
+    fs::remove_file(&b_tell).unwrap();
+    for r in [&a_ready, &b_ready] {
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "a wait began its rereads"
+        );
+    }
+    let held = |h: &PathBuf, what: &str| {
+        fs::write(h, "").unwrap();
+        let r = h.with_extension("ready");
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "{what}"
+        );
+    };
+    held(&a_read, "A asked and got working");
+    held(&b_ask, "B stopped before its ask");
+    s.db()
+        .execute(
+            "UPDATE terms SET status='idle', status_at=1 WHERE name='bnt-demox-t1'",
+            [],
+        )
+        .unwrap();
+    s.set_status("bnt-demox-t1", "finished");
+    fs::write(&b_read, "").unwrap();
+    fs::remove_file(&b_ask).unwrap();
+    let r = b_read.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || r.exists()),
+        "B asked and got gone"
+    );
+    fs::write(&a_ask, "").unwrap();
+    fs::remove_file(&a_read).unwrap();
+    let r = a_ask.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || r.exists()),
+        "A stored its older answer and stopped before its next ask"
+    );
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("working"));
+    fs::remove_file(&b_read).unwrap();
+    let two = b.wait_for(Duration::from_secs(30)).expect("B ends");
+    two.ok();
+    assert!(is_gone_notice(&two.stdout), "{}", two.stdout);
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    fs::remove_file(&a_ask).unwrap();
+    let mut c = s.banto();
+    s.wire(&mut c);
+    run(c.args(["post", "request", JOB]), Some("a note")).ok();
+    let one = a.wait_for(Duration::from_secs(30)).expect("A ends");
+    one.ok();
+    assert!(one.stdout.starts_with("Got: 1 unread"), "{}", one.stdout);
+    assert!(!tells_gone(&one.stdout), "{}", one.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
 /// A bare lead wait that began while the awaited worker was working: the worker goes away and the gate refuses its
 /// relaunch before the wait writes the stop-told note. The wait does not tell it gone and writes no note; it waits for
 /// the gate and returns when the gate opens. The load is read from a file, so the gate opens within the same wait, and

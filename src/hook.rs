@@ -1156,7 +1156,8 @@ fn signal_pid(pid: u32) -> Option<libc::pid_t> {
 
 pub(crate) struct Events {
     pub(crate) child: Child,
-    pub(crate) rx: Receiver<String>,
+    /// the lines of hc events, each with when it was read
+    pub(crate) rx: Receiver<(context::AskedAt, String)>,
     pub(crate) last: Instant,
 }
 
@@ -1241,9 +1242,9 @@ impl Watch {
             }
             match self.events.as_mut() {
                 Some(ev) => match ev.rx.recv_timeout(poll) {
-                    Ok(line) => {
+                    Ok((asked, line)) => {
                         ev.last = Instant::now();
-                        if self.on_line(&line) {
+                        if self.on_line(&line, asked) {
                             need = true;
                         }
                     }
@@ -1358,7 +1359,7 @@ impl Watch {
     }
 
     /// One line of hc events. True when it should trigger a reread of the ledger (false for the heartbeat).
-    fn on_line(&mut self, line: &str) -> bool {
+    fn on_line(&mut self, line: &str, asked: context::AskedAt) -> bool {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return true;
         };
@@ -1397,12 +1398,12 @@ impl Watch {
                 }
             }
         }
-        let _ = self.mirror(&terms);
+        let _ = self.mirror(&terms, asked);
         true
     }
 
     /// Copies terminal states into terms.status (only for terminals in the ledger).
-    fn mirror(&mut self, terms: &[Value]) -> Res<()> {
+    fn mirror(&mut self, terms: &[Value], asked: context::AskedAt) -> Res<()> {
         let mut writes: Vec<(String, Peer)> = Vec::new();
         for t in terms {
             let peer = hc::peer_of_terminal(t);
@@ -1420,7 +1421,7 @@ impl Watch {
         let changed = self.l.write_quiet(|tx| {
             let mut changed = Vec::new();
             for (n, p) in &writes {
-                if deliver::store_status(tx, n, *p)? {
+                if deliver::store_status(tx, n, *p, asked)? {
                     changed.push((n.clone(), *p));
                 }
             }
@@ -1689,7 +1690,7 @@ pub(crate) fn spawn_events(hc_path: &Path) -> Option<Events> {
     std::thread::spawn(move || {
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
-            if tx.send(line).is_err() {
+            if tx.send((context::AskedAt::now(), line)).is_err() {
                 break;
             }
         }

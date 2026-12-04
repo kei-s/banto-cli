@@ -1922,8 +1922,7 @@ fn stop_term(
             tx,
             &s.term,
             crate::context::TermStatus::Gone,
-            timefmt::now_ms(),
-            crate::context::StatusWrite::OfJob(&s.job),
+            crate::context::StatusWrite::OfJob(&s.job, timefmt::now_ms()),
         )?;
         // The terminal is gone: its per-terminal meta is not read again (only when the row is still this job's)
         if wrote {
