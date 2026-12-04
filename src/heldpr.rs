@@ -334,10 +334,10 @@ pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>
         } else {
             String::new()
         };
-        lines.push(format!(
+        lines.push(deliver::marked(&format!(
             "{BIN} held job {} PR #{}: {line} → {BIN} reopen {} (the lead takes it on from {BIN} next){last}",
             t.job, t.pr, t.job
-        ));
+        )));
         items.push((t.job, reason));
     }
     Ok((!items.is_empty()).then_some(HeldWake { items, lines }))
