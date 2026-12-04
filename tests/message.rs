@@ -175,7 +175,7 @@ fn answer_to_question_while_awaiting_final_keeps_it_awaiting() {
 #[test]
 fn final_then_answer_returns_to_active_t3_t4() {
     let s = Sandbox::seeded();
-    let f = post_lead(&s, "final", &decisions_body(1, true));
+    let f = post_lead(&s, "final", &asking_body("pr", true));
     f.ok();
     assert_eq!(s.state(JOB), "awaiting_final");
     let fid = f.message_id();
@@ -666,7 +666,7 @@ fn empty_body_answers_with_different_choice_or_approve_are_kept() {
 
     // an empty --approve answer to a final does not fail either, and reading it moves waiting for final to active
     lead_inbox(&s);
-    let f = post_lead(&s, "final", &decisions_body(1, true)).message_id();
+    let f = post_lead(&s, "final", &asking_body("pr", true)).message_id();
     s.approve_button(JOB);
     let a3 = run(
         s.banto().args([
@@ -731,7 +731,7 @@ fn approve_install_is_typed_and_text_is_not_approval() {
         None
     );
     // a question can be answered only once, so the approval goes to the next question
-    let q2 = post_lead(&s, "question", &decisions_body(1, false));
+    let q2 = post_lead(&s, "question", &asking_body("install", false));
     q2.ok();
     let qid = q2.message_id();
     s.approve_button(JOB);
@@ -763,13 +763,42 @@ fn approve_install_is_typed_and_text_is_not_approval() {
     let _ = BIN;
 }
 
+/// An answer approves only kinds its message asked for: --approve with a kind the question did not ask for is refused
+/// (exit 15) and no answer is recorded; the asked kind alone passes
+#[test]
+fn approve_of_a_kind_not_asked_is_refused() {
+    let s = Sandbox::seeded();
+    let q = post_lead(&s, "question", &asking_body("merge", false)).message_id();
+    s.approve_button(JOB);
+    let answer = |kinds: &str| {
+        run(
+            s.banto()
+                .args(["post", "answer", &q.to_string(), "--approve", kinds]),
+            Some("go on"),
+        )
+    };
+    let before = counts(&s);
+    answer("merge,install").fails(15);
+    assert_eq!(counts(&s), before);
+    let a = answer("merge");
+    a.ok();
+    assert_eq!(
+        message_col::<Option<String>>(&s, a.message_id(), "approve").as_deref(),
+        Some("merge")
+    );
+}
+
 /// Several approvals in one answer: commas and repeated --approve (mixed too). The ledger keeps them comma-separated in a
 /// fixed order (pr,merge,discard,install). Unknown, empty, repeated values and discard with another are refused with a fix.
 #[test]
 fn approve_multiple_in_one_answer() {
     let s = Sandbox::seeded();
     let answer = |args: &[&str]| -> Out {
-        let q = post_lead(&s, "question", &decisions_body(1, false));
+        let q = post_lead(
+            &s,
+            "question",
+            &asking_body("pr, merge, discard, install", false),
+        );
         q.ok();
         let id = q.message_id().to_string();
         s.approve_button(JOB);
@@ -927,7 +956,7 @@ fn ui_answers_question_and_final_as_ui_and_is_delivered() {
 #[test]
 fn ui_cannot_approve_or_allow_wait_even_from_banto_terminal() {
     let s = Sandbox::seeded();
-    let q = post_lead(&s, "question", &decisions_body(1, false)).message_id();
+    let q = post_lead(&s, "question", &asking_body("merge", false)).message_id();
     let qs = q.to_string();
     let before = counts(&s);
     let cases: &[&[&str]] = &[
@@ -2302,7 +2331,7 @@ impl ViaCase {
     }
 
     fn ask(&self) -> i64 {
-        post_lead(&self.s, "question", &decisions_body(1, false)).message_id()
+        post_lead(&self.s, "question", &asking_body("merge", false)).message_id()
     }
 
     fn answer(&self, q: i64, extra: &[&str]) -> Out {

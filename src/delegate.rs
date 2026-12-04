@@ -347,15 +347,7 @@ pub fn check_answer(
     input: &Input,
     ask_fix: &str,
 ) -> Res<()> {
-    let wanted: Vec<&str> = pts
-        .iter()
-        .flat_map(|p| p.approvals().iter().map(String::as_str))
-        .collect();
-    let lack: Vec<&str> = kinds
-        .iter()
-        .copied()
-        .filter(|k| !wanted.contains(k))
-        .collect();
+    let lack = crate::approval::not_asked(pts, kinds);
     if !lack.is_empty() {
         return Err(refuse(
             format!(
