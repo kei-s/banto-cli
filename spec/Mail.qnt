@@ -1598,8 +1598,11 @@ module MailWorkerWait {
 
 }
 
-// a lead that runs bnt land: its wait returns on a message that is not a report, in the long steps too
-module MailLandWait {
+// a lead that runs bnt land: its wait returns on a message that is not a report, in the long steps too. One search
+// took too long, so it is four parts: the surface of the lead (term or sdk) and whether message 1 is a report (rep)
+// are chosen at init and never change, so the parts together reach every state of one search from every initial
+// state (docs/decisions/20261204-split-mail-land-wait.md)
+module MailLandWaitTermRep {
   import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
     READ_BEFORE_PRINT = false,
@@ -1624,8 +1627,115 @@ module MailLandWait {
     TELL_NO_MARK = false,
     STALE_GONE = false,
     READS = "none",
-    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = {
+    nondet k2 = Set(false, true).oneOf()
+    L::initLand(Map(1 -> "lead", 2 -> "lead"), Map(1 -> true, 2 -> k2), Map("lead" -> "term"))
+  }
+  action step = L::step
+  val Bounded = L::Bounded
+}
 
+module MailLandWaitTermNoRep {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    READS = "none",
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = {
+    nondet k2 = Set(false, true).oneOf()
+    L::initLand(Map(1 -> "lead", 2 -> "lead"), Map(1 -> false, 2 -> k2), Map("lead" -> "term"))
+  }
+  action step = L::step
+  val Bounded = L::Bounded
+}
+
+module MailLandWaitSdkRep {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    READS = "none",
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = {
+    nondet k2 = Set(false, true).oneOf()
+    L::initLand(Map(1 -> "lead", 2 -> "lead"), Map(1 -> true, 2 -> k2), Map("lead" -> "sdk"))
+  }
+  action step = L::step
+  val Bounded = L::Bounded
+}
+
+module MailLandWaitSdkNoRep {
+  import Mail(R = Set("lead"), M = 1.to(2), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = 11, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    STALE_GONE = false,
+    READS = "none",
+    LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
+  action init = {
+    nondet k2 = Set(false, true).oneOf()
+    L::initLand(Map(1 -> "lead", 2 -> "lead"), Map(1 -> false, 2 -> k2), Map("lead" -> "sdk"))
+  }
+  action step = L::step
+  val Bounded = L::Bounded
 }
 
 // a lead whose bnt land also runs the steps after the merge approval (the PR wait, sync of a behind PR): its wait

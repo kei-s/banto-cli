@@ -5,7 +5,8 @@
 # - verify: scripts/spec-verify in a matrix of jobs that run at the same time, each a part of spec/expect.txt (its
 #   args). Together they run every line, each once: scripts/check-spec-jobs.sh (mise run lint) checks it
 # - spec: one result for the protection of main; it fails when models or any verify job did not pass
-# The split and its times: docs/decisions/20261204-spec-split-heavy-instances.md
+# The split and its times: docs/decisions/20261204-spec-split-heavy-instances.md and
+# docs/decisions/20261204-split-mail-land-wait.md
 name: spec
 
 on:
@@ -65,7 +66,7 @@ jobs:
   verify:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04
-    # the slowest job of the matrix (MailLandWait alone) should take up to about 11.5 minutes in successful runs, and
+    # the slowest job of the matrix (SlotsTwoBase alone) should take up to about 6.5 minutes in successful runs, and
     # quint verify varies from run to run; the margin is wide so that a slow normal run is not cut
     timeout-minutes: 40
     # the same as models: no install of the other tools of mise.toml
@@ -76,12 +77,13 @@ jobs:
       fail-fast: false
       matrix:
         # the names for scripts/spec-verify: a module or an instance runs its lines, -<name> leaves them out. The first
-        # two are one line each, longer than 4 and a half minutes alone (up to about 11.5 and 6.5 minutes with the set
-        # up); the others have about 270 s of lines or less, so about 6 minutes or less each. A new line goes to the
+        # is one line, longer than 4 and a half minutes alone (up to about 6.5 minutes with the set up); the others
+        # have about 270 s of lines or less, so about 6 minutes or less each. A new line goes to the
         # job that names its module whole. The seconds of each line on ubuntu-24.04: the decision record above
         include:
-          - args: MailLandWait
           - args: SlotsTwoBase
+          - args: MailLandWaitSdkRep MailLandWaitTermNoRep
+          - args: MailLandWaitSdkNoRep MailLandWaitTermRep
           - args: MailLeadReadSdk
           - args: MailWorkerReadSdk
           - args: MailLeadReadTerm MailWorkerReadTerm
@@ -96,7 +98,7 @@ jobs:
           - args: Slots -SlotsTwoBase -SlotsBase MailBgWaitFound MailStalls
           - args: MailBgWaitDies MailDeliverNoReread MailKeptDeferred MailNoHandBack MailLateSend MailWaitSkipsSent MailIdleInCall MailLandMarksEarly MailWaitWorkerOnly MailWaitOnSend
           - args: MailLandAfter MailLandPrBlocks ApprovalLandSkipsGate
-          - args: Mail -MailLandWait -MailLeadReadSdk -MailWorkerReadSdk -MailLeadReadTerm -MailWorkerReadTerm -MailSlowWait -MailLeadWait -MailWorkerWait -MailLeadStop -MailLandBlocksOnSync -MailBase -MailBgWaitFound -MailStalls -MailReadBeforePrint -MailUnlockBeforeReread -MailBgWaitDies -MailDeliverNoReread -MailKeptDeferred -MailNoHandBack -MailLateSend -MailWaitSkipsSent -MailIdleInCall -MailLandMarksEarly -MailWaitWorkerOnly -MailWaitOnSend -MailLandAfter -MailLandPrBlocks
+          - args: Mail -MailLandWaitTermRep -MailLandWaitTermNoRep -MailLandWaitSdkRep -MailLandWaitSdkNoRep -MailLeadReadSdk -MailWorkerReadSdk -MailLeadReadTerm -MailWorkerReadTerm -MailSlowWait -MailLeadWait -MailWorkerWait -MailLeadStop -MailLandBlocksOnSync -MailBase -MailBgWaitFound -MailStalls -MailReadBeforePrint -MailUnlockBeforeReread -MailBgWaitDies -MailDeliverNoReread -MailKeptDeferred -MailNoHandBack -MailLateSend -MailWaitSkipsSent -MailIdleInCall -MailLandMarksEarly -MailWaitWorkerOnly -MailWaitOnSend -MailLandAfter -MailLandPrBlocks
     name: verify ${{ matrix.args }}
     steps:
       - name: the cache folder of the job
