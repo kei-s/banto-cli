@@ -198,10 +198,13 @@ pub fn refresh(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
         {
             continue;
         }
-        let view = match &gh {
+        let mut view = match &gh {
             Ok(gh) => gh::pr_watch(gh, &cwd_of(t, &l.root), t.pr, &mut Default::default()).ok(),
             Err(_) => None,
         };
+        if let Some(v) = view.as_mut() {
+            flow::note_checks(l, &t.job, v)?;
+        }
         n += 1;
         let change = match &view {
             Some(v) => Some(l.read(|tx| judge(tx, &t.job, v))?),

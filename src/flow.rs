@@ -2421,8 +2421,9 @@ impl PrView {
     /// shows; bnt keeps no rules of its own about checks, reviews or being up to date. Order: merged or closed →
     /// conflict (DIRTY) → behind (BEHIND) → a failed or cancelled required check ([`PrView::required_failed`]) → on
     /// auto-merge, auto-merge off (autoMergeRequest null on an open PR; a merged PR keeps it, so after merged); on a
-    /// serial wait, [`PrChange::Ready`] when an open PR is mergeable now ([`MERGEABLE_NOW`]). Anything else (BLOCKED,
-    /// UNKNOWN, CLEAN on auto-merge, a failed check that is not required) is no change. New reviews and comments need
+    /// serial wait, [`PrChange::Ready`] when an open PR is mergeable now ([`MERGEABLE_NOW`]) and no required check read
+    /// before for this head is missing now ([`mark_missing`]; GitHub shows CLEAN for a moment after a rerun of one).
+    /// Anything else (BLOCKED, UNKNOWN, CLEAN on auto-merge, a failed check that is not required) is no change. New reviews and comments need
     /// the ledger (pr-seen), so the caller looks at them with [`PrView::new_feedback`].
     pub fn change_in(&self, w: &Watch) -> Option<PrChange> {
         match self.state {
@@ -2441,7 +2442,11 @@ impl PrView {
         let open = self.state == PrState::Open;
         match w {
             Watch::Auto if open && self.auto_merge == Some(false) => Some(PrChange::AutoOff),
-            Watch::Serial if open && MERGEABLE_NOW.contains(&self.merge_state.as_str()) => {
+            Watch::Serial
+                if open
+                    && MERGEABLE_NOW.contains(&self.merge_state.as_str())
+                    && self.required_missing.is_empty() =>
+            {
                 Some(PrChange::Ready)
             }
             Watch::Off | Watch::Auto | Watch::Serial => None,
@@ -2536,6 +2541,75 @@ fn pr_notes(conn: &Connection, job: &str, op: &str, n: u64) -> Res<Vec<(i64, Val
         .into_iter()
         .filter_map(|(seq, d)| serde_json::from_str(&d).ok().map(|v| (seq, v)))
         .collect())
+}
+
+/// The op of the events note: the names of the required checks read for a PR head (only names not noted before).
+pub const OP_CHECKS_SEEN: &str = "checks-seen";
+
+/// Sets [`PrView::required_missing`]: the required checks noted for this PR head ([`OP_CHECKS_SEEN`]) that GitHub does
+/// not report now. Returns the names read now and not noted yet. A new head starts with none noted.
+pub fn mark_missing(conn: &Connection, job: &str, v: &mut PrView) -> Res<Vec<String>> {
+    let Some(head) = v.head.clone() else {
+        return Ok(Vec::new());
+    };
+    let mut seen = BTreeSet::new();
+    for (_, d) in pr_notes(conn, job, OP_CHECKS_SEEN, v.number)? {
+        if d.get("head").and_then(Value::as_str) != Some(head.as_str()) {
+            continue;
+        }
+        if let Some(a) = d.get("names").and_then(Value::as_array) {
+            seen.extend(a.iter().filter_map(Value::as_str).map(str::to_string));
+        }
+    }
+    v.required_missing = seen.difference(&v.required_names).cloned().collect();
+    Ok(v.required_names.difference(&seen).cloned().collect())
+}
+
+/// [`mark_missing`], then notes the names read for the first time at this head.
+pub fn note_checks(l: &mut Ledger, job: &str, v: &mut PrView) -> Res<()> {
+    let new = l.read(|tx| mark_missing(tx, job, v))?;
+    if new.is_empty() {
+        return Ok(());
+    }
+    let (n, head) = (v.number, v.head.clone());
+    l.write_quiet(|tx| {
+        message::event(
+            tx,
+            Some(job),
+            "lead",
+            "note",
+            &json!({"op": OP_CHECKS_SEEN, "pr": n, "head": head, "names": new}),
+        )
+        .map(|_| ())
+    })
+}
+
+/// "required checks read before at this head are not reported now: <names>" (empty when none is missing).
+pub fn missing_line(v: &PrView) -> Option<String> {
+    (!v.required_missing.is_empty()).then(|| {
+        let names: Vec<String> = v
+            .required_missing
+            .iter()
+            .map(|n| crate::external::inline(n))
+            .collect();
+        format!(
+            "required checks read before at this head are not reported now (not read yet): {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// "Merged head <short> differs from the approved head <short>" when the head of a merged PR is not the approved one
+/// (`jobs.pr_head`). GitHub keeps auto-merge on through a push by a writer and merges the new head; bnt only tells it.
+pub fn merged_head_line(merged: Option<&str>, approved: Option<&str>) -> Option<String> {
+    match (merged, approved) {
+        (Some(m), Some(a)) if !same_sha(m, a) => Some(format!(
+            "Merged head {} differs from the approved head {}",
+            short(m),
+            short(a)
+        )),
+        _ => None,
+    }
 }
 
 /// The IDs told (the union of the ids of pr-seen).
@@ -2736,7 +2810,18 @@ pub fn automerge_enable(
     }
     let iwt = integration_wt(&l.root, &r, false)?;
     let gh = gh_bin(env)?;
-    let (state, head) = pr_state(&gh, &iwt, n)?;
+    // the first read of a head notes its required checks; gh merges at once on a CLEAN PR, so the auto path reads them
+    // before it calls gh ([`mark_missing`])
+    let mut seen = crate::ext::gh::pr_watch(&gh, &iwt, n, &mut Default::default())?;
+    note_checks(l, &job, &mut seen)?;
+    let state = seen.state.clone();
+    let head = seen.head.clone().ok_or_else(|| {
+        Fail::new(
+            Code::External,
+            format!("cannot read the head of PR {n}"),
+            "check the PR with gh pr view",
+        )
+    })?;
     if state != PrState::Open {
         return Err(Fail::new(
             Code::Guard,
@@ -2834,6 +2919,15 @@ pub fn automerge_enable(
             base,
         );
     }
+    if let Some(line) = missing_line(&seen) {
+        return Err(Fail::new(
+            Code::Later,
+            format!("PR {n}: {line}. Auto-merge is not enabled yet"),
+            format!(
+                "run the same again later ({BIN} land or {BIN} automerge enable); GitHub attaches the check again"
+            ),
+        ));
+    }
     let pc = pb.pc;
     // when gh fails but GitHub turned auto-merge on anyway, the ledger records it too (so a withdraw turns it off),
     // and the first error still fails the command
@@ -2892,8 +2986,9 @@ fn serial_merge(
     carried: Option<&crate::sync::Carry>,
     base: &str,
 ) -> Res<AutoOut> {
-    let read = || -> Res<PrView> {
-        let v = crate::ext::gh::pr_watch(gh, iwt, n, &mut Default::default())?;
+    let read = |l: &mut Ledger| -> Res<PrView> {
+        let mut v = crate::ext::gh::pr_watch(gh, iwt, n, &mut Default::default())?;
+        note_checks(l, job, &mut v)?;
         if !v.head.as_deref().is_some_and(|h| same_sha(h, head)) {
             return Err(Fail::new(
                 Code::Guard,
@@ -2907,7 +3002,7 @@ fn serial_merge(
         }
         Ok(v)
     };
-    let v = read()?;
+    let v = read(l)?;
     let ready = v.change_in(&Watch::Serial) == Some(PrChange::Ready);
     let method = pb.pc.method.clone();
     l.write(|tx| {
@@ -2932,7 +3027,7 @@ fn serial_merge(
         match merge_head(gh, iwt, n, head, &method) {
             Ok(()) => merged = true,
             Err(f) => {
-                seen = read()?;
+                seen = read(l)?;
                 match seen.change_in(&Watch::Serial) {
                     Some(PrChange::Merged) => merged = true,
                     Some(PrChange::Ready) => return Err(f),
@@ -2957,14 +3052,16 @@ fn serial_merge(
     let waiting = match (merged, seen.change_in(&Watch::Serial)) {
         (true, _) => String::new(),
         (false, Some(c)) => c.line(base),
-        (false, None) => format!(
-            "mergeStateStatus {}",
-            if seen.merge_state.is_empty() {
-                "-"
-            } else {
-                seen.merge_state.as_str()
-            }
-        ),
+        (false, None) => missing_line(&seen).unwrap_or_else(|| {
+            format!(
+                "mergeStateStatus {}",
+                if seen.merge_state.is_empty() {
+                    "-"
+                } else {
+                    seen.merge_state.as_str()
+                }
+            )
+        }),
     };
     Ok(AutoOut {
         number: n,
