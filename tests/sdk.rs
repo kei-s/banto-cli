@@ -3057,3 +3057,24 @@ fn limited_banto_gets_the_alarm_wake_once_after_its_next_turn() {
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert!(texts[0].contains(JOB), "{texts:?}");
 }
+
+/// An idle host that holds its queue after a usage limit (`limit_hold`) takes a post even with inputs queued (the post
+/// releases the hold); an idle host with a queue and no hold does not.
+#[test]
+fn deliver_posts_to_an_idle_host_that_holds_its_queue_after_a_limit() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    h.set_state("queued", serde_json::json!(1));
+    h.set_state("limit_hold", serde_json::json!(false));
+    let id = s.insert_message("question", "lead", "banto", "note");
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+    assert_eq!(s.delivery_count(id, Some("sent")), 0);
+
+    h.set_state("limit_hold", serde_json::json!(true));
+    let o = run(s.cmd().args(["sdk", "state", TERM, "idle"]), None);
+    o.ok();
+    assert_eq!(h.inputs().len(), 1, "{:?} {}", h.inputs(), o.stdout);
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
+}

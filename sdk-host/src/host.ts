@@ -35,6 +35,8 @@ const SILENT_TURN_REMINDER_ENV = 'CLAUDE_CODE_SILENT_TURN_REMINDER';
 const SILENT_TURN_REMINDER_OFF = '0';
 /** The role that may use POST /run and gets the tick timer */
 const RUN_ROLE = 'banto';
+/** The `error` of an SDK assistant message on the usage limit (SDKAssistantMessageError, as in the StopFailure hook) */
+const LIMIT_ERROR = 'rate_limit';
 /** The `--why` of `bnt sdk state … lost` when the conversation of --session-id already exists */
 const WHY_STALE_RELAUNCH = 'stale-relaunch';
 
@@ -144,6 +146,8 @@ export type HostEvent =
   | { event: 'answered'; request_id: string; behavior: PermissionResult['behavior'] }
   | { event: 'hold'; hold: Hold }
   | { event: 'hold_released'; reason: HoldReason; why: 'release' | 'expired' }
+  | { event: 'limit_hold' }
+  | { event: 'limit_released'; why: LimitRelease }
   | { event: 'run_started'; run_id: string }
   | { event: 'run_finished'; run_id: string; exit: number | null; timed_out: boolean };
 export type EventLine = HostEvent & { seq: number };
@@ -164,19 +168,25 @@ export type StateJson = {
   sdk_version: string;
   last_seq: number;
   hold: Hold | null;
+  /** True while the host holds its queue after a turn that ended on the usage limit */
+  limit_hold: boolean;
   /** The current turn (null before any input was passed) */
   turn: Turn | null;
 };
 /** The assistant message uuids of the current turn: the last top-level one, and the last top-level one with text */
 export type Turn = { input_id: string; assistant_uuid: string | null; text_uuid: string | null };
+/** What ended the usage limit hold: an accepted POST /input, a finished POST /run, or a result without error */
+type LimitRelease = 'input' | 'run' | 'result';
 type Outgoing = { text: string; input_id: string; composed: boolean };
 type Unprocessed = { input_id: string; text: string };
 /** What the host reads from one SDK message (the whole message still goes to /events) */
 type SdkSignal =
   | { kind: 'init'; sessionId?: string; ccVersion?: string; apiKeySource: string | null }
   /** top: a top-level message (no parent_tool_use_id) with a string uuid; null for a sub-agent or no uuid */
-  | { kind: 'assistant'; top: { uuid: string; hasText: boolean } | null }
-  | { kind: 'result' }
+  /** limited: a top-level message whose error is the usage limit */
+  | { kind: 'assistant'; top: { uuid: string; hasText: boolean } | null; limited: boolean }
+  /** error: is_error of the result */
+  | { kind: 'result'; error: boolean }
   | { kind: 'other' };
 
 const USAGE =
@@ -327,10 +337,11 @@ function readSdkMessage(m: unknown): SdkSignal {
   }
   if (o.type === 'assistant') {
     const uuid = optString(o.uuid);
-    const top = (o.parent_tool_use_id ?? null) === null && uuid !== undefined ? { uuid, hasText: hasText(o.message) } : null;
-    return { kind: 'assistant', top };
+    const isTop = (o.parent_tool_use_id ?? null) === null;
+    const top = isTop && uuid !== undefined ? { uuid, hasText: hasText(o.message) } : null;
+    return { kind: 'assistant', top, limited: isTop && o.error === LIMIT_ERROR };
   }
-  if (o.type === 'result') return { kind: 'result' };
+  if (o.type === 'result') return { kind: 'result', error: o.is_error === true };
   return { kind: 'other' };
 }
 
@@ -497,6 +508,10 @@ export class Host {
   private passed: Unprocessed[] = [];
   /** The current turn for /state (null before any input was passed) */
   private turn: Turn | null = null;
+  /** The current turn got the usage limit error (set at its assistant message, read at its result) */
+  private turnLimited = false;
+  /** After a turn that ended on the usage limit, prompts() passes nothing until a sign that the limit ended */
+  private limitHold = false;
   /** Fixed by the first /close, so a second /close returns the same */
   private unprocessed: Unprocessed[] | null = null;
 
@@ -696,7 +711,7 @@ export class Host {
   /** Passes one input at a time, only after the guard, while idle (input_passed when passed) */
   private async *prompts(): AsyncGenerator<SDKUserMessage, void> {
     for (;;) {
-      while (!(this.ready && !this.ended && this.state === 'idle' && this.outbox.length > 0)) {
+      while (!(this.ready && !this.ended && this.state === 'idle' && !this.limitHold && this.outbox.length > 0)) {
         if (this.ended) return;
         await new Promise<void>((r) => (this.wake = r));
       }
@@ -817,6 +832,7 @@ export class Host {
       case 'assistant':
         // an answer means the passed inputs were handled, so /close does not return them
         this.passed = [];
+        if (m.limited) this.turnLimited = true;
         if (m.top !== null && this.turn !== null) {
           this.turn.assistant_uuid = m.top.uuid;
           if (m.top.hasText) this.turn.text_uuid = m.top.uuid;
@@ -824,6 +840,10 @@ export class Host {
         return;
       case 'result':
         this.passed = [];
+        // set before idle, so the queue does not pass on the way
+        if (this.turnLimited) this.setLimitHold();
+        else if (!m.error) this.releaseLimitHold('result');
+        this.turnLimited = false;
         if (this.state === 'working') this.setState('idle');
         return;
       case 'other':
@@ -928,6 +948,20 @@ export class Host {
     this.hold = null;
     this.clearHoldTimer();
     this.emit({ event: 'hold_released', reason: h.reason, why });
+    this.kick();
+  }
+
+  private setLimitHold(): void {
+    if (this.limitHold) return;
+    this.limitHold = true;
+    this.emit({ event: 'limit_hold' });
+  }
+
+  /** Ends the usage limit hold; the queue passes in order (the held inputs first) */
+  private releaseLimitHold(why: LimitRelease): void {
+    if (!this.limitHold) return;
+    this.limitHold = false;
+    this.emit({ event: 'limit_released', why });
     this.kick();
   }
 
@@ -1068,6 +1102,7 @@ export class Host {
       sdk_version: SDK_VERSION,
       last_seq: this.seq,
       hold: this.currentHold(),
+      limit_hold: this.limitHold,
       turn: this.turn === null ? null : { ...this.turn },
     };
   }
@@ -1083,6 +1118,7 @@ export class Host {
     if (typeof b.text !== 'string' || b.text === '') throw new HttpError(400, 'text (non-empty string) is required');
     if (typeof b.input_id !== 'string' || b.input_id === '') throw new HttpError(400, 'input_id (non-empty string) is required');
     this.outbox.push({ text: b.text, input_id: b.input_id, composed: false });
+    this.releaseLimitHold('input');
     this.kick();
     return { input_id: b.input_id, queued: this.outbox.length };
   }
@@ -1167,6 +1203,7 @@ export class Host {
           : String(exit);
       const msg = `The user ran: ${cf}${pad}${command}${pad}${cf}\nExit code: ${status}\nOutput:\n${f}\n${text}${text.endsWith('\n') || text === '' ? '' : '\n'}${f}\n`;
       this.outbox.push({ text: msg, input_id: `run-${run_id}`, composed: true });
+      this.releaseLimitHold('run');
       this.kick();
     };
     c.once('error', (e) => finish(null, e));
