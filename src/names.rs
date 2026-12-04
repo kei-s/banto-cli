@@ -475,7 +475,12 @@ pub const QUEUE_AFTER_QID_PREFIX: &str = "q";
 /// the hold is never released by itself.
 pub const QUEUE_AFTER_OTHER_SEP: char = '／';
 
-/// The events `ev` that marks an `after:` hold treated as gone (once per item; data `{"id", "after", "jobs"}`).
+/// The head of a queue hold reason that keeps the hold until a local time (`until:2026-12-05` or
+/// `until:2026-12-05T09:00`).
+pub const QUEUE_UNTIL_PREFIX: &str = "until:";
+
+/// The events `ev` that marks an `after:` or `until:` hold treated as gone (once per item; data
+/// `{"id", "after", "jobs", "until"}`, `until` in epoch ms or null).
 pub const QUEUE_AFTER_RELEASED_EVENT: &str = "queue-after-released";
 
 /// The events note `op` when report finds a process left in another process group under the reporter's agent (one

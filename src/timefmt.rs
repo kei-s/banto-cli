@@ -23,9 +23,49 @@ pub fn offset_ms(ms: i64) -> i64 {
 /// The epoch ms of 00:00 local time of a calendar day (days since 1970-01-01). A daylight saving change is matched by
 /// the offset before and after.
 pub fn local_midnight_ms(days: i64) -> i64 {
-    let naive = days * 86_400_000;
+    local_naive_ms(days * 86_400_000)
+}
+
+/// The epoch ms of a local wall-clock time given as ms since 1970-01-01 00:00 of the local calendar.
+fn local_naive_ms(naive: i64) -> i64 {
     let t = naive - offset_ms(naive);
     naive - offset_ms(t)
+}
+
+/// Reads a local time `YYYY-MM-DD` (00:00 of that day) or `YYYY-MM-DDTHH:MM` into epoch ms. None when it is not one of
+/// these forms or not a real date and time.
+pub fn parse_local(s: &str) -> Option<i64> {
+    let (day, clock) = match s.split_once('T') {
+        Some((d, c)) => (d, Some(c)),
+        None => (s, None),
+    };
+    let num = |t: &str, len: usize| -> Option<i64> {
+        (t.len() == len && t.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let mut ymd = day.split('-');
+    let (y, m, d) = (
+        num(ymd.next()?, 4)?,
+        num(ymd.next()?, 2)?,
+        num(ymd.next()?, 2)?,
+    );
+    let days = crate::stats::days_from_civil(y, m, d);
+    if ymd.next().is_some() || civil_from_days(days) != (y, m, d) {
+        return None;
+    }
+    let mins = match clock {
+        None => 0,
+        Some(c) => {
+            let (h, mi) = c.split_once(':')?;
+            let (h, mi) = (num(h, 2)?, num(mi, 2)?);
+            if h > 23 || mi > 59 {
+                return None;
+            }
+            h * 60 + mi
+        }
+    };
+    Some(local_naive_ms(days * 86_400_000 + mins * 60_000))
 }
 
 /// A moment split into the calendar and the clock.
@@ -127,6 +167,28 @@ mod tests {
         assert_eq!(minute_at(ms, PLUS_9), "11-16 05:30");
         assert_eq!(full_at(0, PLUS_9), "1970-01-01 09:00:00");
         assert_eq!(full_at(-1000, 0), "1969-12-31 23:59:59");
+    }
+
+    #[test]
+    fn parse_local_reads_day_and_minute() {
+        // read back in the same local time (whatever TZ the test runs in)
+        let back = |s: &str| parse_local(s).map(local_full);
+        assert_eq!(back("2024-02-29").as_deref(), Some("2024-02-29 00:00:00"));
+        assert_eq!(
+            back("2024-02-29T13:05").as_deref(),
+            Some("2024-02-29 13:05:00")
+        );
+        for bad in [
+            "2023-02-29",
+            "2024-13-01",
+            "2024-2-29",
+            "2024-02-29T24:00",
+            "2024-02-29T13",
+            "2024-02-29-01",
+            "",
+        ] {
+            assert_eq!(parse_local(bad), None, "{bad}");
+        }
     }
 
     #[test]
