@@ -452,8 +452,8 @@ impl Ctx {
         }
         let need: Vec<String> = pts
             .iter()
-            .filter(|p| !p.approve.is_empty())
-            .map(|p| format!("decision {} ({})", p.n, p.approve.join(", ")))
+            .filter(|p| !p.approvals().is_empty())
+            .map(|p| format!("decision {} ({})", p.n, p.approvals().join(", ")))
             .collect();
         if need.is_empty() {
             return Ok(());

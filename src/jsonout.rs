@@ -259,8 +259,8 @@ fn terms_json(conn: &Connection, job: &str) -> Res<Vec<Value>> {
 }
 
 /// The decisions (the JSON of `messages.decisions`); None when it cannot be read. The decision lists of question and
-/// final are read again as [`decisions::Decision`], so that old messages too always have the keys approve ([]) and
-/// recommend_index (null). The choice of an answer and the like stay as they are.
+/// final are read again as [`decisions::Decision`], so that old messages too always have the keys approve (null when
+/// not written) and recommend_index (null). The choice of an answer and the like stay as they are.
 fn decisions_of(m: &MessageRow) -> Option<Value> {
     let p = m.decisions.as_deref()?;
     if let Ok(v) = serde_json::from_str::<Vec<decisions::Decision>>(p) {
