@@ -563,6 +563,12 @@ pub const DEV_WAIT_READ_HOLD: &str = "DEV_WAIT_READ_HOLD";
 /// the test removes the file, so a test can make a wait ask after a change.
 pub const DEV_WAIT_ASK_HOLD: &str = "DEV_WAIT_ASK_HOLD";
 
+/// The env suffix of a hold file for `bnt wait` (test only; only with `BANTO_DEV=1`): while the file exists, a wait
+/// without a name that found an ended verify stops before it judges whether the end returns, writes `<file>.ready` and
+/// waits until the test removes the file, so a test can post a report between the message read of the round and that
+/// judgment.
+pub const DEV_WAIT_VERIFY_HOLD: &str = "DEV_WAIT_VERIFY_HOLD";
+
 /// The base the VERIFY command compares with (`BANTO_VERIFY_BASE`: the integration branch for a task,
 /// `origin/<base>` for the integration). A project's "tests for the change" entry point reads it with
 /// `git diff <base>...HEAD`.
