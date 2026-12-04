@@ -1,6 +1,6 @@
 # queue hold checks after: names, says whether a hold is in effect, and reads until:
 
-Date: 2026-12-04. PR: #TBD
+Date: 2026-12-04. PR: #82
 
 ## Context
 

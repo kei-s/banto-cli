@@ -232,9 +232,6 @@ pub fn set_hold(conn: &Connection, id: i64, on: bool, reason: Option<&str>) -> R
     Ok(q)
 }
 
-/// The head of a hold reason that keeps the hold until a local time (`until:2026-12-05` or `until:2026-12-05T09:00`).
-const UNTIL_PREFIX: &str = "until:";
-
 /// The parsed conditions of a hold reason
 /// `[after:<name>[,<name>…]] [until:<time>] <text>[／<another condition>]` (after: and until: in either order).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,7 +284,7 @@ fn read_hold(reason: &str) -> Option<(HoldSpec, Option<std::ops::Range<usize>>)>
             after = a;
             rest = r.trim_start();
         } else if until.is_none()
-            && let Some(r) = rest.strip_prefix(UNTIL_PREFIX)
+            && let Some(r) = rest.strip_prefix(names::QUEUE_UNTIL_PREFIX)
         {
             let end = r
                 .find(|c: char| c.is_whitespace() || c == sep)
@@ -351,14 +348,15 @@ fn hold_reason(conn: &Connection, reason: &str) -> Res<(String, Resolved)> {
     let Some((h, span)) = read_hold(reason) else {
         return Ok((reason.to_string(), Vec::new()));
     };
+    let until = names::QUEUE_UNTIL_PREFIX;
     let form = format!(
-        "write {}<job|{}<ID>|queued title>[,…] and/or {UNTIL_PREFIX}<YYYY-MM-DD[THH:MM]> (local time) before the text",
+        "write {}<job|{}<ID>|queued title>[,…] and/or {until}<YYYY-MM-DD[THH:MM]> (local time) before the text",
         names::QUEUE_AFTER_PREFIX,
         names::QUEUE_AFTER_QID_PREFIX
     );
     if h.until == Some(Until::Unreadable) {
         return Err(Fail::usage(
-            format!("cannot read the {UNTIL_PREFIX} time in the reason (not held)"),
+            format!("cannot read the {until} time in the reason (not held)"),
             form,
         ));
     }
@@ -1156,8 +1154,9 @@ fn split_reason(rest: &[String], usage: &str) -> Res<(Option<String>, Vec<String
 }
 
 pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
+    let until = names::QUEUE_UNTIL_PREFIX;
     let usage = format!(
-        "{BIN} queue add [--after <job|q<ID>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>; a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] (a reason that starts with after:<job|q<ID>|queued title>[,…] and/or {UNTIL_PREFIX}<YYYY-MM-DD[THH:MM]> (local time), e.g. 'after:q3 {UNTIL_PREFIX}2026-12-05T09:00 <text>', counts as none once every named job finishes (done, success) and the time has come; the names are checked as in --after and a name that matches none or two or more is not held; text after ／ is another condition that keeps the hold) | {BIN} queue unhold <ID>"
+        "{BIN} queue add [--after <job|q<ID>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>; a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] (a reason that starts with after:<job|q<ID>|queued title>[,…] and/or {until}<YYYY-MM-DD[THH:MM]> (local time), e.g. 'after:q3 {until}2026-12-05T09:00 <text>', counts as none once every named job finishes (done, success) and the time has come; the names are checked as in --after and a name that matches none or two or more is not held; text after ／ is another condition that keeps the hold) | {BIN} queue unhold <ID>"
     );
     let Some(sub) = rest.first().map(String::as_str) else {
         return Err(Fail::usage(
