@@ -869,7 +869,8 @@ pub fn to_wake(conn: &Connection, sid: &str, only: Option<i64>) -> Res<Vec<Ask>>
     Ok(unhandled(all))
 }
 
-/// The wake text for the banto (`bnt: the user answered ask a12 (message 34). Read it with bnt inbox`).
+/// The wake text for the banto (`bnt: the user answered ask a12 (message 34). Read it with bnt inbox [bnt:wake N]`;
+/// marked by [`crate::deliver::marked`]).
 pub fn wake_text(asks: &[Ask]) -> String {
     let ids: Vec<String> = asks.iter().map(|a| fmt_id(a.id)).collect();
     let refs: Vec<String> = asks
@@ -882,10 +883,10 @@ pub fn wake_text(asks: &[Ask]) -> String {
     } else {
         format!(" (message {})", refs.join(", "))
     };
-    format!(
+    crate::deliver::marked(&format!(
         "{BIN}: the user answered ask {}{whence}. Read it with {BIN} inbox",
         ids.join(", ")
-    )
+    ))
 }
 
 // ---------------------------------------------------------------- transitions of an ask

@@ -7,8 +7,8 @@
 //! - The answers are read from `tool_response.answers`, then `tool_input.answers`, then the answers of the same
 //!   `tool_use_id` in the transcript ([`crate::agent::ask_answers_in_transcript`]). When none has
 //!   them, nothing is written and it fails (the hook entry turns that into one incident line and exits 0)
-//! - System notices that are not the user's words ([`is_system_notice`]) are not recorded, and [`since`] does not return
-//!   them
+//! - System notices that are not the user's words ([`is_system_notice`]) and bnt's own wake texts
+//!   ([`crate::deliver::is_own_wake`]) are not recorded, and [`since`] does not return them
 //! - Nothing goes to stdout (the stdout of UserPromptSubmit enters the context)
 
 use std::path::Path;
@@ -98,7 +98,7 @@ pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
         } else if let Some(p) = d
             .get("prompt")
             .and_then(Value::as_str)
-            .filter(|p| !is_system_notice(p))
+            .filter(|p| !is_system_notice(p) && !crate::deliver::is_own_wake(p))
         {
             out.prompts.push(PromptRecord {
                 seq,
@@ -278,7 +278,7 @@ pub fn user_prompt(env: &Env, input: &Value) -> Res<()> {
     let Some(prompt) = input.get("prompt").and_then(Value::as_str) else {
         return Ok(());
     };
-    if is_system_notice(prompt) {
+    if is_system_notice(prompt) || crate::deliver::is_own_wake(prompt) {
         return Ok(());
     }
     let Some(mut l) = banto_ledger(env, sid)? else {

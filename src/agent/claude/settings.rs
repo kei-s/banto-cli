@@ -626,6 +626,9 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
             )),
             Err(f) => ng.push(format!("{} (fix: {})", f.msg, f.fix)),
         }
+        if let Some(w) = nudge_warning(env, &target, &rel) {
+            println!("{w}");
+        }
     }
     let id = plugin_id();
     let scope = super::PLUGIN_SCOPE;
@@ -639,6 +642,26 @@ pub fn doctor(env: &Env, ng: &mut Vec<String>) {
             f.msg, f.fix
         )),
     }
+}
+
+/// The warning (not NG) when nothing gives the built-in nudge variable to a terminal banto that the user starts by
+/// hand: neither the environment doctor runs in nor the `env` of the personal settings.json (`shown`) has it. Claude
+/// Code ignores it in a project's `.claude/settings.json` (such as the banto home's), so those two are the places that
+/// count. A value the user set (even one that keeps the nudge) is their choice and gets no warning.
+fn nudge_warning(env: &Env, settings: &Path, shown: &str) -> Option<String> {
+    let var = super::SILENT_TURN_REMINDER_VAR;
+    let in_settings = read_opt(settings)
+        .ok()
+        .flatten()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v.get("env").and_then(|e| e.get(var)).is_some());
+    if env.get(var).is_some() || in_settings {
+        return None;
+    }
+    Some(format!(
+        "Warning: {var} is not set for a terminal banto you start by hand, so Claude Code may nudge it to write narration. Fix: add \"{var}\": \"{}\" to \"env\" in {shown} (a project's .claude/settings.json cannot set it)",
+        super::SILENT_TURN_REMINDER_OFF
+    ))
 }
 
 /// The matchers of the PreToolUse groups that hold `bnt hook pre-tool` (handlers whose command starts with `prefix` and

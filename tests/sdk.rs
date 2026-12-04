@@ -2707,3 +2707,78 @@ fn sdk_lead_wait_at_its_limit_does_not_wait_for_an_input_in_progress() {
         "{text}"
     );
 }
+
+/// A wake text that bnt passes to the SDK banto reaches its UserPromptSubmit, but it is not what the user said: the
+/// held-PR wake names the job and its PR, and still `post answer --approve merge --via text --said` with words from it is
+/// refused (exit 15, no approval) and the wake is not recorded as a user-prompt event. The same words typed by the user
+/// pass.
+#[test]
+fn own_wake_text_is_not_evidence_for_an_approval() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&asking_body("merge", false)),
+    )
+    .message_id();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    std::fs::write(s.dir.join("gh/pr-7.json"), closed_pr()).unwrap();
+    let before = h.inputs().len();
+    assert!(tick_until_woken(&s, &h, &gh, before), "the held-PR wake");
+    let wake = h.inputs()[before]["text"].as_str().unwrap().to_string();
+    // as if the banto reopened the job (a held job's question is not answered)
+    s.db()
+        .execute("UPDATE jobs SET state='active' WHERE name=?1", [JOB])
+        .unwrap();
+    let banto = |s: &Sandbox| {
+        let mut c = s.cmd();
+        c.env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk");
+        c
+    };
+    let prompt = |s: &Sandbox, text: &str| {
+        let input = serde_json::json!({
+            "session_id": CONV_SID, "hook_event_name": "UserPromptSubmit", "prompt": text,
+        });
+        run(
+            banto(s).args(["hook", names::HOOK_USER_PROMPT]),
+            Some(&input.to_string()),
+        )
+        .ok();
+    };
+    let said = format!("held job {JOB} PR #7");
+    assert!(wake.contains(&said), "{wake}");
+    let answer = |s: &Sandbox| {
+        run(
+            banto(s).args([
+                "post",
+                "answer",
+                &q.to_string(),
+                "--approve",
+                "merge",
+                "--via",
+                "text",
+                "--said",
+                &said,
+            ]),
+            Some("go on"),
+        )
+    };
+    let count = |s: &Sandbox, ev: &str| -> i64 {
+        s.db()
+            .query_row("SELECT count(*) FROM events WHERE ev=?1", [ev], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    prompt(&s, &wake);
+    assert_eq!(count(&s, names::USER_PROMPT_EVENT), 0);
+    answer(&s).fails(15);
+    assert_eq!(count(&s, "approve"), 0);
+    prompt(&s, &format!("{said}: merge it"));
+    answer(&s).ok();
+    assert_eq!(count(&s, "approve"), 1);
+}
