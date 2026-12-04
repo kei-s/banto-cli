@@ -440,8 +440,9 @@ pub fn cmd_handoff(rest: &[String], env: &Env) -> Res<()> {
 }
 
 /// The banto waking up again (`bnt hook session-start`; an agent without BANTO_ROLE). With the wake mark
-/// ([`names::HANDOFF_PENDING_FILE`]), a source of clear or startup, and an agent that is the banto's, it removes the mark
-/// (once only), registers the same way as `bnt banto register`, and returns the text for additionalContext. Without
+/// ([`names::HANDOFF_PENDING_FILE`]), a source of clear or startup, and an agent that is the banto's, it registers
+/// the same way as `bnt banto register`, then removes the mark in the same write transaction (once only; a refused
+/// registration keeps the mark for the next wake), and returns the text for additionalContext. Without
 /// the mark, a /clear of the terminal banto gets only the unread counts ([`clear_without_note`]). None otherwise or
 /// when it is not the banto.
 ///
