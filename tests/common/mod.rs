@@ -1012,6 +1012,15 @@ pub fn decisions_body(n: usize, history: bool) -> String {
     s
 }
 
+/// [`decisions_body`] with one decision that asks for the approval `kinds` ("- Approval: merge, install"): an answer
+/// may approve only the kinds its message asks for.
+pub fn asking_body(kinds: &str, history: bool) -> String {
+    decisions_body(1, history).replace(
+        "- If not chosen: go with Plan A\n",
+        &format!("- If not chosen: go with Plan A\n- Approval: {kinds}\n"),
+    )
+}
+
 /// The tools of the `--tools=a,b` argument of claude (one argument; empty when there is none).
 pub fn tools_of(args: &[String]) -> Vec<String> {
     args.iter()

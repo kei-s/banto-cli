@@ -16,7 +16,7 @@
 // | action | Rust |
 // |---|---|
 // | Question | the lead posts a question or a final (message::insert_message): it shows the PR head and asks for kinds (its "- Approval:") |
-// | Answer | message::post_answer: message::answerer (ui cannot give --approve: Ctx::refuse_ui_grants), decide_via (a record of the user's words, apprledger::since and answered_asks) or delegate::check_answer (refused_after_approval), insert_message, the approve event with the head |
+// | Answer | message::post_answer: message::answerer (ui cannot give --approve: Ctx::refuse_ui_grants), delegate::check_answer (approval::not_asked, refused_after_approval) or check_user_grant (approval::not_asked, approval::shown_head_moved), decide_via (a record of the user's words, apprledger::since and answered_asks), insert_message, the approve event with the head |
 // | UserSays | apprledger: a button answer (bnt hook ask-answer) or the user's words (bnt hook user-prompt) that name the job |
 // | Close(a) | message::done by the lead (done_at; superseded stays 0, so the approval still counts) |
 // | Withdraw(a) | message::withdraw (superseded=1; a closed answer only when it approves); for an answer that approved merge, flow::off_after_withdraw turns auto-merge off (gh pr merge --disable-auto, pr_head cleared) |
@@ -32,7 +32,7 @@
 // | GhMerge | GitHub merges the PR with auto-merge on, at whatever head the PR has then (--match-head-commit is checked when auto-merge is turned on) |
 // | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), approval::given_at (the head the approval was given at; the fix of stage 20c2), delegate::bound_head, the approval newer than the verify |
 // | Discard | flow::cleanup --discard: approval(discard) |
-// | Install(a, s) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after; s is the head it installs |
+// | Install(a, s) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after; s is the head it installs (--sha): approval::merged_head (the PR's merge commit that bnt next keeps with approval::note_merged, for a merge, a squash or a rebase alike, or the to-base head; none before a merge: the head auto-merge was turned on at does not count), or a commit on the job's base that contains it; the merged commit stands for the merged head (merged) |
 // | GuardedTool(child) | pretool.rs approved(): an always-ask category of the config, run by the agent or by a child process it started (another claude) |
 //
 // guide.rs (bnt next) gives the install command by the same rule as gate_check (approval(install) and merge_after):
@@ -47,7 +47,8 @@
 // - refused_after_approval is "the newest approval was refused for a changed head".
 // - An answer answers the last question (Question): what it showed is the PR head on GitHub when it was posted, and
 //   what it asks for is its "- Approval:" kinds. Without questions (QUESTIONS false), every kind is asked and no head
-//   is shown.
+//   is shown. The code reads the head shown as the head of the last pr event when the question was posted
+//   (approval::shown_head_moved); the two differ only after a push outside bnt (LeadPush).
 // - The delegation's cover of the job is one value (inScope): the range, the expiry and the approval core of
 //   delegate::recheck_carried together.
 module Approval {
@@ -94,14 +95,15 @@ module Approval {
   // (no delegate::recheck_carried in sync::carry_approval)
   const DELEG_NO_RECHECK: bool
 
-  // Today: what the code does now (each breaks its property; the fix moves its line to the broken variants)
-  // the merge approval is bound to the head of the last pr event at answer time, and post answer does not compare it
-  // with the head the question showed (src/approval.rs Approval::head, src/message.rs post_answer)
+  // broken variant: the merge approval is bound to the head of the last pr event at answer time, and post answer does
+  // not compare it with the head the question showed (fixed: src/message.rs check_user_grant refuses the answer when
+  // approval::shown_head_moved, the PR head moved after the question was posted)
   const HEAD_BY_ANSWER_TIME: bool
-  // an answer by the user's route may carry kinds the question did not ask for: check_answer_approvals refuses only
-  // missing kinds (src/message.rs; delegate::check_answer already refuses extra ones)
+  // broken variant: an answer by the user's route may carry kinds the question did not ask for (fixed: every route
+  // refuses them through approval::not_asked: src/message.rs check_user_grant and delegate::check_answer)
   const EXTRA_KINDS: bool
-  // the install gate does not look at which head it installs (src/cli/selfinstall.rs gate_check)
+  // broken variant: the install gate does not look at which head it installs (fixed: src/cli/selfinstall.rs gate_check
+  // takes only approval::merged_head, the merge commit bnt next keeps, or a commit on the job's base that contains it)
   const INSTALL_ANY_SHA: bool
   // broken variant: when gh pr merge --auto fails after GitHub turned auto-merge on, the ledger keeps auto-merge off
   // (fixed: src/flow.rs automerge_enable and src/sync.rs reenable read the PR again and record auto-merge on)
@@ -250,12 +252,12 @@ module Approval {
       not(ui) or g == Set() or UI_APPROVES,
       // the route: a record of the user's words (decide_via), or a delegation the config covers (delegate::check_answer)
       not(grant) or (v == "user" and (said or TEXT_NO_RECORD)) or (v == "delegated" and not(wasRefused) and inScope),
-      // only the kinds the question asks for (a delegation checks it also today)
+      // only the kinds the question asks for, by every route (approval::not_asked)
       g.subseteq(qAsk) or (EXTRA_KINDS and v == "user"),
-      // a merge approval by the user approves the head the question showed: the head it is bound to has the same
-      // changed lines, else the answer is refused (ask again)
+      // a merge approval by the user approves the head the question showed: the head it is bound to is that head, else
+      // the answer is refused and the lead asks again (approval::shown_head_moved compares the SHAs)
       not(grant and v == "user" and g.contains("merge")) or HEAD_BY_ANSWER_TIME or qShown == 0
-        or (qShown != 0 and prEv != 0 and lines.get(prEv) == lines.get(qShown)),
+        or (qShown != 0 and prEv == qShown),
       n' = a,
       kinds' = kinds.set(a, g),
       live' = live.set(a, true),
@@ -1076,8 +1078,8 @@ module ApprovalDelegNoRecheck {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, QUESTIONS = false, SCOPE_CAN_END = true).*
 }
 
-// today: the code does not hold these yet (each breaks its property; the fix moves it to the broken variants)
-module ApprovalTodayHeadByAnswerTime {
+// the merge approval is bound to the PR head at answer time, not to the head the question showed
+module ApprovalHeadByAnswerTime {
   import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr"), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
@@ -1086,7 +1088,8 @@ module ApprovalTodayHeadByAnswerTime {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, QUESTIONS = true, SCOPE_CAN_END = false).*
 }
 
-module ApprovalTodayExtraKinds {
+// an answer by the user's route carries a kind the question did not ask for
+module ApprovalExtraKinds {
   import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("merge")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
@@ -1095,7 +1098,8 @@ module ApprovalTodayExtraKinds {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, QUESTIONS = true, SCOPE_CAN_END = false).*
 }
 
-module ApprovalTodayInstallAnySha {
+// the install gate installs any SHA
+module ApprovalInstallAnySha {
   import Approval(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("install")),
     READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
     WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
