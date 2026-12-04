@@ -1487,6 +1487,22 @@ fn assert_watch_stays_quiet(s: &Sandbox, w: &mut Bg, why: &str) {
     s.assert_watch_stays_quiet(w, why);
 }
 
+/// A lead stops on its usage limit (the alarm agent-limited): the watcher wakes the idle terminal banto with the alarm,
+/// and the next watcher stays quiet while the alarm stays
+#[test]
+fn watch_wakes_once_for_a_new_alarm() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.lead_turn_end(true);
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes and ends");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains(JOB), "{}", o.stderr);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the same alarm stays");
+}
+
 fn post_info(s: &Sandbox, body: &str) {
     run(s.lead().args(["post", "info"]), Some(body)).ok();
 }
@@ -1718,7 +1734,17 @@ fn watch_does_not_wake_for_queue_until_startable() {
     let mut w = queue_watch(&s, "6", &[("DEV_LOADAVG", "20.0")]);
     assert_watch_stays_quiet(&s, &mut w, "1-minute load average 20");
     drop(w);
-    let mut w = queue_watch(&s, "6", &[("WORKTREE_MIN_FREE_MB", "999999999")]);
+    // the free space under the limit is the alarm space-low: it wakes the banto once, with no free slot
+    let low = [("WORKTREE_MIN_FREE_MB", "999999999")];
+    let o = queue_watch(&s, "6", &low)
+        .wait_for(Duration::from_secs(5))
+        .expect("the alarm wakes");
+    assert!(
+        !o.stderr.contains(&wake_line(1, 6, 2, "qb")),
+        "{}",
+        o.stderr
+    );
+    let mut w = queue_watch(&s, "6", &low);
     assert_watch_stays_quiet(&s, &mut w, "worktree free space under the limit");
     drop(w);
     // a load that cannot be read leans to not waking (start and worker lean to passing)

@@ -1035,7 +1035,7 @@ fn env_ms(env: &Env, suffix: &str, default: u64) -> u64 {
 ///
 /// - It runs only when the banto's terminal in the ledger equals HC_TERMINAL_ID (exit 0 without a register)
 /// - When a reason is due (`wake::due`: unread messages to the banto, the stale notice, the rewake, the free slot, a
-///   held job's PR, the kick), it wakes it with exit 2, once per reason (`wake::mark`)
+///   held job's PR, an alarm, the kick), it wakes it with exit 2, once per reason (`wake::mark`)
 /// - The lock `locks/watch` (its first line is only the pid). An old watcher is stopped with SIGTERM and the lock taken
 ///   again
 /// - hc events only trigger it. It reads the ledger again at start, on reconnect (missed too), when the heartbeat stops,
@@ -1528,6 +1528,12 @@ impl Watch {
                         .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
                     lines.extend(h.lines.iter().cloned());
                     count("held-pr", h.items.len());
+                }
+                WakeReason::Alarm(a) => {
+                    self.l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
+                    lines.extend(a.lines.iter().cloned());
+                    count("alarm", a.keys.len());
                 }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)

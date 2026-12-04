@@ -58,6 +58,7 @@ Wake WakeNoRewake invariant:AnsweredAskRelayedWithinK
 Wake WakeFreeSlot pass
 Wake WakeLimited pass
 Wake WakeHeld pass
+Wake WakeAlarm pass
 Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
 Wake WakeRelayedRewake invariant:NoWakeForRelayed
 Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerEpisode
@@ -70,6 +71,8 @@ Wake WakeAskWakeEachConversation invariant:AskWakesBounded
 Wake WakeMergeWakesOnly invariant:MergedHeldCloses
 Wake WakeAnswerBeforeRelay invariant:NoLostAskAnswer
 Wake WakeStopEveryTurn invariant:StopBlocksOncePerAsk
+Wake WakeAlarmNoMark invariant:AlarmWakeOncePerEpisode
+Wake WakeAlarmNoTick invariant:AlarmWokenWithinK
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass

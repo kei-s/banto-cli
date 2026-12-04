@@ -849,6 +849,10 @@ pub const CAPPED_WOKEN_META: &str = "watch_capped_woken";
 /// times, the reason found and the reason the banto was woken for; `heldpr`). Shared by the terminal watcher and
 /// `bnt sdk tick`.
 pub const HELD_PR_META: &str = "held_pr_seen";
+/// The meta key of the alarms the banto was woken for (a JSON list of their kind, job, task and agent;
+/// `alarm::mark_woken`). `alarm::wake` drops an entry once its alarm is gone, so the same alarm wakes again when it
+/// comes back. Shared by the terminal watcher and `bnt sdk tick`.
+pub const WOKEN_ALARMS_META: &str = "alarm_woken";
 /// The op of the events note written when the banto is woken for a held job's PR (`heldpr::mark_woken`).
 pub const OP_HELD_PR_WAKE: &str = "held-pr-wake";
 /// The op of the events note written once when the wakes for one hold reach `limits::HELD_PR_WAKES_MAX`
