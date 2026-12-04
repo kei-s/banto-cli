@@ -948,7 +948,8 @@ pub fn wait(
             if pr_read.is_none_or(|t| t.elapsed() >= w.poll) {
                 pr_read = Some(Instant::now());
                 // a gh failure or unreadable JSON: try again next round
-                if let Ok(v) = crate::ext::gh::pr_watch(&w.gh, &w.cwd, w.number, &mut bots) {
+                if let Ok(mut v) = crate::ext::gh::pr_watch(&w.gh, &w.cwd, w.number, &mut bots) {
+                    flow::note_checks(l, r, &mut v)?;
                     let login = if v.needs_login() {
                         login.get_or_init(|| crate::ext::gh::gh_login(&w.gh, &w.cwd))
                     } else {

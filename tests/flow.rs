@@ -4402,3 +4402,159 @@ fn land_without_approval_ends_before_the_merge() {
     );
     assert_eq!(r.job_col("pr_head"), None);
 }
+
+/// The moments real GitHub reports no checks on the PR head (PR #56): right after a push every check is gone (an empty
+/// statusCheckRollup, `gh pr checks --required` says "no checks reported", exit 1), then the new run has checks that
+/// are not required while the required ones are not attached yet ("no required checks reported", exit 1). GitHub shows
+/// the PR BLOCKED. Neither counts as a failed check or as mergeable: on auto-merge land hands the wait over to hold,
+/// on the serial path it merges nothing and keeps waiting until its limit (Not yet)
+#[test]
+fn land_waits_while_github_reports_no_checks() {
+    const CHECK_OTHER_PENDING: &str =
+        r#"{"__typename":"CheckRun","name":"verify","status":"IN_PROGRESS","conclusion":""}"#;
+    for serial in [false, true] {
+        for (rollup, none_required) in [("", false), (CHECK_OTHER_PENDING, true)] {
+            let r = Repo::new();
+            r.with_pr();
+            r.gh_ready();
+            if serial {
+                r.gh_file(
+                    "api_repos_o_r.json",
+                    r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+                );
+            } else {
+                r.gh_file("merge-auto-on", "");
+            }
+            r.approve("merge");
+            let head = r.git(&r.repo(), &["rev-parse", INT]);
+            set_pr(&r, &head, "OPEN", "BLOCKED", !serial, rollup);
+            if none_required {
+                r.gh_file("pr-checks-none-required", "");
+            }
+            read_all(&r);
+            let o = run(&mut land_pr(&r, &["--timeout", "1"]), None);
+            let case = format!("serial {serial}, none required {none_required}");
+            let (code, mark) = if serial {
+                (16, names::NOT_YET_MARK.to_string())
+            } else {
+                (
+                    17,
+                    format!("{}{}", names::STOPPED_MARK, names::land_why::HOLD),
+                )
+            };
+            assert_eq!(o.code, code, "{case}: {}\n{}", o.stdout, o.stderr);
+            assert!(
+                o.stdout.lines().any(|l| l.starts_with(&mark)),
+                "{case}: {}",
+                o.stdout
+            );
+            let calls = r.gh_calls();
+            assert!(
+                calls.contains(&"pr checks 7 --required --json name,bucket".to_string()),
+                "{case}: {calls:?}"
+            );
+            if serial {
+                assert!(
+                    !calls.iter().any(|c| c.starts_with("pr merge")),
+                    "{case}: {calls:?}"
+                );
+            }
+        }
+    }
+}
+
+/// GitHub shows the PR CLEAN for a moment after a rerun of a required check, while the check is not attached again. A
+/// required check read before for the PR head and missing now is "not read yet": no merge on the serial path, and no
+/// `gh pr merge --auto` (gh merges a CLEAN PR at once) on the auto path
+#[test]
+fn land_waits_while_a_required_check_seen_for_the_head_is_missing() {
+    const BOTH_PASSED: &str = r#"[{"name":"ci","bucket":"pass"},{"name":"spec","bucket":"pass"}]"#;
+    const ONLY_SPEC: &str = r#"[{"name":"spec","bucket":"pass"}]"#;
+    for serial in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        if serial {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+        } else {
+            r.gh_file("merge-auto-on", "");
+        }
+        r.approve("merge");
+        let head = r.git(&r.repo(), &["rev-parse", INT]);
+        // the first read of the head: both required checks passed, the PR waits on GitHub (BLOCKED)
+        set_pr(&r, &head, "OPEN", "BLOCKED", false, "");
+        set_required(&r, BOTH_PASSED);
+        read_all(&r);
+        let o = if serial {
+            run(&mut land_pr(&r, &["--timeout", "1"]), None)
+        } else {
+            r.bnt(&["automerge", "enable"])
+        };
+        assert_eq!(
+            o.code,
+            if serial { 16 } else { 0 },
+            "serial {serial}: {}\n{}",
+            o.stdout,
+            o.stderr
+        );
+        // the rerun of ci: GitHub lists only spec and shows CLEAN (on the auto path, auto-merge is off again)
+        let before = r.gh_calls().len();
+        set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        set_required(&r, ONLY_SPEC);
+        read_all(&r);
+        let o = if serial {
+            run(&mut land_pr(&r, &["--timeout", "1"]), None)
+        } else {
+            r.bnt(&["automerge", "enable"])
+        };
+        assert_eq!(o.code, 16, "serial {serial}: {}\n{}", o.stdout, o.stderr);
+        if serial {
+            assert!(
+                o.stdout.lines().any(|l| l.starts_with(names::NOT_YET_MARK)),
+                "{}",
+                o.stdout
+            );
+        }
+        let calls = r.gh_calls().split_off(before);
+        assert!(
+            calls.contains(&"pr checks 7 --required --json name,bucket".to_string()),
+            "serial {serial}: {calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("pr merge")),
+            "serial {serial}: {calls:?}"
+        );
+    }
+}
+
+/// After the merge, land says when GitHub merged a PR head other than the approved one (auto-merge stays on through a
+/// push by a writer); with the approved head it says nothing about it
+#[test]
+fn land_tells_when_the_merged_head_differs_from_the_approved_head() {
+    for moved in [false, true] {
+        let r = Repo::new();
+        let head = auto_on(&r);
+        let merged = if moved {
+            "1234567890abcdef1234567890abcdef12345678".to_string()
+        } else {
+            head.clone()
+        };
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"headRefOid":"{merged}","mergeCommit":{{"oid":"{head}"}},"statusCheckRollup":[]}}"#
+            ),
+        );
+        read_all(&r);
+        let o = run(&mut land_pr(&r, &["--timeout", "5"]), None);
+        assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+        let told = o
+            .stdout
+            .lines()
+            .any(|l| l.contains("1234567") && l.contains(&head[..7]));
+        assert_eq!(told, moved, "{}", o.stdout);
+    }
+}
