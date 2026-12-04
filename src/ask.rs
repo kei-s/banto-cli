@@ -138,13 +138,28 @@ impl BubbleUuid {
 }
 
 /// The conversation bubble an ask came from (`asks.conv`, `conv` of [`ask_json`]): the banto's SDK conversation (its
-/// terminal, session and generation; the generation as a string) and the bubble's uuid in it.
+/// terminal, session and generation, the generation a number like `convs.epoch`) and the bubble's uuid in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvMark {
     pub term: String,
     pub session_id: String,
-    pub epoch: String,
+    #[serde(deserialize_with = "epoch_of_row")]
+    pub epoch: i64,
     pub uuid: BubbleUuid,
+}
+
+/// Reads the generation of an `asks.conv` row: a number, or the string that rows written before JSON 4 hold ("3").
+fn epoch_of_row<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Epoch {
+        Number(i64),
+        Text(String),
+    }
+    match Epoch::deserialize(d)? {
+        Epoch::Number(n) => Ok(n),
+        Epoch::Text(t) => t.parse().map_err(serde::de::Error::custom),
+    }
 }
 
 /// `--conv` as given: bare (the uuid of the host's current turn) or with a uuid.
@@ -1394,7 +1409,7 @@ fn conv_mark(
     Ok(ConvMark {
         term: c.term,
         session_id: c.session_id,
-        epoch: c.epoch.to_string(),
+        epoch: c.epoch,
         uuid,
     })
 }
