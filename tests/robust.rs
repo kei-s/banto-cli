@@ -812,6 +812,69 @@ fn watch_redelivers_at_once_when_hc_events_says_idle() {
     );
 }
 
+/// An hc event line that waited in the pipe of the watcher (worker idle, as hc saw it a minute ago) does not overwrite a
+/// newer state that another process stored meanwhile (the worker's end). The watcher reads the line
+/// after the store; a line behind it, about the lead, shows that the watcher handled it.
+#[test]
+fn watch_old_event_line_does_not_overwrite_a_newer_status() {
+    let s = with_worker();
+    let now = timefmt::now_ms();
+    {
+        let db = s.db();
+        for (term, word) in [(WORKER_TERM, "working"), (LEAD_TERM, "idle")] {
+            db.execute(
+                "UPDATE terms SET status=?2, status_at=?3 WHERE name=?1",
+                rusqlite::params![term, word, now - 120_000],
+            )
+            .unwrap();
+        }
+    }
+    let line = |term: &str, data: Value| json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":term,"type":"status","data":data}});
+    std::fs::write(
+        s.dir.join("hc-events.jsonl"),
+        format!(
+            "{}\n{}\n",
+            line(
+                "t9",
+                json!({"name": WORKER_TERM, "state":"live", "status":{"state":"idle"}, "status_ms": now - 60_000})
+            ),
+            line(
+                "t5",
+                json!({"name": LEAD_TERM, "state":"live", "status":{"state":"working"}})
+            ),
+        ),
+    )
+    .unwrap();
+    let hold = s.dir.join("line-hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = watch_cmd(&s, 60_000);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_WATCH_LINE_HOLD), &hold);
+    let _w = spawn_watch(&mut c);
+    assert!(
+        s.wait_until(Duration::from_secs(10), || hold
+            .with_extension("ready")
+            .exists()),
+        "the watcher read the first line of hc events and stopped"
+    );
+    // the worker ended, and another reader (a lead's wait, next, a delivery) stored that with its ask time
+    s.db()
+        .execute(
+            "UPDATE terms SET status='gone', status_at=?2 WHERE name=?1",
+            rusqlite::params![WORKER_TERM, timefmt::now_ms()],
+        )
+        .unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .term_status(LEAD_TERM)
+            .as_deref()
+            == Some("working")),
+        "the watcher handled the lines"
+    );
+    assert_eq!(s.term_status(WORKER_TERM).as_deref(), Some("gone"));
+}
+
 /// The tries of `id`: rows with these results, each at `at` (the order is the rowid order)
 fn add_tries(s: &Sandbox, id: i64, at: i64, results: &[&str]) {
     let db = s.db();
