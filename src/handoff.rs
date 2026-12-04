@@ -9,8 +9,8 @@
 //!   `banto/handoff.md` under the state root (the previous note is kept as `handoff.prev.md`, and the mark
 //!   `handoff.pending` is placed)
 //! - `bnt hook session-start` (the banto waking up again, [`wake`]): with the mark and a source of clear or startup, it
-//!   removes the mark, registers the same way as `bnt banto register`, and returns the note, `bnt status --brief` and
-//!   the unread counts as additionalContext. For a terminal banto it also places the kick mark (meta
+//!   registers the same way as `bnt banto register`, removes the mark (kept when the registration is refused), and
+//!   returns the note, `bnt status --brief` and the unread counts as additionalContext. For a terminal banto it also places the kick mark (meta
 //!   [`names::BANTO_KICK_META`]), and the watcher wakes it once with exit 2. A /clear of the terminal banto without
 //!   the mark gets the same only when messages are unread: their counts and the kick mark
 //!
@@ -492,15 +492,13 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
     let Some(term) = term else {
         return Ok(None);
     };
-    // only the one that removed the mark reads it (two SessionStarts at once do not put it in twice)
-    match fs::remove_file(&pending) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    }
     let memo_path = dir.join(names::HANDOFF_FILE);
-    let memo = fs::read_to_string(&memo_path).unwrap_or_default();
-    let (s, unread) = l.write(|tx| {
+    // the mark is removed inside the write lock and only after the registration passed: a refusal keeps it for the next
+    // wake, and of two SessionStarts at once only the one that removed it reads the note (the other finds no mark)
+    let woke = l.write(|tx| {
+        if !pending.exists() {
+            return Ok(None);
+        }
         // do not overwrite another banto that registered between the read and the write
         context::refuse_live_other_banto(tx, pid, Some(sid))?;
         context::register_banto(tx, &term, Some(sid), pid, false)?;
@@ -517,9 +515,15 @@ pub fn wake(env: &Env, input: &Value) -> Res<Option<String>> {
             &json!({"op": OP_WAKE, "source": source, "surface": surface_name(sdk)}),
         )?;
         let s = crate::report::summary_scoped(tx, None, 0, None)?;
-        Ok((s, unread_counts(tx)?))
+        let unread = unread_counts(tx)?;
+        let memo = fs::read_to_string(&memo_path).unwrap_or_default();
+        // an error here rolls the registration back and keeps nothing half done
+        fs::remove_file(&pending)?;
+        Ok(Some((s, unread, memo)))
     })?;
-    let (unread, asks) = unread;
+    let Some((s, (unread, asks), memo)) = woke else {
+        return Ok(None);
+    };
     let mut out = format!(
         "{BIN} wake: read the handoff memo of the previous conversation ({}) and go on from where it left off. \
          {BIN} has done the banto registration (the same as {BIN} banto register; terminal {term}).\n\n{}\n",
