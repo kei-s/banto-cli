@@ -640,6 +640,31 @@ fn sync_without_pr_merges_and_verifies_but_does_not_push() {
     assert!(r.pr_events().is_empty());
 }
 
+/// The integration VERIFY that sync runs gets the time limit of `[limits] verify_timeout_s`
+#[test]
+fn sync_verify_uses_configured_timeout() {
+    let r = Repo::new();
+    r.merged_task("t1", "t1.txt", "x\n");
+    r.advance_base("b.txt", "base\n");
+    r.s.write_config("[limits]\nverify_timeout_s = 77\n");
+    r.bnt(&["sync"]).ok();
+    let limits: Vec<i64> = {
+        let db = r.s.db();
+        let mut st = db
+            .prepare(
+                "SELECT json_extract(data, '$.timeout_s') FROM events WHERE job=?1 AND ev='note'
+                   AND json_extract(data, '$.op')='verify-start' AND json_extract(data, '$.task')='_integration'
+                 ORDER BY seq",
+            )
+            .unwrap();
+        st.query_map([JOB], |x| x.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect()
+    };
+    assert_eq!(limits, vec![77]);
+}
+
 /// Sets the project's verify_full and a VERIFY of the task that writes its phase and base to `jobs/<job>/wt/calls.log`
 fn verify_full_setup(r: &Repo) {
     let project: String =
