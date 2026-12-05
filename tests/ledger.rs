@@ -61,7 +61,7 @@ fn a_development_build_refuses_the_production_root_before_it_writes() {
     for args in [&["status"][..], &["land", "--timeout", "1"]] {
         // the default root (under HOME) and the same root given as BANTO_ROOT
         for given in [false, true] {
-            let mut c = s.cmd();
+            let mut c = s.dev();
             c.env(names::env_var(names::DEV_PROD_HOME), &s.dir);
             if given {
                 c.env(names::env_var(names::ROOT), &prod);
@@ -72,6 +72,15 @@ fn a_development_build_refuses_the_production_root_before_it_writes() {
             assert!(!prod.exists(), "{args:?} (BANTO_ROOT given: {given})");
         }
     }
+}
+
+#[test]
+fn the_production_home_door_is_shut_without_banto_dev() {
+    let s = Sandbox::new();
+    let mut c = s.cmd();
+    c.env(names::env_var(names::DEV_PROD_HOME), &s.dir)
+        .env_remove(names::env_var(names::ROOT));
+    run(c.arg("status"), None).ok();
 }
 
 #[test]
