@@ -204,6 +204,11 @@ pub const ROOT: &str = "ROOT";
 /// The env suffix of the test doors (`BANTO_DEV=1` turns them on).
 pub const DEV: &str = "DEV";
 
+/// The env suffix of the test door that names one more home whose default state root counts as the production root
+/// (`BANTO_DEV_PROD_HOME=<throwaway HOME>`). It only adds a refusal to the passwd home's: a development build still
+/// refuses the real production root, so a test can check the refusal without the real root.
+pub const DEV_PROD_HOME: &str = "DEV_PROD_HOME";
+
 /// The head of every environment variable of `bnt` (`<this>ROLE`, `<this>JOB`, `<this>HC_BIN`, …).
 pub const ENV_PREFIX: &str = "BANTO_";
 
