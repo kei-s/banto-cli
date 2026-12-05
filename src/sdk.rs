@@ -491,12 +491,17 @@ pub(crate) fn queue_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<De
     let Some(n) = crate::queue::wake_free(l, hc_path.as_deref(), &cand) else {
         return Ok(None);
     };
+    // a banto stopped on its usage limit is not woken: the pair is not marked, so the free slot is still due after its
+    // next normal turn (the idle or the tick after it)
+    if l.read(|tx| crate::alarm::is_limited(tx, &context::Role::Banto, None))? {
+        return Ok(Some(Delivery::Limited { term: c.term }));
+    }
     let input_id = format!("{BIN}-queue-{}-{}", cand.id, timefmt::now_ms());
     let d = pass_text(
         l,
         env,
         &c,
-        &crate::queue::wake_line(n, &cand),
+        &deliver::marked(&crate::queue::wake_line(n, &cand)),
         &input_id,
         false,
     )?;
@@ -1590,11 +1595,12 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     Ok(())
 }
 
-/// The tick's wake for the idle SDK banto: the first reason due of the rewake, the stale notice and the held jobs' PRs
-/// (`wake::due` with `wake::Surface::Sdk`; the held turn spawns the PR reader `bnt hook held-pr` and judges only what
-/// the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the banto's
-/// delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer due,
-/// the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
+/// The tick's wake for the idle SDK banto: the first reason due of the rewake, the stale notice, the held jobs' PRs and
+/// the alarms (`wake::due` with `wake::Surface::Sdk`; the held turn spawns the PR reader `bnt hook held-pr` and judges
+/// only what the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the
+/// banto's delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer
+/// due, the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
+/// While the banto has the usage-limit mark it gives `Delivery::Limited` and marks nothing.
 fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
         return Ok(None);
@@ -1632,8 +1638,14 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
         tried = Some(r);
     };
     let (r, _lock) = r;
+    // a banto stopped on its usage limit is not woken: the reason is not marked, so it is still due at the tick after
+    // its next normal turn
+    if l.read(|tx| crate::alarm::is_limited(tx, &context::Role::Banto, None))? {
+        return Ok(Some(Delivery::Limited { term: c.term }));
+    }
     let (text, what) = match &r {
-        WakeReason::Rewake(w) => (w.text.clone(), ("rewake", join_ids(&w.asks))),
+        // marked like every wake text passed as input (the stale and held-PR lines are marked where they are built)
+        WakeReason::Rewake(w) => (deliver::marked(&w.text), ("rewake", join_ids(&w.asks))),
         WakeReason::Stale(st) => {
             let ids: Vec<i64> = st.message.iter().map(|p| p.id).collect();
             (st.lines.join("\n"), ("stale", join_ids(&ids)))
@@ -1642,6 +1654,7 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
             let jobs: Vec<&str> = h.items.iter().map(|(j, _)| j.as_str()).collect();
             (h.lines.join("\n"), ("held-pr", jobs.join("-")))
         }
+        WakeReason::Alarm(a) => (a.lines.join("\n"), ("alarm", a.keys.len().to_string())),
         // `wake::due` gives none of these for the SDK tick (the unread messages come at the idle, the free slot from
         // queue_wake, and the kick is the terminal watcher's)
         WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => return Ok(None),
@@ -2100,11 +2113,15 @@ fn pass_text(
     if st["pending"].as_array().is_some_and(|a| !a.is_empty()) {
         return Ok(Delivery::Blocked { term });
     }
+    // An idle host that holds its queue after a usage limit (`limit_hold`) is ready too: the post releases the hold, and
+    // the held inputs pass before it. Without this, a host whose limit mark is missing would look busy forever.
+    let queued = st["queued"].as_i64().unwrap_or(0);
+    let limit_hold = st["limit_hold"].as_bool() == Some(true);
     match st["state"].as_str().and_then(ConvState::parse) {
         Some(ConvState::Lost | ConvState::Closed) => {
             return Ok(Delivery::Gone { term: Some(term) });
         }
-        Some(ConvState::Idle) if st["queued"].as_i64().unwrap_or(0) == 0 => {}
+        Some(ConvState::Idle) if queued == 0 || limit_hold => {}
         _ => return Ok(Delivery::Working { term }),
     }
     let after = st["last_seq"].as_i64().unwrap_or(0);
@@ -2137,6 +2154,10 @@ fn pass_text(
                 "cannot POST /input to the {term} host: {e}"
             )));
         }
+    }
+    // Behind held inputs, it passes only after their turns: it is in the queue, so it is delivered without a wait.
+    if queued > 0 {
+        return Ok(Delivery::Posted { term });
     }
     // A host that took it but did not pass it within the limit still holds it in its queue and passes it at its next idle
     // (it was idle with an empty queue before the POST); it is delivered, so the next idle does not post it again

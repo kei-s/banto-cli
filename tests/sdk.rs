@@ -320,7 +320,7 @@ fn ask_of(s: &Sandbox, label: &str) -> Value {
 }
 
 fn mark(uuid: &str) -> Value {
-    serde_json::json!({"term": BANTO_TERM, "session_id": BANTO_SID, "epoch": "3", "uuid": uuid})
+    serde_json::json!({"term": BANTO_TERM, "session_id": BANTO_SID, "epoch": 3, "uuid": uuid})
 }
 
 /// `ask --conv <uuid>` needs no turn from the host: it marks the ask with the banto's conversation and that uuid, and a
@@ -2706,4 +2706,375 @@ fn sdk_lead_wait_at_its_limit_does_not_wait_for_an_input_in_progress() {
         text.contains(&format!("request {}", p.message_id())),
         "{text}"
     );
+}
+
+/// A wake text that bnt passes to the SDK banto reaches its UserPromptSubmit, but it is not what the user said: the
+/// held-PR wake names the job and its PR, and still `post answer --approve merge --via text --said` with words from it is
+/// refused (exit 15, no approval) and the wake is not recorded as a user-prompt event. The same words typed by the user
+/// pass.
+#[test]
+fn own_wake_text_is_not_evidence_for_an_approval() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let q = run(
+        s.lead().args(["post", "question"]),
+        Some(&asking_body("merge", false)),
+    )
+    .message_id();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    std::fs::write(s.dir.join("gh/pr-7.json"), closed_pr()).unwrap();
+    let before = h.inputs().len();
+    assert!(tick_until_woken(&s, &h, &gh, before), "the held-PR wake");
+    let wake = h.inputs()[before]["text"].as_str().unwrap().to_string();
+    // as if the banto reopened the job (a held job's question is not answered)
+    s.db()
+        .execute("UPDATE jobs SET state='active' WHERE name=?1", [JOB])
+        .unwrap();
+    let banto = |s: &Sandbox| {
+        let mut c = s.cmd();
+        c.env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .env(names::env_var(names::SURFACE), "sdk");
+        c
+    };
+    let prompt = |s: &Sandbox, text: &str| {
+        let input = serde_json::json!({
+            "session_id": CONV_SID, "hook_event_name": "UserPromptSubmit", "prompt": text,
+        });
+        run(
+            banto(s).args(["hook", names::HOOK_USER_PROMPT]),
+            Some(&input.to_string()),
+        )
+        .ok();
+    };
+    let said = format!("held job {JOB} PR #7");
+    assert!(wake.contains(&said), "{wake}");
+    let answer = |s: &Sandbox| {
+        run(
+            banto(s).args([
+                "post",
+                "answer",
+                &q.to_string(),
+                "--approve",
+                "merge",
+                "--via",
+                "text",
+                "--said",
+                &said,
+            ]),
+            Some("go on"),
+        )
+    };
+    let count = |s: &Sandbox, ev: &str| -> i64 {
+        s.db()
+            .query_row("SELECT count(*) FROM events WHERE ev=?1", [ev], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    prompt(&s, &wake);
+    assert_eq!(count(&s, names::USER_PROMPT_EVENT), 0);
+    answer(&s).fails(15);
+    assert_eq!(count(&s, "approve"), 0);
+    prompt(&s, &format!("{said}: merge it"));
+    answer(&s).ok();
+    assert_eq!(count(&s, "approve"), 1);
+}
+
+// ---- alarms ----------------------------------------------------------------------------------------------------
+
+/// The texts the host got after the first `before` inputs.
+fn texts_after(h: &FakeHost, before: usize) -> Vec<String> {
+    h.inputs()[before..]
+        .iter()
+        .map(|i| i["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A lead stops on its usage limit (the alarm agent-limited): the next tick wakes the idle SDK banto once with the
+/// alarm, where the tick before it had nothing to give
+#[test]
+fn sdk_tick_wakes_once_for_a_new_alarm() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+    s.lead_turn_end(true);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(JOB), "{texts:?}");
+    // the wake reaches the banto's UserPromptSubmit, but it is not the user's words
+    let input = serde_json::json!({
+        "session_id": CONV_SID, "hook_event_name": "UserPromptSubmit", "prompt": texts[0],
+    });
+    let mut c = s.cmd();
+    c.env("HC_TERMINAL_ID", TERM)
+        .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+        .env(names::env_var(names::SURFACE), "sdk")
+        .args(["hook", names::HOOK_USER_PROMPT]);
+    run(&mut c, Some(&input.to_string())).ok();
+    let prompts: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev=?1",
+            [names::USER_PROMPT_EVENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(prompts, 0);
+}
+
+/// While the same alarm stays, later ticks do not wake the banto for it again
+#[test]
+fn sdk_tick_does_not_wake_again_while_the_alarm_stays() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.lead_turn_end(true);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1);
+    tick(&s);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+}
+
+/// The alarm goes away (the lead's next turn ends normally) and comes back (the limit again): it wakes the banto once
+/// more
+#[test]
+fn sdk_tick_wakes_again_when_the_alarm_comes_back() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.lead_turn_end(true);
+    let before = h.inputs().len();
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1);
+    s.lead_turn_end(false);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+    s.lead_turn_end(true);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[1].contains(JOB), "{texts:?}");
+}
+
+/// The same alarm kind and task for a second agent (the reviewer of task a on its usage limit while the worker's alarm
+/// stays) is a new subject: it wakes the banto once more
+#[test]
+fn sdk_tick_wakes_for_a_second_agent_of_the_same_task() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, 'a', 1, 'true', 1)",
+            [JOB],
+        )
+        .unwrap();
+    let limited = |role: &str| {
+        let (bind, sid) = (format!("bind-{role}-a"), format!("sid-{role}-a"));
+        s.bind(JOB, role, Some("a"), &bind, Some(&sid));
+        let input = serde_json::json!({
+            "session_id": sid, "hook_event_name": "StopFailure",
+            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+        });
+        let mut c = s.worker("a", &bind, &sid);
+        c.env(names::env_var("ROLE"), role)
+            .args(["hook", names::HOOK_STOP_FAILURE]);
+        run(&mut c, Some(&input.to_string())).ok();
+    };
+    let before = h.inputs().len();
+    limited("worker");
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 1, "{:?}", h.inputs());
+    limited("reviewer");
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[1].contains("reviewer:a"), "{texts:?}");
+}
+
+// ---- the banto stopped on its usage limit gets no ask or free-slot wake ----------------------------------------------
+
+/// A turn of the SDK banto ends: on its usage limit (`limited`: the StopFailure hook writes the mark) or normally (the
+/// Stop hook takes the mark away)
+fn banto_turn_end(s: &Sandbox, limited: bool) {
+    let (event, hook) = if limited {
+        ("StopFailure", names::HOOK_STOP_FAILURE)
+    } else {
+        ("Stop", "stop")
+    };
+    let input = serde_json::json!({
+        "session_id": CONV_SID, "hook_event_name": event,
+        "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+    });
+    let mut c = s.cmd();
+    c.env("HC_TERMINAL_ID", TERM)
+        .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+        .env(names::env_var(names::SURFACE), "sdk")
+        .args(["hook", hook]);
+    run(&mut c, Some(&input.to_string()));
+}
+
+/// The SDK banto on its usage limit is not woken for an answered ask, neither at the answer nor at its host's idle;
+/// after its next normal turn the idle wakes it once
+#[test]
+fn limited_banto_gets_the_ask_wake_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    s.db()
+        .execute(
+            r#"INSERT INTO asks(at, job, asker, questions, state) VALUES (1, ?1, 'banto',
+               '[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":1,"multi_select":false}]',
+               'open')"#,
+            [JOB],
+        )
+        .unwrap();
+    banto_turn_end(&s, true);
+    let mut ui = s.cmd();
+    ui.env(names::env_var("ROLE"), "ui")
+        .args(["ask", "answer", "a1", "--choice", "1=1"]);
+    run(&mut ui, None).ok();
+    let idle = |s: &Sandbox| {
+        run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    };
+    idle(&s);
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+
+    banto_turn_end(&s, false);
+    idle(&s);
+    idle(&s);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("a1"),
+        "{inputs:?}"
+    );
+}
+
+/// The SDK banto on its usage limit gets no free-slot wake from its host's tick or idle; after its next normal turn
+/// the idle wakes it once
+#[test]
+fn limited_banto_gets_the_free_slot_wake_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    s.hc();
+    run(
+        s.banto().args([
+            "queue",
+            "add",
+            "--project",
+            "p",
+            "--kind",
+            "scratch",
+            "qa",
+            "qa-theme",
+        ]),
+        Some("queued request"),
+    )
+    .ok();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let load = s.dir.join("loadavg");
+    std::fs::write(&load, "10").unwrap();
+    let banto = |args: &[&str]| {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        gate_env(&mut c, "0", "0");
+        c.env(names::env_var(names::DEV_LOADAVG_FILE), &load)
+            .env(names::env_var("MAX_LEADS"), "4")
+            .env("HC_TERMINAL_ID", TERM)
+            .env("CLAUDE_CODE_SESSION_ID", CONV_SID)
+            .args(args);
+        run(&mut c, None).ok();
+    };
+    banto_turn_end(&s, true);
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]);
+    banto(&["sdk", "state", TERM, "idle"]);
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+
+    banto_turn_end(&s, false);
+    banto(&["sdk", "state", TERM, "idle"]);
+    banto(&["sdk", "tick", TERM, "--epoch", "1"]);
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(
+        inputs[0]["text"].as_str().unwrap().contains("free slot"),
+        "{inputs:?}"
+    );
+}
+
+/// The SDK banto on its usage limit gets no stale notice from its host's tick; after its next normal turn the tick
+/// gives it once
+#[test]
+fn limited_banto_gets_the_stale_notice_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let now = banto_cli::timefmt::now_ms();
+    let id = s.insert_message_at("request", "lead", "worker:a", "do it", now - 31 * 60_000);
+    let before = h.inputs().len();
+    banto_turn_end(&s, true);
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+
+    banto_turn_end(&s, false);
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].contains(&format!("{id} request → worker:a")),
+        "{texts:?}"
+    );
+}
+
+/// The SDK banto on its usage limit gets no alarm wake (a lead on its usage limit) from its host's tick; after its
+/// next normal turn the tick gives it once
+#[test]
+fn limited_banto_gets_the_alarm_wake_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    banto_turn_end(&s, true);
+    s.lead_turn_end(true);
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+
+    banto_turn_end(&s, false);
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(JOB), "{texts:?}");
+}
+
+/// An idle host that holds its queue after a usage limit (`limit_hold`) takes a post even with inputs queued (the post
+/// releases the hold); an idle host with a queue and no hold does not.
+#[test]
+fn deliver_posts_to_an_idle_host_that_holds_its_queue_after_a_limit() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    h.set_state("queued", serde_json::json!(1));
+    h.set_state("limit_hold", serde_json::json!(false));
+    let id = s.insert_message("question", "lead", "banto", "note");
+    run(s.cmd().args(["sdk", "state", TERM, "idle"]), None).ok();
+    assert!(h.inputs().is_empty(), "{:?}", h.inputs());
+    assert_eq!(s.delivery_count(id, Some("sent")), 0);
+
+    h.set_state("limit_hold", serde_json::json!(true));
+    let o = run(s.cmd().args(["sdk", "state", TERM, "idle"]), None);
+    o.ok();
+    assert_eq!(h.inputs().len(), 1, "{:?} {}", h.inputs(), o.stdout);
+    assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
 }

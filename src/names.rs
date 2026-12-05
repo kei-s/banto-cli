@@ -507,6 +507,10 @@ pub const OP_WORKER_LAUNCH: &str = "worker";
 /// `wait::worker_stopped_since`). The wait does not return for the same terminal and time again; a new stop (a new
 /// state, turn end, rework or relaunch) has a new time.
 pub const OP_STOP_TOLD: &str = "stop-told";
+/// The events note `op` when a lead's `bnt wait` returned for an awaiting worker or reviewer that has the usage-limit
+/// mark ([`AGENT_LIMITED_META`]; data `{"op", "term", "mark"}`, `mark` the value of the mark). The wait does not return
+/// for the same terminal and mark again; a new mark (the next limit) has a new value.
+pub const OP_LIMIT_TOLD: &str = "limit-told";
 /// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the agent
 /// started (no SessionStart binding yet, the terminal live and not at a prompt). The command returned 0.
 pub const OP_BOOT_PENDING: &str = "boot-pending";
@@ -853,6 +857,10 @@ pub const CAPPED_WOKEN_META: &str = "watch_capped_woken";
 /// times, the reason found and the reason the banto was woken for; `heldpr`). Shared by the terminal watcher and
 /// `bnt sdk tick`.
 pub const HELD_PR_META: &str = "held_pr_seen";
+/// The meta key of the alarms the banto was woken for (a JSON list of their kind, job, task and agent;
+/// `alarm::mark_woken`). `alarm::wake` drops an entry once its alarm is gone, so the same alarm wakes again when it
+/// comes back. Shared by the terminal watcher and `bnt sdk tick`.
+pub const WOKEN_ALARMS_META: &str = "alarm_woken";
 /// The op of the events note written when the banto is woken for a held job's PR (`heldpr::mark_woken`).
 pub const OP_HELD_PR_WAKE: &str = "held-pr-wake";
 /// The op of the events note written once when the wakes for one hold reach `limits::HELD_PR_WAKES_MAX`

@@ -519,8 +519,30 @@ fn blank_clock_words(text: &str) -> String {
     out
 }
 
+/// The head of the space-low alarm text; the free space after it changes between runs
+const SPACE_LOW_HEAD: &str = "free space under the state root, ";
+
+/// Blanks the free-space number of the space-low alarm (`free space under the state root, <N> MB`), keeping the
+/// alarm line itself; works on plain text and on the text inside JSON
+fn blank_free_mb(text: &str) -> String {
+    let mut parts = text.split(SPACE_LOW_HEAD);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        out.push_str(SPACE_LOW_HEAD);
+        let rest = p.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() < p.len() && rest.starts_with(" MB") {
+            out.push_str("<free>");
+        } else {
+            out.push_str(&p[..p.len() - rest.len()]);
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// Runs status, next, inbox, start and queue next in the same order and lists the exit codes and outputs (the sandbox
-/// path and the JSON times blanked)
+/// path, the JSON times and the free space of the space-low alarm blanked). The worktree gate is 0 MB, so the alarm
+/// shows only below 1024 MB free and start is never refused for free space.
 fn observe_gate_and_reads(s: &Sandbox) -> Vec<String> {
     let mut out = Vec::new();
     let mut step = |args: &[&str], max: &str, stdin: Option<&str>| {
@@ -528,6 +550,7 @@ fn observe_gate_and_reads(s: &Sandbox) -> Vec<String> {
         s.trace_redeliver(&mut c);
         c.env(names::env_var("MAX_LEADS"), max)
             .env(names::env_var("RECHECK_MS"), "0")
+            .env(names::env_var("WORKTREE_MIN_FREE_MB"), "0")
             .args(args);
         let o = run(&mut c, stdin);
         // wait until the redelivery child started at the end of a post or call has written to the ledger (so the
@@ -552,7 +575,7 @@ fn observe_gate_and_reads(s: &Sandbox) -> Vec<String> {
             .replace(&dir, "<sandbox>"),
         );
         let last = out.pop().unwrap();
-        out.push(blank_clock_words(&last));
+        out.push(blank_free_mb(&blank_clock_words(&last)));
     };
     for max in ["1", "2"] {
         step(&["status"], max, None);
@@ -3010,7 +3033,7 @@ fn show_status_and_json_mark_mcp_jobs() {
     o.ok();
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
     assert_eq!(v["json"], banto_cli::jsonout::JSON_VERSION);
-    assert_eq!(banto_cli::jsonout::JSON_VERSION, 3);
+    assert_eq!(banto_cli::jsonout::JSON_VERSION, 4);
     assert_eq!(v["job"]["mcp"], true, "{v}");
     let o = run(fore(&s).args(["status", "--json", "--no-hc"]), None);
     o.ok();

@@ -1035,7 +1035,7 @@ fn env_ms(env: &Env, suffix: &str, default: u64) -> u64 {
 ///
 /// - It runs only when the banto's terminal in the ledger equals HC_TERMINAL_ID (exit 0 without a register)
 /// - When a reason is due (`wake::due`: unread messages to the banto, the stale notice, the rewake, the free slot, a
-///   held job's PR, the kick), it wakes it with exit 2, once per reason (`wake::mark`)
+///   held job's PR, an alarm, the kick), it wakes it with exit 2, once per reason (`wake::mark`)
 /// - The lock `locks/watch` (its first line is only the pid). An old watcher is stopped with SIGTERM and the lock taken
 ///   again
 /// - hc events only trigger it. It reads the ledger again at start, on reconnect (missed too), when the heartbeat stops,
@@ -1493,7 +1493,7 @@ impl Watch {
                             .filter(|(id, _)| !u.wakers.iter().any(|(w, _)| w == id))
                             .count(),
                     );
-                    lines.push(wake_reason(&u.unread));
+                    lines.push(deliver::marked(&wake_reason(&u.unread)));
                 }
                 WakeReason::Stale(st) => {
                     self.l
@@ -1519,7 +1519,7 @@ impl Watch {
                         && let Some(n) = queue::wake_free(&mut self.l, self.hc_path.as_deref(), c)
                     {
                         let _ = self.l.write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR));
-                        lines.push(queue::wake_line(n, c));
+                        lines.push(deliver::marked(&queue::wake_line(n, c)));
                         count("queue", 1);
                     }
                 }
@@ -1528,6 +1528,12 @@ impl Watch {
                         .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
                     lines.extend(h.lines.iter().cloned());
                     count("held-pr", h.items.len());
+                }
+                WakeReason::Alarm(a) => {
+                    self.l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
+                    lines.extend(a.lines.iter().cloned());
+                    count("alarm", a.keys.len());
                 }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)
@@ -1571,7 +1577,7 @@ impl Watch {
                 let Some(r) = crate::askrelay::rewake(tx, now)? else {
                     return Ok(None);
                 };
-                let text = r.text.clone();
+                let text = deliver::marked(&r.text);
                 wake::mark(tx, &WakeReason::Rewake(r), now, WATCH_ACTOR)?;
                 Ok(Some(text))
             })
@@ -1591,14 +1597,14 @@ impl Watch {
 
 /// The wake text when waking up again after /clear (it points at the memo only when one was carried).
 fn kick_reason(memo: wake::KickMemo) -> String {
-    match memo {
+    deliver::marked(&match memo {
         wake::KickMemo::Carried => format!(
             "{BIN} wake: go on from the handoff memo (it is in the context). Check {BIN} status, inbox and queue"
         ),
         wake::KickMemo::Missing => format!(
             "{BIN} wake: this conversation started after /clear with no handoff memo. Check {BIN} inbox, status and queue"
         ),
-    }
+    })
 }
 
 /// The wake text (counts and kinds, `bnt inbox`).

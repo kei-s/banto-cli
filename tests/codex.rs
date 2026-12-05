@@ -304,6 +304,8 @@ fn codex_role_does_not_start_while_the_gate_is_not_ready() {
 
 fn doctor(s: &Sandbox, env: &[(&str, &str)]) -> Out {
     let mut c = s.cmd();
+    // the variable that stops the built-in nudge, so its doctor warning does not mix with the gate's warnings
+    c.env("CLAUDE_CODE_SILENT_TURN_REMINDER", "0");
     wire(s, &mut c).envs(env.iter().copied()).arg("doctor");
     run(&mut c, None)
 }
