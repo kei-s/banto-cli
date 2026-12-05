@@ -55,6 +55,26 @@ fn default_root_is_under_home() {
 }
 
 #[test]
+fn a_development_build_refuses_the_production_root_before_it_writes() {
+    let s = Sandbox::new();
+    let prod = s.dir.join(names::STATE_ROOT_REL);
+    for args in [&["status"][..], &["land", "--timeout", "1"]] {
+        // the default root (under HOME) and the same root given as BANTO_ROOT
+        for given in [false, true] {
+            let mut c = s.cmd();
+            c.env(names::env_var(names::DEV_PROD_HOME), &s.dir);
+            if given {
+                c.env(names::env_var(names::ROOT), &prod);
+            } else {
+                c.env_remove(names::env_var(names::ROOT));
+            }
+            run(c.args(args), None).fails(3);
+            assert!(!prod.exists(), "{args:?} (BANTO_ROOT given: {given})");
+        }
+    }
+}
+
+#[test]
 fn relative_root_is_rejected() {
     let s = Sandbox::new();
     run(

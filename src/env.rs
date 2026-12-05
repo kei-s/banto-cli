@@ -154,14 +154,21 @@ impl Env {
         };
         // A development build must not open the production root, however the root was chosen. Nothing under the root
         // is touched, and there is no way around it: only a binary under releases opens the production root.
+        // A test names its throwaway HOME as one more production home (BANTO_DEV_PROD_HOME): it only adds a refusal.
         let exe = std::env::current_exe().ok().map(|p| canon_lenient(&p));
-        if let (Some(exe), Some(pw)) = (exe, passwd_home().map(|p| canon_lenient(&p)))
-            && refuses_root(
-                &exe,
-                &canon_lenient(&root),
-                &canon_lenient(&pw.join(names::STATE_ROOT_REL)),
-                &canon_lenient(&pw.join(names::RELEASES_REL)),
-            )
+        let homes = passwd_home()
+            .into_iter()
+            .chain(self.banto(names::DEV_PROD_HOME).map(PathBuf::from));
+        let canon_root = canon_lenient(&root);
+        if let Some(exe) = exe
+            && homes.map(|p| canon_lenient(&p)).any(|pw| {
+                refuses_root(
+                    &exe,
+                    &canon_root,
+                    &canon_lenient(&pw.join(names::STATE_ROOT_REL)),
+                    &canon_lenient(&pw.join(names::RELEASES_REL)),
+                )
+            })
         {
             return Err(Fail::context(
                 format!(
