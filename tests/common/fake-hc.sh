@@ -14,6 +14,8 @@
 # exit", where the real one starts): read marks the selected choice with "❯ ", down moves it (wrapping), and enter
 # on "Yes" trusts while enter on "No, exit" quits to the shell with Claude Code's words (status null).
 # While hc-send-hold exists, send writes hc-send-hold.ready and waits until the file goes (up to 60 s) before it types.
+# events prints an empty snapshot, then hc-events.jsonl, then a heartbeat each second (30 of them); while
+# hc-events.live exists, it also prints the lines of hc-events.push as soon as they are there.
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
 D=${p%/*}
@@ -214,13 +216,28 @@ case $cmd in
     rm -f "$D/hc-status/$1"
     echo '{}' ;;
   events)
-    # keep the pid of the caller (the watcher), which subscribes only after its first check
+    # keep the pid of the caller (the watcher), which subscribes only after its first check, and its own (a test
+    # checks that it is gone after the caller returned)
     echo "$PPID" >> "$D/hc-events.pids"
+    echo "$$" >> "$D/hc-events.self"
     echo '{"channel":null,"seq":1,"terminals":[]}'
     [ -f "$D/hc-events.jsonl" ] && cat "$D/hc-events.jsonl"
     i=0
     while [ $i -lt 30 ]; do
-      sleep 1
+      if [ -f "$D/hc-events.live" ]; then
+        # live mode: the lines a test puts in hc-events.push go out within about 20 ms (taken by a rename, so once)
+        j=0
+        while [ $j -lt 50 ]; do
+          if mv "$D/hc-events.push" "$D/hc-events.push.$$" 2>/dev/null; then
+            cat "$D/hc-events.push.$$" || exit 0
+            rm -f "$D/hc-events.push.$$"
+          fi
+          sleep 0.02
+          j=$((j + 1))
+        done
+      else
+        sleep 1
+      fi
       echo '{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":1}}' || exit 0
       i=$((i + 1))
     done ;;

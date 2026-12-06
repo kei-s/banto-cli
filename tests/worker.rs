@@ -3356,6 +3356,66 @@ fn wait_worker_returns_on_blocked_and_on_change() {
     run(herd(&s).args(["wait", "--worker", "none"]), None).fails(5);
 }
 
+/// A named wait hears the worker's state change from hc events: it returns long before its poll would ask hc again
+/// (the poll is 60 s), and the `hc events` process it started is gone once it returned
+#[test]
+fn wait_worker_returns_on_hc_events_push() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    fs::write(s.dir.join("hc-events.live"), "").unwrap();
+    let term_status = || -> String {
+        s.db()
+            .query_row(
+                "SELECT coalesce(status, '') FROM terms WHERE name='bnt-demox-t1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let subscribers = || -> Vec<String> {
+        fs::read_to_string(s.dir.join("hc-events.self"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "60000")
+        .args(["wait", "--worker", T, "--timeout", "30"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    // the wait read the starting state (working) and subscribed to hc events
+    assert!(
+        s.wait_until(Duration::from_secs(10), || term_status() == "working"
+            && !subscribers().is_empty()),
+        "wait does not subscribe to hc events"
+    );
+    // hc get would say idle too, but the wait asks hc only once a poll
+    s.set_status("bnt-demox-t1", "idle");
+    let line = serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 2, "terminal": "t9",
+        "type": "status", "data": {"name": "bnt-demox-t1", "state": "live", "status": {"state": "idle"}}}});
+    swap_in(&s.dir, "hc-events.push", &format!("{line}\n"));
+    let pushed = std::time::Instant::now();
+    let o = bg
+        .wait_for(Duration::from_secs(20))
+        .expect("it ends on the pushed change");
+    assert!(
+        pushed.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        pushed.elapsed()
+    );
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.contains("Got: terminal t1 is waiting (idle)"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(term_status(), "idle");
+    for pid in subscribers() {
+        assert!(!pid_alive(&pid), "hc events {pid} is left after the wait");
+    }
+}
+
 #[test]
 fn wait_role_limits() {
     let s = lab("scratch");

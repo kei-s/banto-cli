@@ -48,10 +48,11 @@
 // | PartyLimit(p) | the party stops on its usage limit: hook::limited::record writes its mark (alarm::limited_key), and hc shows its terminal idle |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Limited, Came::Term and Came::Gate (a lead's wait returns for a party); the awaiting parties' usage-limit marks are read with them (wait::limited_marks, the mark of alarm::is_limited), and a party with the mark is told as limited (once per mark, wait::tell_limited, events op=limit-told), never as stopped |
-// | ReadAsk(p), ReadAskNew(p) | a lead's wait asks hc for a party's state (wait.rs peer_now: context::AskedAt::now, then hc::get_peer), before or after the party stopped or ended; next and a delivery read the same way (guide.rs worker_peers, deliver.rs) |
+// | ReadAsk(p), ReadAskNew(p) | a lead's wait asks hc for a party's state (wait.rs peer_now: context::AskedAt::now, then hc::get_peer) while its events stream has no state for it, before or after the party stopped or ended; next and a delivery read the same way (guide.rs worker_peers, deliver.rs) |
 // | ReadStore(p), ReadStoreNew(p) | it stores the answer with its ask time as status_at (deliver::store_status -> context::set_status with StatusWrite::Changed(asked)): skipped when the stored status_at is not older than the ask |
-// | LineWrite(p) | hc writes an events line with the party's state while it runs; the line may wait in the pipe of the watcher (hook.rs spawn_events) |
-// | LineStore(p) | the watcher reads the line and stores it with the time of its state (hook.rs mirror, known_at: hc's status_ms or finished_ms, context::AskedAt::of_hc): skipped when the stored status_at is not older |
+// | LineWrite(p) | hc writes an events line with the party's state while it runs; the line may wait in the pipe of the watcher or of a lead's wait (hc.rs EventStream) |
+// | LineStore(p) | the watcher or a lead's wait reads the line and stores it with the time of its state (hc.rs parse_event_line, known_at: hc's status_ms or finished_ms, context::AskedAt::of_hc; hook.rs mirror, wait.rs Pushed::take): skipped when the stored status_at is not older |
+// | EvDrop, EvBack | the hc events stream of a lead's wait drops (hc ended, no events, the heartbeat stopped: hc.rs EventStream::next gives Heard::Lost) and comes back (the reconnect after hc::RECONNECT_WAIT, with a new snapshot); while it is down the wait asks hc (wait.rs peer_now, Pushed::state is None) |
 //
 // What the model leaves out, and why (also in the decision record):
 // - deliver_inner is one step: its look at the wait lock and its push are one step. In the code the look takes a
@@ -117,6 +118,11 @@
 //   the stop's store, so it overwrites it and the told stop looks new again ("moved"). A line shares the slot of an
 //   answer (rd): one old answer or line per party at a time is enough to break the property (tests/robust.rs holds
 //   the watcher's reader, BANTO_DEV_WATCH_LINE_HOLD).
+// - A lead's wait learns a party's state from its hc events stream (a line wakes it at once) and, while the stream is
+//   down (EvDrop until EvBack), by asking hc once a poll (docs/decisions/20261206-wait-hc-events-push.md). The model
+//   counts steps, not time, so both are the one step in which WaitStop sees the stop; the push only makes that step
+//   come sooner in time (scripts/latency). PUSH_NO_FALLBACK drops the asks: a wait whose stream is down does not see
+//   a stop whose line it had not read, and may end at its limit with the stop new.
 module Mail {
   // The recipients: "lead" (its wait prints bodies and marks them read) and "worker" (its wait prints only the Got line)
   const R: Set[str]
@@ -146,6 +152,8 @@ module Mail {
   const LAND: bool
   // the land runs the steps after the merge approval too (LandPr; docs/decisions/20261204-land-after-approval.md)
   const LAND_AFTER: bool
+  // how many times the hc events stream of a lead's wait may drop in one run (EvDrop)
+  const DROPS: int
 
   // Broken variants fixed in docs/decisions/20261203-deliver-send-atomic.md (spec/expect.txt, broken variants)
   // delivery only looks at the wait lock and does not hold it, and the hc send comes in a step of its own (the code
@@ -227,6 +235,9 @@ module Mail {
   // a wait that starts while a delivery pushes waits for that delivery to end before it begins (instead of returning
   // at once; like a wait at its limit before docs/decisions/20261202-timed-out-wait-delivery-lock.md)
   const WAIT_ON_SEND: bool
+  // a lead's wait trusts its hc events stream alone: while the stream is down it does not ask hc, so it does not see
+  // a stop or end whose line it had not read (docs/decisions/20261206-wait-hc-events-push.md)
+  const PUSH_NO_FALLBACK: bool
 
   // MessageState (src/message.rs), with "none" before the post
   var st: int -> str
@@ -318,6 +329,9 @@ module Mail {
   // limited with a message unread, not alarmed
   var tellAge: int
   var stuckAge: str -> int
+  // the hc events stream of a lead's wait is live (false: dropped, not reconnected yet); how many drops so far
+  var ev: bool
+  var drops: int
 
   pure val States = Set("none", "unread", "read", "withdrawn")
   pure val Agents = Set("idle", "working", "blocked", "limited", "lifted", "gone")
@@ -374,10 +388,12 @@ module Mail {
   // launch, wait::stop_unseen), an old end or one whose relaunch the gate holds (STALE_GONE), an event that needs no
   // hand (IDLE_IN_CALL)
   def watches(r: str): bool = r == "lead"
-  def sees(p: str): bool = (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)))
+  // (PUSH_NO_FALLBACK: nothing while its events stream is down)
+  def sees(p: str): bool = (ev or not(PUSH_NO_FALLBACK)) and (
+    (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)))
     or (STALE_GONE and p == "worker" and pst.get(p) == "gone")
     or (IDLE_IN_CALL and pst.get(p) == "call")
-    or (rd.get(p) == "moved" and Set("stop", "gone").contains(pst.get(p)))
+    or (rd.get(p) == "moved" and Set("stop", "gone").contains(pst.get(p))))
 
   action keepMsgs = all { st' = st, inCtx' = inCtx }
   action keepWait = all { wph' = wph, wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync }
@@ -983,6 +999,24 @@ module Mail {
     any { ReadAsk(p), ReadAskNew(p), ReadStore(p), ReadStoreNew(p), LineWrite(p), LineStore(p) }
   }
 
+  // ---- the hc events stream of a lead's wait (the environment) ----
+  action keepAllButStream = all {
+    keepMsgs, keepWait, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+  }
+  action EvDrop: bool = all {
+    ev,
+    drops < DROPS,
+    ev' = false,
+    drops' = drops + 1,
+    keepAllButStream,
+  }
+  action EvBack: bool = all {
+    not(ev),
+    ev' = true,
+    drops' = drops,
+    keepAllButStream,
+  }
+
   action partySteps: bool = {
     nondet p = P.oneOf()
     any { PartyStop(p), PartyLimit(p), PartyGone(p), PartyCall(p), PartyRun(p), PartyGated(p) }
@@ -1063,6 +1097,8 @@ module Mail {
     sage' = 0,
     tellAge' = 0,
     stuckAge' = R.mapBy(r => 0),
+    ev' = true,
+    drops' = 0,
   }
 
   action init = {
@@ -1114,20 +1150,26 @@ module Mail {
   }
 
   // one step of recipient r that takes action a (the tests use it to pick the action)
-  action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, rep' = rep, surf' = surf }
+  action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, ev' = ev, drops' = drops }
 
   // DeliverEnd does not count on the clocks (the tell clocks too): it ends the delivery step before it (one step before
   // the delivery lock was kept across a push), so the bounds keep their meaning
   action step = {
     nondet r = R.oneOf()
     any {
-      all { system(r), tick(r), rcpt' = rcpt, rep' = rep, surf' = surf },
+      all { system(r), tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, ev' = ev, drops' = drops },
       all { DeliverEnd(r), age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt,
         rep' = rep,
-        surf' = surf },
+        surf' = surf, ev' = ev, drops' = drops },
       // the reads of a party's state are inside a wait's poll (or another reader's step): no clock counts them
       all {
         readSteps,
+        age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
+        surf' = surf, ev' = ev, drops' = drops,
+      },
+      // the stream of a lead's wait drops or comes back (the environment; no clock counts it)
+      all {
+        any { EvDrop, EvBack },
         age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
         surf' = surf,
       },
@@ -1247,6 +1289,8 @@ module Mail {
     sage.in(0.to(max(K_STOP + 1, 0))),
     tellAge.in(0.to(max(K_TELL + 1, 0))),
     stuckAge.in(setOfMaps(R, 0.to(max(K_TELL + 1, 0)))),
+    ev.in(Set(false, true)),
+    drops.in(0.to(DROPS)),
   }
 
   val Lemmas = all {
@@ -1337,7 +1381,7 @@ module MailBase {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "ask",
+    READS = "ask", DROPS = 1, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 
@@ -1558,7 +1602,7 @@ module MailLeadReadTerm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "term"))
   action step = L::step
@@ -1592,7 +1636,7 @@ module MailLeadReadSdk {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "sdk"))
   action step = L::step
@@ -1626,7 +1670,7 @@ module MailLeadWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -1658,7 +1702,7 @@ module MailWorkerReadTerm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "term"))
   action step = L::step
@@ -1692,7 +1736,7 @@ module MailWorkerReadSdk {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "sdk"))
   action step = L::step
@@ -1726,7 +1770,7 @@ module MailWorkerWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -1762,7 +1806,7 @@ module MailLandWaitTermRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -1799,7 +1843,7 @@ module MailLandWaitTermNoRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -1836,7 +1880,7 @@ module MailLandWaitSdkRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -1873,7 +1917,7 @@ module MailLandWaitSdkNoRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -1913,7 +1957,7 @@ module MailLandAfter {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 }
@@ -1947,7 +1991,7 @@ module MailLeadStop {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 // a lead's wait does not read a party's usage-limit mark (the code before
@@ -1979,7 +2023,39 @@ module MailWaitIgnoresLimit {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = true,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+// a lead's wait trusts its hc events stream alone and does not ask hc while the stream is down: it misses a stop
+// whose line it had not read when the stream dropped, and ends at its limit with the stop new
+module MailPushNoFallback {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = true,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2011,7 +2087,7 @@ module MailReadBeforePrint {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2043,7 +2119,7 @@ module MailUnlockBeforeReread {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2075,7 +2151,7 @@ module MailBgWaitDies {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2107,7 +2183,7 @@ module MailDeliverNoReread {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2139,7 +2215,7 @@ module MailKeptDeferred {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2171,7 +2247,7 @@ module MailNoHandBack {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2203,7 +2279,7 @@ module MailLateSend {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2235,7 +2311,7 @@ module MailSlowWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2268,7 +2344,7 @@ module MailWaitSkipsSent {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2300,7 +2376,7 @@ module MailIdleInCall {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2332,7 +2408,7 @@ module MailWaitOnSend {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2365,7 +2441,7 @@ module MailLandBlocksOnSync {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2398,7 +2474,7 @@ module MailLandPrBlocks {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = true).*
 
 }
@@ -2431,7 +2507,7 @@ module MailLandMarksEarly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2464,7 +2540,7 @@ module MailWaitWorkerOnly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2496,7 +2572,7 @@ module MailSendGap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2528,7 +2604,7 @@ module MailSdkIgnoresWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2561,7 +2637,7 @@ module MailStaleGone {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = true,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2594,7 +2670,7 @@ module MailOldReadWins {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "wins",
+    READS = "wins", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2627,7 +2703,7 @@ module MailWriteTimeCompare {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "write",
+    READS = "write", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2661,7 +2737,7 @@ module MailOldLineWins {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "line",
+    READS = "line", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2693,7 +2769,7 @@ module MailBgWaitFound {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2727,7 +2803,7 @@ module MailStalls {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2760,7 +2836,7 @@ module MailSendWhileLimited {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2792,7 +2868,7 @@ module MailMarkStays {
     MARK_STAYS = true,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2824,7 +2900,7 @@ module MailDeadSentSilent {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2856,7 +2932,7 @@ module MailNoBlockedAlarm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2890,7 +2966,7 @@ module MailPushCap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2922,7 +2998,7 @@ module MailNoCap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2954,7 +3030,7 @@ module MailNoCapTell {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2986,7 +3062,7 @@ module MailTellNoMark {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3018,6 +3094,6 @@ module MailBgWaitLost {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none",
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }

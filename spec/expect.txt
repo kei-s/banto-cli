@@ -50,6 +50,7 @@ Mail MailTellNoMark invariant:OneTellPerStall
 Mail MailSendWhileLimited invariant:NoSendWhileLimited
 Mail MailMarkStays invariant:HeldIsSentAfterLimit
 Mail MailWaitIgnoresLimit invariant:LimitedIsNotToldStopped
+Mail MailPushNoFallback invariant:WaitReturnsOnStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass

@@ -7,11 +7,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Seek as _, Write};
+use std::io::{IsTerminal as _, Read as _, Seek as _, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
@@ -52,10 +51,6 @@ pub fn tick_ms(env: &Env) -> u64 {
 }
 /// How long to wait and gather before waking.
 pub const WATCH_SETTLE_MS: u64 = 2000;
-/// The gap after which the heartbeat of hc events (every 15 seconds) counts as lost.
-pub const HEARTBEAT_GAP: Duration = Duration::from_secs(20);
-/// The wait before reconnecting after hc events dropped.
-pub const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 /// The watcher's lifetime (it ends itself 10 minutes before the registered timeout of 86400 seconds).
 pub const WATCH_MAX_MS: u64 = (86_400 - 600) * 1000;
 /// How long to wait for an old watcher to let the lock go.
@@ -1120,21 +1115,21 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         env: env.clone(),
         me: me.to_string(),
         session: sid.to_string(),
-        events: None,
-        reconnect_at: Instant::now(),
+        events: hc::EventStream::new(
+            hc_path.clone(),
+            env.banto(names::DEV_WATCH_LINE_HOLD)
+                .filter(|_| env.dev_enabled())
+                .map(PathBuf::from),
+        ),
         known: HashSet::new(),
         minute_ms: minute,
         spawned: HashMap::new(),
         idle_terms: HashSet::new(),
         hc_path: hc_path.clone(),
         held_child: None,
-        line_hold: env
-            .banto(names::DEV_WATCH_LINE_HOLD)
-            .filter(|_| env.dev_enabled())
-            .map(PathBuf::from),
     };
-    let out = w.run(hc_path.as_deref(), settle, poll, max, tick);
-    w.stop_events();
+    let out = w.run(settle, poll, max, tick);
+    w.events.stop();
     release_watch_lock(lock);
     out
 }
@@ -1158,13 +1153,6 @@ fn signal_pid(pid: u32) -> Option<libc::pid_t> {
     libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)
 }
 
-pub(crate) struct Events {
-    pub(crate) child: Child,
-    /// the lines of hc events, each with when it was read (the time of a state whose line gives none)
-    pub(crate) rx: Receiver<(context::AskedAt, String)>,
-    pub(crate) last: Instant,
-}
-
 struct Watch {
     l: Ledger,
     /// the environment passed to the redelivery child process
@@ -1172,8 +1160,8 @@ struct Watch {
     me: String,
     /// the banto's session_id (when the ledger value changes, end quietly)
     session: String,
-    events: Option<Events>,
-    reconnect_at: Instant,
+    /// hc events (connects, reconnects and stops; [`hc::EventStream`])
+    events: hc::EventStream,
     /// the names in terms (where the status is copied to)
     known: HashSet<String>,
     /// the watcher's "minute" (ms; the unit of the redelivery intervals and of "undelivered 30 minutes")
@@ -1186,14 +1174,11 @@ struct Watch {
     hc_path: Option<PathBuf>,
     /// The child reading the PRs of held jobs (`bnt hook held-pr`; at most one at a time)
     held_child: Option<Child>,
-    /// the test door of the events reader ([`names::DEV_WATCH_LINE_HOLD`]; only with `BANTO_DEV=1`)
-    line_hold: Option<PathBuf>,
 }
 
 impl Watch {
     fn run(
         &mut self,
-        hc_path: Option<&Path>,
         settle: Duration,
         poll: Duration,
         max: Duration,
@@ -1239,38 +1224,15 @@ impl Watch {
                     return Ok(out);
                 }
             }
-            if self.events.is_none()
-                && let Some(p) = hc_path
-                && Instant::now() >= self.reconnect_at
-            {
-                self.events = spawn_events(p, self.line_hold.clone());
-                self.reconnect_at = Instant::now() + RECONNECT_WAIT;
-            }
-            match self.events.as_mut() {
-                Some(ev) => match ev.rx.recv_timeout(poll) {
-                    Ok((asked, line)) => {
-                        ev.last = Instant::now();
-                        if self.on_line(&line, asked) {
-                            need = true;
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
-                        self.stop_events();
+            match self.events.next(poll) {
+                hc::Heard::Line(line) => {
+                    if self.on_line(line) {
                         need = true;
                     }
-                },
-                None => std::thread::sleep(poll),
-            }
-            if self
-                .events
-                .as_ref()
-                .is_some_and(|e| e.last.elapsed() > HEARTBEAT_GAP)
-            {
-                // the heartbeat stopped: take it as a disconnect, reconnect and read the ledger again
-                self.stop_events();
-                self.reconnect_at = Instant::now();
-                need = true;
+                }
+                hc::Heard::Quiet => {}
+                // dropped, or the heartbeat stopped: read the ledger again (it reconnects)
+                hc::Heard::Lost => need = true,
             }
             let v: Option<i64> = self
                 .l
@@ -1357,69 +1319,26 @@ impl Watch {
             .flatten();
     }
 
-    fn stop_events(&mut self) {
-        if let Some(mut e) = self.events.take() {
-            let _ = e.child.kill();
-            let _ = e.child.wait();
-        }
-    }
-
     /// One line of hc events. True when it should trigger a reread of the ledger (false for the heartbeat).
-    fn on_line(&mut self, line: &str, asked: context::AskedAt) -> bool {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            return true;
-        };
-        let mut terms: Vec<Value> = Vec::new();
-        match v.get("method").and_then(Value::as_str) {
-            Some("heartbeat") => return false,
-            Some("event") => {
-                let p = v.get("params").cloned().unwrap_or(Value::Null);
-                let kind = p.get("type").and_then(Value::as_str).unwrap_or("");
-                let mut data = p.get("data").cloned().unwrap_or(Value::Null);
-                if let (Some(obj), Some(t)) = (data.as_object_mut(), p.get("terminal")) {
-                    obj.entry("address").or_insert(t.clone());
-                }
-                if kind == "removed" {
-                    data["state"] = json!("finished");
-                }
-                if kind == "removed" || data.get("status").is_some() || data.get("state").is_some()
-                {
-                    terms.push(data);
-                }
-            }
-            // missed carries a new snapshot in params (reread even when its shape differs)
-            Some(_) => {
-                if let Some(ts) = v
-                    .get("params")
-                    .and_then(|p| p.get("terminals"))
-                    .and_then(Value::as_array)
-                {
-                    terms.extend(ts.iter().cloned());
-                }
-            }
-            // the first line is a snapshot
-            None => {
-                if let Some(ts) = v.get("terminals").and_then(Value::as_array) {
-                    terms.extend(ts.iter().cloned());
-                }
+    fn on_line(&mut self, line: hc::EventLine) -> bool {
+        match line {
+            hc::EventLine::Heartbeat => false,
+            hc::EventLine::Unreadable => true,
+            hc::EventLine::Snapshot(terms) | hc::EventLine::Change(terms) => {
+                let _ = self.mirror(&terms);
+                true
             }
         }
-        let _ = self.mirror(&terms, asked);
-        true
     }
 
     /// Copies terminal states into terms.status (only for terminals in the ledger), each with the time of its state
-    /// ([`known_at`]), so a line that waited in the pipe does not overwrite a newer state another reader stored.
-    fn mirror(&mut self, terms: &[Value], read: context::AskedAt) -> Res<()> {
+    /// ([`hc::TermState::at`]), so a line that waited in the pipe does not overwrite a newer state another reader stored.
+    fn mirror(&mut self, terms: &[hc::TermState]) -> Res<()> {
         let mut writes: Vec<(String, Peer, context::AskedAt)> = Vec::new();
         for t in terms {
-            let peer = hc::peer_of_terminal(t);
-            let at = known_at(t, peer, read);
-            for key in ["name", "address"] {
-                if let Some(n) = t.get(key).and_then(Value::as_str)
-                    && self.known.contains(n)
-                {
-                    writes.push((n.to_string(), peer, at));
+            for n in &t.names {
+                if self.known.contains(n) {
+                    writes.push((n.clone(), t.peer, t.at));
                 }
             }
         }
@@ -1700,43 +1619,6 @@ pub fn stale_reason(stale: &[deliver::Pending]) -> Vec<String> {
         ));
     }
     out
-}
-
-/// The time of the state in an hc Terminal of an events line: hc's own time of it (`finished_ms` for an ended one,
-/// `status_ms`, when its status word last changed, for a live one), else `read` (when the watcher read the line). The
-/// state was hc's at its own time, so a store with it loses to a newer state asked for after that, however long the
-/// line waited before the watcher read it.
-fn known_at(t: &Value, peer: Peer, read: context::AskedAt) -> context::AskedAt {
-    let key = match peer {
-        Peer::Gone => "finished_ms",
-        Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other => "status_ms",
-    };
-    t.get(key)
-        .and_then(Value::as_i64)
-        .map_or(read, context::AskedAt::of_hc)
-}
-
-pub(crate) fn spawn_events(hc_path: &Path, hold: Option<PathBuf>) -> Option<Events> {
-    let mut child = hc::spawn_events(hc_path)?;
-    let out = child.stdout.take()?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(out).lines() {
-            let Ok(line) = line else { break };
-            // the test door between the read of a line and its time (`BANTO_DEV_WATCH_LINE_HOLD`)
-            if let Some(h) = &hold {
-                crate::sys::dev_hold(h);
-            }
-            if tx.send((context::AskedAt::now(), line)).is_err() {
-                break;
-            }
-        }
-    });
-    Some(Events {
-        child,
-        rx,
-        last: Instant::now(),
-    })
 }
 
 fn lock_path(root: &Path) -> PathBuf {
