@@ -176,12 +176,14 @@ Commands:
   events [--since <seq>] --json
                                       events as JSON Lines in seq order (the UI's cursor)
   banto register [--take-over]        record this terminal as the banto in the ledger (exit 7 if another banto is alive. --take-over only to take over)
+  banto start                         start the terminal banto here: runs Claude Code in auto mode in the banto's folder with
+                                      CLAUDE_CODE_SILENT_TURN_REMINDER=0 for that claude only; its agent then runs banto register
   banto start --sdk [--take-over]     launch the banto in an Agent SDK host (talk on the UI screen. Exit 7 if a banto is alive.
                                       --take-over takes over the registration without stopping the previous agent. The hook tells the previous banto once)
   banto handoff --file <path>         check and store a handoff note (headings: story so far, on hold, user's preferences) (banto.
                                       The Stop hook asks for it when context passes the [limits] banto_context_k threshold)
   banto home                          create or refresh the banto's home folder (<root>/banto/home: the agent's instructions file and a copy
-                                      of the guide. bnt self install runs it; banto start --sdk starts there by default. Hand additions go to
+                                      of the guide. bnt self install runs it; banto start starts there by default. Hand additions go to
                                       the agent's local file, CLAUDE.local.md for Claude Code)
   sdk claim <terminal> --epoch N --pid <pid> --cc-version <version>
                                       the Agent SDK host takes the conversation (a different epoch is exit 7, and the host stops the agent and ends)

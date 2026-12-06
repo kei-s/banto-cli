@@ -421,7 +421,7 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
 
 pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} banto register [--{}] | {BIN} banto start --sdk [--{}] | {BIN} banto {} --file <path> | {BIN} banto {}",
+        "{BIN} banto register [--{}] | {BIN} banto start [--sdk [--{}]] | {BIN} banto {} --file <path> | {BIN} banto {}",
         names::TAKE_OVER_FLAG,
         names::TAKE_OVER_FLAG,
         names::HANDOFF_CMD,
@@ -446,7 +446,7 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
         _ => {
             return Err(Fail::usage(
                 format!(
-                    "after banto: register, start --sdk, handoff --file <path> or {}",
+                    "after banto: register, start [--sdk], handoff --file <path> or {}",
                     names::BANTO_HOME_CMD
                 ),
                 usage,
@@ -516,6 +516,11 @@ pub(super) fn cmd_banto(rest: &[String], env: &Env) -> Res<()> {
     }
     if let Some(p) = prev {
         println!("Unregistered the previous banto terminal {p}");
+    }
+    // a terminal banto's agent started by hand (not by banto start) lacks the agent's variables
+    if !sdk_surface && let Some(w) = crate::agent::terminal_banto_warning(crate::agent::BANTO, env)
+    {
+        println!("{w}");
     }
     // a terminal banto's agent is started by the user: say when it is not in the banto home (the register runs in the
     // agent's Bash, whose cwd is the agent's)

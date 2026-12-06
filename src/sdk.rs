@@ -2548,16 +2548,25 @@ pub fn reopen_lead_host(
     Ok(())
 }
 
-/// `bnt banto start --sdk`: starts the banto in an Agent SDK host. exit 7 when a banto is alive (the pid of the register
+/// `bnt banto start`: starts the terminal banto, replacing this process with its agent in the banto's folder
+/// ([`launch::exec_terminal_banto`]); the agent then runs `bnt banto register`. With `--sdk`, starts the banto in an Agent
+/// SDK host. exit 7 when a banto is alive (the pid of the register
 /// row lives). It decides a UUID, makes a convs row (earlier conversations of the same role that are not lost or closed
 /// are closed), and starts the host with `hc run` in the banto's tab (the same space as the current banto). The register
 /// row is written at the claim.
 pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} banto start --sdk [--{}]", names::TAKE_OVER_FLAG);
+    let usage = format!(
+        "{BIN} banto start (the terminal banto here; its agent then runs {BIN} banto register) | {BIN} banto start --sdk [--{}]",
+        names::TAKE_OVER_FLAG
+    );
     let a = Args::parse(rest, &[], &["sdk", names::TAKE_OVER_FLAG], &usage)?;
-    if !a.pos.is_empty() || !a.has("sdk") {
+    let sdk = a.has("sdk");
+    if !a.pos.is_empty() || (!sdk && a.has(names::TAKE_OVER_FLAG)) {
         return Err(Fail::usage(
-            "banto start takes only --sdk (a terminal banto starts the agent and runs banto register; to take over, banto register --take-over)",
+            format!(
+                "banto start takes only --sdk and --{tk} (--{tk} only with --sdk; a terminal banto takes over with banto register --{tk})",
+                tk = names::TAKE_OVER_FLAG
+            ),
             usage,
         ));
     }
@@ -2573,6 +2582,9 @@ pub fn cmd_banto_start(rest: &[String], env: &Env) -> Res<()> {
     }
     let cfg = Config::load(env);
     cfg.require_sound("banto start")?;
+    if !sdk {
+        return launch::exec_terminal_banto(env, &banto_cwd(env, &cfg)?);
+    }
     let mut l = open(env)?;
     let live = l.read(|tx| {
         Ok(match (context::banto_term(tx)?, context::banto_pid(tx)?) {
