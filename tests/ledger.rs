@@ -597,6 +597,74 @@ fn ledger_migrates_1_11_asks_to_1_12_with_conv() {
     assert!(v["asks"][0].get("conv").is_some(), "{v}");
 }
 
+/// Asks 1, 2 and 3 answered at 1000, 3000 and 2000 ms, and ask 4 still open.
+fn seed_answered_asks(s: &Sandbox) {
+    let q = r#"[{"question":"q1","header":"","options":[{"label":"A","description":""}],"recommend_index":null,"multi_select":false}]"#;
+    let db = s.db();
+    for answered_at in [Some(1000), Some(3000), Some(2000), None] {
+        let state = if answered_at.is_some() {
+            "answered"
+        } else {
+            "open"
+        };
+        db.execute(
+            "INSERT INTO asks(at, job, asker, questions, state, answered_at) VALUES (1, NULL, 'banto', ?1, ?2, ?3)",
+            rusqlite::params![q, state, answered_at],
+        )
+        .unwrap();
+    }
+}
+
+fn ask_ids(s: &Sandbox, args: &[&str]) -> Vec<i64> {
+    let o = run(
+        s.banto().args(["ask", "list"]).args(args).arg("--json"),
+        None,
+    );
+    o.ok();
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    v["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_i64().unwrap())
+        .collect()
+}
+
+/// `ask list --all --since` gives only the asks answered at or after the time, oldest first by id
+#[test]
+fn ask_list_since_gives_asks_answered_from_the_time() {
+    let s = Sandbox::seeded();
+    seed_answered_asks(&s);
+    assert_eq!(ask_ids(&s, &["--all", "--since", "2000"]), vec![2, 3]);
+}
+
+/// `--limit 1` keeps the ask answered last; without `--since` it keeps the last ask by id
+#[test]
+fn ask_list_since_limit_keeps_the_newest_answer() {
+    let s = Sandbox::seeded();
+    seed_answered_asks(&s);
+    assert_eq!(
+        ask_ids(&s, &["--all", "--since", "0", "--limit", "1"]),
+        vec![2]
+    );
+    assert_eq!(ask_ids(&s, &["--all", "--limit", "1"]), vec![4]);
+}
+
+/// `--since` without `--all` and values that are not numbers are usage errors
+#[test]
+fn ask_list_since_and_limit_need_all_and_numbers() {
+    let s = Sandbox::seeded();
+    for args in [
+        &["--since", "0"][..],
+        &["--limit", "1"],
+        &["--all", "--since", "abc"],
+        &["--all", "--limit", "0"],
+    ] {
+        let o = run(s.banto().args(["ask", "list"]).args(args), None);
+        assert_eq!(o.code, 2, "{args:?}: {}", o.stderr);
+    }
+}
+
 /// A 1.8 ledger (Japanese values in jobs.result) runs the 1.9 step and the values become English. Before the step it
 /// takes one backup that the 10-minute thinning does not skip; that backup keeps the Japanese values (its file name
 /// is meta pre_migrate_backup).
