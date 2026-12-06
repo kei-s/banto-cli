@@ -1414,6 +1414,58 @@ fn reopen_held_t9_launches_with_unread() {
     run(herd(&s).args(["note", "x"]), None).fails(3);
 }
 
+/// Holds the job with `held`, reopens it and reads the request with the new lead; returns the command of the new lead.
+fn hold_and_reopen(s: &Sandbox, held: &str) -> impl Fn() -> Command {
+    run(
+        herd(s).args(["finish", "hold", "--result", "abort"]),
+        Some(held),
+    )
+    .ok();
+    run(fore(s).args(["reopen", JOB]), Some("go on with it")).ok();
+    let nb = s.bind_of(LEAD_TERM);
+    s.session_start("lead", JOB, None, &nb, "sid-2");
+    run(herd_as(s, JOB, &nb, "sid-2").args(["inbox"]), None).ok();
+    assert_eq!(s.state(JOB), "active");
+    move || herd_as(s, JOB, &nb, "sid-2")
+}
+
+fn ledger_rows(s: &Sandbox) -> (i64, i64) {
+    let db = s.db();
+    let n = |t: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    (n("messages"), n("events"))
+}
+
+/// A done after reopening with the same body as the earlier hold (a stale notice.md) is refused and writes nothing
+#[test]
+fn finish_refuses_the_body_of_an_earlier_finish() {
+    let s = seeded_lc("none");
+    let lead = hold_and_reopen(&s, "PR 7 waits for a review\n");
+    let before = ledger_rows(&s);
+    run(
+        lead().args(["finish", "done", "--result", "success"]),
+        Some("  PR 7 waits for a review  \n\n"),
+    )
+    .fails(5);
+    assert_eq!(s.state(JOB), "active");
+    assert_eq!(ledger_rows(&s), before);
+}
+
+/// A done after reopening with a new body closes as before
+#[test]
+fn finish_takes_a_new_body_after_an_earlier_finish() {
+    let s = seeded_lc("none");
+    let lead = hold_and_reopen(&s, "PR 7 waits for a review");
+    run(
+        lead().args(["finish", "done", "--result", "success"]),
+        Some("PR 7 merged"),
+    )
+    .ok();
+    assert_eq!(s.state(JOB), "done");
+}
+
 const MERGED_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// Holds the job for auto-merge with PR 7, has the fake gh answer that the PR is MERGED, and runs the reader of held

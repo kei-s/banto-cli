@@ -652,6 +652,56 @@ pub fn finish_wait(conn: &Connection, ctx: &Ctx, body: &str) -> Res<Posted> {
     Ok(posted)
 }
 
+/// The first line of the info of finish done and hold (`<route> (<result>)`); a blank line and the body follow it.
+fn close_head(end: End, result: Outcome) -> String {
+    format!("{} ({})", end.label(), result.label())
+}
+
+/// The body that the lead gave, from the stored info of a finish (the head of done and hold taken off).
+fn finish_body_of(info: &str) -> &str {
+    let Some((head, body)) = info.split_once("\n\n") else {
+        return info;
+    };
+    let is_head = [End::Done, End::Hold]
+        .into_iter()
+        .any(|e| Outcome::ALL.into_iter().any(|o| head == close_head(e, o)));
+    if is_head { body } else { info }
+}
+
+/// Whether `body` repeats the body of an earlier finish (`earlier`: the stored infos). Compared after trimming whitespace at
+/// both ends; an empty body is never a repeat.
+pub fn repeats_body(body: &str, earlier: &[String]) -> bool {
+    let body = body.trim();
+    !body.is_empty() && earlier.iter().any(|i| finish_body_of(i).trim() == body)
+}
+
+/// Refuses a finish body that an earlier finish (wait, done, hold) of this job already sent to the banto, so a stale body
+/// (an old `notice.md`) does not reach the banto again. Reads the infos the lead posted to the banto; writes nothing.
+/// A rerun while closing or after closing is not checked: the first run was, and the rerun posts no new info from it.
+pub fn refuse_repeated_body(conn: &Connection, ctx: &Ctx, body: &str) -> Res<()> {
+    let job = lead_job(ctx, &format!("{BIN} finish"))?;
+    match records::must_job_full(conn, job)?.state {
+        JobState::Closing | JobState::Held | JobState::Done => return Ok(()),
+        JobState::Starting | JobState::Active | JobState::AwaitingFinal | JobState::Waiting => {}
+    }
+    let mut st = conn.prepare(
+        "SELECT body FROM messages WHERE job=?1 AND kind=?2 AND sender='lead' AND recipient='banto'",
+    )?;
+    let earlier = st
+        .query_map(params![job, crate::message::MessageKind::Info], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if repeats_body(body, &earlier) {
+        return Err(Fail::new(
+            Code::Guard,
+            "the body is the same as the body of an earlier finish of this job",
+            "write a new body for this finish (the earlier finish already sent this text to the banto)",
+        ));
+    }
+    Ok(())
+}
+
 /// The info of finish (wait, done, hold) to the banto. Each of them wakes the banto ([`message::wakes_banto`]), so the
 /// `--wake` mark is set in the same transaction as the post (a caller cannot forget it).
 fn post_info(conn: &Connection, job: &str, body: &str) -> Res<Posted> {
@@ -784,7 +834,7 @@ pub fn finish_close(
     } else {
         body
     };
-    let info = format!("{} ({})\n\n{body}", end.label(), result.label());
+    let info = format!("{}\n\n{body}", close_head(end, result));
     let posted = post_info(conn, job, &info)?;
     let line = records::first_line(body, message::NOTE_CHARS);
     let closed = close_state(conn, job, "lead", &t, &line)?;
