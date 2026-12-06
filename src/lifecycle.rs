@@ -196,6 +196,8 @@ pub struct StartOut {
     pub overlaps: Vec<records::Overlap>,
     /// for a start of machine or external, the jobs not ended in another repo (told and let through)
     pub parallel: Vec<Parallel>,
+    /// the warning when the base without `--base` fell back because origin/HEAD is stale
+    pub base_warning: Option<String>,
 }
 
 /// A job that runs at the same time in another repo (the start of machine or external tells about it).
@@ -349,10 +351,15 @@ pub fn start_tx(
         }),
     )?;
     let now = timefmt::now_ms();
+    let mut base_warning = None;
     let (branch, base) = match spec.kind {
         JobKind::Repo | JobKind::Machine => {
             let base = spec.base.clone().unwrap_or_else(|| match &spec.repo {
-                Some(repo) => crate::ext::git::default_base(std::path::Path::new(repo)),
+                Some(repo) => {
+                    let d = crate::ext::git::default_base(std::path::Path::new(repo));
+                    base_warning = d.warning();
+                    d.name().to_string()
+                }
                 None => crate::limits::BASE_DEFAULT.into(),
             });
             let branch = integration_branch(conn, spec, &base)?;
@@ -432,6 +439,7 @@ pub fn start_tx(
         gate,
         overlaps,
         parallel,
+        base_warning,
     })
 }
 
