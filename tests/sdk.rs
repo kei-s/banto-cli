@@ -355,7 +355,8 @@ fn ask_conv_with_uuid_marks_the_ask() {
     assert_eq!(n, 1);
 }
 
-/// A bare `--conv` takes the uuid of the host's turn: `text_uuid`, else `assistant_uuid`
+/// A bare `--conv` takes `text_uuid` of the host's turn; with only `assistant_uuid` (no text yet) it is exit 5 and puts
+/// nothing
 #[test]
 fn ask_bare_conv_takes_the_turn_uuid_of_the_host() {
     let s = Sandbox::seeded();
@@ -390,8 +391,12 @@ fn ask_bare_conv_takes_the_turn_uuid_of_the_host() {
         ]),
         None,
     )
-    .ok();
-    assert_eq!(ask_of(&s, "a2")["conv"], mark(UUID_B));
+    .fails(5);
+    let n: i64 = s
+        .db()
+        .query_row("SELECT count(*) FROM asks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
 }
 
 /// `--conv` that cannot make the mark is exit 5 and puts nothing: a bare one with no turn uuid or no host answer, a host
