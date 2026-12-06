@@ -1433,3 +1433,21 @@ pub fn stray_events(s: &Sandbox) -> Vec<serde_json::Value> {
         .filter(|v| v["op"] == names::OP_STRAY_PROC)
         .collect()
 }
+
+/// One line of `hc events --json` as hc (0.1.23) gives it: `params.terminal` is the terminal's address, and only a
+/// `created` line names the terminal in `data.name` (the data of other types has no name, or another one: the
+/// program in front for `foreground`).
+pub fn hc_event(address: &str, kind: &str, data: serde_json::Value) -> String {
+    let mut line = serde_json::json!({"jsonrpc": "2.0", "method": "event",
+        "params": {"seq": 2, "terminal": address, "type": kind}});
+    line["params"]["data"] = data;
+    line.to_string()
+}
+
+/// The `created` line of a live terminal: its address and name, and `status` (hc's status object, or null) from long
+/// ago (`status_ms` 1), so the line names the terminal and its state never wins over a state the ledger has.
+pub fn hc_created(address: &str, name: &str, status: serde_json::Value) -> String {
+    let mut data = serde_json::json!({"address": address, "name": name, "state": "live", "status_ms": 1});
+    data["status"] = status;
+    hc_event(address, "created", data)
+}

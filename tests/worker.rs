@@ -3390,11 +3390,18 @@ fn wait_worker_returns_on_hc_events_push() {
             && !subscribers().is_empty()),
         "wait does not subscribe to hc events"
     );
-    // hc get would say idle too, but the wait asks hc only once a poll
+    // hc get would say idle too, but the wait asks hc only once a poll. The created line names the worker's address;
+    // the status line gives only the address
     s.set_status("bnt-demox-t1", "idle");
-    let line = serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 2, "terminal": "t9",
-        "type": "status", "data": {"name": "bnt-demox-t1", "state": "live", "status": {"state": "idle"}}}});
-    swap_in(&s.dir, "hc-events.push", &format!("{line}\n"));
+    swap_in(
+        &s.dir,
+        "hc-events.push",
+        &format!(
+            "{}\n{}\n",
+            hc_created("t9", "bnt-demox-t1", serde_json::json!({"state": "working"})),
+            hc_event("t9", "status", serde_json::json!({"status": {"state": "idle"}}))
+        ),
+    );
     let pushed = std::time::Instant::now();
     let o = bg
         .wait_for(Duration::from_secs(20))
@@ -3416,9 +3423,8 @@ fn wait_worker_returns_on_hc_events_push() {
     }
 }
 
-/// A change line of hc events that gives only the terminal's address (a `removed` event) still reaches the wait: it
-/// is tied to the name an earlier line gave with that address, or the wait asks hc again. With a poll of 60 s, the
-/// wait returns for the ended worker long before that
+/// A `removed` line of hc events (only the address, empty data) still reaches the wait: it is tied to the name the
+/// `created` line gave with that address. With a poll of 60 s, the wait returns for the ended worker long before that
 #[test]
 fn wait_worker_returns_on_hc_events_line_with_address_only() {
     let s = lab("scratch");
@@ -3439,16 +3445,14 @@ fn wait_worker_returns_on_hc_events_line_with_address_only() {
     // the stream names the worker (working) with its address, then the worker ends: the removed line has only the
     // address
     s.set_status("bnt-demox-t1", "finished");
-    let lines = [
-        serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 2, "terminal": "t9",
-            "type": "status", "data": {"name": "bnt-demox-t1", "state": "live", "status": {"state": "working"}}}}),
-        serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 3, "terminal": "t9",
-            "type": "removed", "data": {}}}),
-    ];
     swap_in(
         &s.dir,
         "hc-events.push",
-        &format!("{}\n{}\n", lines[0], lines[1]),
+        &format!(
+            "{}\n{}\n",
+            hc_created("t9", "bnt-demox-t1", serde_json::json!({"state": "working"})),
+            hc_event("t9", "removed", serde_json::json!({}))
+        ),
     );
     let pushed = std::time::Instant::now();
     let o = bg
@@ -3458,6 +3462,69 @@ fn wait_worker_returns_on_hc_events_line_with_address_only() {
         pushed.elapsed() < Duration::from_secs(10),
         "{:?}",
         pushed.elapsed()
+    );
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ended or is gone"), "{}", o.stdout);
+}
+
+/// `hc kill` of the watched worker: hc 0.1.23 gives a `finished` line with only the address and no state in its data
+/// (and before it a `foreground` line whose `data.name` is the program in front, not the terminal). The wait reads
+/// the end from the line's type and returns long before its poll of 60 s
+#[test]
+fn wait_worker_returns_on_hc_events_finished_line() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    fs::create_dir_all(s.dir.join("hc-address")).unwrap();
+    fs::write(s.dir.join("hc-address/bnt-demox-t1"), "t4gc").unwrap();
+    fs::write(s.dir.join("hc-events.live"), "").unwrap();
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "60000")
+        .args(["wait", "--worker", T, "--timeout", "30"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .dir
+            .join("hc-events.self")
+            .exists()),
+        "wait does not subscribe to hc events"
+    );
+    swap_in(
+        &s.dir,
+        "hc-events.push",
+        &format!(
+            "{}\n{}\n",
+            hc_created("t4gc", "bnt-demox-t1", serde_json::json!({"state": "working"})),
+            hc_event(
+                "t4gc",
+                "foreground",
+                serde_json::json!({"argv": ["sh"], "name": "bash", "pid": 1})
+            )
+        ),
+    );
+    assert!(
+        s.wait_until(Duration::from_secs(10), || !s
+            .dir
+            .join("hc-events.push")
+            .exists()),
+        "the fake hc did not take the lines"
+    );
+    // the fake hc's kill gives the finished line as the real one does
+    let o = Command::new(s.dir.join("hc"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["kill", "bnt-demox-t1"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let killed = std::time::Instant::now();
+    let o = bg
+        .wait_for(Duration::from_secs(20))
+        .expect("it ends on the finished line");
+    assert!(
+        killed.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        killed.elapsed()
     );
     assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
     assert!(o.stdout.contains("ended or is gone"), "{}", o.stdout);

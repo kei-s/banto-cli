@@ -21,7 +21,8 @@ connect, reconnect and heartbeat code.
   counts a heartbeat gap over `hc::HEARTBEAT_GAP` as a drop (`hc::Heard::Lost`). `hc::parse_event_line` parses each
   line once into an `hc::EventLine` (heartbeat, snapshot, change, unreadable) of `hc::TermState`s, each with the time
   of its state (`known_at`, as before). Dropping the stream stops the `hc events` process (kill, then wait), so no
-  process is left after its owner returns. The watcher's behavior does not change.
+  process is left after its owner returns. The watcher's connect, reconnect and heartbeat rules do not change (its
+  names do: below).
 - A wait that watches terminals (and has hc) subscribes (`wait::Pushed`). Between its rounds it waits on the stream
   instead of sleeping: a line about a watched terminal (a change or a snapshot) or a drop ends the wait at once, and
   the round runs again. The state a line gives is copied into terms.status with hc's time, as the watcher does.
@@ -29,10 +30,20 @@ connect, reconnect and heartbeat code.
   gave for the terminal; else, as before, `hc get`, or terms.status when hc does not answer. A snapshot replaces the
   states it holds; a drop or a stopped heartbeat clears them, so the wait asks hc again until the stream comes back.
   A terminal the stream never named is asked with `hc get` each round, as before.
-- A change line may give only the terminal's address (a `removed` event has empty data). The wait keeps the address
-  → name pairs of the lines that gave both and ties such a line by them. A state it still cannot tie to a name
-  clears the states it holds and wakes the round, so it falls back to `hc get`: a pushed state never keeps the wait
-  from asking hc about a change the stream did not name (found in review).
+- The real hc (0.1.23, checked by the lead with `hc kill` and `hc rm` of a throwaway terminal) names a terminal only
+  in the snapshot and in a `created` line (`data.name`); every event line gives the address in `params.terminal`.
+  The data of other types has no name, or another one (`foreground`: the program in front, such as `bash`). A
+  `finished` line has no `state` in its data (`exit_code`, `finished_ms`, `reason`, `signal`), and `removed` has
+  empty data. So `hc::parse_event_line` decides the state by the type (`finished` and `removed`: ended; other types:
+  `data.state` and `data.status` only when present) and takes the name only from `created` and the snapshot.
+  `hc::EventStream` keeps the address → name pairs of those lines and names every later line by its address, for the
+  wait and the watcher alike. A state the stream still cannot name clears the states the wait holds and wakes the
+  round, so it falls back to `hc get`: a pushed state never keeps the wait from asking hc about a change the stream
+  did not name (found in review).
+- The watcher (`src/hook.rs`) gets the same names: before, it stored a line's state only when the line had `data.name`
+  (or an address that is also a terminal name), so it stored nothing for the real hc's change lines; now it stores
+  them under the name the stream ties to the address (an ended worker is `gone` in terms.status as soon as its
+  `finished` line comes).
 - Messages, verify, the gate, the PR and the stop judgment are read as before (level-triggered, every round). A wait
   with no terminal to watch (`--message`, `--verify`, `--pr`, `bnt land` without workers) starts no `hc events`.
 - `spec/Mail.qnt`: the wait's stream may drop and come back (`EvDrop`, `EvBack`, steps of the environment that no
@@ -53,8 +64,11 @@ connect, reconnect and heartbeat code.
 
 ## Unverified
 
-- Only with the fake hc of the tests and of `scripts/latency`: the real hc's events stream was not used (the brief
-  forbids touching the real server). The line form is the one the watcher already reads.
+- The workers' tests use only the fake hc, whose `kill` and `rm` give the line forms the lead saw from the real hc
+  0.1.23 (`created`, `foreground`, `finished`, `removed`). The form of the real `status` line (a change of the status
+  word) was not seen: the parser takes `data.status` (and `data.state`) when present. If the real one carries its
+  status elsewhere, the wait does not wake on it and falls back to its poll; the lead's real hc check covers `hc kill`
+  only.
 - A drop while a line is in the pipe: the wait asks hc again at once (the stream's states are cleared), but the time
   from the drop to the reconnect (`RECONNECT_WAIT`) was not measured.
 - An hc whose `events` exits at once: the wait then spawns it again every `RECONNECT_WAIT` (2 s) and asks hc each

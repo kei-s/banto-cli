@@ -512,9 +512,9 @@ fn watch_tells_sent_unread_message_whose_recipient_ended() {
     std::fs::write(
         s.dir.join("hc-events.jsonl"),
         format!(
-            "{}\n",
-            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status",
-                "data":{"name": WORKER_TERM, "state":"finished"}}})
+            "{}\n{}\n",
+            hc_created("t9", WORKER_TERM, json!({"state":"working"})),
+            hc_event("t9", "finished", json!({"exit_code":0,"reason":"exited"}))
         ),
     )
     .unwrap();
@@ -797,9 +797,9 @@ fn watch_redelivers_at_once_when_hc_events_says_idle() {
     std::fs::write(
         s.dir.join("hc-events.jsonl"),
         format!(
-            "{}\n",
-            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status",
-                "data":{"name": WORKER_TERM, "state":"live","status":{"state":"idle"}}}})
+            "{}\n{}\n",
+            hc_created("t9", WORKER_TERM, json!({"state":"blocked"})),
+            hc_event("t9", "status", json!({"status":{"state":"idle"}}))
         ),
     )
     .unwrap();
@@ -829,18 +829,20 @@ fn watch_old_event_line_does_not_overwrite_a_newer_status() {
             .unwrap();
         }
     }
-    let line = |term: &str, data: Value| json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":term,"type":"status","data":data}});
     std::fs::write(
         s.dir.join("hc-events.jsonl"),
         format!(
             "{}\n{}\n",
-            line(
+            hc_event(
                 "t9",
-                json!({"name": WORKER_TERM, "state":"live", "status":{"state":"idle"}, "status_ms": now - 60_000})
+                "created",
+                json!({"address":"t9", "name": WORKER_TERM, "state":"live", "status":{"state":"idle"},
+                    "status_ms": now - 60_000})
             ),
-            line(
+            hc_event(
                 "t5",
-                json!({"name": LEAD_TERM, "state":"live", "status":{"state":"working"}})
+                "created",
+                json!({"address":"t5", "name": LEAD_TERM, "state":"live", "status":{"state":"working"}})
             ),
         ),
     )
@@ -901,9 +903,9 @@ fn watch_redelivers_a_handed_back_message_only_after_its_interval() {
     std::fs::write(
         s.dir.join("hc-events.jsonl"),
         format!(
-            "{}\n",
-            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status",
-                "data":{"name": WORKER_TERM, "state":"live","status":{"state":"idle"}}}})
+            "{}\n{}\n",
+            hc_created("t9", WORKER_TERM, json!({"state":"working"})),
+            hc_event("t9", "status", json!({"status":{"state":"idle"}}))
         ),
     )
     .unwrap();
