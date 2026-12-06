@@ -136,6 +136,10 @@ pub const RETIRED_TABLE_AUTOPILOT: &str = "autopilot";
 /// The banto's guide (a file under `DOCS_DIR_REL`).
 pub const BANTO_DOC: &str = "banto.md";
 
+/// The banto's steps when `bnt` itself does not work (a file under `DOCS_DIR_REL`, read with cat; [`BANTO_DOC`] and
+/// `bnt help stuck` name it). Not loaded into the banto's turns.
+pub const BANTO_RECOVER_DOC: &str = "banto-recover.md";
+
 /// The lead's guide (a file under `DOCS_DIR_REL`; the start prompt names it by absolute path).
 pub const LEAD_DOC: &str = "lead.md";
 
@@ -969,7 +973,7 @@ pub const NEXT_CANDS_HEAD: &str = "## Next candidates";
 pub const NEXT_CANDS_HEAD_JA: &str = "## 次の候補";
 
 /// The longest `<short>` of `bnt start` and `queue add` (lower-case ASCII letters, digits and hyphens). The check, the
-/// usage, the help and the Fix lines are built from it; tests/guide.rs checks the number in share/docs/banto.md.
+/// usage, the help and the Fix lines are built from it.
 pub const START_SHORT_MAX: usize = 12;
 /// The longest `<theme>` of `bnt start` (and the theme of a job name `YYYYmmdd-<theme>`). Characters:
 /// [`START_WORD_CHARS`].

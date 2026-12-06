@@ -6,7 +6,7 @@
 //!   reference to always-ask and `More: bnt help <phase>`
 //! - next only names commands and never runs them (worker, reviewer, report, verify, wait and rework included)
 //! - The phase texts of help are built into the binary (20 lines or fewer). Only the way back when bnt itself is broken
-//!   is not built in: it points to "When bnt does not work" in the banto's guide (no reliance on a broken binary)
+//!   is not built in: it points to the banto's recovery guide (`names::BANTO_RECOVER_DOC`; no reliance on a broken binary)
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -461,10 +461,11 @@ When bnt exits nonzero with no fix line, panics, or every command gives the same
   1. Check yourself, the ledger, hc and the config with {BIN} doctor (follow the fix of each NG line)
   2. See the state: cat {state}/{status} (readable even if {BIN} does not work)
   3. Tell the user the state and ask whether to roll back (get approval first)
-  4. Roll back as \"When bnt does not work\" in {docs}/banto.md says (the steps are not embedded in the binary,
+  4. Roll back as cat {docs}/{recover} says (the steps are not embedded in the binary,
      so you do not rely on a broken {BIN})
 When a fix line is shown, follow it
-"
+",
+            recover = names::BANTO_RECOVER_DOC
         ),
         _ => String::new(),
     };
