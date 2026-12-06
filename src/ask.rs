@@ -230,14 +230,54 @@ pub fn get(conn: &Connection, id: i64) -> Res<Option<Ask>> {
         .optional()?)
 }
 
+/// Which asks `ask list` gives.
+#[derive(Debug, Clone, Copy)]
+pub enum Which {
+    /// The open asks (the default).
+    Open,
+    /// All asks (`--all`), narrowed by `--since` and `--limit`.
+    All(Window),
+}
+
+/// `--since <ms>` and `--limit N` of `ask list --all`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Window {
+    /// Only asks answered at or after this time (answered_at, epoch ms).
+    pub since: Option<i64>,
+    /// Only the N newest: by answered_at with `since`, by id without it.
+    pub limit: Option<std::num::NonZeroU32>,
+}
+
 /// By default the open asks (oldest first); `all` gives all of them.
 pub fn list(conn: &Connection, all: bool) -> Res<Vec<Ask>> {
+    list_which(
+        conn,
+        if all {
+            Which::All(Window::default())
+        } else {
+            Which::Open
+        },
+    )
+}
+
+/// The asks of `which`, oldest first by id. The window is applied in SQL.
+pub fn list_which(conn: &Connection, which: Which) -> Res<Vec<Ask>> {
+    let (filter, newest, since, limit) = match which {
+        Which::Open => (format!("state='{}'", AskState::Open), "id", None, None),
+        Which::All(Window { since, limit }) => (
+            "(?1 IS NULL OR answered_at >= ?1)".to_string(),
+            if since.is_some() { "answered_at" } else { "id" },
+            since,
+            limit,
+        ),
+    };
+    // LIMIT -1 is no limit in SQLite
+    let limit = limit.map_or(-1, |n| i64::from(n.get()));
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM asks WHERE (?1 OR state='{open}') ORDER BY id",
-        open = AskState::Open
+        "SELECT {COLS} FROM (SELECT * FROM asks WHERE {filter} ORDER BY {newest} DESC, id DESC LIMIT ?2) ORDER BY id"
     ))?;
     let rows = st
-        .query_map(params![all], row)?
+        .query_map(params![since, limit], row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -1185,7 +1225,7 @@ fn usage() -> String {
     let c = names::ASK_CMD;
     let conv = names::ASK_CONV_FLAG;
     format!(
-        "{BIN} {c} --ref <message-id> [--{conv} [<uuid>]] [--json] | {BIN} {c} [--job <job>] --question '<question>' --option '<label>[=<description>]' … [--recommend N] [--{conv} [<uuid>]] [--json] | {BIN} {c} withdraw a<N> [--reason R] | {BIN} {c} answer a<N> [--choice 1=2,…] [--json] (text on stdin) | {BIN} {c} list [--all] [--json]"
+        "{BIN} {c} --ref <message-id> [--{conv} [<uuid>]] [--json] | {BIN} {c} [--job <job>] --question '<question>' --option '<label>[=<description>]' … [--recommend N] [--{conv} [<uuid>]] [--json] | {BIN} {c} withdraw a<N> [--reason R] | {BIN} {c} answer a<N> [--choice 1=2,…] [--json] (text on stdin) | {BIN} {c} list [--all [--since <ms>] [--limit N]] [--json]"
     )
 }
 
@@ -1272,15 +1312,16 @@ pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
             Ok(())
         }
         Some("list") => {
-            let a = Args::parse(&rest[1..], &[], &["all", "json"], &usage)?;
+            let a = Args::parse(&rest[1..], &["since", "limit"], &["all", "json"], &usage)?;
             no_args(&a.pos, &usage)?;
             let all = a.has("all");
+            let which = list_which_of(&a, &usage)?;
             let (mut l, _ctx) = open_ctx(env)?;
             if a.has("json") {
                 let v = l.read(|tx| {
                     let mut v = crate::jsonout::head(tx)?;
                     v.insert("all".into(), json!(all));
-                    let asks = list(tx, all)?
+                    let asks = list_which(tx, which)?
                         .iter()
                         .map(|a| ask_json(tx, a))
                         .collect::<Res<Vec<_>>>()?;
@@ -1290,7 +1331,7 @@ pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
                 println!("{}", serde_json::to_string(&v)?);
                 return Ok(());
             }
-            let asks = l.read(|tx| list(tx, all))?;
+            let asks = l.read(|tx| list_which(tx, which))?;
             if asks.is_empty() {
                 println!("No asks");
             }
@@ -1302,6 +1343,39 @@ pub fn cmd_ask(rest: &[String], env: &Env) -> Res<()> {
         }
         _ => cmd_put(rest, env, &usage, Door::Banto),
     }
+}
+
+/// `--all`, `--since <ms>` (a non-negative integer) and `--limit N` (N >= 1) of `ask list`; `--since` and `--limit`
+/// need `--all` (exit 2 otherwise).
+fn list_which_of(a: &Args, usage: &str) -> Res<Which> {
+    let num = |name: &str| -> Res<Option<&str>> {
+        match a.val(name) {
+            Some(v) if !a.has("all") => Err(Fail::usage(
+                format!("--{name} {v} needs --all"),
+                usage.to_string(),
+            )),
+            v => Ok(v),
+        }
+    };
+    let bad = |name: &str, v: &str, what: &str| {
+        Fail::usage(format!("--{name} takes {what}: {v}"), usage.to_string())
+    };
+    let since = num("since")?
+        .map(|v| {
+            v.parse::<u64>()
+                .ok()
+                .and_then(|n| i64::try_from(n).ok())
+                .ok_or_else(|| bad("since", v, "a time in epoch ms (a non-negative integer)"))
+        })
+        .transpose()?;
+    let limit = num("limit")?
+        .map(|v| v.parse().map_err(|_| bad("limit", v, "a positive integer")))
+        .transpose()?;
+    Ok(if a.has("all") {
+        Which::All(Window { since, limit })
+    } else {
+        Which::Open
+    })
 }
 
 /// Takes `--conv [<uuid>]` out of the arguments (an option whose value may be left out, which [`Args`] does not read):
