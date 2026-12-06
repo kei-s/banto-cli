@@ -52,7 +52,7 @@
 // | ReadStore(p), ReadStoreNew(p) | it stores the answer with its ask time as status_at (deliver::store_status -> context::set_status with StatusWrite::Changed(asked)): skipped when the stored status_at is not older than the ask |
 // | LineWrite(p) | hc writes an events line with the party's state while it runs; the line may wait in the pipe of the watcher or of a lead's wait (hc.rs EventStream) |
 // | LineStore(p) | the watcher or a lead's wait reads the line and stores it with the time of its state (hc.rs parse_event_line, known_at: hc's status_ms or finished_ms, context::AskedAt::of_hc; hook.rs mirror, wait.rs Pushed::take): skipped when the stored status_at is not older |
-// | EvDrop, EvBack | the hc events stream of a lead's wait drops (hc ended, no events, the heartbeat stopped: hc.rs EventStream::next gives Heard::Lost) and comes back (the reconnect after hc::RECONNECT_WAIT, with a new snapshot); while it is down the wait asks hc (wait.rs peer_now, Pushed::state is None) |
+// | EvDrop, EvBack | the hc events stream of a lead's wait drops (hc ended, no events, the heartbeat stopped: hc.rs EventStream::next gives Heard::Lost), or gives a state the wait cannot tie to a terminal name (an address no earlier line named: wait.rs Pushed::take clears its states), and comes back (the reconnect after hc::RECONNECT_WAIT with a new snapshot, or the next line that names the terminal); while it is down the wait asks hc (wait.rs peer_now, Pushed::state is None) |
 //
 // What the model leaves out, and why (also in the decision record):
 // - deliver_inner is one step: its look at the wait lock and its push are one step. In the code the look takes a
@@ -119,7 +119,7 @@
 //   answer (rd): one old answer or line per party at a time is enough to break the property (tests/robust.rs holds
 //   the watcher's reader, BANTO_DEV_WATCH_LINE_HOLD).
 // - A lead's wait learns a party's state from its hc events stream (a line wakes it at once) and, while the stream is
-//   down (EvDrop until EvBack), by asking hc once a poll (docs/decisions/20261206-wait-hc-events-push.md). The model
+//   down or gave a state it could not tie to a name (EvDrop until EvBack), by asking hc once a poll (docs/decisions/20261206-wait-hc-events-push.md). The model
 //   counts steps, not time, so both are the one step in which WaitStop sees the stop; the push only makes that step
 //   come sooner in time (scripts/latency). PUSH_NO_FALLBACK drops the asks: a wait whose stream is down does not see
 //   a stop whose line it had not read, and may end at its limit with the stop new.

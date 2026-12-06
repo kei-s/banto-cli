@@ -640,10 +640,14 @@ pub struct ReadDoors<'a> {
 
 /// The terminal states a wait hears from hc events for the terminals it watches (terminal name → state). Only what
 /// the live stream said: a snapshot replaces them all, and a drop (or a stopped heartbeat) clears them, so the wait
-/// asks hc again until the stream says more.
+/// asks hc again until the stream says more. A change line that gives only the address is tied to its name by the
+/// addresses earlier lines gave with names; a state it cannot tie to any terminal also clears them (it may be about a
+/// watched one), so a pushed state never keeps the wait from asking hc about a change the stream did not name.
 struct Pushed {
     stream: hc::EventStream,
     states: BTreeMap<String, Peer>,
+    /// hc address → terminal name, from the lines that gave both
+    names: BTreeMap<String, String>,
 }
 
 impl Pushed {
@@ -651,6 +655,7 @@ impl Pushed {
         Pushed {
             stream: hc::EventStream::new(Some(hc_path.to_path_buf()), None),
             states: BTreeMap::new(),
+            names: BTreeMap::new(),
         }
     }
 
@@ -663,7 +668,7 @@ impl Pushed {
     }
 
     /// Takes the states of the watched terminals in `ts` and copies them into terms.status with the time of each
-    /// state. True when one was watched.
+    /// state. True when one was watched, or when a state could not be tied to a name (the states are then cleared).
     fn take(
         &mut self,
         l: &mut Ledger,
@@ -671,24 +676,36 @@ impl Pushed {
         watched: &BTreeMap<String, String>,
     ) -> bool {
         let mut writes: Vec<(String, Peer, crate::context::AskedAt)> = Vec::new();
+        let mut untied = false;
         for t in ts {
-            for n in &t.names {
-                if watched.values().any(|w| w == n) {
+            if let (Some(n), Some(a)) = (&t.name, &t.address) {
+                self.names.insert(a.clone(), n.clone());
+            }
+            let name = t
+                .name
+                .clone()
+                .or_else(|| t.address.as_ref().and_then(|a| self.names.get(a).cloned()));
+            match name {
+                Some(n) if watched.values().any(|w| *w == n) => {
                     self.states.insert(n.clone(), t.peer);
-                    writes.push((n.clone(), t.peer, t.at));
+                    writes.push((n, t.peer, t.at));
                 }
+                Some(_) => {}
+                None => untied = true,
             }
         }
-        if writes.is_empty() {
-            return false;
+        if untied {
+            self.states.clear();
         }
-        let _ = l.write_quiet(|tx| {
-            for (n, p, at) in &writes {
-                deliver::store_status(tx, n, *p, *at)?;
-            }
-            Ok(())
-        });
-        true
+        if !writes.is_empty() {
+            let _ = l.write_quiet(|tx| {
+                for (n, p, at) in &writes {
+                    deliver::store_status(tx, n, *p, *at)?;
+                }
+                Ok(())
+            });
+        }
+        untied || !writes.is_empty()
     }
 
     /// Waits up to `max` and returns early when a line about a watched terminal comes (a change or a snapshot), or

@@ -723,11 +723,12 @@ pub const HEARTBEAT_GAP: Duration = Duration::from_secs(20);
 /// The wait before reconnecting after hc events dropped.
 pub const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 
-/// One terminal state on a line of hc events: its names (`name` and `address`), its state, and the time of the state
-/// ([`known_at`]).
+/// One terminal state on a line of hc events: its name and its address (a change line may give only the address), its
+/// state, and the time of the state ([`known_at`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermState {
-    pub names: Vec<String>,
+    pub name: Option<String>,
+    pub address: Option<String>,
     pub peer: Peer,
     pub at: AskedAt,
 }
@@ -762,12 +763,14 @@ fn known_at(t: &serde_json::Value, peer: Peer, read: AskedAt) -> AskedAt {
 
 fn term_state(t: &serde_json::Value, read: AskedAt) -> TermState {
     let peer = peer_of_terminal(t);
-    TermState {
-        names: ["name", "address"]
-            .iter()
-            .filter_map(|k| t.get(*k).and_then(serde_json::Value::as_str))
+    let text = |k: &str| {
+        t.get(k)
+            .and_then(serde_json::Value::as_str)
             .map(str::to_string)
-            .collect(),
+    };
+    TermState {
+        name: text("name"),
+        address: text("address"),
         peer,
         at: known_at(t, peer, read),
     }

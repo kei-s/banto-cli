@@ -29,6 +29,10 @@ connect, reconnect and heartbeat code.
   gave for the terminal; else, as before, `hc get`, or terms.status when hc does not answer. A snapshot replaces the
   states it holds; a drop or a stopped heartbeat clears them, so the wait asks hc again until the stream comes back.
   A terminal the stream never named is asked with `hc get` each round, as before.
+- A change line may give only the terminal's address (a `removed` event has empty data). The wait keeps the address
+  → name pairs of the lines that gave both and ties such a line by them. A state it still cannot tie to a name
+  clears the states it holds and wakes the round, so it falls back to `hc get`: a pushed state never keeps the wait
+  from asking hc about a change the stream did not name (found in review).
 - Messages, verify, the gate, the PR and the stop judgment are read as before (level-triggered, every round). A wait
   with no terminal to watch (`--message`, `--verify`, `--pr`, `bnt land` without workers) starts no `hc events`.
 - `spec/Mail.qnt`: the wait's stream may drop and come back (`EvDrop`, `EvBack`, steps of the environment that no

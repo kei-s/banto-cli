@@ -3416,6 +3416,53 @@ fn wait_worker_returns_on_hc_events_push() {
     }
 }
 
+/// A change line of hc events that gives only the terminal's address (a `removed` event) still reaches the wait: it
+/// is tied to the name an earlier line gave with that address, or the wait asks hc again. With a poll of 60 s, the
+/// wait returns for the ended worker long before that
+#[test]
+fn wait_worker_returns_on_hc_events_line_with_address_only() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    fs::write(s.dir.join("hc-events.live"), "").unwrap();
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "60000")
+        .args(["wait", "--worker", T, "--timeout", "30"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .dir
+            .join("hc-events.self")
+            .exists()),
+        "wait does not subscribe to hc events"
+    );
+    // the stream names the worker (working) with its address, then the worker ends: the removed line has only the
+    // address
+    s.set_status("bnt-demox-t1", "finished");
+    let lines = [
+        serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 2, "terminal": "t9",
+            "type": "status", "data": {"name": "bnt-demox-t1", "state": "live", "status": {"state": "working"}}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 3, "terminal": "t9",
+            "type": "removed", "data": {}}}),
+    ];
+    swap_in(
+        &s.dir,
+        "hc-events.push",
+        &format!("{}\n{}\n", lines[0], lines[1]),
+    );
+    let pushed = std::time::Instant::now();
+    let o = bg
+        .wait_for(Duration::from_secs(20))
+        .expect("it ends on the pushed end");
+    assert!(
+        pushed.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        pushed.elapsed()
+    );
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("ended or is gone"), "{}", o.stdout);
+}
+
 #[test]
 fn wait_role_limits() {
     let s = lab("scratch");

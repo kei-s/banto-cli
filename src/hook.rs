@@ -1336,7 +1336,7 @@ impl Watch {
     fn mirror(&mut self, terms: &[hc::TermState]) -> Res<()> {
         let mut writes: Vec<(String, Peer, context::AskedAt)> = Vec::new();
         for t in terms {
-            for n in &t.names {
+            for n in t.name.iter().chain(&t.address) {
                 if self.known.contains(n) {
                     writes.push((n.clone(), t.peer, t.at));
                 }
