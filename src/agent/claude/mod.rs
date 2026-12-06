@@ -279,6 +279,24 @@ pub fn banto_args(env: &Env) -> Res<Vec<String>> {
     ])
 }
 
+/// The claude arguments of the terminal banto that `bnt banto start` runs in the user's terminal. The plugin is the
+/// user's (installed at user scope), so only the permission mode (always auto, as for the SDK banto).
+pub fn terminal_banto_args() -> Vec<String> {
+    vec![PERMISSION_MODE_ARG.into(), PERMISSION_MODE_AUTO.into()]
+}
+
+/// The warning for `bnt banto register` of a terminal banto whose claude lacks [`SILENT_TURN_REMINDER_VAR`] (an empty
+/// value counts as missing, as in [`silent_turn_reminder_env`]): it was started by hand, not by `bnt banto start`.
+pub fn terminal_banto_warning(env: &Env) -> Option<String> {
+    if env.get(SILENT_TURN_REMINDER_VAR).is_some() {
+        return None;
+    }
+    Some(format!(
+        "Warning: this claude has no {SILENT_TURN_REMINDER_VAR}, so Claude Code may nudge it to write narration. Fix: end it and start the banto with {} banto start",
+        names::BIN
+    ))
+}
+
 /// When the claude of the banto (no role) is not in auto mode, one sentence with the current mode and how to switch.
 /// None when the hook input has no `permission_mode` (one of the Common input fields of the official hooks; some events
 /// lack it) or it is auto. Measured with Claude Code 2.1.329: SessionStart does not get it, UserPromptSubmit does.

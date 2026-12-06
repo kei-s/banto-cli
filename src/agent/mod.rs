@@ -472,6 +472,23 @@ pub fn role_args(kind: AgentKind, env: &Env, l: &Launch) -> Res<Vec<String>> {
     }
 }
 
+/// The agent's arguments for the terminal banto that `bnt banto start` runs in the user's terminal.
+pub fn terminal_banto_args(kind: AgentKind) -> Res<Vec<String>> {
+    match kind {
+        AgentKind::Claude => Ok(claude::terminal_banto_args()),
+        AgentKind::Codex => codex::banto_args(),
+    }
+}
+
+/// The warning `bnt banto register` prints when the terminal banto's agent misses a variable that `bnt banto start`
+/// gives it.
+pub fn terminal_banto_warning(kind: AgentKind, env: &Env) -> Option<String> {
+    match kind {
+        AgentKind::Claude => claude::terminal_banto_warning(env),
+        AgentKind::Codex => None,
+    }
+}
+
 /// The agent's arguments for the SDK banto (after the host's `--` and the agent's path).
 pub fn banto_args(kind: AgentKind, env: &Env) -> Res<Vec<String>> {
     match kind {

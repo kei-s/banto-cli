@@ -658,9 +658,15 @@ fn nudge_warning(env: &Env, settings: &Path, shown: &str) -> Option<String> {
     if env.get(var).is_some() || in_settings {
         return None;
     }
+    let off = super::SILENT_TURN_REMINDER_OFF;
+    let mode = format!(
+        "{} {}",
+        super::PERMISSION_MODE_ARG,
+        super::PERMISSION_MODE_AUTO
+    );
     Some(format!(
-        "Warning: {var} is not set for a terminal banto you start by hand, so Claude Code may nudge it to write narration. Fix: add \"{var}\": \"{}\" to \"env\" in {shown} (a project's .claude/settings.json cannot set it)",
-        super::SILENT_TURN_REMINDER_OFF
+        "Warning: {var} is not set for a terminal banto you start by hand, so Claude Code may nudge it to write narration. Fix: start the terminal banto with {BIN} banto start (it gives {var}={off} to that claude only), or with {var}={off} {} {mode}; \"{var}\": \"{off}\" in \"env\" of {shown} also works but applies to every session (a project's .claude/settings.json cannot set it)",
+        super::EXE
     ))
 }
 

@@ -14,12 +14,14 @@ on.
 
 ## 2. Start the banto
 
-Open an `hc` terminal (run `hc` and choose new…), go to the folder you use for the banto and start your coding
-agent. With Claude Code:
+Open an `hc` terminal (run `hc` and choose new…) and start the banto's agent:
 
 ```sh
-claude --permission-mode auto
+~/.local/share/banto/bin/bnt banto start
 ```
+
+It runs Claude Code in this terminal, in permission mode auto and in the banto home (the folder
+`~/.local/share/banto/bin/bnt banto home` prints), with `CLAUDE_CODE_SILENT_TURN_REMINDER=0` for that claude only.
 
 Ask it to run `~/.local/share/banto/bin/bnt banto register` (from its Bash tool, so that the registration has the pid of
 the agent). It prints:
