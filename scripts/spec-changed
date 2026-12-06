@@ -26,6 +26,7 @@
 # - on GitHub Actions (GITHUB_ACTIONS=true) it checks nothing: spec.yml checks every model there
 # - --all (mise run spec) runs the steps for every model and no spec-verify, with no base and on GitHub Actions too;
 #   this is the one place that writes the steps
+# - the steps of JobLife also check spec/joblife-table.itf.json against the model (scripts/joblife-table --check)
 # Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
 set -eu
 
@@ -234,6 +235,10 @@ for m in ${steps}; do
   quint typecheck "${f}"
   quint test --main="${m}Base" "${f}"
   quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "${f}"
+  # the fixture of tests/spec_joblife.rs (the table of nextOf) must be what the model gives now
+  if [ "${m}" = JobLife ]; then
+    sh "${top}/scripts/joblife-table" --check
+  fi
 done
 if [ -n "${verify}" ]; then
   # split into words for spec-verify (instance names hold no spaces)

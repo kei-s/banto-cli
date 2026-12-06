@@ -76,7 +76,7 @@ src/flow.rs flow worker sync
 src/flowcmd.rs flow worker sync
 src/sync.rs sync
 src/lifecycle.rs lifecycle guide cli
-src/jobstate.rs lifecycle message
+src/jobstate.rs lifecycle message spec_joblife
 src/records.rs lifecycle guide cli message
 src/queue.rs lifecycle cli guide hooks sdk
 src/pause.rs lifecycle cli guide hooks
@@ -172,9 +172,12 @@ scripts/latency none
 
 # The Quint models, their map and their checks: scripts/spec-changed (run after the tests) checks the models a change
 # touches, mise run spec and spec-verify check them all (mise run lint runs the map check); no test does
+# the table of nextOf that tests/spec_joblife.rs compares with jobstate::next
+spec/joblife-table.itf.json spec_joblife
 spec/* none
 scripts/spec-verify none
 scripts/spec-changed spec_changed
+scripts/joblife-table spec_joblife
 scripts/quint-evaluator none
 scripts/check-spec-map.sh none
 scripts/check-spec-jobs.sh none
