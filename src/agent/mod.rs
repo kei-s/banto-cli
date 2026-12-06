@@ -456,7 +456,10 @@ pub fn role_env(kind: AgentKind, env: &Env, role: &Role) -> Vec<String> {
 /// The `K=V` items the start environment of an SDK host gets.
 pub fn host_env(kind: AgentKind, env: &Env) -> Vec<String> {
     match kind {
-        AgentKind::Claude => vec![claude::silent_turn_reminder_env(env)],
+        AgentKind::Claude => vec![
+            claude::silent_turn_reminder_env(env),
+            claude::bg_shell_pressure_reap_env(env),
+        ],
         AgentKind::Codex => codex::role_env(env),
     }
 }
