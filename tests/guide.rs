@@ -198,28 +198,40 @@ fn banto_doc_json_commands_match_help_and_run() {
     }
 }
 
-/// The numbers of the start arguments in banto.md (the most characters of short and theme) are the ones the check
-/// uses (the wording is not looked at).
+/// The rollback steps that `bnt help stuck` and the banto's guide send the banto to (with cat) are in a guide that is
+/// shipped, so they can be read when bnt itself is broken.
 #[test]
-fn banto_doc_start_arg_limits_match_constants() {
+fn stuck_help_and_banto_doc_point_to_a_shipped_recovery_guide() {
+    let s = Sandbox::new();
+    let h = run(s.cmd().args(["help", "stuck"]), None);
+    h.ok();
+    let named = |text: &str| -> Option<String> {
+        let at = text.find("cat ~/.local/share/banto/")? + "cat ~/.local/share/banto/".len();
+        Some(
+            text[at..]
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != '`')
+                .collect(),
+        )
+    };
+    let from_help = named(&h.stdout)
+        .unwrap_or_else(|| panic!("help stuck names a guide with cat: {}", h.stdout));
     let doc = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("share/docs/banto.md"),
     )
     .unwrap();
-    let limit = |arg: &str| -> usize {
-        let line = doc
-            .lines()
-            .find(|l| l.trim_start().starts_with(&format!("- `{arg}`")))
-            .unwrap_or_else(|| panic!("banto.md has a line for {arg}"));
-        let rest = &line[line.find("up to ").expect("up to N") + "up to ".len()..];
-        rest.chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap()
-    };
-    assert_eq!(limit("<short>"), names::START_SHORT_MAX);
-    assert_eq!(limit("<theme>"), names::START_THEME_MAX);
+    assert_eq!(named(&doc).as_deref(), Some(from_help.as_str()), "banto.md");
+    assert!(
+        doc_files().contains(&from_help.as_str()),
+        "{from_help} is shipped"
+    );
+    let guide = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("share/docs")
+            .join(&from_help),
+    )
+    .unwrap();
+    assert!(guide.contains("bnt-rollback --list"), "{guide}");
 }
 
 // ---------------------------------------------------------------- next (lead)
