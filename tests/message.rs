@@ -1970,10 +1970,12 @@ fn ask_delete_by_worker_posts_question_with_block_and_keeps_path() {
     assert!(body.contains(JOB), "{body}");
     assert!(body.contains("total"), "{body}");
     assert!(body.contains("KiB"), "{body}");
-    assert!(
-        body.contains("A delete (the user runs the block below) / B keep"),
-        "{body}"
-    );
+    // the decision field names the path itself (the inbox and AskUserQuestion show only the fields, not the block)
+    let decide = body
+        .lines()
+        .find(|l| l.starts_with("- Decide:"))
+        .unwrap_or_else(|| panic!("{body}"));
+    assert!(decide.contains(&abs.display().to_string()), "{body}");
     assert!(body.contains("- Approval: none"), "{body}");
     // it reads as a decision (answer can choose it)
     let pts: String = message_col(&s, id, "decisions");
