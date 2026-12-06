@@ -117,6 +117,7 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "sdk-host/**",
         "scripts/install.sh",
         "scripts/bnt-rollback",
+        "share/docs/banto-recover.md",
         "share/docs/banto.md",
     ],
 )];

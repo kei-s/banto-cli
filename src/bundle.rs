@@ -43,6 +43,7 @@ const FILES: &[File] = &[
     embed!("sdk-host/src/host.ts", false),
     embed!("sdk-host/src/main.ts", false),
     embed!("share/docs/ask-rules.md", false),
+    embed!("share/docs/banto-recover.md", false),
     embed!("share/docs/banto.md", false),
     embed!("share/docs/brief.md", false),
     embed!("share/docs/lead-decision.md", false),
