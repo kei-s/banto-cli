@@ -119,8 +119,8 @@ pub struct Ask {
     pub conv: Option<ConvMark>,
 }
 
-/// The uuid of a conversation bubble (`--conv <uuid>`, `turn.text_uuid` and `turn.assistant_uuid` of the host's
-/// `GET /state`): the 8-4-4-4-12 hex form.
+/// The uuid of a conversation bubble (`--conv <uuid>`, or `turn.text_uuid` of the host's `GET /state`): the
+/// 8-4-4-4-12 hex form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BubbleUuid(String);
@@ -1413,8 +1413,8 @@ fn take_conv(rest: &[String], usage: &str) -> Res<(Vec<String>, Option<ConvArg>)
 
 /// The mark of `--conv` (before the write; it may ask the host). The banto's SDK conversation gives the terminal, session
 /// and generation; it must be the caller's session, and when its host answers `GET /state`, the host's session too. A
-/// bare `--conv` takes `turn.text_uuid` of the host, else `turn.assistant_uuid`. Anything else is exit 5: the mark is
-/// never dropped.
+/// bare `--conv` takes only `turn.text_uuid` of the host (the last text of the turn); with no text yet it is exit 5, so
+/// the mark never lands on the tool call. Anything else is exit 5 too: the mark is never dropped.
 fn conv_mark(
     l: &mut crate::ledger::Ledger,
     env: &Env,
@@ -1464,20 +1464,18 @@ fn conv_mark(
         ConvArg::Given(u) => u.clone(),
         ConvArg::Turn => host
             .as_ref()
-            .and_then(|h| {
-                h.text_uuid
-                    .as_deref()
-                    .and_then(BubbleUuid::parse)
-                    .or_else(|| h.assistant_uuid.as_deref().and_then(BubbleUuid::parse))
-            })
+            .and_then(|h| h.text_uuid.as_deref().and_then(BubbleUuid::parse))
             .ok_or_else(|| {
                 Fail::new(
                     Code::Guard,
                     format!(
-                        "{flag}: the host of {} gives no uuid of the current turn",
+                        "{flag}: the host of {} gives no text of the current turn",
                         c.term
                     ),
-                    format!("{BIN} {} … {flag} <uuid>", names::ASK_CMD),
+                    format!(
+                        "write the question text in the reply first, then run the same {BIN} {} … {flag} again",
+                        names::ASK_CMD
+                    ),
                 )
             })?,
     };
