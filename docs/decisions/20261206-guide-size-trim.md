@@ -28,7 +28,7 @@ not change, except that `bnt help stuck` names the new recovery guide.
   that sends the banto to `bnt help start` and `bnt help queue`. Why: those commands print the same rules, and
   `bnt start` and `bnt queue add` refuse bad arguments with exit 2 and a Fix line. One more line keeps what the two
   helps do not say: `bnt branch-rule` before `--branch`, `--mcp` and `--artifact` cannot be added later, `--surface`,
-  and that merges and installs of the same repo may run side by side while a production deploy outside
+  and that jobs that touch only `~/.claude`, and merges and installs of the same repo, may run side by side while a production deploy outside
   `scripts/install.sh` and its rollback are serial. The declaration-info bullet now points to `bnt help start`
   instead of the removed "Parallel or serial".
 - `share/docs/banto.md`, the ask-delete bullet: shortened to one line. The question body of `bnt ask-delete` already
@@ -47,6 +47,11 @@ not change, except that `bnt help stuck` names the new recovery guide.
   follows. Under `## Always ask`, the lines that `bnt help ask-rules` prints (removing an item in the config, what a
   removed item does, the list wins over CLAUDE.md, approval is only an answer with `--approve`) are dropped, and the
   first line says the command prints them.
+- `share/docs/worker.md`, the first bullet of `## Don't`: it pointed workers to the ask-rules table, which is no
+  longer shipped. It now says to keep yourself the rules that bnt does not stop by a mechanism. Why: the table is for
+  people who build bnt; the worker needs only the rule, not the list.
+- `src/delegate.rs`: `share/docs/banto-recover.md` joins `share/docs/banto.md` in the delegation approval core, so a
+  change to the moved recovery steps still cannot pass by delegation.
 
 ## Options not chosen
 
