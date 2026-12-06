@@ -326,6 +326,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
     lines.push(out.gate.line());
     lines.extend(records::overlap_notice(&out.overlaps));
     lines.extend(lifecycle::parallel_notice(&out.parallel));
+    lines.extend(out.base_warning.clone());
     if let Some(id) = from_queue {
         lines.push(format!(
             "Recorded {name} as the job started from queue {id}"

@@ -75,12 +75,45 @@ pub fn same_sha(a: &str, b: &str) -> bool {
     a == b || (a.len().min(b.len()) >= 7 && (a.starts_with(b) || b.starts_with(a)))
 }
 
-/// The default base for a new job without `--base`: the target of the repo's `refs/remotes/origin/HEAD` without
-/// `origin/` (for example master), or [`crate::limits::BASE_DEFAULT`] when the repo is not git or has no readable
-/// origin/HEAD.
-pub fn default_base(repo: &Path) -> String {
+/// The default base for a new job without `--base`, read from the repo's local `refs/remotes/origin/HEAD`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultBase {
+    /// origin/HEAD names a branch that origin has (the name without `origin/`, for example master)
+    Origin(String),
+    /// the repo is not git or has no readable origin/HEAD: [`crate::limits::BASE_DEFAULT`]
+    Fallback,
+    /// origin/HEAD names a branch that origin does not have (a stale origin/HEAD):
+    /// [`crate::limits::BASE_DEFAULT`] and a warning
+    Stale(String),
+}
+
+impl DefaultBase {
+    pub fn name(&self) -> &str {
+        match self {
+            DefaultBase::Origin(b) => b,
+            DefaultBase::Fallback | DefaultBase::Stale(_) => crate::limits::BASE_DEFAULT,
+        }
+    }
+
+    /// The warning for the user (only for a stale origin/HEAD).
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            DefaultBase::Origin(_) | DefaultBase::Fallback => None,
+            DefaultBase::Stale(b) => {
+                let r = crate::sync::REMOTE;
+                Some(format!(
+                    "Warning: {r}/HEAD points to {r}/{b}, which {r} does not have, so the base is {}. Fix it with: git remote set-head {r} --auto",
+                    crate::limits::BASE_DEFAULT
+                ))
+            }
+        }
+    }
+}
+
+/// Reads the default base of `repo` (only local refs; no fetch).
+pub fn default_base(repo: &Path) -> DefaultBase {
     let prefix = format!("refs/remotes/{}/", crate::sync::REMOTE);
-    git(repo, &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")])
+    let Some(b) = git(repo, &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")])
         .ok()
         .filter(Ran::ok)
         .and_then(|r| {
@@ -90,7 +123,19 @@ pub fn default_base(repo: &Path) -> String {
                 .filter(|b| !b.is_empty())
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| crate::limits::BASE_DEFAULT.to_string())
+    else {
+        return DefaultBase::Fallback;
+    };
+    let exists = git(
+        repo,
+        &["rev-parse", "--verify", "--quiet", &format!("{prefix}{b}")],
+    )
+    .is_ok_and(|r| r.ok());
+    if exists {
+        DefaultBase::Origin(b)
+    } else {
+        DefaultBase::Stale(b)
+    }
 }
 
 #[cfg(test)]

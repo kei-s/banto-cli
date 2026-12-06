@@ -193,9 +193,9 @@ fn start_launches_lead_with_env_settings_and_labels() {
     assert_eq!(n, 1);
 }
 
-/// Without --base the base is where origin/HEAD of the repo points (a repo whose default is master)
-#[test]
-fn start_base_defaults_to_origin_head() {
+/// Starts a repo job without --base in a repo whose origin/HEAD points to origin/`target` (the ref exists when
+/// `exists`); returns the stored base and the start output.
+fn start_with_origin_head(target: &str, exists: bool) -> (String, String) {
     let s = lc();
     let repo = s.dir.join("mrepo");
     let path = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
@@ -204,13 +204,19 @@ fn start_base_defaults_to_origin_head() {
         &repo,
         path,
         &repo,
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/master",
-        ],
+        &["commit", "-q", "--allow-empty", "-m", "c"],
     );
-    run(
+    let remote_ref = format!("refs/remotes/origin/{target}");
+    if exists {
+        git_in(&repo, path, &repo, &["update-ref", &remote_ref, "HEAD"]);
+    }
+    git_in(
+        &repo,
+        path,
+        &repo,
+        &["symbolic-ref", "refs/remotes/origin/HEAD", &remote_ref],
+    );
+    let o = run(
         fore(&s).args([
             "start",
             "--project",
@@ -220,10 +226,30 @@ fn start_base_defaults_to_origin_head() {
             "gamma-z",
         ]),
         Some("job"),
-    )
-    .ok();
+    );
+    o.ok();
     let name = s.job_name("gamma-z");
-    assert_eq!(s.job_col::<String>(&name, "base"), "master");
+    (
+        s.job_col::<String>(&name, "base"),
+        format!("{}{}", o.stdout, o.stderr),
+    )
+}
+
+/// Without --base the base is where origin/HEAD of the repo points (a repo whose default is master)
+#[test]
+fn start_base_defaults_to_origin_head() {
+    let (base, out) = start_with_origin_head("master", true);
+    assert_eq!(base, "master");
+    assert!(!out.contains("set-head"), "{out}");
+}
+
+/// A stale origin/HEAD (its target is not on origin) falls back to main and tells how to fix it
+#[test]
+fn start_base_stale_origin_head_falls_back() {
+    let (base, out) = start_with_origin_head("gone", false);
+    assert_eq!(base, "main");
+    assert!(out.contains("origin/gone"), "{out}");
+    assert!(out.contains("git remote set-head origin --auto"), "{out}");
 }
 
 #[test]
