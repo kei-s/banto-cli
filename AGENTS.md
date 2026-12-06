@@ -17,7 +17,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run lint` | `lint-rust`, `lint-sh`, `lint-guide`, `typos` (spelling; coined words in `_typos.toml`), `scripts/check-banned-words.sh` (no banned words in tracked files or paths) and `jactionlint` (the workflows) |
 | `mise run test` | `cargo nextest run` (settings in `.config/nextest.toml`) |
 | `mise run test-e2e` | `cargo nextest run --features e2e --test e2e`: the scenario tests in `tests/e2e/` |
-| `mise run spec` | the Quint models in `spec/`: `quint typecheck`, `quint test` and a short `quint run` of each (no Java) |
+| `mise run spec` | the Quint models in `spec/`: `quint typecheck`, `quint test` and a short `quint run` of each (no Java), and that `spec/joblife-table.itf.json` is what `nextOf` gives (`scripts/joblife-table` rewrites it) |
 | `mise run spec-changed [<base>]` | `scripts/spec-changed`: only the Quint models the change touches (`spec/map.txt`, changed `spec/` files): the steps of `spec` for each, then `spec-verify` of them; a change to the spec tooling runs `spec` for every model; skipped on GitHub (`spec.yml` checks every model); `--list` prints the choice |
 | `mise run spec-verify` | `scripts/spec-verify`: `quint verify` of every instance in `spec/expect.txt` (the inductive invariants, every reachable state, the broken variants); uses Java and downloads Apalache once |
 | `mise run sdk-test` | `scripts/sdk-deps` (node_modules), `node --test` and `tsc --noEmit` in `sdk-host/` (the TypeScript Agent SDK host) |
