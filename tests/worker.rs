@@ -3574,6 +3574,58 @@ fn rework_after_merge_reopens_task_and_next_asks_verify_then_merge_again() {
 }
 
 #[test]
+fn rework_after_merge_and_cleanup_reopens_task() {
+    let s = lab("repo");
+    let b = brief("true", "none", "no", None);
+    start_worker(&s, T, &b).ok();
+    let w = wt(&s, T);
+    fs::write(w.join("a.txt"), "a").unwrap();
+    git(&w, &["add", "a.txt"]);
+    git(&w, &["commit", "-q", "-m", "a"]);
+    report_with(&s, T, "STATUS: DONE\nfirst\n");
+    run(herd(&s).args(["verify", T]), None).ok();
+    run(herd(&s).args(["merge", T]), None).ok();
+    run(herd(&s).args(["cleanup", T]), None).ok();
+    assert!(s.task_col::<Option<i64>>(T, "removed_at").is_some());
+    // a rework to the merged and cleaned up task → no longer merged; next relaunches the worker (not the integration
+    // check of the old head). The terminal is gone, so the rework is recorded and not delivered (exit 6)
+    run(herd(&s).args(["post", "rework", T]), Some("fix it")).fails(6);
+    assert_eq!(s.task_col::<Option<i64>>(T, "merged_at"), None);
+    let o = run(herd(&s).args(["show", JOB, "--json"]), None);
+    o.ok();
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    let task = v["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task"] == T)
+        .unwrap()
+        .clone();
+    assert_ne!(task["state"], "merged", "{task}");
+    let n = lead_next(&s);
+    assert!(n.contains(&format!("worker {T}")), "{n}");
+    assert!(!n.contains("verify --integration"), "{n}");
+    // the relaunched worker reads the rework, commits and reports → verify and merge of the new commit
+    start_worker(&s, T, &b).ok();
+    run(bound_worker(&s, T, WORKER_SID).arg("inbox"), None).ok();
+    let n = lead_next(&s);
+    assert!(!n.contains("verify --integration"), "{n}");
+    let w = wt(&s, T);
+    fs::write(w.join("b.txt"), "b").unwrap();
+    git(&w, &["add", "b.txt"]);
+    git(&w, &["commit", "-q", "-m", "b"]);
+    report_with(&s, T, "STATUS: DONE\nsecond\n");
+    let n = lead_next(&s);
+    assert!(n.contains(&format!("verify {T}")), "{n}");
+    assert!(!n.contains("verify --integration"), "{n}");
+    run(herd(&s).args(["verify", T]), None).ok();
+    run(herd(&s).args(["merge", T]), None).ok();
+    let head = git(&w, &["rev-parse", "HEAD"]);
+    let iw = job_dir(&s).join("wt").join("_integration");
+    git(&iw, &["merge-base", "--is-ancestor", &head, "HEAD"]);
+}
+
+#[test]
 fn rework_after_merge_reopens_wave_gate_for_later_waves() {
     let s = lab("repo");
     start_worker(&s, "a", &waved(1)).ok();
