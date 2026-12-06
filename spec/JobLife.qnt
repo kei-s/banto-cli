@@ -509,3 +509,21 @@ module JobLifeWithdrawKeepsAwaiting {
   import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = 1,
     REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = true).*
 }
+
+// the table of nextOf over every input, for the differential test tests/spec_joblife.rs: one run of one step writes
+// it to spec/joblife-table.itf.json (scripts/joblife-table). REOPEN_DONE = false, as jobstate::next does today
+module JobLifeTable {
+  import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = -1,
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false) as L
+
+  pure val States = Set("none", "starting", "active", "awaiting_final", "waiting", "closing", "held", "done")
+  pure val Events = Set("Start", "FirstCall", "PostFinal", "ReadRequest", "ReadAnswerToFinal", "ReadAnswer", "ReadOther",
+    "FinishWait", "FinishBegin", "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
+    "Close", "WithdrawFinal")
+  pure val Inputs = tuples(States, Events, Set(false, true), Set(false, true))
+
+  var table: (str, str, bool, bool) -> (str, str, str)
+
+  action init = table' = Inputs.mapBy(i => L::nextOf(i._1, i._2, i._3, i._4))
+  action step = table' = table
+}

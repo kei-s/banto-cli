@@ -41,6 +41,10 @@ src/cli/finish.rs spec/JobLife.qnt
 src/records.rs spec/JobLife.qnt
 # the withdrawal of the lead's live final (T14)
 src/message.rs spec/JobLife.qnt
+# the differential test of nextOf against jobstate::next, its fixture and the script that writes it
+tests/spec_joblife.rs spec/JobLife.qnt
+spec/joblife-table.itf.json spec/JobLife.qnt
+scripts/joblife-table spec/JobLife.qnt
 
 # Approvals and the operations they let through
 src/approval.rs spec/Approval.qnt
