@@ -200,7 +200,13 @@ fn banto_register_rules() {
             .contains(&format!("previous banto terminal {BANTO_TERM}"))
     );
     run(s.banto().arg("inbox"), None).fails(3);
-    run(s.cmd().args(["banto", "start"]), None).fails(2);
+    // a terminal banto takes over with register, not start
+    run(
+        s.cmd()
+            .args(["banto", "start", &format!("--{}", names::TAKE_OVER_FLAG)]),
+        None,
+    )
+    .fails(2);
 }
 
 /// Another claude that inherited the banto's terminal ID (a pid other than the registered one) cannot run --approve.

@@ -292,6 +292,31 @@ pub fn hc_run_head(env: &Env, l: &Launch) -> Vec<String> {
     a
 }
 
+/// `bnt banto start` without `--sdk`: replaces this process with the banto's agent in the current terminal, in `cwd`,
+/// with the agent's arguments ([`agent::terminal_banto_args`]) and the banto's variables ([`agent::role_env`]). The
+/// variables reach only this agent, not the user's settings. A failed exec is exit 13.
+pub fn exec_terminal_banto(env: &Env, cwd: &Path) -> Res<()> {
+    use std::os::unix::process::CommandExt as _;
+    let kind = agent::BANTO;
+    let bin = agent::bin(kind, env)?;
+    let mut c = std::process::Command::new(&bin);
+    c.args(agent::terminal_banto_args(kind)?).current_dir(cwd);
+    for kv in agent::role_env(kind, env, &Role::Banto) {
+        if let Some((k, v)) = kv.split_once('=') {
+            c.env(k, v);
+        }
+    }
+    let e = c.exec();
+    Err(Fail::new(
+        crate::error::Code::External,
+        format!("cannot start {}: {e}", bin.display()),
+        format!(
+            "check that {} runs, then run {BIN} banto start again",
+            bin.display()
+        ),
+    ))
+}
+
 /// Starts it (`hc run --bg`); a failure is exit 13.
 pub fn launch(env: &Env, hc_path: &Path, l: &Launch) -> Res<()> {
     let bin = agent::bin(l.agent, env)?;

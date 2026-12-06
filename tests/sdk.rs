@@ -783,6 +783,56 @@ fn start_cmd(s: &Sandbox) -> std::process::Command {
     c
 }
 
+/// `banto start` without `--sdk` runs the agent in this terminal with auto mode and the nudge variable: `0` when the
+/// caller has none, the caller's value when it has one.
+#[test]
+fn banto_start_runs_terminal_banto_with_silent_reminder() {
+    let s = Sandbox::new();
+    let fake = s.dir.join("claude-term");
+    let seen = s.dir.join("claude-term.seen");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"${{{var}-unset}}\" \"$@\" > '{}'\n",
+            seen.display(),
+            var = claude::SILENT_TURN_REMINDER_VAR
+        ),
+    )
+    .unwrap();
+    make_executable(&fake);
+    let start = |value: Option<&str>| -> Vec<String> {
+        let mut c = s.cmd();
+        c.env(Tool::Claude.var(), &fake).args(["banto", "start"]);
+        if let Some(v) = value {
+            c.env(claude::SILENT_TURN_REMINDER_VAR, v);
+        }
+        run(&mut c, None).ok();
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let unset = start(None);
+    assert_eq!(unset[0], "0", "{unset:?}");
+    assert!(
+        has_pair(&unset[1..], "--permission-mode", "auto"),
+        "{unset:?}"
+    );
+    let set = start(Some("1"));
+    assert_eq!(set[0], "1", "{set:?}");
+}
+
+/// A terminal banto whose agent lacks the nudge variable is told to start with `banto start`; it still registers.
+#[test]
+fn banto_register_warns_without_silent_reminder() {
+    let s = Sandbox::new();
+    let out = run(s.banto().args(["banto", "register"]), None);
+    out.ok();
+    let want = format!("{} banto start", names::BIN);
+    assert!(out.stdout.contains(&want), "{}", out.stdout);
+}
+
 /// The value after the argument `name` (the host's arguments come after `--`, so the first one after `--`).
 fn arg_after(args: &[String], name: &str) -> Option<String> {
     let host = args.iter().position(|a| a.ends_with("bnt-sdk-host"))?;

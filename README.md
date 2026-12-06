@@ -31,8 +31,8 @@ Supported agents: Claude Code, and Codex CLI for leads, workers and reviewers in
    ([what you need first](docs/how-to/install.md#what-you-need-first)).
 2. Install the latest release with one line of `sh` ([install](docs/how-to/install.md#install-the-first-time)).
 3. Run `~/.local/share/banto/bin/bnt doctor` and follow the fix on any `NG:` line.
-4. In an `hc` terminal, start your agent (Claude Code: `claude --permission-mode auto`), have it run
-   `~/.local/share/banto/bin/bnt banto register` to become the banto, and give it a job
+4. In an `hc` terminal, run `~/.local/share/banto/bin/bnt banto start` (it starts Claude Code in auto mode in the banto
+   home), have the agent run `~/.local/share/banto/bin/bnt banto register` to become the banto, and give it a job
    ([your first job](docs/tutorial/first-job.md)).
 
 An install changes a few folders in your home; the list and how to undo each is in
