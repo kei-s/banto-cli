@@ -4,14 +4,18 @@
 //! On first use (once per process) it checks that `hc --version` starts with `hc ` and that the methods of `hc schema`
 //! (OpenRPC) have `events.subscribe` and send. The result is kept in the ledger meta, keyed by the real path (realpath)
 //! and mtime; when they are the same, later calls do not run hc (for the 100 ms of hooks). Delivery (`src/deliver.rs`)
-//! and the watcher (`src/hook.rs`) call hc through [`call`], [`get_peer`] and [`send_if_idle`].
+//! and the watcher (`src/hook.rs`) call hc through [`call`], [`get_peer`] and [`send_if_idle`]; the watcher and
+//! `bnt wait` (`src/wait.rs`) read `hc events` through [`EventStream`].
 
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::config::Config;
+use crate::context::AskedAt;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::ext::proc::{Ended, Stop, wait_limited};
@@ -714,15 +718,238 @@ pub fn run_bg(path: &Path, args: &[String]) -> Res<Called> {
     call_ok(path, &refs, RUN_TIMEOUT, "run")
 }
 
-/// Starts `hc events --json` (stdout piped, stdin and stderr null). None when it cannot start.
-pub fn spawn_events(path: &Path) -> Option<std::process::Child> {
-    Command::new(path)
+/// The gap after which the heartbeat of hc events (every 15 seconds) counts as lost.
+pub const HEARTBEAT_GAP: Duration = Duration::from_secs(20);
+/// The wait before reconnecting after hc events dropped.
+pub const RECONNECT_WAIT: Duration = Duration::from_secs(2);
+
+/// One terminal state on a line of hc events: its name and its address (a change line may give only the address), its
+/// state, and the time of the state ([`known_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TermState {
+    pub name: Option<String>,
+    pub address: Option<String>,
+    pub peer: Peer,
+    pub at: AskedAt,
+}
+
+/// One line of `hc events --json`, parsed once where it is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventLine {
+    /// the heartbeat (about every 15 seconds): the stream lives, nothing changed
+    Heartbeat,
+    /// the state of every terminal hc knows: the first line, or `missed` (hc dropped lines and sends a new snapshot;
+    /// a line of another method is taken as one too, with what terminals it has)
+    Snapshot(Vec<TermState>),
+    /// a change of one terminal (empty when the event carries no state)
+    Change(Vec<TermState>),
+    /// not JSON
+    Unreadable,
+}
+
+/// The time of the state in an hc Terminal of an events line: hc's own time of it (`finished_ms` for an ended one,
+/// `status_ms`, when its status word last changed, for a live one), else `read` (when the line was read). The state
+/// was hc's at its own time, so a store with it loses to a newer state asked for after that, however long the line
+/// waited before it was read.
+fn known_at(t: &serde_json::Value, peer: Peer, read: AskedAt) -> AskedAt {
+    let key = match peer {
+        Peer::Gone => "finished_ms",
+        Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other => "status_ms",
+    };
+    t.get(key)
+        .and_then(serde_json::Value::as_i64)
+        .map_or(read, AskedAt::of_hc)
+}
+
+fn term_state(t: &serde_json::Value, read: AskedAt) -> TermState {
+    let peer = peer_of_terminal(t);
+    let text = |k: &str| {
+        t.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    TermState {
+        name: text("name"),
+        address: text("address"),
+        peer,
+        at: known_at(t, peer, read),
+    }
+}
+
+/// Parses one line of `hc events --json` read at `read`.
+pub fn parse_event_line(line: &str, read: AskedAt) -> EventLine {
+    use serde_json::{Value, json};
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return EventLine::Unreadable;
+    };
+    let list = |ts: Option<&Value>| -> Vec<TermState> {
+        ts.and_then(Value::as_array)
+            .map(|a| a.iter().map(|t| term_state(t, read)).collect())
+            .unwrap_or_default()
+    };
+    match v.get("method").and_then(Value::as_str) {
+        Some("heartbeat") => EventLine::Heartbeat,
+        Some("event") => {
+            let p = v.get("params").cloned().unwrap_or(Value::Null);
+            let kind = p.get("type").and_then(Value::as_str).unwrap_or("");
+            let mut data = p.get("data").cloned().unwrap_or(Value::Null);
+            if let (Some(obj), Some(t)) = (data.as_object_mut(), p.get("terminal")) {
+                obj.entry("address").or_insert(t.clone());
+            }
+            if kind == "removed" {
+                data["state"] = json!("finished");
+            }
+            if kind == "removed" || data.get("status").is_some() || data.get("state").is_some() {
+                EventLine::Change(vec![term_state(&data, read)])
+            } else {
+                EventLine::Change(vec![])
+            }
+        }
+        // missed carries a new snapshot in params
+        Some(_) => EventLine::Snapshot(list(v.get("params").and_then(|p| p.get("terminals")))),
+        // the first line is a snapshot
+        None => EventLine::Snapshot(list(v.get("terminals"))),
+    }
+}
+
+/// A running `hc events --json` and the reader thread of its lines. Dropping it stops the process (kill, then wait),
+/// so no `hc events` is left after its owner returns.
+struct Events {
+    child: Child,
+    /// the lines, each with when it was read (the time of a state whose line gives none)
+    rx: Receiver<(AskedAt, String)>,
+    /// when the last line came
+    last: Instant,
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts `hc events --json` (stdout piped, stdin and stderr null) and a thread that reads its lines. None when it
+/// cannot start. `hold`: the test door between the read of a line and its time ([`names::DEV_WATCH_LINE_HOLD`]).
+fn spawn_events(path: &Path, hold: Option<PathBuf>) -> Option<Events> {
+    let mut child = Command::new(path)
         .args(["events", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()
+        .ok()?;
+    let Some(out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            if let Some(h) = &hold {
+                crate::sys::dev_hold(h);
+            }
+            if tx.send((AskedAt::now(), line)).is_err() {
+                break;
+            }
+        }
+    });
+    Some(Events {
+        child,
+        rx,
+        last: Instant::now(),
+    })
+}
+
+/// What [`EventStream::next`] heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// a line
+    Line(EventLine),
+    /// the stream dropped (hc ended) or its heartbeat stopped ([`HEARTBEAT_GAP`]): what it said may be old, so the
+    /// caller reads again; it reconnects after [`RECONNECT_WAIT`]
+    Lost,
+    /// nothing within the time (or no stream: no hc, or not reconnected yet)
+    Quiet,
+}
+
+/// The subscription to `hc events --json` that the banto's watcher and `bnt wait` share: it connects, reconnects
+/// after [`RECONNECT_WAIT`] when the stream drops, and counts a heartbeat gap over [`HEARTBEAT_GAP`] as a drop. Not
+/// connected (no hc, or between a drop and the reconnect), its owner falls back to asking hc ([`get_peer`]) or the
+/// ledger. Dropping it stops the `hc events` process.
+pub struct EventStream {
+    path: Option<PathBuf>,
+    hold: Option<PathBuf>,
+    ev: Option<Events>,
+    reconnect_at: Instant,
+}
+
+impl EventStream {
+    /// A stream of hc at `path` (None: no hc; it never connects). It connects on the first [`EventStream::next`].
+    pub fn new(path: Option<PathBuf>, hold: Option<PathBuf>) -> EventStream {
+        EventStream {
+            path,
+            hold,
+            ev: None,
+            reconnect_at: Instant::now(),
+        }
+    }
+
+    /// Whether the stream is connected now (what it said is current, up to the line in the pipe).
+    pub fn live(&self) -> bool {
+        self.ev.is_some()
+    }
+
+    /// Waits up to `max` for one line, connecting first when it is not connected and the reconnect is due. Without a
+    /// stream it sleeps up to `max`, but not past the reconnect.
+    pub fn next(&mut self, max: Duration) -> Heard {
+        if self.ev.is_none()
+            && let Some(p) = &self.path
+            && Instant::now() >= self.reconnect_at
+        {
+            self.ev = spawn_events(p, self.hold.clone());
+            self.reconnect_at = Instant::now() + RECONNECT_WAIT;
+        }
+        let heard = match self.ev.as_mut() {
+            Some(e) => match e.rx.recv_timeout(max) {
+                Ok((at, line)) => {
+                    e.last = Instant::now();
+                    Heard::Line(parse_event_line(&line, at))
+                }
+                Err(RecvTimeoutError::Timeout) => Heard::Quiet,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.stop();
+                    return Heard::Lost;
+                }
+            },
+            None => {
+                let until_reconnect = match self.path {
+                    Some(_) => self.reconnect_at.saturating_duration_since(Instant::now()),
+                    None => max,
+                };
+                std::thread::sleep(max.min(until_reconnect));
+                Heard::Quiet
+            }
+        };
+        if self
+            .ev
+            .as_ref()
+            .is_some_and(|e| e.last.elapsed() > HEARTBEAT_GAP)
+        {
+            // the heartbeat stopped: take it as a drop and reconnect at once
+            self.stop();
+            self.reconnect_at = Instant::now();
+            return Heard::Lost;
+        }
+        heard
+    }
+
+    /// Stops the `hc events` process (the next [`EventStream::next`] reconnects when it is due).
+    pub fn stop(&mut self) {
+        self.ev = None;
+    }
 }
 
 /// Stops and removes a terminal (`hc kill`, then `hc rm`). A missing or stopped one counts as success.
