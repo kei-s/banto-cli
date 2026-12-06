@@ -95,7 +95,7 @@ pub fn cmd_ask_delete(rest: &[String], env: &Env) -> Res<()> {
     })?;
     let id = r.posted.id();
     r.notes.push(format!(
-        "bnt deleted nothing. The user deletes (runs the block in message {id}). The answer goes to the lead"
+        "bnt deleted nothing. The user deletes (runs the rm -rf commands in the body of message {id}). The answer goes to the lead"
     ));
     r.next = match role {
         Role::Worker(_) => format!(
@@ -310,17 +310,40 @@ fn asker(role: &Role) -> String {
     }
 }
 
+/// Where the commands are, in words that hold without the rest of the body (the inbox and AskUserQuestion show only the
+/// decision fields). The id is not known yet when the body is built (`post_as_lead` gives it), so it names this message.
+const COMMANDS_HERE: &str = "the rm -rf commands in the body of this message";
+
+/// How many paths the Decide line names before "and N more".
+const LISTED_PATHS: usize = 3;
+
+/// The paths on one line: the first few, then "and N more".
+fn path_list(targets: &[Target]) -> String {
+    let mut s = targets
+        .iter()
+        .take(LISTED_PATHS)
+        .map(|t| one_line(&t.path.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rest = targets.len().saturating_sub(LISTED_PATHS);
+    if rest > 0 {
+        s.push_str(&format!(" and {rest} more (all in the History section)"));
+    }
+    s
+}
+
 /// The body of the question to the banto (decisions format; the block goes in the history section).
 pub fn question_body(job: &str, role: &Role, why: &str, targets: &[Target]) -> String {
     let n = targets.len();
     let who = asker(role);
     let total = total_label(targets);
+    let listed = path_list(targets);
     let mut s = format!(
         "Delete job ({BIN} {ASK_DELETE_CMD}): {who} wants to delete {n} paths (total {total}). Job {job}. \
-         bnt built this because permissions cannot delete them. bnt, the lead and the worker delete nothing. The user chooses, and if deleting, runs the block below\n\n\
+         bnt built this because permissions cannot delete them. bnt, the lead and the worker delete nothing. The user chooses, and if deleting, runs {COMMANDS_HERE}\n\n\
          ## Decision 1: delete {n} paths (total {total})?\n\
-         - Decide: whether the user deletes the {n} paths in the block below by hand\n\
-         - Options: A delete (the user runs the block below) / B keep\n\
+         - Decide: whether the user deletes these {n} paths (total {total}) by hand: {listed}\n\
+         - Options: A delete (the user runs {COMMANDS_HERE}) / B keep\n\
          - Recommend: A\n\
          - Why: {why}\n\
          - If not chosen: they stay (bnt, the lead and the worker delete nothing)\n\
