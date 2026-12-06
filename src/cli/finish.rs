@@ -52,6 +52,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} finish"))?;
     let body = read_body_opt()?.unwrap_or_default();
     let job = ctx.job_name()?.to_string();
+    l.read(|tx| lifecycle::refuse_repeated_body(tx, &ctx, &body))?;
     let Some((end, result)) = close else {
         let p = l.write(|tx| lifecycle::finish_wait(tx, &ctx, &body))?;
         println!("Waiting: {job}. Info {} to the banto", p.id());
