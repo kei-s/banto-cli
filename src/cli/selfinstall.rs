@@ -2093,7 +2093,7 @@ fn gate_check(db: &Path, id: i64, job: &str, commit: Option<(&Path, &str)>) -> R
     if crate::ext::git::same_sha(sha, &merged) {
         return Ok(());
     }
-    let base = base.unwrap_or_else(|| crate::ext::git::default_base(want));
+    let base = base.unwrap_or_else(|| crate::ext::git::default_base(want).name().to_string());
     let ancestor = |a: &str, b: &str| crate::ext::git::is_ancestor(want, a, b).unwrap_or(false);
     let on_base = [
         format!("refs/heads/{base}"),
