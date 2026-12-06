@@ -33,6 +33,9 @@ const SURFACE_SDK = 'sdk';
 /** Turns off the Claude Code nudge after silent turns (unofficial). A value the caller set is kept. */
 const SILENT_TURN_REMINDER_ENV = 'CLAUDE_CODE_SILENT_TURN_REMINDER';
 const SILENT_TURN_REMINDER_OFF = '0';
+/** Stops Claude Code from killing idle background shells under memory pressure. A value the caller set is kept. */
+const BG_SHELL_PRESSURE_REAP_ENV = 'CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP';
+const BG_SHELL_PRESSURE_REAP_OFF = '1';
 /** The role that may use POST /run and gets the tick timer */
 const RUN_ROLE = 'banto';
 /** The `error` of an SDK assistant message on the usage limit (SDKAssistantMessageError, as in the StopFailure hook) */
@@ -316,6 +319,7 @@ function buildEnv(env: Env): Env {
   for (const k of DROP_ENV) delete out[k];
   out[SURFACE_ENV] = SURFACE_SDK;
   if (!out[SILENT_TURN_REMINDER_ENV]) out[SILENT_TURN_REMINDER_ENV] = SILENT_TURN_REMINDER_OFF;
+  if (!out[BG_SHELL_PRESSURE_REAP_ENV]) out[BG_SHELL_PRESSURE_REAP_ENV] = BG_SHELL_PRESSURE_REAP_OFF;
   return out;
 }
 

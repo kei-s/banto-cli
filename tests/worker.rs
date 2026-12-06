@@ -248,6 +248,28 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     ));
 }
 
+/// The worker's claude gets the variable that stops the reap of idle background shells under memory pressure, and a
+/// value the caller has is passed as it is (an hc terminal does not inherit the caller's environment).
+#[test]
+fn worker_claude_keeps_background_shells_under_memory_pressure() {
+    let var = claude::BG_SHELL_PRESSURE_REAP_VAR;
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("echo ok", "none", "no", None)).ok();
+    let a = s.hc_run_args(0);
+    assert!(a.contains(&format!("{var}=1")), "{a:?}");
+}
+
+#[test]
+fn worker_claude_gets_the_callers_own_pressure_reap_value() {
+    let var = claude::BG_SHELL_PRESSURE_REAP_VAR;
+    let s = lab("scratch");
+    s.write_brief(T, &brief("echo ok", "none", "no", None));
+    run(herd(&s).env(var, "0").args(["worker", T]), None).ok();
+    let a = s.hc_run_args(0);
+    assert!(a.contains(&format!("{var}=0")), "{a:?}");
+    assert!(!a.contains(&format!("{var}=1")), "{a:?}");
+}
+
 #[test]
 fn worker_brief_missing_or_malformed_is_exit_5() {
     let s = lab("scratch");
