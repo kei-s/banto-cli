@@ -32,6 +32,7 @@ test('env drops api keys and cloud routes and keeps HOME', async (t) => {
   assert.equal(env.KEEP_ME, 'yes');
   assert.equal(env.BANTO_SURFACE, 'sdk');
   assert.equal(env.CLAUDE_CODE_SILENT_TURN_REMINDER, '0');
+  assert.equal(env.CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP, '1');
 });
 
 test('stops before first turn when apiKeySource is not none', async (t) => {

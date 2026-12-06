@@ -74,6 +74,13 @@ pub const PROMPT_CACHE_TTL_5M: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m";
 pub const SILENT_TURN_REMINDER_VAR: &str = "CLAUDE_CODE_SILENT_TURN_REMINDER";
 pub const SILENT_TURN_REMINDER_OFF: &str = "0";
 
+/// The env that stops Claude Code from killing an idle session's background shells when the OS reports critical memory
+/// pressure, and the value `bnt` gives each claude it starts: a lead's background `bnt wait` or `bnt land` must keep
+/// running (`docs/decisions/20261206-bg-shell-pressure-reap.md`). Claude Code reads it at start (1, true, yes and on
+/// mean on). A value the caller already has is passed as it is.
+pub const BG_SHELL_PRESSURE_REAP_VAR: &str = "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP";
+pub const BG_SHELL_PRESSURE_REAP_OFF: &str = "1";
+
 /// The name of the Claude Code plugin that carries the hooks of `bnt` (`name` in
 /// share/plugin/.claude-plugin/plugin.json).
 pub const PLUGIN_NAME: &str = "banto";
@@ -186,6 +193,8 @@ pub fn role_env(env: &Env, role: &Role) -> Vec<String> {
     let mut a = vec![NO_PROMPT_SUGGESTION.to_string()];
     // stop the built-in nudge (silent_turn_reminder): it conflicts with the [output] rule of not writing narration
     a.push(silent_turn_reminder_env(env));
+    // keep the background `bnt wait` / `bnt land` alive under memory pressure
+    a.push(bg_shell_pressure_reap_env(env));
     if let Some(ttl) = prompt_cache_ttl(role) {
         a.push(ttl.into());
     }
@@ -196,10 +205,18 @@ pub fn role_env(env: &Env, role: &Role) -> Vec<String> {
 /// (silent_turn_reminder). An hc terminal does not inherit the parent's environment, so a value the caller gives is
 /// passed (the user's explicit value wins); otherwise the value that stops it.
 pub fn silent_turn_reminder_env(env: &Env) -> String {
-    let v = env
-        .get(SILENT_TURN_REMINDER_VAR)
-        .unwrap_or(SILENT_TURN_REMINDER_OFF);
-    format!("{SILENT_TURN_REMINDER_VAR}={v}")
+    caller_or(env, SILENT_TURN_REMINDER_VAR, SILENT_TURN_REMINDER_OFF)
+}
+
+/// The `K=V` for the `env` of every claude that bnt starts (role terminals, SDK hosts) that stops the reap of idle
+/// background shells under memory pressure. A value the caller gives is passed, like [`silent_turn_reminder_env`].
+pub fn bg_shell_pressure_reap_env(env: &Env) -> String {
+    caller_or(env, BG_SHELL_PRESSURE_REAP_VAR, BG_SHELL_PRESSURE_REAP_OFF)
+}
+
+/// `var=<the caller's value>`, or `var=value` when the caller has none.
+fn caller_or(env: &Env, var: &str, value: &str) -> String {
+    format!("{var}={}", env.get(var).unwrap_or(value))
 }
 
 /// The claude arguments after the start text: model, permissions, hooks, the tool limits, MCP, extra folders. A lead
