@@ -151,7 +151,8 @@ fn job_json(conn: &Connection, r: &JobFull, allow: &Allow) -> Res<Value> {
 }
 
 /// Every column of tasks, the state ([`guide::TaskState`]: state, state_label) and the report, in wave and name order.
-fn tasks_json(conn: &Connection, root: &Path, r: &JobFull) -> Res<Vec<Value>> {
+/// `with_goal` adds goal (the GOAL of the brief, [`guide::brief_goal`]; null when it cannot be read) for `show <job>`.
+fn tasks_json(conn: &Connection, root: &Path, r: &JobFull, with_goal: bool) -> Res<Vec<Value>> {
     let mut out = Vec::new();
     for row in records::list_tasks(conn, &r.name)? {
         let (report_sha, verify_head): (Option<String>, Option<String>) = conn.query_row(
@@ -181,6 +182,9 @@ fn tasks_json(conn: &Connection, root: &Path, r: &JobFull) -> Res<Vec<Value>> {
         let st = guide::task_state_word(conn, root, r, row)?;
         v["state"] = json!(st.word());
         v["state_label"] = json!(st.label());
+        if with_goal {
+            v["goal"] = json!(guide::brief_goal(root, &r.name, &task));
+        }
         out.push(v);
     }
     Ok(out)
@@ -376,7 +380,7 @@ pub fn status(conn: &Connection, root: &Path, s: &Summary, o: StatusOpts) -> Res
         ] {
             x[k] = extra[k].clone();
         }
-        x["tasks"] = json!(tasks_json(conn, root, &full)?);
+        x["tasks"] = json!(tasks_json(conn, root, &full, false)?);
         x["terms"] = json!(terms_json(conn, &r.name)?);
         jobs.push(x);
     }
@@ -414,7 +418,7 @@ pub fn show_job(conn: &Connection, root: &Path, name: &str, all_events: bool) ->
         "job".into(),
         job_json(conn, &full, &Allow::read(conn, name)?)?,
     );
-    v.insert("tasks".into(), json!(tasks_json(conn, root, &full)?));
+    v.insert("tasks".into(), json!(tasks_json(conn, root, &full, true)?));
     v.insert("terms".into(), json!(terms_json(conn, name)?));
     let declare = records::get_declare(conn, name)?.map(|d| {
         json!({

@@ -199,6 +199,7 @@ The one exception is `show a<N>` (a ledger question): it reads only but exits `1
 Source: `src/lifecycle.rs` `enum Outcome`. The ledger value `jobs.result` is the same word.
 
 - The JSON `result` is the same word as `outcome` (`src/jsonout.rs` `result_word`; a value bnt cannot read is passed through as is). Read `outcome`
+- `goal` (only in `tasks[]` of `show <job> --json`, not `status --json`) is the GOAL of the task's brief (`briefs/<task>.md`, the text after `GOAL:` on one line), read with the same reader as `bnt worker`; `null` when the brief cannot be read. Source: `src/guide.rs` `brief_goal`
 - `state_label` (jobs and tasks) is English human text (`active`, `awaiting final`, `not started`, ...; `docs/contributing/i18n-glossary.md`). Match on `state`, not on the label
 
 ## Message objects
@@ -216,6 +217,8 @@ Each place adds only its own keys:
 | `show <message id> --json` `message` | `body`, `approve` (array or `null`), `wait_ok`, `sections` |
 
 `decisions` is the decisions as JSON (an answer with `--choice` keeps its `{"choice": …}`). When the message has none (or they cannot be read), `decisions` is `[]` in all three places, never `null`; check `len(decisions) == 0`.
+
+Each decision of a question or final has `n`, `title`, `decide`, `options`, `recommend`, `reason`, `if_not`, `approve`, `recommend_index`, `undo` and `unverified`. `undo` (how the choice can be undone) and `unverified` (what was not checked for it) are strings from the optional `- Undo:` and `- Unverified:` lines, `null` when not written (and for older messages). Source: `src/decisions.rs` `Decision`.
 
 `sections` (only in `show <message id> --json`) is the list sections of the body: `{"work": [string], "checks": [string], "next_candidates": [{"title", "why", "job"}], "history": [string]}`. Each string is one top-level `- ` item of `## Work`, `## Checks` or `## History` without the dash (an indented line joins its item); `next_candidates` is the `## Next candidates` section (`[]` when it cannot be read). A missing section is `[]`, for any kind of message. A final must have at least one Work and one Checks item; older messages may have none. Source: `src/decisions.rs` `sections`.
 

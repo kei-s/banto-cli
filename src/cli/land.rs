@@ -949,9 +949,9 @@ impl Land<'_> {
         let merged: Vec<&records::TaskRow> =
             tasks.iter().filter(|t| t.merged_at.is_some()).collect();
         for t in &merged {
-            out.push(match workers::load_brief(&self.root, &job, &t.task) {
-                Ok((b, _)) => format!("- {}: {}", t.task, one_line(&b.goal)),
-                Err(_) => format!("- {}", t.task),
+            out.push(match guide::brief_goal(&self.root, &job, &t.task) {
+                Some(goal) => format!("- {}: {goal}", t.task),
+                None => format!("- {}", t.task),
             });
         }
         out.push(names::CHECKS_HEAD.into());
@@ -1251,11 +1251,6 @@ fn sync_line(o: &sync::SyncOut) -> String {
         None => {}
     }
     v.join("; ")
-}
-
-/// A text on one line (the lines of a multi-line brief value joined with spaces).
-fn one_line(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The item of the final draft's checks section for the last VERIFY of a task or the integration

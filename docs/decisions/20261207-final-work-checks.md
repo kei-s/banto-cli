@@ -25,12 +25,19 @@ somewhere in a final, if at all.
   (the last VERIFY of each merged task and of the integration, with passed or failed). After an answer from the banto
   to an earlier question or final of the job, the first `## History` item is a placeholder for what changed after that
   answer.
+- A decision may have two optional fields, `- Undo:` (whether and how the choice can be undone) and `- Unverified:`
+  (what was not checked for it); the Japanese names `戻し方` and `未確認` are read too. They are stored in the decisions
+  JSON as `undo` and `unverified` (`null` when not written and for older messages).
+- `tasks[]` of `bnt show <job> --json` gets `goal`: the GOAL of the task's brief, read with the same reader as
+  `bnt worker` and the land draft (`guide::brief_goal`); `null` when the brief cannot be read. `status --json` does not
+  read briefs.
 - The other task of this job: `bnt ask show a<N> --json` of a question gives the decision fields (title, decide,
   recommend, reason, if_not, approve).
 
 ### Guide changes
 
-- `share/docs/lead-decision.md` gets three rules: write every decision, Work, Checks and History item for a reader who
+- `share/docs/lead-decision.md` gets one line on `- Undo:` and `- Unverified:` (write Undo when the choice is hard to
+  undo or the undo is not obvious), and three rules: write every decision, Work, Checks and History item for a reader who
   has not followed the job; Work says what changed and why, Checks says what was checked and what was not (and the
   order of the sections); after an answer, the first History item says what changed in response to it.
 - Why it cannot be a command, a hook or a check: whether a sentence is plain enough for a reader who does not know the

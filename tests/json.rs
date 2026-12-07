@@ -369,7 +369,7 @@ const OPEN_MESSAGE_EXTRA: &[&str] = &[
 ];
 
 /// The keys that message of show <message ID> --json adds
-const MESSAGE_EXTRA: &[&str] = &["body", "approve", "wait_ok"];
+const MESSAGE_EXTRA: &[&str] = &["body", "approve", "wait_ok", "sections"];
 
 fn open_message_keys() -> std::collections::BTreeSet<String> {
     let mut k = set(MESSAGE_COMMON_KEYS);
@@ -452,13 +452,13 @@ fn status_json_all_no_hc_keys_and_read_only() {
     assert_eq!(om[0]["needs_answer"], true);
     assert_eq!(om[0]["first_line"], "I want to ask");
     // the decisions have every item, the same as show <message ID> --json (old messages too have approve (null: not
-    // written) and recommend_index)
+    // written), recommend_index, undo and unverified)
     assert_eq!(
         om[0]["decisions"],
         serde_json::json!([{
             "n": 1, "title": "Title1", "decide": "what", "options": ["Plan A", "Plan B"],
             "recommend": "Plan A", "reason": "fast", "if_not": "go with Plan A",
-            "approve": null, "recommend_index": null
+            "approve": null, "recommend_index": null, "undo": null, "unverified": null
         }])
     );
     for p in om[0]["decisions"].as_array().unwrap() {
@@ -578,7 +578,7 @@ fn show_job_json() {
     );
     assert_eq!(v["job"]["name"], JOB);
     for t in v["tasks"].as_array().unwrap() {
-        assert_eq!(keys(t), set(TASK_KEYS));
+        assert_eq!(keys(t), set(&[TASK_KEYS, &["goal"]].concat()));
     }
     for t in v["terms"].as_array().unwrap() {
         assert_eq!(keys(t), set(TERM_KEYS));
@@ -963,6 +963,8 @@ const DECISION_KEYS: &[&str] = &[
     "if_not",
     "approve",
     "recommend_index",
+    "undo",
+    "unverified",
 ];
 
 fn decision_body(options: &str, recommend: &str, extra: &str, history: &str) -> String {
@@ -987,6 +989,45 @@ fn show_message_gives_final_sections() {
             "history": ["First try failed", "Second try passed"],
         })
     );
+}
+
+/// tasks[] of show <job> --json has goal: the GOAL of the task's brief, null without a readable brief
+#[test]
+fn show_job_tasks_have_brief_goal() {
+    let s = fixture();
+    s.write_brief(
+        "b",
+        "GOAL: Make the list page\n  load faster\nSCOPE: src/\nACCEPTANCE:\n- fast\nVERIFY: true\nREVIEW: no\n",
+    );
+    let v = read_only(&s, &["show", JOB, "--json"]);
+    let goal = |name: &str| {
+        v["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["task"] == name)
+            .unwrap()["goal"]
+            .clone()
+    };
+    assert_eq!(goal("b"), "Make the list page load faster");
+    assert_eq!(goal("c"), Value::Null);
+}
+
+/// The optional "- Undo:" and "- Unverified:" of a final's decision reach show <message ID> --json
+#[test]
+fn show_message_gives_decision_undo_and_unverified() {
+    let s = Sandbox::seeded();
+    let body = decision_body(
+        "merge / wait",
+        "merge",
+        "- Undo: revert the PR\n- Unverified: the phone screen\n",
+        "",
+    );
+    let id = run(s.lead().args(["post", "final"]), Some(&body)).message_id();
+    let shown = read_only(&s, &["show", &id.to_string(), "--json"]);
+    let d = &shown["message"]["decisions"][0];
+    assert_eq!(d["undo"], "revert the PR", "{d}");
+    assert_eq!(d["unverified"], "the phone screen", "{d}");
 }
 
 /// approve and recommend_index of the decisions come out in the same shape in the ledger, show <message ID> --json and
@@ -1460,7 +1501,12 @@ fn task_states_and_report() {
             .unwrap()
             .iter()
             .map(|t| {
-                assert_eq!(keys(t), set(TASK_KEYS), "{t}");
+                let want_keys = if args[0] == "status" {
+                    set(TASK_KEYS)
+                } else {
+                    set(&[TASK_KEYS, &["goal"]].concat())
+                };
+                assert_eq!(keys(t), want_keys, "{t}");
                 (
                     t["task"].as_str().unwrap().to_string(),
                     t["state"].as_str().unwrap().to_string(),

@@ -9,6 +9,8 @@
 //! - If not chosen: …
 //! - Approval: merge, install (optional; without it, taken from `--approve X` in the options; "none" is [], and
 //!   "none (a note)" is fine too; with neither, the decisions JSON has `"approve": null`)
+//! - Undo: how the choice can be undone (optional)
+//! - Unverified: what was not checked for this decision (optional)
 //!
 //! ## Work
 //! - what was changed, in plain words (required for final, at least one item; optional for question)
@@ -24,7 +26,7 @@
 //! list sections for `show <message ID> --json`.
 //!
 //! The Japanese words are read the same way (`## 判断点 N: 題`, `## 経緯・試験詳細`, `- 決めること:`, `- 選択肢:`,
-//! `- 推奨:`, `- 理由:`, `- 選ばない場合:`, `- 要る承認:`, `なし` for none). The decisions JSON in the ledger does not
+//! `- 推奨:`, `- 理由:`, `- 選ばない場合:`, `- 要る承認:`, `- 戻し方:`, `- 未確認:`, `なし` for none). The decisions JSON in the ledger does not
 //! depend on the language.
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +40,7 @@ pub const HISTORY_HEAD: &str = "## History";
 pub const MAX_OPTIONS: usize = 3;
 
 /// The fix for the format, in one line.
-pub const FORMAT_FIX: &str = "Format: under \"## Decision N: title\" write \"- Decide:\", \"- Options: A / B\", \"- Recommend:\", \"- Why:\" and \"- If not chosen:\" (optionally \"- Approval: merge, install\" when an approval is needed, \"- Approval: none\" when not), then \"## Work\" and \"## Checks\" (each a list of \"- \" items; required for final), optional \"## Readers\" and \"## Next candidates\", and end with \"## History\"";
+pub const FORMAT_FIX: &str = "Format: under \"## Decision N: title\" write \"- Decide:\", \"- Options: A / B\", \"- Recommend:\", \"- Why:\" and \"- If not chosen:\" (optionally \"- Approval: merge, install\" when an approval is needed, \"- Approval: none\" when not, \"- Undo:\" and \"- Unverified:\"), then \"## Work\" and \"## Checks\" (each a list of \"- \" items; required for final), optional \"## Readers\" and \"## Next candidates\", and end with \"## History\"";
 
 /// How the optional "- Approval:" of a decision says that no approval is needed, in Japanese.
 pub const APPROVE_NONE_JA: &str = "なし";
@@ -124,6 +126,12 @@ pub struct Decision {
     /// the number of the option the recommendation points to (from 1); None when it cannot be tied, and for old messages
     #[serde(default)]
     pub recommend_index: Option<u32>,
+    /// whether and how the choice can be undone (the optional "- Undo:"); None when not written and for old messages
+    #[serde(default)]
+    pub undo: Option<String>,
+    /// what was not checked for this decision (the optional "- Unverified:"); None when not written and for old messages
+    #[serde(default)]
+    pub unverified: Option<String>,
 }
 
 impl Decision {
@@ -161,29 +169,33 @@ impl From<String> for ParseError {
     }
 }
 
-/// The five required fields (the first [`REQUIRED`]) and the optional "Approval".
-const FIELDS: [(&str, &str); 6] = [
+/// The five required fields (the first [`REQUIRED`]) and the optional "Approval", "Undo" and "Unverified".
+const FIELDS: [(&str, &str); 8] = [
     ("decide", "決めること"),
     ("options", "選択肢"),
     ("recommend", "推奨"),
     ("reason", "理由"),
     ("if_not", "選ばない場合"),
     ("approve", "要る承認"),
+    ("undo", "戻し方"),
+    ("unverified", "未確認"),
 ];
 /// The field names in error texts (in the order of [`FIELDS`]; the English words).
-const FIELD_NAMES: [&str; 6] = [
+const FIELD_NAMES: [&str; 8] = [
     "Decide",
     "Options",
     "Recommend",
     "Why",
     "If not chosen",
     "Approval",
+    "Undo",
+    "Unverified",
 ];
 const REQUIRED: usize = 5;
 /// Other names of the fields (other name, position in [`FIELDS`]). A decision written with the old guide wording
 /// "選ばない場合の影響" is read too. The shown names and error texts keep the names of [`FIELDS`]. The English words are
 /// other names too, compared in any case.
-const ALIASES: [(&str, usize); 7] = [
+const ALIASES: [(&str, usize); 9] = [
     ("選ばない場合の影響", 4),
     ("Decide", 0),
     ("Options", 1),
@@ -191,6 +203,8 @@ const ALIASES: [(&str, usize); 7] = [
     ("Why", 3),
     ("If not chosen", 4),
     ("Approval", 5),
+    ("Undo", 6),
+    ("Unverified", 7),
 ];
 
 /// The position in [`FIELDS`] of a field name (other names too).
@@ -208,11 +222,11 @@ fn field_index(key: &str) -> Option<usize> {
 struct Draft {
     n: u32,
     title: String,
-    fields: [Option<String>; 6],
+    fields: [Option<String>; 8],
     last: Option<usize>,
     /// the options listed as bullets under an empty "- Options:" (one bullet = one option)
     bullets: Vec<String>,
-    /// closed by an empty line after "- Approval:" (up to the next field, lines that are not fields are skipped as prose and
+    /// closed by an empty line after "- Approval:", "- Undo:" or "- Unverified:" (up to the next field, lines that are not fields are skipped as prose and
     /// not added to the value)
     prose: bool,
 }
@@ -253,6 +267,9 @@ fn finish(mut d: Draft) -> Result<Decision, ParseError> {
         }
     }
     let explicit = fields.next().flatten();
+    let mut optional = fields.map(|v| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+    let undo = optional.next().flatten();
+    let unverified = optional.next().flatten();
     let options: Vec<String> = if bullets.is_empty() {
         vals[1].split(" / ").map(|s| s.trim().to_string()).collect()
     } else {
@@ -283,6 +300,8 @@ fn finish(mut d: Draft) -> Result<Decision, ParseError> {
         if_not: it.next().unwrap_or_default(),
         approve,
         recommend_index,
+        undo,
+        unverified,
     })
 }
 
@@ -548,7 +567,7 @@ pub fn parse(body: &str, require_history: bool) -> Result<Vec<Decision>, ParseEr
         if t.is_empty() {
             // the value of "- Approval:" ends at an empty line, so a later paragraph or bullet list (examples and the like) does not
             // mix into it
-            if d.last == Some(APPROVE) {
+            if d.last.is_some_and(|i| i >= APPROVE) {
                 d.last = None;
                 d.prose = true;
             }
@@ -799,8 +818,9 @@ mod tests {
             crate::readers::SECTION_HEAD_JA
         );
         assert_eq!(parse(&body, true).unwrap(), parse(OK, true).unwrap());
-        // an unknown heading is still refused
-        let body = format!("{head}## 何か\n\n{HISTORY_HEAD_JA}{tail}");
+        // an unknown heading inside a decision is still refused
+        let (head, tail) = OK.split_once(crate::names::WORK_HEAD).unwrap();
+        let body = format!("{head}## 何か\n\n{}{tail}", crate::names::WORK_HEAD);
         assert!(parse(&body, true).is_err());
     }
 

@@ -426,6 +426,7 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
    \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each (post final refuses a body without them).
    The draft fills them from the ledger: rewrite each item for a reader who has not followed the job (how: {decision_doc})
    A decision that needs approvals may have \"- Approval: merge, install\" (\"{none}\" if none; without it, taken from the options' --approve X. Unknown values: exit 2)
+   A decision may also have \"- Undo:\" (whether and how the choice can be undone) and \"- Unverified:\" (what was not checked for it); both optional
    A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
    final-ready's next (and {BIN} cleanup <task> of scratch) shows the origin/<base> progress since the oldest attempt started
    (commit count and changed files). If related files are there, read them and write it in a decision of final
@@ -1742,6 +1743,13 @@ pub struct Unstarted {
 /// Whether the brief was dropped (`bnt task drop`), from [`names::OP_BRIEF_DROP`] in events.
 pub fn brief_dropped(conn: &Connection, job: &str, task: &str) -> Res<bool> {
     crate::events::has_task_note(conn, job, names::OP_BRIEF_DROP, task)
+}
+
+/// The GOAL of `briefs/<task>.md` on one line (its lines joined with spaces), read with [`crate::workers::load_brief`]
+/// like `bnt worker`; None when the brief cannot be read. The land final draft and `show <job> --json` use it.
+pub fn brief_goal(root: &Path, job: &str, task: &str) -> Option<String> {
+    let (b, _) = crate::workers::load_brief(root, job, task).ok()?;
+    Some(b.goal.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// The `<task>.md` files of briefs/ (only names in task name form; README and the like do not count) that tasks of the
