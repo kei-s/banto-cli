@@ -124,10 +124,11 @@ case $cmd in
       printf '{"terminals":[%s]}\n' "$out"
     fi ;;
   run)
-    # write the arguments one per line to hc-run.<n>.args and make the --name terminal idle
+    # write the arguments one per line to hc-run.<n>.args and make the --name terminal idle; put writes the file whole,
+    # so a test that sees hc-run.<n>.args never reads it half written
     n=0
     for f in "$D"/hc-run.*.args; do [ -f "$f" ] && n=$((n + 1)); done
-    for a in "$@"; do printf '%s\n' "$a"; done > "$D/hc-run.$n.args"
+    put "$D/hc-run.$n.args" "$(printf '%s\n' "$@")"
     name=; htab=; hspace=; labels=
     while [ $# -gt 0 ]; do
       case $1 in
