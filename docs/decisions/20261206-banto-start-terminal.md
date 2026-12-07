@@ -1,6 +1,6 @@
 # bnt banto start starts the terminal banto
 
-Date: 2026-12-06. PR: #<n>
+Date: 2026-12-06. PR: #107
 
 ## Context
 

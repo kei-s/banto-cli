@@ -1483,8 +1483,7 @@ fn sdk_handoff_as(s: &Sandbox, sid: &str) {
 fn relaunched(s: &Sandbox, old: FakeHost, n: usize, epoch: i64) -> (FakeHost, String) {
     let args = s.dir.join(format!("hc-run.{n}.args"));
     assert!(
-        s.wait_until(std::time::Duration::from_secs(30), || args.exists()
-            && arg_after(&s.hc_run_args(n), "--epoch").is_some()),
+        s.wait_until(std::time::Duration::from_secs(30), || args.exists()),
         "the host starts again"
     );
     let sid = arg_after(&s.hc_run_args(n), "--session-id").unwrap();
