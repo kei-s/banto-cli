@@ -1472,14 +1472,28 @@ fn reopen_passes_the_project_records_folder_to_the_lead() {
 /// Holds the job with `held`, reopens it and reads the request with the new lead; returns the command of the new lead.
 fn hold_and_reopen(s: &Sandbox, held: &str) -> impl Fn() -> Command {
     run(
-        herd(s).args(["finish", "hold", "--result", "abort"]),
+        s.trace_redeliver(&mut herd(s))
+            .args(["finish", "hold", "--result", "abort"]),
         Some(held),
     )
     .ok();
-    run(fore(s).args(["reopen", JOB]), Some("go on with it")).ok();
+    // reopen posts to the lead before its new session is bound, so the call ends by handing that message to a
+    // redelivery child, which writes its delivery event later
+    run(
+        s.trace_redeliver(&mut fore(s)).args(["reopen", JOB]),
+        Some("go on with it"),
+    )
+    .ok();
     let nb = s.bind_of(LEAD_TERM);
     s.session_start("lead", JOB, None, &nb, "sid-2");
-    run(herd_as(s, JOB, &nb, "sid-2").args(["inbox"]), None).ok();
+    run(
+        s.trace_redeliver(&mut herd_as(s, JOB, &nb, "sid-2"))
+            .args(["inbox"]),
+        None,
+    )
+    .ok();
+    // the callers count the ledger rows from here, so every child has written its record
+    s.wait_redelivers_done();
     assert_eq!(s.state(JOB), "active");
     move || herd_as(s, JOB, &nb, "sid-2")
 }
