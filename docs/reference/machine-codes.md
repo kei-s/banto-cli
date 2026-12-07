@@ -213,9 +213,11 @@ Each place adds only its own keys:
 |---|---|
 | `status --json` `open_messages[]` | `job_state`, `ask`, `last_ask`, `ask_state`, `ask_answered_at`, and `body` with `--with-body` |
 | `show <job> --json` `messages[]` | none |
-| `show <message id> --json` `message` | `body`, `approve` (array or `null`), `wait_ok` |
+| `show <message id> --json` `message` | `body`, `approve` (array or `null`), `wait_ok`, `sections` |
 
 `decisions` is the decisions as JSON (an answer with `--choice` keeps its `{"choice": …}`). When the message has none (or they cannot be read), `decisions` is `[]` in all three places, never `null`; check `len(decisions) == 0`.
+
+`sections` (only in `show <message id> --json`) is the list sections of the body: `{"work": [string], "checks": [string], "next_candidates": [{"title", "why", "job"}], "history": [string]}`. Each string is one top-level `- ` item of `## Work`, `## Checks` or `## History` without the dash (an indented line joins its item); `next_candidates` is the `## Next candidates` section (`[]` when it cannot be read). A missing section is `[]`, for any kind of message. A final must have at least one Work and one Checks item; older messages may have none. Source: `src/decisions.rs` `sections`.
 
 ## Message `wake`
 

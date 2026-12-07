@@ -177,7 +177,7 @@ pub fn sync(w: &mut World) {
 
 /// A final that asks for the merge approval.
 pub fn final_post(w: &mut World) {
-    let body = "Made the PR. May it be merged?\n\n## Decision 1: merge\n- Decide: whether to merge the PR\n- Options: A: merge (--approve merge) / B: hold\n- Recommend: A\n- Why: the integration verify passed\n- If not chosen: hold\n- Approval: merge\n\n## History\nscenario test\n";
+    let body = "Made the PR. May it be merged?\n\n## Decision 1: merge\n- Decide: whether to merge the PR\n- Options: A: merge (--approve merge) / B: hold\n- Recommend: A\n- Why: the integration verify passed\n- If not chosen: hold\n- Approval: merge\n\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\nscenario test\n";
     post_final(w, body);
 }
 

@@ -78,7 +78,7 @@ impl D {
     /// A final whose decision needs the approval `want`.
     fn final_(&self, want: &str) -> i64 {
         let body = format!(
-            "Background\n\n## Decision 1: Merge\n- Decide: whether to merge\n- Options: merge / do not\n- Recommend: merge\n- Why: done\n- If not chosen: merge\n- Approval: {want}\n\n## History\ntests passed\n"
+            "Background\n\n## Decision 1: Merge\n- Decide: whether to merge\n- Options: merge / do not\n- Recommend: merge\n- Why: done\n- If not chosen: merge\n- Approval: {want}\n\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n"
         );
         run(
             self.s

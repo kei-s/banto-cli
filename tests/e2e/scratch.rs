@@ -56,7 +56,7 @@ fn final_scratch(w: &mut World) {
         "- a scratch artifact goes in reports/\n",
     )
     .unwrap();
-    let body = "Put the findings in reports/t1.out.md. May the job close with this artifact?\n\n## Decision 1: artifact\n- Decide: whether to close with the artifact\n- Options: A: close / B: look again\n- Recommend: A\n- Why: verify passed\n- If not chosen: look again\n- Approval: none\n\n## History\nscenario test\n";
+    let body = "Put the findings in reports/t1.out.md. May the job close with this artifact?\n\n## Decision 1: artifact\n- Decide: whether to close with the artifact\n- Options: A: close / B: look again\n- Recommend: A\n- Why: verify passed\n- If not chosen: look again\n- Approval: none\n\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\nscenario test\n";
     post_final(w, body);
 }
 

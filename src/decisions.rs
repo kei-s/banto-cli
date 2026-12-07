@@ -10,9 +10,18 @@
 //! - Approval: merge, install (optional; without it, taken from `--approve X` in the options; "none" is [], and
 //!   "none (a note)" is fine too; with neither, the decisions JSON has `"approve": null`)
 //!
+//! ## Work
+//! - what was changed, in plain words (required for final, at least one item; optional for question)
+//!
+//! ## Checks
+//! - how it was checked, and what was not (required for final like Work)
+//!
 //! ## History
 //! … (required for final, optional for question; after the decisions)
 //! ```
+//!
+//! Optional `## Readers` and `## Next candidates` go between `## Checks` and `## History`. [`sections`] reads the
+//! list sections for `show <message ID> --json`.
 //!
 //! The Japanese words are read the same way (`## 判断点 N: 題`, `## 経緯・試験詳細`, `- 決めること:`, `- 選択肢:`,
 //! `- 推奨:`, `- 理由:`, `- 選ばない場合:`, `- 要る承認:`, `なし` for none). The decisions JSON in the ledger does not
@@ -29,7 +38,7 @@ pub const HISTORY_HEAD: &str = "## History";
 pub const MAX_OPTIONS: usize = 3;
 
 /// The fix for the format, in one line.
-pub const FORMAT_FIX: &str = "Format: under \"## Decision N: title\" write \"- Decide:\", \"- Options: A / B\", \"- Recommend:\", \"- Why:\" and \"- If not chosen:\" (optionally \"- Approval: merge, install\" when an approval is needed, \"- Approval: none\" when not), and end with \"## History\"";
+pub const FORMAT_FIX: &str = "Format: under \"## Decision N: title\" write \"- Decide:\", \"- Options: A / B\", \"- Recommend:\", \"- Why:\" and \"- If not chosen:\" (optionally \"- Approval: merge, install\" when an approval is needed, \"- Approval: none\" when not), then \"## Work\" and \"## Checks\" (each a list of \"- \" items; required for final), optional \"## Readers\" and \"## Next candidates\", and end with \"## History\"";
 
 /// How the optional "- Approval:" of a decision says that no approval is needed, in Japanese.
 pub const APPROVE_NONE_JA: &str = "なし";
@@ -40,6 +49,53 @@ pub const APPROVE_NONE: &str = "none";
 /// [`HISTORY_HEAD_JA`]).
 pub fn is_history_head(t: &str) -> bool {
     t == HISTORY_HEAD_JA || t == HISTORY_HEAD
+}
+
+/// Whether a line (without surrounding spaces) is the heading of the work or the checks section.
+fn is_work_or_checks_head(t: &str) -> bool {
+    t == crate::names::WORK_HEAD || t == crate::names::CHECKS_HEAD
+}
+
+/// The list sections of a question or final body (`show <message ID> --json`). A missing section is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sections {
+    pub work: Vec<String>,
+    pub checks: Vec<String>,
+    pub next_candidates: Vec<crate::backlog::Cand>,
+    pub history: Vec<String>,
+}
+
+/// Reads the list sections of a body. Next candidates are [`crate::backlog::parse_cands`] (empty when it fails).
+pub fn sections(body: &str) -> Sections {
+    Sections {
+        work: list_items(body, |t| t == crate::names::WORK_HEAD).unwrap_or_default(),
+        checks: list_items(body, |t| t == crate::names::CHECKS_HEAD).unwrap_or_default(),
+        next_candidates: crate::backlog::parse_cands(body).unwrap_or_default(),
+        history: list_items(body, is_history_head).unwrap_or_default(),
+    }
+}
+
+/// The top-level `- ` items of the first section whose heading `is_head` takes, up to the next `## ` heading; an
+/// indented line joins the item before it, other lines are skipped. None without the section.
+fn list_items(body: &str, is_head: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let mut lines = body.lines().skip_while(|l| !is_head(l.trim()));
+    lines.next()?;
+    let mut items: Vec<String> = Vec::new();
+    for line in lines.take_while(|l| !l.starts_with("## ")) {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if line.starts_with([' ', '\t']) {
+            if let Some(last) = items.last_mut() {
+                last.push(' ');
+                last.push_str(t);
+            }
+        } else if let Some(item) = t.strip_prefix("- ") {
+            items.push(item.trim().to_string());
+        }
+    }
+    Some(items)
 }
 
 /// For a decision heading, the rest after the heading word (` 1: title`). The English [`DECISION_HEAD`] only when a
@@ -461,9 +517,10 @@ pub fn parse(body: &str, require_history: bool) -> Result<Vec<Decision>, ParseEr
         }
         if crate::readers::is_section_head(line.trim())
             || crate::backlog::is_cands_head(line.trim())
+            || is_work_or_checks_head(line.trim())
         {
-            // the readers section and the next candidates section (backlog::parse_cands reads its content) close a decision and are
-            // skipped up to the next heading, like the preface
+            // the readers, next candidates, work and checks sections ([`sections`] reads their content) close a decision
+            // and are skipped up to the next heading, like the preface
             if let Some(d) = cur.take() {
                 decisions.push(finish(d)?);
             }
@@ -564,6 +621,16 @@ pub fn parse(body: &str, require_history: bool) -> Result<Vec<Decision>, ParseEr
     if require_history && !history {
         return Err(format!("final has no \"{HISTORY_HEAD}\" at the end").into());
     }
+    if require_history {
+        for head in [crate::names::WORK_HEAD, crate::names::CHECKS_HEAD] {
+            if list_items(body, |t| t == head).is_none_or(|v| v.is_empty()) {
+                return Err(format!(
+                    "final has no \"{head}\" section with at least one \"- \" item"
+                )
+                .into());
+            }
+        }
+    }
     Ok(decisions)
 }
 
@@ -588,6 +655,12 @@ mod tests {
 - 推奨: x
 - 理由: 短い
 - 選ばない場合: x
+
+## Work
+- 何かを変えた
+
+## Checks
+- テストを走らせた
 
 ## 経緯・試験詳細
 ## 何でも書ける
@@ -696,6 +769,12 @@ mod tests {
 打ち方（banto。A のとき）:
 - `bnt queue unhold 80 && bnt queue hold 80 --reason 'after:q73,q79'`
 
+## Work
+- 足した
+
+## Checks
+- 試した
+
 ## 次の候補
 - 何か
 
@@ -723,6 +802,51 @@ mod tests {
         // an unknown heading is still refused
         let body = format!("{head}## 何か\n\n{HISTORY_HEAD_JA}{tail}");
         assert!(parse(&body, true).is_err());
+    }
+
+    #[test]
+    fn final_needs_work_and_checks_items() {
+        assert!(parse(OK, true).is_ok());
+        for bad in [
+            OK.replace("## Work\n- 何かを変えた\n", ""),
+            OK.replace("## Checks\n- テストを走らせた\n", ""),
+            OK.replace("- 何かを変えた\n", "何かを変えた\n"),
+        ] {
+            assert!(parse(&bad, true).is_err(), "{bad}");
+            assert!(parse(&bad, false).is_ok(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sections_read_top_level_items() {
+        let body = "\
+## Decision 1: t
+- Decide: d
+
+## Work
+- one
+  more of one
+- two
+prose is skipped
+
+## Checks
+- ran it
+
+## Next candidates
+- later
+  - Why: w
+  - Job: j
+
+## History
+- h1
+- h2
+";
+        let s = sections(body);
+        assert_eq!(s.work, vec!["one more of one", "two"]);
+        assert_eq!(s.checks, vec!["ran it"]);
+        assert_eq!(s.next_candidates.len(), 1);
+        assert_eq!(s.history, vec!["h1", "h2"]);
+        assert_eq!(sections("no sections"), Sections::default());
     }
 
     fn opts(xs: &[&str]) -> Vec<String> {

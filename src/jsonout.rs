@@ -489,8 +489,24 @@ pub fn show_job(conn: &Connection, root: &Path, name: &str, all_events: bool) ->
     Ok(Value::Object(v))
 }
 
-/// `show <message ID> --json`: [`message_common`] plus body (whole), approve (an array) and wait_ok. decisions stays
-/// JSON, [] when absent.
+/// The `sections` of `show <message ID> --json`: the list sections of the body ([`decisions::sections`]).
+fn sections_json(body: &str) -> Value {
+    let s = decisions::sections(body);
+    let cands: Vec<Value> = s
+        .next_candidates
+        .iter()
+        .map(|c| json!({"title": c.title, "why": c.reason, "job": c.body}))
+        .collect();
+    json!({
+        "work": s.work,
+        "checks": s.checks,
+        "next_candidates": cands,
+        "history": s.history,
+    })
+}
+
+/// `show <message ID> --json`: [`message_common`] plus body (whole), approve (an array), wait_ok and sections.
+/// decisions stays JSON, [] when absent.
 pub fn show_message(conn: &Connection, m: &MessageRow) -> Res<Value> {
     let mut v = head(conn)?;
     let approve: Option<Vec<&str>> = m.approve.as_deref().map(|a| {
@@ -503,6 +519,7 @@ pub fn show_message(conn: &Connection, m: &MessageRow) -> Res<Value> {
     mv["body"] = json!(m.body);
     mv["approve"] = json!(approve);
     mv["wait_ok"] = json!(m.wait_ok);
+    mv["sections"] = sections_json(&m.body);
     v.insert("message".into(), mv);
     Ok(Value::Object(v))
 }

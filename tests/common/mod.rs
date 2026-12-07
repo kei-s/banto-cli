@@ -1022,7 +1022,7 @@ pub fn decisions_body(n: usize, history: bool) -> String {
         ));
     }
     if history {
-        s.push_str("## History\ntests passed\n");
+        s.push_str("## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n");
     }
     s
 }

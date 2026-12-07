@@ -198,6 +198,7 @@ pub fn help_phase(name: &str) -> String {
     let skip = install_skip_hint();
     let backup = names::JOB_BACKUP_DIR;
     let install_doc = format!("{docs}/{}", names::LEAD_INSTALL_DOC);
+    let decision_doc = format!("{docs}/{}", names::LEAD_DECISION_DOC);
     let lock_min = INSTALL_LOCK_WAIT_MS / 60_000;
     let approved_env = names::env_var(names::INSTALL_APPROVED_ENV);
     let job_env = names::env_var(names::INSTALL_JOB_ENV);
@@ -421,6 +422,9 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
             "\
 1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0). Fill in its decisions and post it:
    cat final.md | {BIN} post final (decision format. For the PR, {BIN} help pr)
+   Order of the body: the decisions, \"{work}\", \"{checks}\", optional \"{readers}\", optional \"{cands}\", \"{history}\".
+   \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each (post final refuses a body without them).
+   The draft fills them from the ledger: rewrite each item for a reader who has not followed the job (how: {decision_doc})
    A decision that needs approvals may have \"- Approval: merge, install\" (\"{none}\" if none; without it, taken from the options' --approve X. Unknown values: exit 2)
    A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
    final-ready's next (and {BIN} cleanup <task> of scratch) shows the origin/<base> progress since the oldest attempt started
@@ -445,6 +449,8 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
 ",
             none = crate::decisions::APPROVE_NONE,
             readers = crate::readers::SECTION_HEAD,
+            work = names::WORK_HEAD,
+            checks = names::CHECKS_HEAD,
             cands = names::NEXT_CANDS_HEAD,
             history = crate::decisions::HISTORY_HEAD,
             cand_none = "none",

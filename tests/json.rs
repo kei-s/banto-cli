@@ -967,8 +967,26 @@ const DECISION_KEYS: &[&str] = &[
 
 fn decision_body(options: &str, recommend: &str, extra: &str, history: &str) -> String {
     format!(
-        "preface\n\n## Decision 1: Title1\n- Decide: what\n- Options: {options}\n- Recommend: {recommend}\n- Why: fast\n- If not chosen: it stops\n{extra}\n## History\n{history}\n"
+        "preface\n\n## Decision 1: Title1\n- Decide: what\n- Options: {options}\n- Recommend: {recommend}\n- Why: fast\n- If not chosen: it stops\n{extra}\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\n{history}\n"
     )
+}
+
+/// show <message ID> --json gives the list sections of a final body as arrays (an indented line joins its item)
+#[test]
+fn show_message_gives_final_sections() {
+    let s = Sandbox::seeded();
+    let body = "preface\n\n## Decision 1: Merge\n- Decide: whether to merge\n- Options: merge / wait\n- Recommend: merge\n- Why: done\n- If not chosen: wait\n\n## Work\n- The list page loads faster\n  because it pages\n- A slow query is gone\n\n## Checks\n- Ran the tests; did not check the phone screen\n\n## Next candidates\n- Cache the list\n  - Why: still slow at night\n  - Job: add a cache\n\n## History\n- First try failed\n- Second try passed\n";
+    let id = run(s.lead().args(["post", "final"]), Some(body)).message_id();
+    let shown = read_only(&s, &["show", &id.to_string(), "--json"]);
+    assert_eq!(
+        shown["message"]["sections"],
+        serde_json::json!({
+            "work": ["The list page loads faster because it pages", "A slow query is gone"],
+            "checks": ["Ran the tests; did not check the phone screen"],
+            "next_candidates": [{"title": "Cache the list", "why": "still slow at night", "job": "add a cache"}],
+            "history": ["First try failed", "Second try passed"],
+        })
+    );
 }
 
 /// approve and recommend_index of the decisions come out in the same shape in the ledger, show <message ID> --json and

@@ -972,6 +972,13 @@ pub const NEXT_CANDS_HEAD: &str = "## Next candidates";
 /// The Japanese form of [`NEXT_CANDS_HEAD`]; readers take both, because a lead may write the final in Japanese.
 pub const NEXT_CANDS_HEAD_JA: &str = "## 次の候補";
 
+/// The heading of the work section of a final body (after the decisions, before the checks): what was changed, as a list
+/// of `- ` items. Required for a final (`decisions::parse`), read by `decisions::sections`. English only.
+pub const WORK_HEAD: &str = "## Work";
+/// The heading of the checks section of a final body (after the work section): how it was checked and what was not, as
+/// a list of `- ` items. Required for a final like [`WORK_HEAD`]. English only.
+pub const CHECKS_HEAD: &str = "## Checks";
+
 /// The longest `<short>` of `bnt start` and `queue add` (lower-case ASCII letters, digits and hyphens). The check, the
 /// usage, the help and the Fix lines are built from it.
 pub const START_SHORT_MAX: usize = 12;
