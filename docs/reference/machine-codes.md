@@ -79,6 +79,20 @@ above are one object (`ask::ask_json`). Its key `conv` (ledger 1.12) is always t
 | `epoch` | number | its generation (`convs.epoch`) |
 | `uuid` | string | the bubble's uuid (8-4-4-4-12 hex) |
 
+Each item of its `questions[]` has `question` (one joined line, for AskUserQuestion), `header`, `options[]` (`label`,
+`description`), `recommend_index` (from 1, or `null`) and `multi_select`. A question built from a decision of the
+message (`ask --ref`) also has the parts of that decision as their own keys; each key is left out when empty, and a
+declaration question or a free question (`ask --question`) has none of them:
+
+| key | type | meaning |
+|---|---|---|
+| `title` | string | the decision's title (`## Decision N: <title>`) |
+| `decide` | string | `- Decide:` |
+| `recommend` | string | `- Recommend:` |
+| `reason` | string | `- Why:` |
+| `if_not` | string | `- If not chosen:` |
+| `approve` | string[] | the `--approve` kinds the answer needs (the decision's `approve`) |
+
 ## Exit codes
 
 `src/error.rs` `Code`. Shared by all subcommands except `hook` (hooks exit 0 on failure and 2 only to wake the agent). `9` is skipped so it is not confused with hc's blocked exit 9.
