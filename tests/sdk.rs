@@ -3140,7 +3140,7 @@ fn ask_ref_on_final_carries_decision_fields() {
     let o = run(
         s.lead().args(["post", "final"]),
         Some(
-            "Done.\n\n## Work\n- fixed the wait\n\n## Checks\n- mise run ci passed\n\n## Decision 1: Merge the fix\n- Decide: merge it now or later\n- Options: A) merge now / B) wait\n- Recommend: A\n- Why: the checks pass\n- If not chosen: the fix waits a day\n- Approval: merge\n\n## History\n- none\n",
+            "Done.\n\n## Decision 1: Merge the fix\n- Decide: merge it now or later\n- Options: A) merge now / B) wait\n- Recommend: A\n- Why: the checks pass\n- If not chosen: the fix waits a day\n- Approval: merge\n\n## Work\n- fixed the wait\n\n## Checks\n- mise run ci passed\n\n## History\n- none\n",
         ),
     );
     o.ok();

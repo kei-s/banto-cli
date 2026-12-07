@@ -911,7 +911,8 @@ impl Land<'_> {
             ));
         }
         out.push("Tasks:".into());
-        for t in l.read(|tx| records::list_tasks(tx, &job))? {
+        let tasks = l.read(|tx| records::list_tasks(tx, &job))?;
+        for t in &tasks {
             let state = match (t.merged_at, t.removed_at) {
                 (Some(_), _) => "merged",
                 (None, Some(_)) => "discarded",
@@ -943,8 +944,30 @@ impl Land<'_> {
             "- Why:".into(),
             "- If not chosen:".into(),
             format!("- Approval: {approval}"),
-            crate::decisions::HISTORY_HEAD.into(),
+            names::WORK_HEAD.into(),
         ]);
+        let merged: Vec<&records::TaskRow> =
+            tasks.iter().filter(|t| t.merged_at.is_some()).collect();
+        for t in &merged {
+            out.push(match guide::brief_goal(&self.root, &job, &t.task) {
+                Some(goal) => format!("- {}: {goal}", t.task),
+                None => format!("- {}", t.task),
+            });
+        }
+        out.push(names::CHECKS_HEAD.into());
+        for task in merged
+            .iter()
+            .map(|t| t.task.as_str())
+            .chain(std::iter::once(INTEGRATION))
+        {
+            if let Some(line) = l.read(|tx| check_item(tx, &job, task))? {
+                out.push(line);
+            }
+        }
+        out.push(crate::decisions::HISTORY_HEAD.into());
+        if let Some(id) = l.read(|tx| last_answer_to_lead(tx, &job))? {
+            out.push(format!("- <what you changed after answer {id}>"));
+        }
         out.extend(self.ran.iter().cloned());
         out.push(format!(
             "{NEXT_MARK}write the decisions (the reports are below), then cat final.md | {BIN} post final"
@@ -1228,4 +1251,47 @@ fn sync_line(o: &sync::SyncOut) -> String {
         None => {}
     }
     v.join("; ")
+}
+
+/// The item of the final draft's checks section for the last VERIFY of a task or the integration
+/// (`- <task>: <command> — passed|failed`, or `not run`); None when it never ran.
+fn check_item(conn: &rusqlite::Connection, job: &str, task: &str) -> Res<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let Some(last) = verify::last_run(conn, job, task)? else {
+        return Ok(None);
+    };
+    let cmd: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.cmd') FROM events WHERE seq=?1",
+            rusqlite::params![last.run],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let result = match &last.done {
+        Some(d) if d.dirty || d.busy => "not run",
+        Some(d) if d.rc == Some(0) && !d.timed_out => "passed",
+        Some(_) => "failed",
+        None => "not finished",
+    };
+    let who = if task == INTEGRATION {
+        "integration"
+    } else {
+        task
+    };
+    Ok(Some(format!(
+        "- {who}: {} \u{2014} {result}",
+        cmd.unwrap_or_default()
+    )))
+}
+
+/// The ID of the last answer of the banto to a question or final of this job (the first history item of the final
+/// draft says what changed after it).
+fn last_answer_to_lead(conn: &rusqlite::Connection, job: &str) -> Res<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT max(a.id) FROM messages a JOIN messages q ON a.ref=q.id
+         WHERE a.job=?1 AND a.kind='answer' AND q.kind IN ('question','final') AND q.sender=?2",
+        rusqlite::params![job, Role::Lead.addr()],
+        |r| r.get(0),
+    )?)
 }

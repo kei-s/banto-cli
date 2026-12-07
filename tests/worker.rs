@@ -6766,7 +6766,7 @@ fn post_final(s: &Sandbox, body: &str) -> Out {
 /// A final body with the "## Readers" section before the history
 fn final_with_readers(section: &str) -> String {
     format!(
-        "{}## Readers\n{section}\n## History\ntests passed\n",
+        "{}## Readers\n{section}\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n",
         decisions_body(1, false)
     )
 }

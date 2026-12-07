@@ -1109,7 +1109,7 @@ impl Repo {
 
     /// The lead posts a final with a decision that needs the approval merge
     fn final_merge(&self) -> i64 {
-        let body = "Background\n\n## Decision 1: Merge\n- Decide: whether to merge\n- Options: merge / do not merge\n- Recommend: merge\n- Why: done\n- If not chosen: merge\n- Approval: merge\n\n## History\ntests passed\n";
+        let body = "Background\n\n## Decision 1: Merge\n- Decide: whether to merge\n- Options: merge / do not merge\n- Recommend: merge\n- Why: done\n- If not chosen: merge\n- Approval: merge\n\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n";
         self.bnt(&["inbox"]).ok();
         let o = run(self.lead().args(["post", "final"]), Some(body));
         assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
