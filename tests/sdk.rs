@@ -3140,7 +3140,7 @@ fn ask_ref_on_final_carries_decision_fields() {
     let o = run(
         s.lead().args(["post", "final"]),
         Some(
-            "Done.\n\n## Decision 1: Merge the fix\n- Decide: merge it now or later\n- Options: A) merge now / B) wait\n- Recommend: A\n- Why: the checks pass\n- If not chosen: the fix waits a day\n- Approval: merge\n\n## Work\n- fixed the wait\n\n## Checks\n- mise run ci passed\n\n## History\n- none\n",
+            "Done.\n\n## Decision 1: Merge the fix\n- Decide: merge it now or later\n- Options: A) merge now / B) wait\n- Recommend: A\n- Why: the checks pass\n- If not chosen: the fix waits a day\n- Approval: merge\n- Undo: revert the PR\n- Unverified: the phone screen\n\n## Work\n- fixed the wait\n\n## Checks\n- mise run ci passed\n\n## History\n- none\n",
         ),
     );
     o.ok();
@@ -3168,7 +3168,9 @@ fn ask_ref_on_final_carries_decision_fields() {
             &q["recommend"],
             &q["reason"],
             &q["if_not"],
-            &q["approve"]
+            &q["approve"],
+            &q["undo"],
+            &q["unverified"]
         ),
         (
             &Value::from("Merge the fix"),
@@ -3176,7 +3178,9 @@ fn ask_ref_on_final_carries_decision_fields() {
             &Value::from("A"),
             &Value::from("the checks pass"),
             &Value::from("the fix waits a day"),
-            &serde_json::json!(["merge"])
+            &serde_json::json!(["merge"]),
+            &Value::from("revert the PR"),
+            &Value::from("the phone screen")
         ),
         "{v}"
     );
