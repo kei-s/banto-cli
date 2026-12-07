@@ -231,6 +231,23 @@ pub fn make_job_dir(root: &Path, name: &str) -> Res<PathBuf> {
     Ok(d)
 }
 
+/// The `--add-dir` folders of a lead: the job folder, the shipped docs, and the project records folder
+/// (`projects/<project>/`, made here when missing so Claude Code takes the flag and the lead may write the first
+/// record) so the lead reads the records without a prompt. A job with no project gets no records folder.
+pub fn lead_add_dirs(
+    root: &Path,
+    home: &Path,
+    job_dir: PathBuf,
+    project: &str,
+) -> Res<Vec<PathBuf>> {
+    let mut dirs = vec![job_dir, home.join(names::DOCS_DIR_REL)];
+    if let Some(p) = crate::records::ProjectRecords::of(root, project) {
+        std::fs::create_dir_all(&p.dir)?;
+        dirs.push(p.dir);
+    }
+    Ok(dirs)
+}
+
 /// The `hc run` arguments of a role terminal: [`hc_run_head`], the agent at `bin` with the start text, and the agent's
 /// arguments ([`agent::role_args`]).
 pub fn hc_run_args(env: &Env, l: &Launch, bin: &Path) -> Res<Vec<String>> {

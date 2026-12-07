@@ -193,6 +193,21 @@ fn start_launches_lead_with_env_settings_and_labels() {
     assert_eq!(n, 1);
 }
 
+/// The lead gets the project records folder with --add-dir (so it reads pitfalls.md and memory.md without a prompt), made
+/// even when the project has no records yet.
+#[test]
+fn start_passes_the_project_records_folder_to_the_lead() {
+    let s = lc();
+    start_scratch(&s, "alpha", "alpha-x", &[]).ok();
+    let records = s.root().join("projects").join("proj");
+    assert!(records.is_dir());
+    let a = s.hc_run_args(0);
+    assert!(
+        has_pair(&a, "--add-dir", &records.display().to_string()),
+        "{a:?}"
+    );
+}
+
 /// Starts a repo job without --base in a repo whose origin/HEAD points to origin/`target` (the ref exists when
 /// `exists`); returns the stored base and the start output.
 fn start_with_origin_head(target: &str, exists: bool) -> (String, String) {
@@ -1438,6 +1453,20 @@ fn reopen_held_t9_launches_with_unread() {
     assert_eq!(sid, None);
     // the lead of the old bind cannot write (exit 3)
     run(herd(&s).args(["note", "x"]), None).fails(3);
+}
+
+/// The reopened lead gets the project records folder with --add-dir too.
+#[test]
+fn reopen_passes_the_project_records_folder_to_the_lead() {
+    let s = seeded_lc("proj");
+    run(herd(&s).args(["finish", "hold", "--result", "abort"]), None).ok();
+    run(fore(&s).args(["reopen", JOB]), Some("go on with it")).ok();
+    let records = s.root().join("projects").join("proj");
+    let a = s.hc_run_args(0);
+    assert!(
+        has_pair(&a, "--add-dir", &records.display().to_string()),
+        "{a:?}"
+    );
 }
 
 /// Holds the job with `held`, reopens it and reads the request with the new lead; returns the command of the new lead.

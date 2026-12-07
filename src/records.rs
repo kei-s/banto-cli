@@ -172,6 +172,8 @@ pub fn set_note(conn: &Connection, job: &str, note: &str, actor: &str) -> Res<()
 /// that they exist.
 #[derive(Debug, Clone)]
 pub struct ProjectRecords {
+    /// `projects/<project>/` under the state root: the folder of both files.
+    pub dir: PathBuf,
     pub pitfalls: PathBuf,
     pub memory: PathBuf,
 }
@@ -186,6 +188,7 @@ impl ProjectRecords {
         Some(ProjectRecords {
             pitfalls: dir.join(names::PROJECT_PITFALLS),
             memory: dir.join(names::PROJECT_MEMORY),
+            dir,
         })
     }
 
