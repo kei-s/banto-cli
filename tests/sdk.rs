@@ -3132,3 +3132,52 @@ fn deliver_posts_to_an_idle_host_that_holds_its_queue_after_a_limit() {
     assert_eq!(h.inputs().len(), 1, "{:?} {}", h.inputs(), o.stdout);
     assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
 }
+
+/// An ask built from a final's decision gives each part of the decision as its own key in `questions[]` of `show a<N> --json`
+#[test]
+fn ask_ref_on_final_carries_decision_fields() {
+    let s = Sandbox::seeded();
+    let o = run(
+        s.lead().args(["post", "final"]),
+        Some(
+            "Done.\n\n## Work\n- fixed the wait\n\n## Checks\n- mise run ci passed\n\n## Decision 1: Merge the fix\n- Decide: merge it now or later\n- Options: A) merge now / B) wait\n- Recommend: A\n- Why: the checks pass\n- If not chosen: the fix waits a day\n- Approval: merge\n\n## History\n- none\n",
+        ),
+    );
+    o.ok();
+    let f = o.message_id();
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, state, state_at)
+             VALUES ('sid-ask', ?1, NULL, 'banto', 'sdk', 1, '/work', 'idle', 1)",
+            [BANTO_TERM],
+        )
+        .unwrap();
+    run(
+        ledger_banto(&s).args(["ask", "--ref", &f.to_string()]),
+        None,
+    )
+    .ok();
+    let o = run(ledger_banto(&s).args(["show", "a1", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.lines().next().unwrap()).unwrap();
+    let q = &v["ask"]["questions"][0];
+    assert_eq!(
+        (
+            &q["title"],
+            &q["decide"],
+            &q["recommend"],
+            &q["reason"],
+            &q["if_not"],
+            &q["approve"]
+        ),
+        (
+            &Value::from("Merge the fix"),
+            &Value::from("merge it now or later"),
+            &Value::from("A"),
+            &Value::from("the checks pass"),
+            &Value::from("the fix waits a day"),
+            &serde_json::json!(["merge"])
+        ),
+        "{v}"
+    );
+}
