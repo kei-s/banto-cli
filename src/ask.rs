@@ -111,16 +111,16 @@ pub struct DecisionFields {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approve: Vec<String>,
     /// how the choice can be undone (the decision's optional `undo`)
-    #[serde(default, skip_serializing_if = "is_blank")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
     /// what was not checked for the decision (its optional `unverified`)
-    #[serde(default, skip_serializing_if = "is_blank")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unverified: Option<String>,
 }
 
-/// An optional decision part that a question leaves out of its JSON: not written, or empty.
-fn is_blank(v: &Option<String>) -> bool {
-    v.as_deref().is_none_or(str::is_empty)
+/// An optional decision part, trimmed; None when not written or empty (so the key is left out of the JSON).
+fn written(v: Option<&str>) -> Option<String> {
+    v.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
 }
 
 /// One answer (the same shape as `answers` of the ask-answer of `apprledger`).
@@ -471,8 +471,8 @@ pub fn questions_from_decisions(
                     reason: p.reason.trim().to_string(),
                     if_not: p.if_not.trim().to_string(),
                     approve: p.approvals().to_vec(),
-                    undo: p.undo.as_deref().map(|u| u.trim().to_string()),
-                    unverified: p.unverified.as_deref().map(|u| u.trim().to_string()),
+                    undo: written(p.undo.as_deref()),
+                    unverified: written(p.unverified.as_deref()),
                 },
             }
         })
