@@ -92,6 +92,8 @@ declaration question or a free question (`ask --question`) has none of them:
 | `reason` | string | `- Why:` |
 | `if_not` | string | `- If not chosen:` |
 | `approve` | string[] | the `--approve` kinds the answer needs (the decision's `approve`) |
+| `undo` | string | `- Undo:` (optional) |
+| `unverified` | string | `- Unverified:` (optional) |
 
 ## Exit codes
 
