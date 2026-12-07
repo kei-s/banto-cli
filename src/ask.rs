@@ -120,7 +120,9 @@ pub struct DecisionFields {
 
 /// An optional decision part, trimmed; None when not written or empty (so the key is left out of the JSON).
 fn written(v: Option<&str>) -> Option<String> {
-    v.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
+    v.map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 /// One answer (the same shape as `answers` of the ask-answer of `apprledger`).
