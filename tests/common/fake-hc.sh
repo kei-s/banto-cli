@@ -14,6 +14,10 @@
 # exit", where the real one starts): read marks the selected choice with "❯ ", down moves it (wrapping), and enter
 # on "Yes" trusts while enter on "No, exit" quits to the shell with Claude Code's words (status null).
 # While hc-send-hold exists, send writes hc-send-hold.ready and waits until the file goes (up to 60 s) before it types.
+# events prints an empty snapshot, then hc-events.jsonl, then a heartbeat each second (30 of them); while
+# hc-events.live exists, it also prints the lines of hc-events.push as soon as they are there, and kill and rm put
+# there the lines the real hc (0.1.23) gives for them: finished and removed, with only the address (hc-address/<terminal>,
+# else the name) and no state or name in data.
 p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
 D=${p%/*}
@@ -24,6 +28,13 @@ lb() { cat "$D/hc-labels/$1" 2>/dev/null || echo '{}'; }
 # write the state file ($1) under another name (.<name>.<pid>.tmp, which ls's * does not match) and mv it in, so a
 # reader never sees a half-written file
 put() { tmp="${1%/*}/.${1##*/}.$$.tmp"; printf '%s' "$2" > "${tmp}" && mv -f "${tmp}" "$1"; }
+# an event line of type $2 with data $3 about terminal $1 into hc-events.push (live mode only), as the real hc gives it
+event() {
+  [ -f "$D/hc-events.live" ] || return 0
+  a=$(cat "$D/hc-address/$1" 2>/dev/null || echo "$1")
+  printf '{"jsonrpc":"2.0","method":"event","params":{"data":%s,"seq":2,"terminal":"%s","type":"%s"}}\n' "$3" "$a" "$2" \
+    >> "$D/hc-events.push"
+}
 # whether to drop a key: the count file $1 is there (one less, removed at 0)
 drop() {
   [ -f "$1" ] || return 1
@@ -148,6 +159,7 @@ case $cmd in
     [ -x "$D/hc-on-kill" ] && "$D/hc-on-kill" "$t"
     [ -f "$D/hc-status/$t" ] || { echo '{"error":{"kind":"not_found"}}' >&2; exit 3; }
     put "$D/hc-status/$t" finished
+    event "$t" finished "{\"exit_code\":null,\"finished_ms\":$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000'),\"reason\":\"killed\",\"signal\":1}"
     echo '{}' ;;
   read)
     [ "$1" = --json ] && shift
@@ -212,15 +224,31 @@ case $cmd in
   rm)
     [ "$1" = --json ] && shift
     rm -f "$D/hc-status/$1"
+    event "$1" removed '{}'
     echo '{}' ;;
   events)
-    # keep the pid of the caller (the watcher), which subscribes only after its first check
+    # keep the pid of the caller (the watcher), which subscribes only after its first check, and its own (a test
+    # checks that it is gone after the caller returned)
     echo "$PPID" >> "$D/hc-events.pids"
+    echo "$$" >> "$D/hc-events.self"
     echo '{"channel":null,"seq":1,"terminals":[]}'
     [ -f "$D/hc-events.jsonl" ] && cat "$D/hc-events.jsonl"
     i=0
     while [ $i -lt 30 ]; do
-      sleep 1
+      if [ -f "$D/hc-events.live" ]; then
+        # live mode: the lines a test puts in hc-events.push go out within about 20 ms (taken by a rename, so once)
+        j=0
+        while [ $j -lt 50 ]; do
+          if mv "$D/hc-events.push" "$D/hc-events.push.$$" 2>/dev/null; then
+            cat "$D/hc-events.push.$$" || exit 0
+            rm -f "$D/hc-events.push.$$"
+          fi
+          sleep 0.02
+          j=$((j + 1))
+        done
+      else
+        sleep 1
+      fi
       echo '{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":1}}' || exit 0
       i=$((i + 1))
     done ;;

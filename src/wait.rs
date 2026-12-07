@@ -1,8 +1,11 @@
 //! `bnt wait`: waits for one of a message to me, a change on a worker's (or reviewer's) terminal, or the end of a verify.
 //!
 //! - It reads the ledger again and again (level-triggered). Each read closes its transaction ([`Ledger::read`])
-//! - Terminal states come from `hc get` (1-second limit), or from terms.status when hc does not answer; what hc says is
-//!   copied into terms.status
+//! - Terminal states come from hc events ([`Pushed`]: a wait that watches terminals subscribes to `hc events --json`,
+//!   [`hc::EventStream`], and a line about a watched terminal wakes it at once). Without a state from the stream (no
+//!   hc, no events yet, the stream dropped or its heartbeat stopped, the terminal not in a line) they come from `hc get`
+//!   (1-second limit), or from terms.status when hc does not answer. What hc says is copied into terms.status. The
+//!   `hc events` process stops when the wait returns
 //! - The interval is `BANTO_WAIT_POLL_MS` (1000 by default). The limit is `--timeout` (100 seconds by default, inside the
 //!   limit of the Bash tool; a background wait uses [`LONG_MAX_S`], see [`limit`])
 //! - Messages: returns at once when there is an unread one. verify: returns when it is not running (ended or failed). A
@@ -635,14 +638,110 @@ pub struct ReadDoors<'a> {
     pub verify: Option<&'a Path>,
 }
 
+/// The terminal states a wait hears from hc events for the terminals it watches (terminal name → state). Only what
+/// the live stream said: a snapshot replaces them all, and a drop (or a stopped heartbeat) clears them, so the wait
+/// asks hc again until the stream says more. A state the stream could not name ([`hc::EventStream`] ties an address
+/// to its name) also clears them (it may be about a watched one), so a pushed state never keeps the wait from asking
+/// hc about a change the stream did not name.
+struct Pushed {
+    stream: hc::EventStream,
+    states: BTreeMap<String, Peer>,
+}
+
+impl Pushed {
+    fn new(hc_path: &Path) -> Pushed {
+        Pushed {
+            stream: hc::EventStream::new(Some(hc_path.to_path_buf()), None),
+            states: BTreeMap::new(),
+        }
+    }
+
+    /// The state the stream gave for `term` (None when it did not, or the stream is not live).
+    fn state(&self, term: &str) -> Option<Peer> {
+        self.stream
+            .live()
+            .then(|| self.states.get(term).copied())
+            .flatten()
+    }
+
+    /// Takes the states of the watched terminals in `ts` and copies them into terms.status with the time of each
+    /// state. True when one was watched, or when a state could not be tied to a name (the states are then cleared).
+    fn take(
+        &mut self,
+        l: &mut Ledger,
+        ts: &[hc::TermState],
+        watched: &BTreeMap<String, String>,
+    ) -> bool {
+        let mut writes: Vec<(String, Peer, crate::context::AskedAt)> = Vec::new();
+        let mut untied = false;
+        for t in ts {
+            match &t.name {
+                Some(n) if watched.values().any(|w| w == n) => {
+                    self.states.insert(n.clone(), t.peer);
+                    writes.push((n.clone(), t.peer, t.at));
+                }
+                Some(_) => {}
+                None => untied = true,
+            }
+        }
+        if untied {
+            self.states.clear();
+        }
+        if !writes.is_empty() {
+            let _ = l.write_quiet(|tx| {
+                for (n, p, at) in &writes {
+                    deliver::store_status(tx, n, *p, *at)?;
+                }
+                Ok(())
+            });
+        }
+        untied || !writes.is_empty()
+    }
+
+    /// Waits up to `max` and returns early when a line about a watched terminal comes (a change or a snapshot), or
+    /// the stream drops.
+    fn hear(&mut self, l: &mut Ledger, max: Duration, watched: &BTreeMap<String, String>) {
+        let end = Instant::now() + max;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            match self.stream.next(left) {
+                hc::Heard::Line(hc::EventLine::Snapshot(ts)) => {
+                    self.states.clear();
+                    self.take(l, &ts, watched);
+                    return;
+                }
+                hc::Heard::Line(hc::EventLine::Change(ts)) => {
+                    if self.take(l, &ts, watched) {
+                        return;
+                    }
+                }
+                hc::Heard::Line(hc::EventLine::Heartbeat | hc::EventLine::Unreadable)
+                | hc::Heard::Quiet => {}
+                hc::Heard::Lost => {
+                    self.states.clear();
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn peer_now(
     l: &mut Ledger,
     hc_path: Option<&Path>,
+    pushed: Option<&Pushed>,
     term: &str,
     doors: ReadDoors,
 ) -> Res<Option<Peer>> {
     // for a conversation of an Agent SDK host, the state from convs (hc get only gives the state of the host's terminal)
     if let Some(p) = l.read(|tx| crate::sdk::conv_peer(tx, term))? {
+        return Ok(Some(p));
+    }
+    // what the live events stream said (already copied into terms.status)
+    if let Some(p) = pushed.and_then(|e| e.state(term)) {
         return Ok(Some(p));
     }
     if let Some(h) = doors.ask {
@@ -939,9 +1038,18 @@ pub fn wait(
         (Some(r), None, true) => l.read(|tx| worker_terms(tx, r))?,
         _ => BTreeMap::new(),
     };
+    // hc events for the watched terminals (none to watch, or no hc: polling only). Dropped when the wait returns,
+    // which stops the `hc events` process
+    let mut pushed = match hc_path {
+        Some(p) if !terms.is_empty() => Some(Pushed::new(p)),
+        _ => None,
+    };
     let mut base: BTreeMap<String, Option<Peer>> = BTreeMap::new();
     for (k, t) in &terms {
-        base.insert(k.clone(), peer_now(l, hc_path, t, read_doors)?);
+        base.insert(
+            k.clone(),
+            peer_now(l, hc_path, pushed.as_ref(), t, read_doors)?,
+        );
     }
     // when an awaiting worker's terminal became idle (done and error too), counted within this call
     let mut idle_since: BTreeMap<String, Instant> = BTreeMap::new();
@@ -1054,7 +1162,7 @@ pub fn wait(
                 }
                 continue;
             }
-            let now = peer_now(l, hc_path, t, read_doors)?;
+            let now = peer_now(l, hc_path, pushed.as_ref(), t, read_doors)?;
             let was = base.get(k).copied().flatten();
             let explicit = want.worker.is_some();
             let awaited = unreported.get(k).filter(|a| a.term == *t);
@@ -1158,7 +1266,10 @@ pub fn wait(
             return Ok(u.map(Came::Message));
         }
         let left = timeout.saturating_sub(start.elapsed());
-        std::thread::sleep(sleep.min(left));
+        match pushed.as_mut() {
+            Some(e) => e.hear(l, sleep.min(left), &terms),
+            None => std::thread::sleep(sleep.min(left)),
+        }
     }
 }
 
