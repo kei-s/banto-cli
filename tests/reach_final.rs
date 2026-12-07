@@ -71,7 +71,7 @@ fn posted(o: &Out) -> bool {
 
 /// A final with one decision about the setting for VERIFY slots in production.
 fn final_with_slots_decision() -> String {
-    "## Decision 1: VERIFY slots setting\n- Decide: whether to put [limits] verify_slots = 1 to use VERIFY slots in production\n- Options: put it / install with it off by default (put it in a later job)\n- Recommend: install with it off by default (put it in a later job)\n- Why: before the trial run\n- If not chosen: install with it off\n- Approval: none\n\n## History\ntests passed\n".to_string()
+    "## Decision 1: VERIFY slots setting\n- Decide: whether to put [limits] verify_slots = 1 to use VERIFY slots in production\n- Options: put it / install with it off by default (put it in a later job)\n- Recommend: install with it off by default (put it in a later job)\n- Why: before the trial run\n- If not chosen: install with it off\n- Approval: none\n\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n".to_string()
 }
 
 #[test]

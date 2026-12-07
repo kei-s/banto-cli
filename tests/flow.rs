@@ -3969,7 +3969,9 @@ fn finish_success_closes_linked_backlog_but_failure_keeps_it_open() {
 /// The body of a final with one decision, a "## Next candidates" section and the history
 fn final_with_cands(cands: &str, history: &str) -> String {
     let body = decisions_body(1, false);
-    format!("{body}## Next candidates\n{cands}\n## History\n{history}\n")
+    format!(
+        "{body}## Next candidates\n{cands}\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\n{history}\n"
+    )
 }
 
 const TWO_CANDS: &str = "- Candidate A\n  - Why: slow\n  - Job: make it fast\n- Candidate B\n  - Why: old\n  - Job: make it new\n";

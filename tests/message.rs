@@ -67,6 +67,9 @@ fn format_violation_is_exit_5_with_fix() {
     assert!(o.stderr.contains("## Decision N: title"), "{}", o.stderr);
     // a final needs the history
     post_lead(&s, "final", &decisions_body(1, false)).fails(5);
+    // a final needs the work section (a question does not)
+    let no_work = decisions_body(1, true).replace("## Work\n- changed a thing\n\n", "");
+    post_lead(&s, "final", &no_work).fails(5);
     let bad = decisions_body(1, true).replace("- Recommend: Plan A\n", "");
     let o = post_lead(&s, "final", &bad);
     o.fails(5);
@@ -1269,7 +1272,7 @@ fn approve_decisions_body(approve2: &str, history: bool) -> String {
         "## Decision 2: Title2\n- Decide: what\n- Options: merge / do not\n- Recommend: merge\n- Why: tests passed\n- If not chosen: it stops\n{approve2}\n"
     ));
     if history {
-        s.push_str("## History\ntests passed\n");
+        s.push_str("## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n");
     }
     s
 }
@@ -2574,6 +2577,8 @@ Background
 - Why: short
 - If not chosen: x
 - Approval: none (answer in text)
+- Undo: rename it back
+- Unverified: the phone screen
 
 ## History
 tests passed
@@ -2597,6 +2602,8 @@ tests passed
 - 理由: short
 - 選ばない場合: x
 - 要る承認: なし
+- 戻し方: rename it back
+- 未確認: the phone screen
 
 ## 経緯・試験詳細
 試験は通った
@@ -2611,7 +2618,9 @@ tests passed
             "reason": "faster",
             "if_not": "we keep the old one",
             "approve": ["merge"],
-            "recommend_index": 1
+            "recommend_index": 1,
+            "undo": null,
+            "unverified": null
         },
         {
             "n": 2,
@@ -2622,7 +2631,9 @@ tests passed
             "reason": "short",
             "if_not": "x",
             "approve": [],
-            "recommend_index": 1
+            "recommend_index": 1,
+            "undo": "rename it back",
+            "unverified": "the phone screen"
         }
     ]);
     for body in [en, ja] {

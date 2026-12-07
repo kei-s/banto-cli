@@ -88,6 +88,41 @@ pub struct Question {
     pub recommend_index: Option<u32>,
     #[serde(default)]
     pub multi_select: bool,
+    /// The parts of the decision the question was built from (empty for a declaration question and a free question), so
+    /// a UI can show them apart from the joined `question`.
+    #[serde(default, flatten)]
+    pub fields: DecisionFields,
+}
+
+/// The parts of a decision ([`decisions::Decision`]) that a question built from it carries; each key is left out when empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionFields {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub decide: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recommend: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub if_not: String,
+    /// the approval kinds the answer needs (the decision's `approve`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approve: Vec<String>,
+    /// how the choice can be undone (the decision's optional `undo`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
+    /// what was not checked for the decision (its optional `unverified`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
+}
+
+/// An optional decision part, trimmed; None when not written or empty (so the key is left out of the JSON).
+fn written(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 /// One answer (the same shape as `answers` of the ask-answer of `apprledger`).
@@ -431,6 +466,16 @@ pub fn questions_from_decisions(
                 options,
                 recommend_index: p.recommend_index,
                 multi_select: false,
+                fields: DecisionFields {
+                    title: p.title.trim().to_string(),
+                    decide: p.decide.trim().to_string(),
+                    recommend: p.recommend.trim().to_string(),
+                    reason: p.reason.trim().to_string(),
+                    if_not: p.if_not.trim().to_string(),
+                    approve: p.approvals().to_vec(),
+                    undo: written(p.undo.as_deref()),
+                    unverified: written(p.unverified.as_deref()),
+                },
             }
         })
         .collect()
@@ -462,6 +507,7 @@ fn declare_questions(name: &str, body: &str, later: bool) -> Vec<Question> {
         options,
         recommend_index: None,
         multi_select: false,
+        fields: DecisionFields::default(),
     }]
 }
 
@@ -604,6 +650,7 @@ pub fn put(
                     options: options.clone(),
                     recommend_index: *recommend,
                     multi_select: false,
+                    fields: DecisionFields::default(),
                 }],
             )
         }

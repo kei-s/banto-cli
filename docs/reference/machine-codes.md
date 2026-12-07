@@ -79,6 +79,22 @@ above are one object (`ask::ask_json`). Its key `conv` (ledger 1.12) is always t
 | `epoch` | number | its generation (`convs.epoch`) |
 | `uuid` | string | the bubble's uuid (8-4-4-4-12 hex) |
 
+Each item of its `questions[]` has `question` (one joined line, for AskUserQuestion), `header`, `options[]` (`label`,
+`description`), `recommend_index` (from 1, or `null`) and `multi_select`. A question built from a decision of the
+message (`ask --ref`) also has the parts of that decision as their own keys; each key is left out when empty, and a
+declaration question or a free question (`ask --question`) has none of them:
+
+| key | type | meaning |
+|---|---|---|
+| `title` | string | the decision's title (`## Decision N: <title>`) |
+| `decide` | string | `- Decide:` |
+| `recommend` | string | `- Recommend:` |
+| `reason` | string | `- Why:` |
+| `if_not` | string | `- If not chosen:` |
+| `approve` | string[] | the `--approve` kinds the answer needs (the decision's `approve`) |
+| `undo` | string | `- Undo:` (optional) |
+| `unverified` | string | `- Unverified:` (optional) |
+
 ## Exit codes
 
 `src/error.rs` `Code`. Shared by all subcommands except `hook` (hooks exit 0 on failure and 2 only to wake the agent). `9` is skipped so it is not confused with hc's blocked exit 9.
@@ -199,6 +215,7 @@ The one exception is `show a<N>` (a ledger question): it reads only but exits `1
 Source: `src/lifecycle.rs` `enum Outcome`. The ledger value `jobs.result` is the same word.
 
 - The JSON `result` is the same word as `outcome` (`src/jsonout.rs` `result_word`; a value bnt cannot read is passed through as is). Read `outcome`
+- `goal` (only in `tasks[]` of `show <job> --json`, not `status --json`) is the GOAL of the task's brief (`briefs/<task>.md`, the text after `GOAL:` on one line), read with the same reader as `bnt worker`; `null` when the brief cannot be read. Source: `src/guide.rs` `brief_goal`
 - `state_label` (jobs and tasks) is English human text (`active`, `awaiting final`, `not started`, ...; `docs/contributing/i18n-glossary.md`). Match on `state`, not on the label
 
 ## Message objects
@@ -213,9 +230,13 @@ Each place adds only its own keys:
 |---|---|
 | `status --json` `open_messages[]` | `job_state`, `ask`, `last_ask`, `ask_state`, `ask_answered_at`, and `body` with `--with-body` |
 | `show <job> --json` `messages[]` | none |
-| `show <message id> --json` `message` | `body`, `approve` (array or `null`), `wait_ok` |
+| `show <message id> --json` `message` | `body`, `approve` (array or `null`), `wait_ok`, `sections` |
 
 `decisions` is the decisions as JSON (an answer with `--choice` keeps its `{"choice": …}`). When the message has none (or they cannot be read), `decisions` is `[]` in all three places, never `null`; check `len(decisions) == 0`.
+
+Each decision of a question or final has `n`, `title`, `decide`, `options`, `recommend`, `reason`, `if_not`, `approve`, `recommend_index`, `undo` and `unverified`. `undo` (how the choice can be undone) and `unverified` (what was not checked for it) are strings from the optional `- Undo:` and `- Unverified:` lines, `null` when not written (and for older messages). Source: `src/decisions.rs` `Decision`.
+
+`sections` (only in `show <message id> --json`) is the list sections of the body: `{"work": [string], "checks": [string], "next_candidates": [{"title", "why", "job"}], "history": [string]}`. Each string is one top-level `- ` item of `## Work`, `## Checks` or `## History` without the dash (an indented line joins its item); `next_candidates` is the `## Next candidates` section (`[]` when it cannot be read). A missing section is `[]`, for any kind of message. A final must have at least one Work and one Checks item; older messages may have none. Source: `src/decisions.rs` `sections`.
 
 ## Message `wake`
 
