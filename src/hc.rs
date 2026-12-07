@@ -7,6 +7,7 @@
 //! and the watcher (`src/hook.rs`) call hc through [`call`], [`get_peer`] and [`send_if_idle`]; the watcher and
 //! `bnt wait` (`src/wait.rs`) read `hc events` through [`EventStream`].
 
+use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -776,7 +777,11 @@ fn term_state(t: &serde_json::Value, read: AskedAt) -> TermState {
     }
 }
 
-/// Parses one line of `hc events --json` read at `read`.
+/// Parses one line of `hc events --json` read at `read`. The state of an `event` line comes from its type: `finished`
+/// and `removed` say the terminal ended (their data has no `state`; hc 0.1.23), other types give a state only when
+/// their data has `state` or `status` (a `foreground` line has neither). The terminal name comes only from a
+/// `created` line (and the snapshot): the data of other types gives no name, or another one (`foreground`: the name
+/// of the program in front); every event line gives the address in `params.terminal`.
 pub fn parse_event_line(line: &str, read: AskedAt) -> EventLine {
     use serde_json::{Value, json};
     let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -792,15 +797,22 @@ pub fn parse_event_line(line: &str, read: AskedAt) -> EventLine {
         Some("event") => {
             let p = v.get("params").cloned().unwrap_or(Value::Null);
             let kind = p.get("type").and_then(Value::as_str).unwrap_or("");
-            let mut data = p.get("data").cloned().unwrap_or(Value::Null);
-            if let (Some(obj), Some(t)) = (data.as_object_mut(), p.get("terminal")) {
-                obj.entry("address").or_insert(t.clone());
+            let mut data = match p.get("data") {
+                Some(Value::Object(o)) => o.clone(),
+                _ => serde_json::Map::new(),
+            };
+            if kind != "created" {
+                data.remove("name");
             }
-            if kind == "removed" {
-                data["state"] = json!("finished");
+            if let Some(t) = p.get("terminal") {
+                data.insert("address".to_string(), t.clone());
             }
-            if kind == "removed" || data.get("status").is_some() || data.get("state").is_some() {
-                EventLine::Change(vec![term_state(&data, read)])
+            let ended = matches!(kind, "finished" | "removed");
+            if ended {
+                data.insert("state".to_string(), json!("finished"));
+            }
+            if ended || data.contains_key("status") || data.contains_key("state") {
+                EventLine::Change(vec![term_state(&Value::Object(data), read)])
             } else {
                 EventLine::Change(vec![])
             }
@@ -878,12 +890,16 @@ pub enum Heard {
 /// The subscription to `hc events --json` that the banto's watcher and `bnt wait` share: it connects, reconnects
 /// after [`RECONNECT_WAIT`] when the stream drops, and counts a heartbeat gap over [`HEARTBEAT_GAP`] as a drop. Not
 /// connected (no hc, or between a drop and the reconnect), its owner falls back to asking hc ([`get_peer`]) or the
-/// ledger. Dropping it stops the `hc events` process.
+/// ledger. It gives each state the terminal's name: a change line names only the address, so the stream keeps the
+/// address → name pairs of the snapshot and the `created` lines ([`parse_event_line`]). Dropping it stops the
+/// `hc events` process.
 pub struct EventStream {
     path: Option<PathBuf>,
     hold: Option<PathBuf>,
     ev: Option<Events>,
     reconnect_at: Instant,
+    /// hc address → terminal name (a snapshot replaces them)
+    names: BTreeMap<String, String>,
 }
 
 impl EventStream {
@@ -894,6 +910,7 @@ impl EventStream {
             hold,
             ev: None,
             reconnect_at: Instant::now(),
+            names: BTreeMap::new(),
         }
     }
 
@@ -916,7 +933,7 @@ impl EventStream {
             Some(e) => match e.rx.recv_timeout(max) {
                 Ok((at, line)) => {
                     e.last = Instant::now();
-                    Heard::Line(parse_event_line(&line, at))
+                    Heard::Line(self.name(parse_event_line(&line, at)))
                 }
                 Err(RecvTimeoutError::Timeout) => Heard::Quiet,
                 Err(RecvTimeoutError::Disconnected) => {
@@ -944,6 +961,29 @@ impl EventStream {
             return Heard::Lost;
         }
         heard
+    }
+
+    /// Learns the address → name pairs of `line` (a snapshot replaces them all) and names the states that give only
+    /// an address. A state of an address no line named keeps no name.
+    fn name(&mut self, mut line: EventLine) -> EventLine {
+        let ts = match &mut line {
+            EventLine::Snapshot(ts) => {
+                self.names.clear();
+                ts
+            }
+            EventLine::Change(ts) => ts,
+            EventLine::Heartbeat | EventLine::Unreadable => return line,
+        };
+        for t in ts.iter_mut() {
+            match (&t.name, &t.address) {
+                (Some(n), Some(a)) => {
+                    self.names.insert(a.clone(), n.clone());
+                }
+                (None, Some(a)) => t.name = self.names.get(a).cloned(),
+                (_, None) => {}
+            }
+        }
+        line
     }
 
     /// Stops the `hc events` process (the next [`EventStream::next`] reconnects when it is due).

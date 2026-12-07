@@ -813,10 +813,11 @@ fn watch_mirrors_terminal_status_from_hc_events() {
     s.hc();
     std::fs::write(
         s.dir.join("hc-events.jsonl"),
+        // the created line names the address; the status line gives only the address
         format!(
-            "{}\n",
-            json!({"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t5","type":"status",
-                "data":{"name": LEAD_TERM, "state":"live","status":{"state":"blocked"}}}})
+            "{}\n{}\n",
+            hc_created("t5", LEAD_TERM, json!({"state":"working"})),
+            hc_event("t5", "status", json!({"status":{"state":"blocked"}}))
         ),
     )
     .unwrap();

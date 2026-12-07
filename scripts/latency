@@ -20,10 +20,11 @@
 #   the integration verify and polls the ledger; the post goes 0.3 s after the VERIFY wrote its start mark, then the
 #   signal file lets the VERIFY end. Needs sqlite3 and git. Land uses its default poll (the same as wait)
 # - L6 gives only the lead's wait a fake hc (written into the throwaway root; no real hc, no terminal): get reads the
-#   state from a file, and events prints a snapshot, then the lines put in a push file within about 2 ms, and a
-#   heartbeat about every 10 s. The worker t1 has a tasks row (sqlite3). The wait (default poll) starts on working;
-#   0.3 s after its ready mark the state file becomes idle and the event line goes into the push file at once. A wait
-#   that polls hc get returns at its next poll; one that reads hc events returns on the line
+#   state from a file, and events prints a snapshot (with the worker's address and name), then the lines put in a
+#   push file within about 2 ms, and a heartbeat about every 10 s. The worker t1 has a tasks row (sqlite3). The wait
+#   (default poll) starts on working; 0.3 s after its ready mark the state file becomes idle and the event line (only
+#   the address, as hc gives it) goes into the push file at once. A wait that polls hc get returns at its next poll;
+#   one that reads hc events returns on the line
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
   echo "Usage: scripts/latency <bnt binary> [runs]" >&2
@@ -268,7 +269,7 @@ case "${cmd}" in
 schema) echo '{"openrpc":"1.2.6","methods":[{"name":"events.subscribe"},{"name":"terminal.send"}]}' ;;
 get) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"state":"%s"}}\n' "$1" "$(cat "${D}/hc-state")" ;;
 events)
-  exec perl -e '$| = 1; my $d = $ARGV[0]; print "{\"channel\":null,\"seq\":1,\"terminals\":[]}\n"; my $n = 0;
+  exec perl -e '$| = 1; my $d = $ARGV[0]; print "{\"channel\":null,\"seq\":1,\"terminals\":[{\"address\":\"t9\",\"name\":\"bnt-demox-t1\",\"state\":\"live\",\"status\":{\"state\":\"working\"}}]}\n"; my $n = 0;
     while (1) {
       if (rename("$d/hc-push", "$d/hc-push.taken")) { open(my $f, "<", "$d/hc-push.taken") or die; print while <$f>; close $f; }
       select(undef, undef, undef, 0.002);
@@ -311,7 +312,7 @@ l6() {
   t0=$(ms)
   echo idle >"${hcdir}/hc-state.new"
   mv "${hcdir}/hc-state.new" "${hcdir}/hc-state"
-  echo '{"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status","data":{"name":"bnt-demox-t1","state":"live","status":{"state":"idle"}}}}' \
+  echo '{"jsonrpc":"2.0","method":"event","params":{"seq":2,"terminal":"t9","type":"status","data":{"status":{"state":"idle"}}}}' \
     >"${hcdir}/hc-push.new"
   mv "${hcdir}/hc-push.new" "${hcdir}/hc-push"
   wait "${wpid}" || true

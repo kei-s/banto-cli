@@ -640,14 +640,12 @@ pub struct ReadDoors<'a> {
 
 /// The terminal states a wait hears from hc events for the terminals it watches (terminal name → state). Only what
 /// the live stream said: a snapshot replaces them all, and a drop (or a stopped heartbeat) clears them, so the wait
-/// asks hc again until the stream says more. A change line that gives only the address is tied to its name by the
-/// addresses earlier lines gave with names; a state it cannot tie to any terminal also clears them (it may be about a
-/// watched one), so a pushed state never keeps the wait from asking hc about a change the stream did not name.
+/// asks hc again until the stream says more. A state the stream could not name ([`hc::EventStream`] ties an address
+/// to its name) also clears them (it may be about a watched one), so a pushed state never keeps the wait from asking
+/// hc about a change the stream did not name.
 struct Pushed {
     stream: hc::EventStream,
     states: BTreeMap<String, Peer>,
-    /// hc address → terminal name, from the lines that gave both
-    names: BTreeMap<String, String>,
 }
 
 impl Pushed {
@@ -655,7 +653,6 @@ impl Pushed {
         Pushed {
             stream: hc::EventStream::new(Some(hc_path.to_path_buf()), None),
             states: BTreeMap::new(),
-            names: BTreeMap::new(),
         }
     }
 
@@ -678,17 +675,10 @@ impl Pushed {
         let mut writes: Vec<(String, Peer, crate::context::AskedAt)> = Vec::new();
         let mut untied = false;
         for t in ts {
-            if let (Some(n), Some(a)) = (&t.name, &t.address) {
-                self.names.insert(a.clone(), n.clone());
-            }
-            let name = t
-                .name
-                .clone()
-                .or_else(|| t.address.as_ref().and_then(|a| self.names.get(a).cloned()));
-            match name {
-                Some(n) if watched.values().any(|w| *w == n) => {
+            match &t.name {
+                Some(n) if watched.values().any(|w| w == n) => {
                     self.states.insert(n.clone(), t.peer);
-                    writes.push((n, t.peer, t.at));
+                    writes.push((n.clone(), t.peer, t.at));
                 }
                 Some(_) => {}
                 None => untied = true,
