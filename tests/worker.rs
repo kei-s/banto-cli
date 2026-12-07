@@ -3398,8 +3398,16 @@ fn wait_worker_returns_on_hc_events_push() {
         "hc-events.push",
         &format!(
             "{}\n{}\n",
-            hc_created("t9", "bnt-demox-t1", serde_json::json!({"state": "working"})),
-            hc_event("t9", "status", serde_json::json!({"status": {"state": "idle"}}))
+            hc_created(
+                "t9",
+                "bnt-demox-t1",
+                serde_json::json!({"state": "working"})
+            ),
+            hc_event(
+                "t9",
+                "status",
+                serde_json::json!({"status": {"state": "idle"}})
+            )
         ),
     );
     let pushed = std::time::Instant::now();
@@ -3450,7 +3458,11 @@ fn wait_worker_returns_on_hc_events_line_with_address_only() {
         "hc-events.push",
         &format!(
             "{}\n{}\n",
-            hc_created("t9", "bnt-demox-t1", serde_json::json!({"state": "working"})),
+            hc_created(
+                "t9",
+                "bnt-demox-t1",
+                serde_json::json!({"state": "working"})
+            ),
             hc_event("t9", "removed", serde_json::json!({}))
         ),
     );
@@ -3494,7 +3506,11 @@ fn wait_worker_returns_on_hc_events_finished_line() {
         "hc-events.push",
         &format!(
             "{}\n{}\n",
-            hc_created("t4gc", "bnt-demox-t1", serde_json::json!({"state": "working"})),
+            hc_created(
+                "t4gc",
+                "bnt-demox-t1",
+                serde_json::json!({"state": "working"})
+            ),
             hc_event(
                 "t4gc",
                 "foreground",

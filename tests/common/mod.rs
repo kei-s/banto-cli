@@ -1447,7 +1447,8 @@ pub fn hc_event(address: &str, kind: &str, data: serde_json::Value) -> String {
 /// The `created` line of a live terminal: its address and name, and `status` (hc's status object, or null) from long
 /// ago (`status_ms` 1), so the line names the terminal and its state never wins over a state the ledger has.
 pub fn hc_created(address: &str, name: &str, status: serde_json::Value) -> String {
-    let mut data = serde_json::json!({"address": address, "name": name, "state": "live", "status_ms": 1});
+    let mut data =
+        serde_json::json!({"address": address, "name": name, "state": "live", "status_ms": 1});
     data["status"] = status;
     hc_event(address, "created", data)
 }
