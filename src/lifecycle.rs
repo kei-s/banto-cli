@@ -1115,7 +1115,7 @@ pub fn reopen_launch(
         cwd,
         model: out.job.model.clone(),
         prompt: launch::lead_prompt(env, &reopen_extra(&out))?,
-        add_dirs: vec![dir, home.join(names::DOCS_DIR_REL)],
+        add_dirs: launch::lead_add_dirs(&l.root, &home, dir, &out.job.project)?,
         herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &r.short),
         mcp,
         web,

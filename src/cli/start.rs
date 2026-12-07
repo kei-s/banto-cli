@@ -301,7 +301,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         cwd,
         model,
         prompt: launch::lead_prompt(env, "")?,
-        add_dirs: vec![dir, home.join(names::DOCS_DIR_REL)],
+        add_dirs: launch::lead_add_dirs(&l.root, &home, dir, &spec.project)?,
         herdr: launch::lead_herdr(env, &hc_path, banto.as_deref(), &short),
         mcp: allow.mcp,
         web: allow.web,
