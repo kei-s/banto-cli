@@ -1,0 +1,49 @@
+#!/bin/sh
+# Writes the table of nextOf (spec/JobLife.qnt, module JobLifeTable) over every input to spec/joblife-table.itf.json,
+# the fixture of the differential test tests/spec_joblife.rs (docs/decisions/20261206-joblife-conformance.md).
+#
+#   scripts/joblife-table            rewrite the fixture
+#   scripts/joblife-table --check    fail when the committed fixture is not what the model gives now (mise run spec)
+#
+# quint run --out-itf writes one state that holds the whole table. Its "#meta" has the time of the run, so this script
+# keeps only the fixed fields of it, and writes one entry of the table per line (a change reads well in a diff).
+# quint and node come from mise.toml. Runs with macOS /bin/sh (bash 3.2) and ubuntu's sh (dash).
+set -eu
+
+top=$(cd "$(dirname "$0")/.." && pwd)
+check=0
+if [ "${1:-}" = --check ]; then
+  check=1
+fi
+if [ -z "${QUINT_HOME:-}" ] && command -v mise >/dev/null 2>&1; then
+  exec mise -C "${top}" exec -- sh "$0" "$@"
+fi
+cd "${top}"
+fixture="spec/joblife-table.itf.json"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/joblife-table.XXXXXX")
+trap 'rm -rf "${work}"' EXIT INT TERM
+
+quint run --main=JobLifeTable --max-steps=0 --max-samples=1 --seed=1 --verbosity=0 \
+  --out-itf="${work}/run.itf.json" spec/JobLife.qnt
+node -e '
+const fs = require("fs");
+const t = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const m = t["#meta"];
+const meta = { format: m.format, "format-description": m["format-description"], source: m.source };
+const rows = t.states[0].table["#map"].map((e) => JSON.stringify(e));
+const out = "{\"#meta\":" + JSON.stringify(meta) + ",\"vars\":[\"table\"],\"states\":[{\"#meta\":{\"index\":0},\"table\":{\"#map\":[\n"
+  + rows.join(",\n") + "\n]}}]}\n";
+fs.writeFileSync(process.argv[2], out);
+' "${work}/run.itf.json" "${work}/table.itf.json"
+
+if [ "${check}" -eq 0 ]; then
+  cp "${work}/table.itf.json" "${fixture}"
+  echo "joblife-table: wrote ${fixture}"
+  exit 0
+fi
+if ! diff -u "${fixture}" "${work}/table.itf.json"; then
+  echo "joblife-table: ${fixture} is not what nextOf gives now; run sh scripts/joblife-table and commit it" >&2
+  exit 1
+fi
+echo "joblife-table: ${fixture} matches nextOf"

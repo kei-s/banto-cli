@@ -1158,15 +1158,16 @@ pub const OP_REWORK_OVER: &str = "rework-over-limit";
 /// The op of the events note that says a rework to a merged task undid its merged state.
 pub const OP_REWORK_REOPEN: &str = "rework-reopen";
 
-/// A rework to a merged task (not cleaned up yet) undoes the merged state (sets `merged_at` back to empty). next, merge,
-/// the wave gate and the state in the UI all read `merged_at`, so this goes back to "report → verify → merge again". The
-/// time of the earlier merge stays in events (merge, and `merged_at` of this note). A cleaned up task is not touched.
+/// A rework to a merged task undoes the merged state (sets `merged_at` back to empty). next, land, merge, the wave gate
+/// and the state in the UI all read `merged_at`, so this goes back to "report → verify → merge again". A task that was
+/// also cleaned up gets `removed_at` back to empty too (else it would count as ended), so next asks to relaunch the
+/// worker. The time of the earlier merge stays in events (merge, and `merged_at` of this note).
 fn reopen_merged(conn: &Connection, job: &str, t: &records::TaskRow) -> Res<Option<String>> {
-    let (Some(at), None) = (t.merged_at, t.removed_at) else {
+    let Some(at) = t.merged_at else {
         return Ok(None);
     };
     let n = conn.execute(
-        "UPDATE tasks SET merged_at=NULL WHERE job=?1 AND task=?2 AND merged_at IS NOT NULL",
+        "UPDATE tasks SET merged_at=NULL, removed_at=NULL WHERE job=?1 AND task=?2 AND merged_at IS NOT NULL",
         params![job, t.task],
     )?;
     if n == 0 {

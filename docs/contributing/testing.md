@@ -133,3 +133,8 @@ steps of `mise run spec` for every model and picks no line. `mise run spec-chang
 choice and why, and runs nothing. On GitHub Actions it is skipped: `.github/workflows/spec.yml` runs the whole
 `mise run spec` and `mise run spec-verify`; run those by hand only when you need every line
 (docs/decisions/20261203-spec-changed-rows.md).
+
+`tests/spec_joblife.rs` compares `jobstate::next` with `nextOf` of `spec/JobLife.qnt` for every input, through the
+fixture `spec/joblife-table.itf.json`. After a change to `nextOf`, run `sh scripts/joblife-table` and commit the
+fixture; the steps of JobLife in `scripts/spec-changed` (and so `mise run spec`) fail while it is stale
+(docs/decisions/20261206-joblife-conformance.md).
