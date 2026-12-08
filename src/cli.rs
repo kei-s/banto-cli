@@ -112,8 +112,10 @@ Commands:
                                       leave out become empty). An overlap (paths, shared) between kind repo jobs is
                                       reported and let through. An overlap involving a kind other than repo is exit 12.
                                       If you widen the scope, bnt posts the declaration info to the banto (do not post it yourself))
-  worker <task> [--force]             read the brief briefs/<task>.md, make a worktree and launch a worker (lead.
-                                      The load and free-space gates are the same as start)
+  worker <task> [--force] [--external-file <path>]
+                                      read the brief briefs/<task>.md, make a worktree and launch a worker (lead.
+                                      The load and free-space gates are the same as start. --external-file: someone else's text
+                                      copied into the brief's NOTES; given wrapped right after the brief, the brief file stays)
   reviewer <task> [--again]           launch the reviewer of a task with REVIEW: yes (lead. --again relaunches a stopped reviewer)
   mcp check                           for an --mcp job, check from the conversation record whether the MCP tools work in the lead's session (lead.
                                       If not, it posts a question to the banto, and worker and reviewer refuse until an answer comes)
@@ -121,7 +123,9 @@ Commands:
                                       to the banto with an `rm -rf -- '<path>'` block and the size. The answer reaches the lead)
   report [--file <path>]              post a report to the lead (worker, reviewer. Default reports/<task>.md, <task>.reviewer.md)
   report --verify-log <log>           write the exit code and tail of a bnt slot log into the report's ## VERIFY and post it (worker)
-  post rework <task> [--file <path>]  send work back to the worker (lead. Up to 2 times. Body on stdin or --file)
+  post rework <task> [--file <path>] [--external-file <path>]
+                                      send work back to the worker (lead. Up to 2 times. Body on stdin or --file.
+                                      --external-file: someone else's text, wrapped and appended after the body)
   post rework <task> --from-pr        write the PR's failed checks and unresolved review threads to reports/<task>.pr-feedback.json and send back with that path
   verify [<task>|--integration] [--timeout <sec>] [--again]
                                       run VERIFY in the worktree (lead, worker. Returns once after 100 seconds)
