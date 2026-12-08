@@ -883,10 +883,71 @@ pub fn lead_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, String
     Ok(out)
 }
 
+/// The permission mode a SessionStart input names, against the mode bnt launched the role with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeSeen<'a> {
+    /// the input has no `permission_mode`
+    Unknown,
+    /// the same mode as the launch
+    Same,
+    /// another mode (a resumed session that kept its saved mode)
+    Other(&'a str),
+}
+
+fn resume_key(bind: &str) -> String {
+    format!("resume_of:{bind}")
+}
+
+/// Marks the bind of a launch that resumes the saved session `sid` (written with [`register_term`], before the agent
+/// starts): only that session's `resume` binds it ([`bind_session`]).
+pub fn mark_resume(conn: &Connection, bind: &str, sid: &str) -> Res<()> {
+    ledger::meta_put(conn, &resume_key(bind), sid)
+}
+
+/// The value of a resume mark whose session came back in another permission mode: nothing binds the bind any more
+/// (not even a startup, so a child agent cannot take it), and the launch stops waiting ([`resume_refused`]).
+const RESUME_REFUSED: &str = "";
+
+/// Removes the resume mark of a bind (a resume that did not start; its terminal gets a new bind).
+pub fn forget_resume(conn: &Connection, bind: &str) -> Res<()> {
+    ledger::meta_del(conn, &resume_key(bind)).map(|_| ())
+}
+
+/// Whether [`bind_session`] refused the resume of a marked bind (its session came back in another permission mode).
+pub fn resume_refused(conn: &Connection, bind: &str) -> Res<bool> {
+    Ok(ledger::meta_get(conn, &resume_key(bind))?.as_deref() == Some(RESUME_REFUSED))
+}
+
+/// The session that terminal `term` of (job, role) was bound to last: terms.session_id, else the newest row of
+/// term_sessions. Read before [`register_term`] clears terms.session_id.
+pub fn saved_session(conn: &Connection, term: &str, job: &str, role: &Role) -> Res<Option<String>> {
+    let now: Option<String> = conn
+        .query_row(
+            "SELECT session_id FROM terms WHERE name=?1 AND job=?2 AND role=?3 AND session_id IS NOT NULL",
+            params![term, job, role.addr()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if now.is_some() {
+        return Ok(now);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT session_id FROM term_sessions WHERE term=?1 AND job=?2 AND role=?3 ORDER BY at DESC, rowid DESC LIMIT 1",
+            params![term, job, role.addr()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Called from the SessionStart hook.
 ///
-/// - `startup`: binds only a bind that is not bound yet (a child agent cannot bind again). It remembers `hc_terminal`
-///   (the hc address) and `agent_pid` (the pid of the agent that called the hook)
+/// - `startup`: binds only a bind that is not bound yet (a child agent cannot bind again) and not marked for a resume
+///   ([`mark_resume`]). It remembers `hc_terminal` (the hc address) and `agent_pid` (the pid of the agent that called
+///   the hook)
+/// - `resume` of a bind marked for a resume: binds only the marked session, in the launch's permission mode (`mode`
+///   [`ModeSeen::Other`] marks it refused, so nothing binds it and the launch stops waiting and starts fresh). It
+///   remembers the same as startup
 /// - `clear`, `resume`: binds again only when `hc_terminal` equals terms.name or the remembered address **and**
 ///   `agent_pid` equals the pid remembered at startup (a child agent inherits the same HC_TERMINAL_ID, so the terminal
 ///   alone cannot tell them apart)
@@ -898,10 +959,61 @@ pub fn bind_session(
     source: &str,
     hc_terminal: Option<&str>,
     agent_pid: Option<u32>,
+    mode: ModeSeen,
 ) -> Res<BindOutcome> {
     let Some(t) = term_by_bind(conn, bind)? else {
         return Ok(BindOutcome::Ignored("bind is not in the ledger".into()));
     };
+    let marked = ledger::meta_get(conn, &resume_key(bind))?;
+    let outcome = match (source, &t.session_id, &marked) {
+        ("resume", None, Some(m)) if m != session_id => {
+            return Ok(BindOutcome::Ignored(
+                "the bind is marked for the resume of another session".into(),
+            ));
+        }
+        ("resume", None, Some(_)) => match mode {
+            ModeSeen::Other(m) => {
+                ledger::meta_put(conn, &resume_key(bind), RESUME_REFUSED)?;
+                return Ok(BindOutcome::Ignored(format!(
+                    "the resumed session runs in permission mode {m}, not the launch's"
+                )));
+            }
+            ModeSeen::Unknown | ModeSeen::Same => {
+                forget_resume(conn, bind)?;
+                BindOutcome::Bound
+            }
+        },
+        ("startup", None, Some(_)) => {
+            return Ok(BindOutcome::Ignored(
+                "the bind is marked for a resume (startup does not bind it)".into(),
+            ));
+        }
+        (_, _, _) => {
+            return bind_unmarked(conn, &t, bind, session_id, source, hc_terminal, agent_pid);
+        }
+    };
+    write_binding(
+        conn,
+        &t,
+        bind,
+        session_id,
+        source,
+        hc_terminal,
+        agent_pid,
+        outcome,
+    )
+}
+
+/// [`bind_session`] of a bind that is not marked for a resume (or already bound).
+fn bind_unmarked(
+    conn: &Connection,
+    t: &TermRow,
+    bind: &str,
+    session_id: &str,
+    source: &str,
+    hc_terminal: Option<&str>,
+    agent_pid: Option<u32>,
+) -> Res<BindOutcome> {
     let outcome = match (source, &t.session_id) {
         ("startup", None) => BindOutcome::Bound,
         ("startup", Some(s)) if s == session_id => {
@@ -943,6 +1055,31 @@ pub fn bind_session(
         }
         (other, _) => return Ok(BindOutcome::Ignored(format!("unknown source: {other}"))),
     };
+    write_binding(
+        conn,
+        t,
+        bind,
+        session_id,
+        source,
+        hc_terminal,
+        agent_pid,
+        outcome,
+    )
+}
+
+/// Writes a binding that [`bind_session`] accepted (the session, its history row, and for a first binding the address
+/// and the agent pid).
+#[allow(clippy::too_many_arguments)]
+fn write_binding(
+    conn: &Connection,
+    t: &TermRow,
+    bind: &str,
+    session_id: &str,
+    source: &str,
+    hc_terminal: Option<&str>,
+    agent_pid: Option<u32>,
+    outcome: BindOutcome,
+) -> Res<BindOutcome> {
     conn.execute(
         "UPDATE terms SET session_id=?1, status_at=?2 WHERE bind=?3",
         params![session_id, timefmt::now_ms(), bind],

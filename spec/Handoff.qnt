@@ -790,3 +790,184 @@ module HandoffSwapSilent {
     NO_CARRY = false, NO_PROMPT_FIRST = false, NO_START_TEXT = false, NO_CARRY_PROMPT = false,
     TERM = false, SWAP = true, WAKE_KEEPS_MARK = false, CLEAR_SILENT = false, SWAP_SILENT = true).*
 }
+
+// RoleBind: the binding of a role's terminal (lead, worker, reviewer) to its agent session when bnt restarts a role
+// whose agent died on its saved session (`claude --resume <id>`; docs/decisions/20261208-resume-dead-role.md). It
+// is apart from the banto's handoff above: it shares no state with it, so the instances above stay as they were.
+//
+// | action | Rust |
+// |---|---|
+// | Launch(r) | workercmd::run_worker, cmd_reviewer and lifecycle::reopen_launch: register_term (a new bind, no session) and, for a resume (r), context::mark_resume of the saved session; launch::start_role starts the agent |
+// | SessionStart(src, s, m) | hook.rs session_start -> context::bind_session with source src, session s and permission mode m: the launched agent, or a child agent in its Bash (it inherits BANTO_BIND) |
+// | GiveUp | launch::start_role: the resume did not bind (workers::wait_started: the mark is refused, or the limit passed), so the terminal is stopped and the role launched fresh with a new bind |
+//
+// Sessions: SAVED (1) is the role's saved session, 2 any other (a child's, a new one). Modes: "auto" (the launch's)
+// and "other". The mark: 0 none, SAVED, REFUSED (context::RESUME_REFUSED).
+// What the model leaves out: the trust prompt and the screen (workers::wait_started), the rebinds of a bound session
+// (clear, compact, resume from the same agent pid), and whether claude takes the resumed transcript (unverified).
+module RoleBind {
+  // broken variant: a resume binds a marked bind whatever its session and mode
+  const ANY_RESUME: bool
+  // the steps a resume launch waits for its binding before it gives up (the start limit)
+  const K: int
+
+  pure val SAVED = 1
+  pure val REFUSED = -1
+  pure val Sessions = Set(1, 2)
+  pure val Modes = Set("auto", "other")
+  pure val Sources = Set("startup", "resume")
+
+  // "none" before the launch, "resume" (a launch on the saved session), "fresh"
+  var launch: str
+  var mark: int
+  // the session bound to the bind (0: none), the source that bound it ("none" when not bound) and its mode
+  var bound: int
+  var via: str
+  var boundMode: str
+  // the steps a resume launch has waited without a binding
+  var age: int
+
+  action init = all {
+    launch' = "none",
+    mark' = 0,
+    bound' = 0,
+    via' = "none",
+    boundMode' = "none",
+    age' = 0,
+  }
+
+  action Launch(r: bool): bool = all {
+    launch == "none",
+    launch' = if (r) "resume" else "fresh",
+    mark' = if (r) SAVED else 0,
+    bound' = 0,
+    via' = "none",
+    boundMode' = "none",
+    age' = 0,
+  }
+
+  // bind_session on a bind not bound yet
+  action SessionStart(src: str, s: int, m: str): bool = all {
+    launch != "none",
+    bound == 0,
+    // past the limit the launch no longer waits (GiveUp)
+    not(launch == "resume" and age >= K),
+    if (mark != 0 and src == "resume" and (ANY_RESUME or (s == mark and m == "auto"))) all {
+      bound' = s,
+      via' = "resume",
+      boundMode' = m,
+      mark' = 0,
+    } else if (mark != 0 and src == "resume" and s == mark) all {
+      // the saved session in another mode: refused, nothing binds the bind any more
+      bound' = 0,
+      via' = "none",
+      boundMode' = "none",
+      mark' = REFUSED,
+    } else if (mark == 0 and src == "startup") all {
+      bound' = s,
+      via' = "startup",
+      boundMode' = m,
+      mark' = 0,
+    } else all {
+      bound' = bound,
+      via' = via,
+      boundMode' = boundMode,
+      mark' = mark,
+    },
+    launch' = launch,
+    age' = if (launch == "resume") age + 1 else 0,
+  }
+
+  // the resume did not bind: refused at once, or at the limit
+  action GiveUp: bool = all {
+    launch == "resume",
+    bound == 0,
+    mark == REFUSED or age >= K,
+    launch' = "fresh",
+    mark' = 0,
+    bound' = 0,
+    via' = "none",
+    boundMode' = "none",
+    age' = 0,
+  }
+
+  action step = any {
+    nondet r = oneOf(Set(false, true))
+    Launch(r),
+    nondet src = oneOf(Sources)
+    nondet s = oneOf(Sessions)
+    nondet m = oneOf(Modes)
+    SessionStart(src, s, m),
+    GiveUp,
+  }
+
+  // a resume binds only the marked bind, with its saved session in the launch's mode (a child `claude --resume` of
+  // another session, or the saved one in its old mode, never takes a role's binding)
+  val ResumeBindsOwnSession = via == "resume" implies (launch == "resume" and bound == SAVED and boundMode == "auto")
+  // a resume launch is bound only by its resume (a startup does not take a marked bind)
+  val NoStartupOnResume = launch == "resume" implies via != "startup"
+  // a resume launch waits at most K steps before it starts fresh
+  val GivesUpWithinK = age <= K
+
+  val Safety = ResumeBindsOwnSession and NoStartupOnResume
+  val Bounded = GivesUpWithinK
+
+  val TypeOK = all {
+    launch.in(Set("none", "resume", "fresh")),
+    mark.in(Set(REFUSED, 0, SAVED)),
+    bound.in(Set(0).union(Sessions)),
+    via.in(Set("none", "startup", "resume")),
+    boundMode.in(Set("none").union(Modes)),
+    age.in(0.to(K)),
+  }
+
+  val Lemmas = all {
+    launch == "none" implies (mark == 0 and bound == 0 and age == 0),
+    mark != 0 implies (launch == "resume" and bound == 0),
+    // a resume launch keeps its mark until it binds
+    (launch == "resume" and bound == 0) implies mark != 0,
+    (bound == 0) == (via == "none"),
+    (bound == 0) == (boundMode == "none"),
+    via == "startup" implies launch == "fresh",
+    age > 0 implies launch == "resume",
+  }
+
+  val Ind = TypeOK and Lemmas and Safety
+}
+
+// the safety properties (the inductive invariant Ind)
+module RoleBindBase {
+  import RoleBind(ANY_RESUME = false, K = 3).*
+
+  // a child's resume of another session and the saved session in another mode do not bind; the launch gives up and
+  // a fresh session binds
+  run refusedResumeStartsFreshTest =
+    init
+      .then(Launch(true))
+      .then(SessionStart("resume", 2, "auto"))
+      .expect(bound == 0 and mark == SAVED)
+      .then(SessionStart("startup", 2, "auto"))
+      .expect(bound == 0)
+      .then(SessionStart("resume", SAVED, "other"))
+      .expect(bound == 0 and mark == REFUSED)
+      .then(GiveUp)
+      .then(SessionStart("startup", 2, "auto"))
+      .expect(via == "startup" and launch == "fresh" and Safety)
+
+  // the saved session in the launch's mode binds the marked bind
+  run resumeBindsTest =
+    init
+      .then(Launch(true))
+      .then(SessionStart("resume", SAVED, "auto"))
+      .expect(via == "resume" and bound == SAVED and mark == 0 and Safety)
+}
+
+// every reachable state, the bounded property
+module RoleBindAll {
+  import RoleBind(ANY_RESUME = false, K = 3).*
+}
+
+// broken variant: a resume binds any marked bind
+module RoleBindAnyResume {
+  import RoleBind(ANY_RESUME = true, K = 3).*
+}

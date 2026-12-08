@@ -144,6 +144,9 @@ pub struct Profile {
     pub plugin_hooks_json: &'static str,
     /// the permission mode every agent bnt starts gets (shown in the start line of the SDK banto)
     pub auto_mode: &'static str,
+    /// the argument before a session ID that makes the agent continue that saved session (None when bnt does not resume
+    /// the kind's sessions: a dead role starts fresh)
+    pub resume_arg: Option<&'static str>,
     /// the environment variable that holds the conversation's session ID in the agent's Bash (None when the agent puts
     /// none there: a role command then tells its session by the agent's pid, [`crate::context::resolve`])
     pub session_id_var: Option<&'static str>,
@@ -178,6 +181,7 @@ pub fn profile(kind: AgentKind) -> &'static Profile {
             plugin_files: claude::PLUGIN_FILES,
             plugin_hooks_json: claude::PLUGIN_HOOKS_JSON,
             auto_mode: claude::PERMISSION_MODE_AUTO,
+            resume_arg: Some(claude::RESUME_ARG),
             session_id_var: Some(claude::SESSION_ID_VAR),
             osc_app: claude::OSC_STATUS_APP,
             ask_tool: claude::ASK_TOOL,
@@ -198,6 +202,7 @@ pub fn profile(kind: AgentKind) -> &'static Profile {
             plugin_files: codex::PLUGIN_FILES,
             plugin_hooks_json: codex::PLUGIN_HOOKS_JSON,
             auto_mode: codex::APPROVAL,
+            resume_arg: None,
             session_id_var: None,
             osc_app: codex::OSC_STATUS_APP,
             ask_tool: codex::ASK_TOOL,
@@ -549,6 +554,25 @@ pub fn shows_frame(kind: AgentKind, screen: &str) -> bool {
         AgentKind::Claude => claude::shows_frame(screen),
         AgentKind::Codex => false,
     }
+}
+
+/// The arguments that make the agent continue the saved session `sid` (empty when the kind has no resume form).
+pub fn resume_args(kind: AgentKind, sid: &str) -> Vec<String> {
+    profile(kind)
+        .resume_arg
+        .map(|a| vec![a.to_string(), sid.to_string()])
+        .unwrap_or_default()
+}
+
+/// Whether bnt can continue the saved session `sid` of a role in `cwd`: the kind has a resume form and the session's
+/// conversation record is in the folder of `cwd` (a resume from another folder can hang the agent, so only the same one).
+pub fn can_resume(kind: AgentKind, env: &Env, cwd: &Path, sid: &str) -> bool {
+    profile(kind).resume_arg.is_some()
+        && cwd.is_dir()
+        && projects_dir(kind, env)
+            .ok()
+            .and_then(|root| locate_transcript(kind, &root, cwd, Some(sid), 0))
+            .is_some()
 }
 
 /// The root of the agent's conversation records.

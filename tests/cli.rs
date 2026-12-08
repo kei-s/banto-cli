@@ -6,7 +6,7 @@
 
 mod common;
 
-use banto_cli::context::{self, BindOutcome, Role};
+use banto_cli::context::{self, BindOutcome, ModeSeen, Role};
 use banto_cli::ledger::Ledger;
 use banto_cli::names::{self, BIN};
 use common::*;
@@ -407,22 +407,74 @@ fn bind_session_rules_from_lib() {
     let r = l
         .write(|tx| {
             context::register_term(tx, "demox", JOB, &Role::Lead, "b-1")?;
-            let first = context::bind_session(tx, "b-1", "sid-1", "startup", None, Some(100))?;
+            let first = context::bind_session(
+                tx,
+                "b-1",
+                "sid-1",
+                "startup",
+                None,
+                Some(100),
+                ModeSeen::Unknown,
+            )?;
             // startup does not bind again (a child claude)
-            let child = context::bind_session(tx, "b-1", "sid-child", "startup", None, Some(200))?;
+            let child = context::bind_session(
+                tx,
+                "b-1",
+                "sid-child",
+                "startup",
+                None,
+                Some(200),
+                ModeSeen::Unknown,
+            )?;
             // clear binds again only from the same terminal and the same claude (pid) as at startup
-            let other =
-                context::bind_session(tx, "b-1", "sid-2", "clear", Some("elsewhere"), Some(100))?;
-            let child_clear =
-                context::bind_session(tx, "b-1", "sid-2", "clear", Some("demox"), Some(200))?;
+            let other = context::bind_session(
+                tx,
+                "b-1",
+                "sid-2",
+                "clear",
+                Some("elsewhere"),
+                Some(100),
+                ModeSeen::Unknown,
+            )?;
+            let child_clear = context::bind_session(
+                tx,
+                "b-1",
+                "sid-2",
+                "clear",
+                Some("demox"),
+                Some(200),
+                ModeSeen::Unknown,
+            )?;
             assert!(matches!(child_clear, BindOutcome::Ignored(_)));
-            let same =
-                context::bind_session(tx, "b-1", "sid-2", "clear", Some("demox"), Some(100))?;
-            let none = context::bind_session(tx, "no-bind", "sid", "startup", None, None)?;
+            let same = context::bind_session(
+                tx,
+                "b-1",
+                "sid-2",
+                "clear",
+                Some("demox"),
+                Some(100),
+                ModeSeen::Unknown,
+            )?;
+            let none = context::bind_session(
+                tx,
+                "no-bind",
+                "sid",
+                "startup",
+                None,
+                None,
+                ModeSeen::Unknown,
+            )?;
             // anything but startup does not bind a bind that is not bound yet
             context::register_term(tx, "demox-2", JOB, &Role::Lead, "b-2")?;
-            let resume_unbound =
-                context::bind_session(tx, "b-2", "sid-child", "resume", Some("demox-2"), None)?;
+            let resume_unbound = context::bind_session(
+                tx,
+                "b-2",
+                "sid-child",
+                "resume",
+                Some("demox-2"),
+                None,
+                ModeSeen::Unknown,
+            )?;
             Ok((first, child, other, same, none, resume_unbound))
         })
         .unwrap();
@@ -446,6 +498,59 @@ fn bind_session_rules_from_lib() {
         })
         .unwrap();
     assert_eq!(sid, "sid-2");
+}
+
+/// A bind marked for the resume of a saved session binds only that session's `resume`: a resume of another session
+/// (a child `claude --resume`) and a startup are refused, and the marked one binds
+#[test]
+fn marked_resume_binds_only_its_own_session() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    let mut l = Ledger::open(&s.root()).unwrap();
+    let r = l
+        .write(|tx| {
+            context::register_term(tx, "demox", JOB, &Role::Lead, "b-1")?;
+            context::mark_resume(tx, "b-1", "sid-saved")?;
+            let other = context::bind_session(
+                tx,
+                "b-1",
+                "sid-other",
+                "resume",
+                Some("demox"),
+                Some(200),
+                ModeSeen::Unknown,
+            )?;
+            let startup = context::bind_session(
+                tx,
+                "b-1",
+                "sid-new",
+                "startup",
+                None,
+                Some(200),
+                ModeSeen::Unknown,
+            )?;
+            let own = context::bind_session(
+                tx,
+                "b-1",
+                "sid-saved",
+                "resume",
+                Some("demox"),
+                Some(100),
+                ModeSeen::Same,
+            )?;
+            Ok((other, startup, own))
+        })
+        .unwrap();
+    assert!(matches!(r.0, BindOutcome::Ignored(_)), "{:?}", r.0);
+    assert!(matches!(r.1, BindOutcome::Ignored(_)), "{:?}", r.1);
+    assert_eq!(r.2, BindOutcome::Bound);
+    let sid: String = s
+        .db()
+        .query_row("SELECT session_id FROM terms WHERE bind='b-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sid, "sid-saved");
 }
 
 #[test]

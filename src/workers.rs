@@ -609,13 +609,16 @@ pub struct Boot<'a> {
     pub agent: crate::agent::AgentKind,
     /// the folder the agent starts in (the one its trust prompt asks about)
     pub cwd: &'a Path,
+    /// the launch resumes a saved session ([`crate::launch::Resume`])
+    pub resume: bool,
 }
 
 impl Boot<'_> {
-    /// The agent runs only the hooks the user trusted: it counts as started only when SessionStart bound the bind (a
-    /// state alone does not), and without that mark in time the terminal is stopped (exit 13).
+    /// It counts as started only when SessionStart bound the bind (a state alone does not), and without that mark in
+    /// time the terminal is stopped (exit 13): an agent that runs only the hooks the user trusted, and a resume (a state
+    /// does not tell whether the resumed session is the saved one in the launch's mode).
     pub fn needs_mark(&self) -> bool {
-        crate::agent::caps(self.agent).trust == crate::agent::HookTrust::Reviewed
+        self.resume || crate::agent::caps(self.agent).trust == crate::agent::HookTrust::Reviewed
     }
 }
 
@@ -702,6 +705,20 @@ pub fn wait_started(
         )
     };
     loop {
+        // a resume refused by SessionStart (another permission mode) does not wait out the limit
+        if boot.resume
+            && l.read(|tx| crate::context::resume_refused(tx, boot.bind))
+                .unwrap_or(false)
+        {
+            return Err(Fail::new(
+                Code::External,
+                format!("the resumed session in terminal {term} runs in another permission mode"),
+                format!(
+                    "run the same command again (it is written in the ledger: {BIN} show {} --full)",
+                    boot.job
+                ),
+            ));
+        }
         // a state shows during the trust prompt too (blocked); that does not count as running
         let (scr, dialog) = match status_state(path, term) {
             Some(Ok(st)) => {

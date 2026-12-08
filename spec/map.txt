@@ -65,6 +65,8 @@ src/handoff.rs spec/Handoff.qnt
 src/hook.rs spec/Handoff.qnt
 src/handoff/home.rs spec/Handoff.qnt
 src/context.rs spec/Handoff.qnt
+# a role restarted on its saved session (RoleBind): launch::start_role and the resume mark
+src/launch.rs spec/Handoff.qnt
 src/sdk.rs spec/Handoff.qnt
 sdk-host/src/host.ts spec/Handoff.qnt
 
