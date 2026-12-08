@@ -124,6 +124,72 @@ fn stop_does_not_block_while_wait_holds_the_message_lock() {
     assert!(block_reason(&lead_stop(&s, false)).is_some());
 }
 
+// ---- stop: a lead whose next step is the background land, with no wait running ---------------------
+
+/// A seeded job whose task t1 has a worker that has not reported: the lead's next step is the background land.
+fn lead_owes_land() -> Sandbox {
+    let s = Sandbox::seeded();
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't1', 'true', 0, 'bnt-demox-t1')",
+            [JOB],
+        )
+        .unwrap();
+    s
+}
+
+/// The command the lead must run again, with the absolute path of the installed `bnt` (HOME is the sandbox).
+fn land_again(s: &Sandbox) -> String {
+    format!(
+        "{} {} --timeout 1800",
+        s.dir.join(names::BIN_LINK_REL).display(),
+        names::LAND_CMD
+    )
+}
+
+#[test]
+fn lead_stop_without_wait_is_blocked_with_the_land_command() {
+    let s = lead_owes_land();
+    let r = block_reason(&lead_stop(&s, false)).expect("blocks: no wait runs");
+    assert!(r.contains(&land_again(&s)), "{r}");
+    assert!(r.contains("run_in_background"), "{r}");
+}
+
+#[test]
+fn lead_stop_without_wait_blocks_once_per_span() {
+    let s = lead_owes_land();
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+    // the turn after the block ends with nothing changed: it passes, so a lead that cannot run it is not looped
+    assert_eq!(block_reason(&lead_stop(&s, true)), None);
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+}
+
+/// While a wait holds the wait lock, the lead's Stop passes; once that wait dies, the next Stop blocks again.
+#[test]
+fn lead_stop_passes_while_a_wait_runs_and_blocks_after_it_died() {
+    let s = lead_owes_land();
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+    let mut c = s.lead();
+    c.args(["wait", "--message", "--timeout", "60"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || {
+            banto_cli::wait::waiting_for_message(&s.root(), JOB, "lead")
+        }),
+        "wait does not take the message lock"
+    );
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+    let st = std::process::Command::new("/bin/kill")
+        .env_clear()
+        .args(["-KILL", &bg.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    bg.wait_for(Duration::from_secs(10)).expect("it ends");
+    let r = block_reason(&lead_stop(&s, false)).expect("blocks: the wait died");
+    assert!(r.contains(&land_again(&s)), "{r}");
+}
+
 #[test]
 fn stop_merges_many_unread_into_one_block() {
     let s = Sandbox::seeded();

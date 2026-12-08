@@ -102,6 +102,17 @@ pub fn bg_form(cmd: &str) -> String {
     format!("{BIN} {cmd} --timeout {BG_TIMEOUT_S} once with Bash run_in_background")
 }
 
+/// The inverse of [`bg_form`]: the command with its limit (`land --timeout 1800`, `wait --pr --message --timeout 1800`)
+/// of a text that starts with the background form of `wait` or `land`; None for any other text.
+pub fn bg_cmd_of(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(BIN)?.strip_prefix(' ')?;
+    let (cmd, _) = rest.split_once(&format!(
+        " --timeout {BG_TIMEOUT_S} once with Bash run_in_background"
+    ))?;
+    (cmd == names::LAND_CMD || cmd == "wait" || cmd.starts_with("wait "))
+        .then(|| format!("{cmd} --timeout {BG_TIMEOUT_S}"))
+}
+
 /// The step that tells an agent to wait: `run` [`bg_form`] of `wait <args>`. `args` may be empty.
 pub fn bg_step(args: &str) -> String {
     let sp = if args.is_empty() { "" } else { " " };
@@ -525,11 +536,24 @@ pub struct WaitLock {
 }
 
 /// Held lock -> held lock and mark. Only the holder of the wait lock takes the mark, and a look shares it only for the
-/// instant of one flock call ([`waiting_for_message`]), so this waits at most for that instant.
+/// instant of one flock call ([`waiting_for_message`]), so this waits at most for that instant. The mark's modification
+/// time becomes now: it starts a new [`wait_span`].
 fn hold(root: &Path, job: &str, addr: &str, lock: File) -> Res<WaitLock> {
     let mark = crate::sys::open_lock(&wait_mark_path(root, job, addr))?;
     mark.lock()?;
+    mark.set_modified(std::time::SystemTime::now())?;
     Ok(WaitLock { mark, lock })
+}
+
+/// The span of the waits for messages of (job, recipient): it starts each time a wait or a land takes the wait lock
+/// ([`hold`]), and is the modification time of the wait's mark in ns (0 when no wait ever ran). The lead's Stop hook
+/// tells a lead that has no wait at most once per span (`hook::idle_without_wait`).
+pub fn wait_span(root: &Path, job: &str, addr: &str) -> u128 {
+    fs::metadata(wait_mark_path(root, job, addr))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos())
 }
 
 /// Free -> held: takes the lock of a wait for messages without waiting. None when another wait holds it (that wait

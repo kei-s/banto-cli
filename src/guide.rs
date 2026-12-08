@@ -656,6 +656,25 @@ pub fn lead_next_text(l: &mut crate::ledger::Ledger, env: &Env, ctx: &Ctx) -> Re
     Ok(render(&n, ctx, &cfg, env, false))
 }
 
+/// The background command of the lead's next step (`land --timeout 1800`, `wait … --timeout 1800`;
+/// [`wait::bg_cmd_of`]), read from the ledger alone: the lead's Stop hook returns within 100 ms, so there is no hc, gh
+/// or git read ([`lead_inputs`]). It is the step bnt next shows when no worker is stopped or held and the PR is not
+/// read; a job the ledger knows as merged (its PR, or the integration branch in the base) is left out, since its steps
+/// after the merge are the lead's own. None for any other step.
+pub fn lead_bg_cmd(
+    conn: &Connection,
+    root: &Path,
+    job: &str,
+    wave_parallel: u32,
+) -> Res<Option<String>> {
+    if approval::merged_head(conn, job)?.is_some() {
+        return Ok(None);
+    }
+    let peers = (&BTreeMap::new(), &BTreeMap::new(), &Install::default());
+    let n = lead_step(conn, root, job, wave_parallel, peers, Reports::Count)?;
+    Ok(n.next.strip_prefix("run ").and_then(wait::bg_cmd_of))
+}
+
 /// What the lead's phase needs (stopped workers, waiting for a permission, the PR and install).
 pub fn lead_inputs(
     l: &mut crate::ledger::Ledger,
@@ -773,6 +792,7 @@ pub struct PrRead {
 
 /// What the lead's next needs about the PR (the merge wait, the install after the merge, and whether to ask for the
 /// install approval).
+#[derive(Default)]
 pub struct Install {
     /// the PR was merged (the install phase for the bnt repo, base-merged for others)
     pub merged: Option<MergedPr>,
