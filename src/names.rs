@@ -1141,8 +1141,8 @@ pub const EXTERNAL_FROM_CI_LOG: &str = "ci-log";
 pub const EXTERNAL_FROM_PR_REVIEW_THREAD: &str = "pr-review-thread";
 /// Source: the subject of a base commit that was merged in (the carry-over lines of sync and automerge).
 pub const EXTERNAL_FROM_GIT_COMMIT_SUBJECT: &str = "git-commit-subject";
-/// Source: someone else's text the user pasted (the banto passes it with `--external-file`; start, queue add,
-/// post request).
+/// Source: someone else's text the user pasted (passed with `--external-file`: the banto in start, queue add and post
+/// request, the lead in post rework and worker).
 pub const EXTERNAL_FROM_USER_PASTE: &str = "user-paste";
 /// Where the job's work area keeps the outside text that `bnt` showed (`jobs/<job>/external/<id>.txt`; the first line
 /// is the source). When a message is posted, body lines that copy it are wrapped.
