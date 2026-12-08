@@ -4303,6 +4303,14 @@ fn land_returns_at_once_while_a_delivery_pushes() {
     let o = run(&mut land(&r, &["--timeout", "90"]), None);
     o.fails(16);
     assert!(o.stdout.contains("a delivery was handling"), "{}", o.stdout);
+    // the step of this case: read the messages, then land again
+    let next = o
+        .stdout
+        .lines()
+        .find(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default();
+    assert!(next.contains("inbox"), "{}", o.stdout);
+    assert!(next.contains(names::LAND_CMD), "{}", o.stdout);
     assert!(
         !o.stdout.contains("a request from the banto"),
         "{}",

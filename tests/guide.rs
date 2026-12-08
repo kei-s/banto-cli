@@ -700,6 +700,25 @@ fn next_runs_land(o: &Out) -> bool {
     last_line(o).starts_with(names::NEXT_MARK) && last_line(o).contains(&land)
 }
 
+/// The lead's next holds the MCP steps only in an MCP-ok job and the Artifact steps only in an Artifact-ok job (the
+/// lead's guide does not hold them)
+#[test]
+fn lead_next_shows_mcp_and_artifact_steps_only_in_such_a_job() {
+    let mcp_step = "BLOCKED";
+    let artifact_step = "Claude Docs";
+    let s = Sandbox::seeded();
+    let o = out_next(&mut s.lead());
+    assert!(!o.stdout.contains(mcp_step), "{}", o.stdout);
+    assert!(!o.stdout.contains(artifact_step), "{}", o.stdout);
+    s.allow_artifact(JOB);
+    let o = out_next(&mut s.lead());
+    assert!(o.stdout.contains(artifact_step), "{}", o.stdout);
+    assert!(!o.stdout.contains(mcp_step), "{}", o.stdout);
+    s.allow_mcp(JOB);
+    let o = out_next(&mut s.lead());
+    assert!(o.stdout.contains(mcp_step), "{}", o.stdout);
+}
+
 /// A report that came (unread, and after it was read) points the lead to `bnt land`; a failed verify keeps the one
 /// command of the rework, which is the lead's own step
 #[test]
