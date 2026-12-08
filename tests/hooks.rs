@@ -2582,19 +2582,25 @@ fn banto_stop_blocks_once_for_an_ask_answered_out_of_order() {
 
 const WORKER_HC_TERM: &str = "t7";
 
-/// The worker's pre-tool with its hc terminal and the door file that replaces its pty; returns the bytes written there
-fn worker_pre_tool_osc(s: &Sandbox, hc_word: &str) -> Vec<u8> {
-    s.set_status(WORKER_HC_TERM, hc_word);
-    let door = s.dir.join("worker-pty");
-    std::fs::write(&door, b"").unwrap();
+/// The worker's command for `hook` with its hc terminal and the door file `door` that replaces its pty
+fn worker_osc_hook(s: &Sandbox, door: &std::path::Path, hook: &str, v: &Value) {
     let mut c = s.worker("t1", WORKER_BIND, WORKER_SID);
     c.env("HC_TERMINAL_ID", WORKER_HC_TERM)
         .env(names::env_var("DEV"), "1")
         .env(names::env_var("DEV_CLAUDE_PID"), PARENT_PID.to_string())
-        .env(names::env_var("DEV_CLAUDE_TTY"), &door);
-    let tool =
-        json!({"session_id": WORKER_SID, "tool_name": "Read", "tool_input": {"file_path": "x"}});
-    run(s.with_hc(c.args(["hook", "pre-tool"])), Some(&input(&tool))).ok();
+        .env(names::env_var("DEV_CLAUDE_TTY"), door);
+    run(s.with_hc(c.args(["hook", hook])), Some(&input(v))).ok();
+}
+
+/// The worker's pre-tool calls of `tools` in order, with hc showing `hc_word`; returns the bytes written to its pty
+fn worker_pre_tool_osc(s: &Sandbox, hc_word: &str, tools: &[&str]) -> Vec<u8> {
+    s.set_status(WORKER_HC_TERM, hc_word);
+    let door = s.dir.join("worker-pty");
+    std::fs::write(&door, b"").unwrap();
+    for tool in tools {
+        let v = json!({"session_id": WORKER_SID, "tool_name": tool, "tool_input": {}});
+        worker_osc_hook(s, &door, "pre-tool", &v);
+    }
     std::fs::read(&door).unwrap()
 }
 
@@ -2602,7 +2608,7 @@ fn worker_pre_tool_osc(s: &Sandbox, hc_word: &str) -> Vec<u8> {
 fn pre_tool_writes_working_for_a_claude_that_does_not_report() {
     let s = worker_t1("worker");
     assert_eq!(
-        worker_pre_tool_osc(&s, "unreported"),
+        worker_pre_tool_osc(&s, "unreported", &["Read"]),
         b"\x1b]7501;state=working:app=claude-code\x07".to_vec()
     );
 }
@@ -2610,7 +2616,39 @@ fn pre_tool_writes_working_for_a_claude_that_does_not_report() {
 #[test]
 fn pre_tool_writes_nothing_for_a_claude_that_reports() {
     let s = worker_t1("worker");
-    assert_eq!(worker_pre_tool_osc(&s, "reportedidle"), Vec::<u8>::new());
+    assert_eq!(
+        worker_pre_tool_osc(&s, "reportedidle", &["Read"]),
+        Vec::<u8>::new()
+    );
+}
+
+/// The ask tool writes blocked on a question; the next tool writes working again
+#[test]
+fn pre_tool_of_the_ask_tool_writes_blocked_question() {
+    let s = worker_t1("worker");
+    assert_eq!(
+        worker_pre_tool_osc(&s, "unreported", &["AskUserQuestion", "Read"]),
+        b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07\
+          \x1b]7501;state=working:app=claude-code\x07"
+            .to_vec()
+    );
+}
+
+/// A permission prompt writes blocked on a permission after the decision of the first tool call
+#[test]
+fn permission_prompt_writes_blocked_permission() {
+    let s = worker_t1("worker");
+    worker_pre_tool_osc(&s, "unreported", &["Read"]);
+    let door = s.dir.join("worker-pty");
+    let v = json!({"session_id": WORKER_SID, "hook_event_name": "Notification",
+                   "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"});
+    worker_osc_hook(&s, &door, "notification", &v);
+    assert_eq!(
+        std::fs::read(&door).unwrap(),
+        b"\x1b]7501;state=working:app=claude-code\x07\
+          \x1b]7501;state=blocked:kind=permission:app=claude-code\x07"
+            .to_vec()
+    );
 }
 
 // ---- The watcher's timed re-read --------------------------------------------------------------
