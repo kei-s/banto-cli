@@ -283,7 +283,7 @@ impl JobTerm<'_> {
         match self {
             JobTerm::Lead => format!("{p}{short}"),
             JobTerm::Worker(t) => format!("{p}{short}-{t}"),
-            JobTerm::Reviewer(t) => format!("{p}{short}-{t}-reviewer"),
+            JobTerm::Reviewer(t) => format!("{p}{short}{}{t}", names::REVIEWER_TERM_SEP),
         }
     }
 
@@ -741,8 +741,9 @@ pub fn register_term(conn: &Connection, name: &str, job: &str, role: &Role, bind
 
 /// One terminal name belongs to one live (job, role): the delivery lock is keyed by the name and the wait lock by the
 /// (job, role), so two live owners of one name would share deliveries and fight over the row. [`JobTerm::name`] can give
-/// the same name to two roles (short `conv` with worker `cursor` and short `conv-cursor`; worker `x-reviewer` and
-/// reviewer `x`). The same (job, role) may register again (reopen, a restart), and a done job's name is free.
+/// the same name to two roles (short `conv` with worker `cursor` and short `conv-cursor`), and a reviewer opened before
+/// [`names::REVIEWER_TERM_SEP`] kept `<short>-<task>-reviewer`, the name of worker `<task>-reviewer`. The same (job,
+/// role) may register again (reopen, a restart), and a done job's name is free.
 /// [`register_term`] runs it as the last check in its transaction; worker and reviewer also run it before they look at or
 /// stop the terminal, so that they never stop or report on another role's terminal.
 pub fn refuse_held_name(conn: &Connection, name: &str, job: &str, role: &Role) -> Res<()> {

@@ -519,6 +519,7 @@ fn spawn_parent(s: &Sandbox, script: &str, args: &[&Path]) -> std::process::Chil
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    s.track_children(&mut c);
     c.spawn().expect("the parent starts")
 }
 

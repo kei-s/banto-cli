@@ -1,6 +1,6 @@
 # The lead's Stop notices a dead background wait
 
-Date: 2026-12-08. PR: #TBD
+Date: 2026-12-08. PR: #122
 
 ## Context
 

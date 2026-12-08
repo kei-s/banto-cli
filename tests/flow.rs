@@ -793,7 +793,7 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
     // t1's worker (live) and t2's reviewer
     r.s.set_job_term("bnt-demox-t1", JOB, "working");
     r.s.bind(JOB, "reviewer", Some("t2"), "bind-reviewer-t2", None);
-    r.s.set_job_term("bnt-demox-t2-reviewer", JOB, "idle");
+    r.s.set_job_term("bnt-demox_t2", JOB, "idle");
     // The terminal name in t3's tasks.worker is bound again to another job (that job's worker is not stopped)
     run(
         r.s.dev()
@@ -852,17 +852,15 @@ fn cleanup_stops_only_the_tasks_workers_and_reviewers() {
     o.ok();
     let calls = r.s.hc_calls()[before..].to_vec();
     assert!(
-        calls
-            .iter()
-            .any(|c| c == "kill --json bnt-demox-t2-reviewer"),
+        calls.iter().any(|c| c == "kill --json bnt-demox_t2"),
         "{calls:?}"
     );
     assert!(
-        calls.iter().any(|c| c == "rm --json bnt-demox-t2-reviewer"),
+        calls.iter().any(|c| c == "rm --json bnt-demox_t2"),
         "{calls:?}"
     );
-    assert_eq!(gone("bnt-demox-t2-reviewer").as_deref(), Some("gone"));
-    assert_eq!(ev("bnt-demox-t2-reviewer"), vec!["cleanup".to_string()]);
+    assert_eq!(gone("bnt-demox_t2").as_deref(), Some("gone"));
+    assert_eq!(ev("bnt-demox_t2"), vec!["cleanup".to_string()]);
     assert!(
         !calls
             .iter()
@@ -2484,6 +2482,7 @@ fn banto_install_skip(r: &Repo, sha: &str) -> Out {
         .args(["self", "install", "--first-install", "--repo"])
         .arg(r.repo())
         .args(["--sha", sha, "--skip-contained"]);
+    r.s.track_children(&mut c);
     run(&mut c, None)
 }
 

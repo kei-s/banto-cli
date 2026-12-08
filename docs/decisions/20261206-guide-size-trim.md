@@ -1,6 +1,6 @@
 # Make the banto's guide shorter and move the ask-rules table out
 
-Date: 2026-12-06. PR: #<n>
+Date: 2026-12-06. PR: #104
 
 ## Context
 

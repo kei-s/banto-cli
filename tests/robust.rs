@@ -253,6 +253,7 @@ fn many_processes_creating_the_ledger_at_once_all_succeed() {
                     .env("HOME", &s.dir)
                     .env(names::env_var(names::ROOT), s.root())
                     .args(["-c", &script, "sh"]);
+                s.track_children(&mut c);
                 // mix reads and writes (both open the ledger for the first time)
                 if i % 2 == 0 {
                     c.arg("status");

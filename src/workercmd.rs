@@ -203,9 +203,6 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
     )?;
     l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} worker {task}")))?;
     let (b, brief_sha) = workers::load_brief(&root, &r.name, task)?;
-    if b.review {
-        l.read(|tx| workers::review_term_fits(tx, &r, task))?;
-    }
     // warnings about how the brief is written (one per line on stderr; the exit code and the launch do not change)
     brief_warnings(&root, &r, task);
     // a VERIFY whose pipe hides the exit code (no pipefail) is refused without a launch (exit 5, as a brief format error)
