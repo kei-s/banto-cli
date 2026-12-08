@@ -1,6 +1,6 @@
 # Every claude that bnt starts keeps its background shells under memory pressure
 
-Date: 2026-12-06. PR: #<n>
+Date: 2026-12-06. PR: #102
 
 ## Context
 

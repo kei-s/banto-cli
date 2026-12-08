@@ -1,6 +1,6 @@
 # The default base checks that origin/HEAD is not stale
 
-Date: 2026-12-06. PR: #(unfilled)
+Date: 2026-12-06. PR: #106
 
 ## Context
 

@@ -1,6 +1,6 @@
 # A lead's wait returns once for a stopped reviewer, as for a stopped worker
 
-Date: 2026-12-02. PR: (not opened yet)
+Date: 2026-12-02. PR: #25
 
 ## Context
 

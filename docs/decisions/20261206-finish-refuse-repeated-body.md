@@ -1,6 +1,6 @@
 # Refuse a finish body that an earlier finish already sent
 
-Date: 2026-12-06. PR: #TBD
+Date: 2026-12-06. PR: #101
 
 ## Context
 
