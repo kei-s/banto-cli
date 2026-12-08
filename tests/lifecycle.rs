@@ -999,7 +999,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
     let worker = seed_worker(&s, "t1");
     // a reviewer
     s.bind(JOB, "reviewer", Some("t2"), "bind-reviewer-t2", None);
-    let reviewer = format!("{LEAD_TERM}-t2-reviewer");
+    let reviewer = format!("{LEAD_TERM}_t2");
     s.set_job_term(&reviewer, JOB, "idle");
     // the worker of the other job (running)
     run(
