@@ -4,11 +4,13 @@
 //! its status for the life of the process, and hc shows `reported: false`, `status: null`. For a lead's, worker's or
 //! reviewer's agent (`BANTO_BIND` and `HC_TERMINAL_ID`), the first UserPromptSubmit or PreToolUse hook of the agent
 //! process asks `hc get` once whether it reports itself. If not, the hooks write the status into the agent's own pty:
-//! working on UserPromptSubmit and PreToolUse, idle on a Stop that ends the turn. Best-effort: every failure is ignored.
+//! working on UserPromptSubmit and PreToolUse, blocked (kind question) on a PreToolUse of the agent's ask tool, blocked
+//! (kind permission) on a permission prompt (Notification), idle on a Stop that ends the turn. Best-effort: every
+//! failure is ignored.
 //!
 //! The decision is kept in the ledger meta `<HC_OSC_META>:<bind>` as `<agent pid>\t<pty path>` (an empty path
-//! writes nothing). A new agent process in the same bind (another pid) decides again. The Stop path reads only that
-//! row: it does not call hc and does not spawn ps (the 100 ms budget of Stop).
+//! writes nothing). A new agent process in the same bind (another pid) decides again. The Stop and Notification paths
+//! read only that row: they do not call hc and do not spawn ps (the 100 ms budget of Stop).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -34,23 +36,38 @@ const DEV_TTY: &str = "DEV_CLAUDE_TTY";
 pub enum State {
     Working,
     Idle,
+    /// The agent cannot go on until the user does something
+    Blocked(BlockKind),
+}
+
+/// What a blocked agent waits for (the `kind` of the OSC)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    /// a permission prompt: the user approves or denies
+    Permission,
+    /// the agent asks the user a question
+    Question,
 }
 
 impl State {
-    fn word(self) -> &'static str {
+    /// The fields before `app`: `state=<word>` and, for blocked, `:kind=<kind>`
+    fn fields(self) -> &'static str {
         match self {
-            State::Working => "working",
-            State::Idle => "idle",
+            State::Working => "state=working",
+            State::Idle => "state=idle",
+            State::Blocked(BlockKind::Permission) => "state=blocked:kind=permission",
+            State::Blocked(BlockKind::Question) => "state=blocked:kind=question",
         }
     }
 }
 
-/// `ESC ] 7501 ; state=<state>:app=claude-code BEL` (the form Claude Code writes, with only state and app)
+/// `ESC ] 7501 ; state=<state>[:kind=<kind>]:app=<app> BEL` (the form Claude Code writes; every write has app, as each
+/// report replaces the record whole)
 pub fn sequence(state: State, kind: crate::agent::AgentKind) -> Vec<u8> {
     format!(
-        "\x1b]{};state={}:app={}\x07",
+        "\x1b]{};{}:app={}\x07",
         names::OSC_STATUS_CODE,
-        state.word(),
+        state.fields(),
         crate::agent::profile(kind).osc_app
     )
     .into_bytes()
@@ -136,12 +153,22 @@ fn enabled(env: &Env) -> bool {
 }
 
 /// UserPromptSubmit and PreToolUse of a lead, worker or reviewer (`BANTO_BIND` and `HC_TERMINAL_ID`): decide once per agent
-/// process whether it reports its status itself, and if not, write working. Best-effort
-pub fn turn_on(env: &Env, deadline: Instant) {
-    let _ = turn_on_res(env, deadline);
+/// process whether it reports its status itself, and if not, write `state` (working, or blocked on a question for the
+/// agent's ask tool). Best-effort
+pub fn turn_on(env: &Env, deadline: Instant, state: State) {
+    let _ = turn_on_res(env, deadline, state);
 }
 
-fn turn_on_res(env: &Env, deadline: Instant) -> Res<()> {
+/// The state a PreToolUse of `tool` writes: blocked on a question for the agent's ask tool, else working
+pub fn pre_tool_state(env: &Env, tool: Option<&str>) -> State {
+    if tool == Some(crate::agent::profile(crate::agent::running(env)).ask_tool) {
+        State::Blocked(BlockKind::Question)
+    } else {
+        State::Working
+    }
+}
+
+fn turn_on_res(env: &Env, deadline: Instant, state: State) -> Res<()> {
     let (Some(bind), Some(term)) = (env.banto("BIND"), env.get(HC_TERMINAL_VAR)) else {
         return Ok(());
     };
@@ -180,7 +207,7 @@ fn turn_on_res(env: &Env, deadline: Instant) -> Res<()> {
         }
     };
     if let Some(p) = pty {
-        write_to(env, &p, State::Working);
+        write_to(env, &p, state);
     }
     Ok(())
 }
@@ -199,10 +226,34 @@ fn reports_itself(env: &Env, term: &str) -> Option<bool> {
     Some(!silent)
 }
 
+/// A permission prompt (Notification) of a lead, worker or reviewer: write blocked (kind permission) if the stored
+/// decision says the agent does not report itself. Reads only the meta row, like [`turn_end`]. Best-effort
+pub fn permission_prompt(env: &Env, deadline: Instant) {
+    let _ = permission_prompt_res(env, deadline);
+}
+
+fn permission_prompt_res(env: &Env, deadline: Instant) -> Res<()> {
+    let Some(bind) = env.banto("BIND") else {
+        return Ok(());
+    };
+    let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
+        return Ok(());
+    };
+    l.space_guard = false;
+    l.wait_until(deadline)?;
+    write_stored(env, &mut l, bind, State::Blocked(BlockKind::Permission));
+    Ok(())
+}
+
 /// A Stop that ends the turn (does not block) of a lead, worker or reviewer: write idle if the stored decision says the
-/// agent does not report itself. Reads only the meta row (no hc, no ps). When `CLAUDE_PID` is in the env and differs
-/// from the stored pid (another agent), nothing is written. Best-effort
+/// agent does not report itself. Reads only the meta row (no hc, no ps). Best-effort
 pub fn turn_end(env: &Env, l: &mut Ledger, bind: &str) {
+    write_stored(env, l, bind, State::Idle);
+}
+
+/// Write `state` if the stored decision of `bind` says the agent does not report itself. Reads only the meta row (no
+/// hc, no ps). When `CLAUDE_PID` is in the env and differs from the stored pid (another agent), nothing is written
+fn write_stored(env: &Env, l: &mut Ledger, bind: &str, state: State) {
     if env.get(HC_TERMINAL_VAR).is_none() || env.banto("ROLE").is_none() {
         return;
     }
@@ -221,5 +272,5 @@ pub fn turn_end(env: &Env, l: &mut Ledger, bind: &str) {
     if own.is_some_and(|o| o != pid) || !enabled(env) {
         return;
     }
-    write_to(env, &pty, State::Idle);
+    write_to(env, &pty, state);
 }
