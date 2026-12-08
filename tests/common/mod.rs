@@ -307,10 +307,44 @@ pub struct Sandbox {
     pub dir: PathBuf,
 }
 
+/// The file in a Sandbox that gets the pid of every detached child its `bnt` commands start ([`Sandbox::track_children`]).
+pub const CHILD_LOG: &str = "children.log";
+
 impl Drop for Sandbox {
+    /// Stops the detached children that are still running (a redelivery waiting for its recheck, a reader of held PRs,
+    /// …) before it removes the folder, so none of them writes into it after the test.
     fn drop(&mut self) {
+        let left = stop_children(&self.dir.join(CHILD_LOG));
         let _ = std::fs::remove_dir_all(&self.dir);
+        if !std::thread::panicking() {
+            assert!(left.is_empty(), "detached children were left: {left:?}");
+        }
     }
+}
+
+/// Stops the process groups listed in `log` (one pid per line; the pid is also the number of the child's group) that
+/// still have a member: TERM, a wait until the group is gone, then KILL. Returns the groups still there after that.
+pub fn stop_children(log: &Path) -> Vec<i32> {
+    let pids: Vec<i32> = std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect();
+    // SAFETY: signals only the process groups of the children that this Sandbox's commands started
+    let signal = |pid: i32, sig: i32| unsafe { libc::kill(-pid, sig) } == 0;
+    let live: Vec<i32> = pids.into_iter().filter(|&p| signal(p, 0)).collect();
+    for &p in &live {
+        signal(p, libc::SIGTERM);
+    }
+    let start = std::time::Instant::now();
+    while live.iter().any(|&p| signal(p, 0)) && start.elapsed() < std::time::Duration::from_secs(10)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for &p in &live {
+        signal(p, libc::SIGKILL);
+    }
+    live.into_iter().filter(|&p| signal(p, 0)).collect()
 }
 
 impl Sandbox {
@@ -361,12 +395,19 @@ impl Sandbox {
         // A path that does not exist, so no test reaches a real codex on PATH (bnt self install adds the codex plugin when
         // it finds codex); the tests of codex put the fake there with Sandbox::codex
         use_tool(&mut c, Tool::Codex, self.dir.join("codex"));
+        self.track_children(&mut c);
         // The lead limit depends on the machine by default; tests of it override this (there is no load gate unless set)
         c.env(names::env_var("MAX_LEADS"), "4");
         // The hc start check waits long, so a fake hc slowed by a busy machine does not fail the test
         c.env(names::env_var(names::HC_CHECK_TIMEOUT_MS), "30000");
         no_ident_guess(&mut c);
         c
+    }
+
+    /// Makes the command log the pid of each detached child it starts to [`CHILD_LOG`], so the drop stops the ones still
+    /// running.
+    pub fn track_children<'a>(&self, c: &'a mut Command) -> &'a mut Command {
+        c.env(names::env_var(names::CHILD_LOG), self.dir.join(CHILD_LOG))
     }
 
     pub fn dev(&self) -> Command {
@@ -1349,6 +1390,8 @@ pub fn cached_sandbox(name: &str, build: impl FnOnce() -> Sandbox) -> (Sandbox, 
     let tpl = template(name, run_key(), |dst| {
         let s = build();
         copy_tree(&s.dir, &dst.join("s"));
+        // the children of the build are its own (its drop stops them), not those of the copies
+        let _ = std::fs::remove_file(dst.join("s").join(CHILD_LOG));
         std::fs::write(dst.join("dir"), s.dir.display().to_string()).unwrap();
     });
     let s = Sandbox::new();

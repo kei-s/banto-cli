@@ -32,6 +32,7 @@ Mail MailLandPrBlocks invariant:WaitReturnsOnMail
 Mail MailWaitWorkerOnly invariant:WaitReturnsOnStop
 Mail MailWaitOnSend invariant:NoWaitOnSend
 Mail MailSendGap invariant:NoSendWhileWaiting
+Mail MailRereadEarly invariant:ReadIsNotPushed
 Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailOldReadWins invariant:NoReturnForOldStop

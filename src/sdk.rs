@@ -689,7 +689,7 @@ fn spawn_relaunch(env: &Env, term: &str, epoch: i64) -> std::io::Result<()> {
 fn spawn_sdk(env: &Env, args: &[&str]) -> std::io::Result<()> {
     let mut c = sys::bnt_cmd(env)?;
     c.arg(names::SDK_CMD).args(args);
-    sys::spawn_detached(&mut c, sys::Detach::Session)?;
+    sys::spawn_detached(env, &mut c, sys::Detach::Session)?;
     Ok(())
 }
 
