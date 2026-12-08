@@ -124,6 +124,104 @@ fn stop_does_not_block_while_wait_holds_the_message_lock() {
     assert!(block_reason(&lead_stop(&s, false)).is_some());
 }
 
+// ---- stop: a lead whose background wait was killed, while its next step is the background land ---------------
+
+/// A seeded job whose task t1 has a worker that has not reported: the lead's next step is the background land.
+fn lead_owes_land() -> Sandbox {
+    let s = Sandbox::seeded();
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't1', 'true', 0, 'bnt-demox-t1')",
+            [JOB],
+        )
+        .unwrap();
+    s
+}
+
+/// The command the lead must run again, with the absolute path of the installed `bnt` (HOME is the sandbox).
+fn land_again(s: &Sandbox) -> String {
+    format!(
+        "{} {} --timeout 1800",
+        s.dir.join(names::BIN_LINK_REL).display(),
+        names::LAND_CMD
+    )
+}
+
+/// Starts the lead's wait for messages in the background and returns once it holds the wait lock.
+fn running_wait(s: &Sandbox) -> Bg {
+    let mut c = s.lead();
+    c.args(["wait", "--message", "--timeout", "60"]);
+    let bg = Bg::spawn(&mut c, "");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || {
+            banto_cli::wait::waiting_for_message(&s.root(), JOB, "lead")
+        }),
+        "wait does not take the message lock"
+    );
+    bg
+}
+
+/// Kills a running wait (as Claude Code does to a background shell) and waits for it to end.
+fn kill_wait(mut bg: Bg) {
+    let st = std::process::Command::new("/bin/kill")
+        .env_clear()
+        .args(["-KILL", &bg.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    bg.wait_for(Duration::from_secs(10)).expect("it ends");
+}
+
+#[test]
+fn lead_stop_after_a_killed_wait_is_blocked_with_the_land_command() {
+    let s = lead_owes_land();
+    // no wait ever ran: nothing was killed
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+    kill_wait(running_wait(&s));
+    let r = block_reason(&lead_stop(&s, false)).expect("blocks: the wait was killed");
+    assert!(r.contains(&land_again(&s)), "{r}");
+    assert!(r.contains("run_in_background"), "{r}");
+}
+
+/// Once per killed wait: the Stops right after pass, and the next killed wait blocks again.
+#[test]
+fn lead_stop_blocks_once_per_killed_wait() {
+    let s = lead_owes_land();
+    kill_wait(running_wait(&s));
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+    // the turn after the block ends with nothing changed: it passes, so a lead that cannot run it is not looped
+    assert_eq!(block_reason(&lead_stop(&s, true)), None);
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+    kill_wait(running_wait(&s));
+    assert!(block_reason(&lead_stop(&s, false)).is_some());
+}
+
+/// While a wait holds the wait lock, the lead's Stop passes.
+#[test]
+fn lead_stop_passes_while_a_wait_runs() {
+    let s = lead_owes_land();
+    kill_wait(running_wait(&s));
+    let bg = running_wait(&s);
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+    kill_wait(bg);
+}
+
+/// A wait or land that returns (here at its limit) ends its span: the Stop passes, also after an earlier killed wait.
+#[test]
+fn lead_stop_passes_after_a_wait_or_land_returned() {
+    let s = lead_owes_land();
+    kill_wait(running_wait(&s));
+    run(
+        s.lead().args(["wait", "--message", "--timeout", "0.5"]),
+        None,
+    )
+    .fails(16);
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+    kill_wait(running_wait(&s));
+    run(s.lead().args([names::LAND_CMD, "--timeout", "0.5"]), None);
+    assert_eq!(block_reason(&lead_stop(&s, false)), None);
+}
+
 #[test]
 fn stop_merges_many_unread_into_one_block() {
     let s = Sandbox::seeded();

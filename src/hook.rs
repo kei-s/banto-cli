@@ -811,9 +811,12 @@ fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
         let _ = deliver::spawn_redeliver(&env, &pending, 0);
     }
     if unread.is_empty() {
-        // a worker or reviewer without unread messages that owes a report is reminded once per span.
-        // A block keeps the turn going; only a Stop that does not block ends it
-        return Ok(match unreported(&mut l, role, job, bind) {
+        // a worker or reviewer without unread messages that owes a report, and a lead whose next step is the background
+        // wait or land with none running, are reminded once per span. A block keeps the turn going; only a Stop that
+        // does not block ends it
+        let reason = unreported(&mut l, role, job, bind)
+            .or_else(|| idle_without_wait(&env, &mut l, role, job, bind));
+        return Ok(match reason {
             Some(reason) => HookOut::json(&json!({
                 "decision": "block",
                 "reason": reason,
@@ -917,6 +920,69 @@ fn banto_stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     Ok(HookOut::json(
         &json!({"decision": "block", "reason": reasons.join("\n\n")}),
     ))
+}
+
+/// The mark of the wait span ([`crate::wait::last_span`]) whose killed wait the lead's Stop told (a meta key, per
+/// binding).
+pub(crate) fn idle_key(bind: &str) -> String {
+    format!("hook_stop_idle:{bind}")
+}
+
+/// When a lead stops while its last wait or land was killed (memory pressure, a time limit, a restart: its span is open,
+/// [`crate::wait::last_span`], and no wait holds the lock, [`crate::wait::waiting_for_message`]), its next step is the
+/// background wait or land ([`crate::guide::lead_bg_cmd`]) and no question or final waits for the banto, returns the
+/// block reason with the command to run again. Once per killed span: a Stop with no wait run since passes, and a wait
+/// that returns (also at once, as a land that stops) ends its span, so a lead that cannot run it is not looped. The check
+/// and the mark are one write; when the ledger lock is held (past the run's deadline) it does not block.
+fn idle_without_wait(
+    env: &Env,
+    l: &mut Ledger,
+    role: &Role,
+    job: &str,
+    bind: &str,
+) -> Option<String> {
+    match role {
+        Role::Lead => {}
+        Role::Banto | Role::Worker(_) | Role::Reviewer(_) | Role::Ui => return None,
+    }
+    let addr = role.addr();
+    let crate::wait::Span::Open(span) = crate::wait::last_span(&l.root, job, &addr) else {
+        return None;
+    };
+    if crate::wait::waiting_for_message(&l.root, job, &addr) {
+        return None;
+    }
+    let bin = env.home().ok()?.join(names::BIN_LINK_REL);
+    let wave_parallel = Config::load(env).wave_parallel(env);
+    let root = l.root.clone();
+    let key = idle_key(bind);
+    l.write_quiet(|tx| {
+        if ledger::meta_get(tx, &key)?.as_deref() == Some(span.as_str()) {
+            return Ok(None);
+        }
+        if message::unanswered(tx, Some(job))?.0 > 0 {
+            return Ok(None);
+        }
+        let Some(cmd) = crate::guide::lead_bg_cmd(tx, &root, job, wave_parallel)? else {
+            return Ok(None);
+        };
+        ledger::meta_put(tx, &key, &span)?;
+        Ok(Some(idle_reason(&bin, &cmd)))
+    })
+    .ok()
+    .flatten()
+    // a wait that took the lock since the first look runs now (its span is new, so the mark does not hide a later kill)
+    .filter(|_| !crate::wait::waiting_for_message(&l.root, job, &addr))
+}
+
+/// The reason returned to a lead that stops with no wait running while its next step needs one ([`idle_without_wait`]).
+pub fn idle_reason(bin: &Path, cmd: &str) -> String {
+    format!(
+        "Your last {BIN} wait or land was stopped before it returned (memory pressure, a time limit or a restart), and the next step of {BIN} needs one in the background \
+         (a notice that said not to start it again does not apply to this step). Run {} {cmd} with Bash run_in_background now. \
+         If you cannot, end the turn as it is (this reminder comes once for each wait that was stopped)",
+        bin.display()
+    )
 }
 
 /// The mark of the span that owes a report (a meta key; the value is the mark of the reminded span, `message:<ID>` or

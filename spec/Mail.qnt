@@ -31,7 +31,7 @@
 // | LandEnd(r) | bnt land stops or ends (Stopped:, the final draft, after the merge, its limit or hold): take_unread, then it prints and marks as a lead's wait does |
 // | Inbox(r) | bnt inbox: messageview::worker_inbox -> message::inbox_claim -> inbox_mark -> mark_read |
 // | Withdraw(m) | message::withdraw -> withdraw_row -> set_withdrawn |
-// | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock, else the turn ends |
+// | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock; a lead with nothing unread whose last wait or land was killed (its span open, wait::last_span, and no wait lock) while its next step is the background wait or land (guide::lead_bg_cmd) is blocked once per span (hook::idle_without_wait); else the turn ends |
 // | AgentStopAgain(r) | hook::stop in the turn after a block (stop_hook_active) with no newer unread: the turn ends with the messages unread, and deliver::hand_back makes the delivered ones undelivered again |
 // | AgentTurn(r) | a turn the recipient starts by itself (a person types, a background task ends) |
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
@@ -73,6 +73,13 @@
 // - bnt inbox prints what it marked in the same process run by the agent; its output reaching the agent is assumed.
 // - A wait in the background is not killed while its agent is idle (BG_WAIT_DIES drops this assumption; then the
 //   design finds the lost wait with DeadWaitFound, and MailBgWaitFound checks that the messages are still read).
+// - A lead idle without a wait: the lead's next step is the background wait or land while a party it watches runs or
+//   has a new stop or end (owesWait; bnt next reads more, such as the reports and the PR, which are not here). A span
+//   starts when a wait or land takes the wait lock and ends when it returns (take: any return); a wait that dies
+//   (WaitDie, AgentDie) leaves it open. The Stop hook notices a killed span at the end of the lead's turn (AgentStop);
+//   a wait killed while the lead is idle is noticed at the end of the next turn, which Claude Code's task notice or a
+//   person starts (AgentTurn, counted with MISS). A wait that returned is not told of (a land that stops at once would
+//   loop) (docs/decisions/20261208-stop-hook-dead-wait.md).
 // - The parties a lead's wait watches (P) are their own small state: a stop, an end, or an event that needs no hand.
 //   Their terminals are not recipients here; the messages between them are the messages of R.
 // - bnt land returns on a message only (LandTake, LandEnd): its own stops for a worker or reviewer are not modeled
@@ -180,6 +187,9 @@ module Mail {
   // nothing tells the banto that an agent is blocked or limited (alarm::agent_blocked, alarm::agent_limited and
   // hook::limited do)
   const NO_BLOCKED_ALARM: bool
+  // the lead's Stop does not look at whether the wait its next step needs runs (the code before
+  // docs/decisions/20261208-stop-hook-dead-wait.md): a lead whose wait was killed stays idle and nobody notices
+  const IDLE_UNSEEN: bool
 
   // Broken variants that were Today lines before their fix (spec/expect.txt, broken variants)
   // a lead's wait returns for a stopped worker only, not for a stopped reviewer (fixed when
@@ -345,6 +355,13 @@ module Mail {
   // the hc events stream of a lead's wait is live (false: dropped, not reconnected yet); how many drops so far
   var ev: bool
   var drops: int
+  // the last wait span of r (wait::last_span): "none" (no wait ever took the wait lock), "open" (a wait or land took it
+  // and did not return: it runs, or it was killed when the lock is free) or "ended" (it returned); the lead's Stop told
+  // it of the killed wait of this span; a turn of the lead ended after its wait was killed while its next step needs
+  // one, untold (ghost)
+  var wspan: str -> str
+  var nudged: str -> bool
+  var silentIdle: bool
 
   pure val States = Set("none", "unread", "read", "withdrawn")
   pure val Agents = Set("idle", "working", "blocked", "limited", "lifted", "gone")
@@ -401,6 +418,11 @@ module Mail {
   // launch, wait::stop_unseen), an old end or one whose relaunch the gate holds (STALE_GONE), an event that needs no
   // hand (IDLE_IN_CALL)
   def watches(r: str): bool = r == "lead"
+  // the lead's next step is the background wait or land (guide::lead_bg_cmd): a party it watches runs, or its stop or
+  // end is new
+  def owesWait(r: str): bool = watches(r) and P.exists(p => Set("run", "call").contains(pst.get(p)) or pnew.get(p))
+  // r's last wait was killed (its span is open and no wait holds the lock) while its next step needs one
+  def killedOwed(r: str): bool = owesWait(r) and wspan.get(r) == "open" and not(wlock.get(r))
   // (PUSH_NO_FALLBACK: nothing while its events stream is down)
   def sees(p: str): bool = (ev or not(PUSH_NO_FALLBACK)) and (
     (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)))
@@ -415,7 +437,8 @@ module Mail {
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
     pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap, keepSend,
   }
-  action keepCounts = all { deaths' = deaths, turns' = turns }
+  action keepIdle = all { wspan' = wspan, nudged' = nudged, silentIdle' = silentIdle }
+  action keepCounts = all { deaths' = deaths, turns' = turns, keepIdle }
   action keepParty = all {
     pst' = pst, pnew' = pnew, rd' = rd, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
     plim' = plim, limitStopped' = limitStopped,
@@ -537,7 +560,10 @@ module Mail {
     sending' = sending,
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
     pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
-    keepMsgs, keepCounts, keepParty, keepOther,
+    // the wait takes the wait lock: a new wait span
+    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
+    silentIdle' = silentIdle,
+    keepMsgs, keepParty, keepOther,
     agent' = agent, pend' = pend,
   }
 
@@ -557,7 +583,9 @@ module Mail {
     pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
     pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
-    waits' = waits, pend' = pend, keepCounts,
+    // any return ends the span
+    waits' = waits, pend' = pend, deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "ended"), nudged' = nudged,
+    silentIdle' = silentIdle,
     told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, marked' = marked,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
     pst' = pst, rd' = rd, partyEvents' = partyEvents, plim' = plim,
@@ -675,7 +703,7 @@ module Mail {
     wlock' = wlock.set(r, false),
     lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
-    keepMsgs, keepPush, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepMsgs, keepPush, keepParty, keepOther, keepIdle, agent' = agent, pend' = pend,
   }
 
   // ---- bnt land (a lead's): it holds the wait lock, acts on the reports and returns on any other message ----
@@ -693,7 +721,10 @@ module Mail {
     wlock' = wlock.set(r, true),
     waits' = waits + 1,
     lsync' = lsync.set(r, false),
-    keepMsgs, keepPush, keepCounts, keepParty, keepOther,
+    // the land takes the wait lock: a new wait span
+    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
+    silentIdle' = silentIdle,
+    keepMsgs, keepPush, keepParty, keepOther,
     agent' = agent, pend' = pend,
   }
 
@@ -789,12 +820,23 @@ module Mail {
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
-  // the Stop hook: it blocks while a message is unread and no wait holds the lock; else the turn ends
-  action AgentStop(r: str): bool = all {
-    agent.get(r) == "working",
-    unreadTo(r) == Set() or wlock.get(r),
-    agent' = agent.set(r, "idle"),
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, keepOther, pend' = pend,
+  // the Stop hook: it blocks while a message is unread and no wait holds the lock; a lead whose wait was killed while
+  // its next step needs one is blocked once per span (the turn goes on: it may start the wait); else the turn ends
+  action AgentStop(r: str): bool = {
+    val nudge = killedOwed(r) and not(nudged.get(r)) and not(IDLE_UNSEEN)
+    // the state after the step: the ghost reads where the lead ends up, not the choice above
+    val ag = if (nudge) agent else agent.set(r, "idle")
+    val nudgedNext = if (nudge) nudged.set(r, true) else nudged
+    all {
+      agent.get(r) == "working",
+      unreadTo(r) == Set() or wlock.get(r),
+      agent' = ag,
+      nudged' = nudgedNext,
+      wspan' = wspan,
+      silentIdle' = (silentIdle or (ag.get(r) == "idle" and killedOwed(r) and not(nudgedNext.get(r)))),
+      deaths' = deaths, turns' = turns,
+      keepMsgs, keepWait, keepPush, keepParty, keepOther, pend' = pend,
+    }
   }
 
   // the turn after a block ends without reading (stop_hook_active, nothing newer than the block): Stop lets it end, and
@@ -808,6 +850,7 @@ module Mail {
       turns < MISS,
       turns' = turns + 1,
       deaths' = deaths,
+      keepIdle,
       agent' = agent.set(r, "idle"),
       sent' = M.mapBy(m => sent.get(m) and not(back.contains(m))),
       backs' = M.mapBy(m => if (back.contains(m)) backs.get(m) + 1 else backs.get(m)),
@@ -824,7 +867,7 @@ module Mail {
     turns' = turns + 1,
     agent' = agent.set(r, "working"),
     deaths' = deaths,
-    keepMsgs, keepWait, keepPush, keepParty, keepOther, pend' = pend,
+    keepMsgs, keepWait, keepPush, keepParty, keepOther, keepIdle, pend' = pend,
   }
 
   action HostPass(r: str): bool = all {
@@ -843,6 +886,7 @@ module Mail {
     alive(r),
     deaths < DEATHS,
     deaths' = deaths + 1,
+    keepIdle,
     agent' = agent.set(r, "gone"),
     hostq' = hostq.set(r, false),
     wph' = wph.set(r, "none"),
@@ -1116,6 +1160,9 @@ module Mail {
     stuckAge' = R.mapBy(r => 0),
     ev' = true,
     drops' = 0,
+    wspan' = R.mapBy(r => "none"),
+    nudged' = R.mapBy(r => false),
+    silentIdle' = false,
   }
 
   action init = {
@@ -1257,11 +1304,17 @@ module Mail {
   // was unread reads it again right before the hc send (docs/decisions/20261208-redeliver-read-race.md)
   val ReadIsNotPushed = not(pushedRead)
 
+  // 19. a lead's turn does not end after its wait or land was killed while its next step is the background wait or
+  // land, unless its Stop told it so once in that span (docs/decisions/20261208-stop-hook-dead-wait.md)
+  val IdleWithoutWaitIsNoticed = not(silentIdle)
+
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop and NoWaitOnSend
     and PushesWithinCap and OneTellPerStall and NoSendWhileLimited and LimitedIsNotToldStopped and ReadIsNotPushed
+    and IdleWithoutWaitIsNoticed
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
     and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold and HeldIsSentAfterLimit and LimitedIsNotToldStopped
+    and IdleWithoutWaitIsNoticed
 
   // ---- the inductive invariant: the safety properties and the facts that keep them closed under step ----
   val TypeOK = all {
@@ -1313,6 +1366,9 @@ module Mail {
     stuckAge.in(setOfMaps(R, 0.to(max(K_TELL + 1, 0)))),
     ev.in(Set(false, true)),
     drops.in(0.to(DROPS)),
+    wspan.in(setOfMaps(R, Set("none", "open", "ended"))),
+    nudged.in(setOfMaps(R, Set(false, true))),
+    silentIdle.in(Set(false, true)),
   }
 
   val Lemmas = all {
@@ -1323,6 +1379,8 @@ module Mail {
     // broken variant
     P.forall(p => plim.get(p) implies Set("stop", "gone").contains(pst.get(p))),
     not(WAIT_IGNORES_LIMIT) implies not(limitStopped),
+    // a turn of the lead ends untold with no wait only in the broken variant
+    not(IDLE_UNSEEN) implies not(silentIdle),
     // an agent stopped on its usage limit has the mark (it goes only on the next normal turn)
     R.forall(r => Limited.contains(agent.get(r)) implies marked.get(r)),
     // the banto is told of a stall only while its alarm is on
@@ -1396,6 +1454,7 @@ module MailBase {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1542,6 +1601,35 @@ module MailBase {
       .then(by("lead", WaitTake("lead")))
       .expect(sent.get(1) and wph.get("lead") == "got" and Safety)
 
+  // a lead whose wait was killed while its next step needs one is blocked once at its Stop, and the Stop right after
+  // passes; a lead that never ran a wait is not told
+  run idleLeadIsToldOnceTest =
+    initWith(toLead, terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", AgentStop("lead")))
+      .expect(agent.get("lead") == "idle" and not(nudged.get("lead")))
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", WaitStart("lead")))
+      .then(by("lead", WaitDie("lead")))
+      .then(by("lead", AgentStop("lead")))
+      .expect(agent.get("lead") == "working" and nudged.get("lead") and Safety)
+      .then(by("lead", AgentStop("lead")))
+      .expect(agent.get("lead") == "idle" and not(silentIdle) and Safety)
+
+  // after the block the lead starts a wait (a new span); a wait that returned is not told of
+  run returnedWaitIsNotToldTest =
+    initWith(toLead, terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", WaitStart("lead")))
+      .then(by("lead", WaitDie("lead")))
+      .then(by("lead", AgentStop("lead")))
+      .expect(nudged.get("lead"))
+      .then(by("lead", WaitStart("lead")))
+      .expect(not(nudged.get("lead")) and wspan.get("lead") == "open")
+      .then(by("lead", WaitTimeout("lead")))
+      .then(by("lead", AgentStop("lead")))
+      .expect(agent.get("lead") == "idle" and wspan.get("lead") == "ended" and Safety)
+
   // a lead's wait returns once for a stopped reviewer, and the next wait does not return for the same stop
   run waitReturnsOnceForStopTest =
     initWith(toLead, terms)
@@ -1618,6 +1706,7 @@ module MailLeadReadTerm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1653,6 +1742,7 @@ module MailLeadReadSdk {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1688,6 +1778,7 @@ module MailLeadWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1721,6 +1812,7 @@ module MailWorkerReadTerm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1756,6 +1848,7 @@ module MailWorkerReadSdk {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1791,6 +1884,7 @@ module MailWorkerWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1828,6 +1922,7 @@ module MailLandWaitTermRep {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1866,6 +1961,7 @@ module MailLandWaitTermNoRep {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1904,6 +2000,7 @@ module MailLandWaitSdkRep {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1942,6 +2039,7 @@ module MailLandWaitSdkNoRep {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -1983,6 +2081,7 @@ module MailLandAfter {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2018,6 +2117,41 @@ module MailLeadStop {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+// the lead's Stop does not look at whether the wait its next step needs runs (the code before
+// docs/decisions/20261208-stop-hook-dead-wait.md): its turn ends idle with no wait, and nobody notices
+module MailIdleUnseen {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = true,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2051,6 +2185,7 @@ module MailWaitIgnoresLimit {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2084,6 +2219,7 @@ module MailPushNoFallback {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2117,6 +2253,7 @@ module MailReadBeforePrint {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2150,6 +2287,7 @@ module MailUnlockBeforeReread {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2183,6 +2321,7 @@ module MailBgWaitDies {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2216,6 +2355,7 @@ module MailDeliverNoReread {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2249,6 +2389,7 @@ module MailKeptDeferred {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2282,6 +2423,7 @@ module MailNoHandBack {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2315,6 +2457,7 @@ module MailLateSend {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2348,6 +2491,7 @@ module MailSlowWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2382,6 +2526,7 @@ module MailWaitSkipsSent {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2415,6 +2560,7 @@ module MailIdleInCall {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2448,6 +2594,7 @@ module MailWaitOnSend {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2482,6 +2629,7 @@ module MailLandBlocksOnSync {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2516,6 +2664,7 @@ module MailLandPrBlocks {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2550,6 +2699,7 @@ module MailLandMarksEarly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2584,6 +2734,7 @@ module MailWaitWorkerOnly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = true,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2617,6 +2768,7 @@ module MailSendGap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2651,6 +2803,7 @@ module MailRereadEarly {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2685,6 +2838,7 @@ module MailSdkIgnoresWait {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2719,6 +2873,7 @@ module MailStaleGone {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2753,6 +2908,7 @@ module MailOldReadWins {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2787,6 +2943,7 @@ module MailWriteTimeCompare {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2822,6 +2979,7 @@ module MailOldLineWins {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2855,6 +3013,7 @@ module MailBgWaitFound {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2890,6 +3049,7 @@ module MailStalls {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2924,6 +3084,7 @@ module MailSendWhileLimited {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2957,6 +3118,7 @@ module MailMarkStays {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -2990,6 +3152,7 @@ module MailDeadSentSilent {
     DEAD_SENT_SILENT = true,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -3023,6 +3186,7 @@ module MailNoBlockedAlarm {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = true,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -3058,6 +3222,7 @@ module MailPushCap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -3091,6 +3256,7 @@ module MailNoCap {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = true,
     NO_CAP_TELL = false,
@@ -3124,6 +3290,7 @@ module MailNoCapTell {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = true,
@@ -3157,6 +3324,7 @@ module MailTellNoMark {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
@@ -3190,6 +3358,7 @@ module MailBgWaitLost {
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = true,
     NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
     WAIT_WORKER_ONLY = false,
     NO_CAP = false,
     NO_CAP_TELL = false,
