@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::env::Env;
 use crate::error::Res;
+use crate::names;
 
 /// Whether `kill(target, 0)` reaches someone. EPERM means "there but not ours to signal", so it counts as alive.
 fn signal0(target: libc::pid_t) -> bool {
@@ -186,8 +187,10 @@ pub enum Detach {
     Session,
 }
 
-/// Starts `c` with stdin, stdout and stderr dropped, in its own group or session, and does not wait for it.
-pub fn spawn_detached(c: &mut Command, how: Detach) -> std::io::Result<Child> {
+/// Starts `c` with stdin, stdout and stderr dropped, in its own group or session, and does not wait for it. With
+/// [`names::CHILD_LOG`] set, it appends the child's pid (also the number of its group) to that file, so a test can stop
+/// what its commands left running when it ends.
+pub fn spawn_detached(env: &Env, c: &mut Command, how: Detach) -> std::io::Result<Child> {
     c.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -197,7 +200,15 @@ pub fn spawn_detached(c: &mut Command, how: Detach) -> std::io::Result<Child> {
         }
         Detach::Session => new_session(c),
     }
-    c.spawn()
+    let child = c.spawn()?;
+    if let Some(path) = env.banto(names::CHILD_LOG)
+        && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        use std::io::Write as _;
+        // one write per line: several processes append to the same file
+        let _ = f.write_all(format!("{}\n", child.id()).as_bytes());
+    }
+    Ok(child)
 }
 
 fn kill_group(pid: u32, sig: i32) {

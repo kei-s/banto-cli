@@ -553,6 +553,10 @@ pub const SELF_CMD: &str = "self";
 /// The first install of scripts/install.sh, with no ledger yet (the same as its `--first-install`; value 1).
 pub const INSTALL_FIRST_ENV: &str = "INSTALL_FIRST";
 
+/// The env suffix of a file that gets the pid of every detached child bnt starts (`sys::spawn_detached`), one per line,
+/// for tests. Not behind `BANTO_DEV=1`: it changes nothing bnt does, and tests run without `BANTO_DEV=1` by default.
+pub const CHILD_LOG: &str = "CHILD_LOG";
+
 /// The env suffix of a mark file that the verify child (`__verify-run`) appends one line to each time it fails to take
 /// the task lock and tries again (test only; only with `BANTO_DEV=1`).
 pub const DEV_VERIFY_LOCK_LOG: &str = "DEV_VERIFY_LOCK_LOG";

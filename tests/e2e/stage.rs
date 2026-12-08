@@ -207,6 +207,7 @@ impl World {
         use_tool(&mut c, Tool::Claude, self.s.dir.join("claude"));
         use_tool(&mut c, Tool::HerdrApp, self.s.dir.join("no-herdr-app"));
         no_ident_guess(&mut c);
+        self.s.track_children(&mut c);
         c
     }
 

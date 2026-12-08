@@ -1236,7 +1236,7 @@ pub fn spawn_redeliver(env: &Env, ids: &[i64], delay_ms: u64) -> Res<()> {
     let mut c = crate::sys::bnt_cmd(env)?;
     c.args(["hook", "redeliver", "--delay-ms", &delay_ms.to_string()])
         .args(ids.iter().map(i64::to_string));
-    let child = crate::sys::spawn_detached(&mut c, crate::sys::Detach::Group)?;
+    let child = crate::sys::spawn_detached(env, &mut c, crate::sys::Detach::Group)?;
     trace_redeliver(env, &format!("spawn {}", child.id()));
     Ok(())
 }

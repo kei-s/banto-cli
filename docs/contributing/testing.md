@@ -28,6 +28,10 @@ repository, so git in a test never finds the outer clone), removed on drop. `San
 - a fixed value for the setting that depends on the machine (the lead limit), and a long wait for the
   hc start check (`BANTO_HC_CHECK_TIMEOUT_MS=30000`), so a fake hc slowed by a busy machine does not fail a test
 - `GIT_CONFIG_*` that stops git from guessing a name and email; test repositories set them locally (`init_repo`)
+- `BANTO_CHILD_LOG` (`<sandbox>/children.log`): `bnt` writes there the pid of every detached child it starts (a
+  redelivery waiting for its recheck, a reader of held PRs, a verify run, an SDK hand-off). The drop of the Sandbox
+  stops the process groups in it that are still running (TERM, then KILL) before it removes the folder, and fails the
+  test if one is left, so no child writes into the sandbox after the test
 
 `Sandbox::seeded()` adds one job, its bound lead and a registered banto. `banto()`, `lead()`, `worker()` and `dev()`
 add the variables of each role.
