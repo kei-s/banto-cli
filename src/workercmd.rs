@@ -55,9 +55,10 @@ fn relaunch_fix(f: Fail, again: &str) -> Fail {
     )
 }
 
-/// True when the terminal is live (exit 13 when hc does not answer).
-fn live(hc_path: &Path, term: &str) -> Res<bool> {
-    hc::is_live(hc_path, term).ok_or_else(|| {
+/// The state of the terminal and its agent (exit 13 when hc does not answer). `agent`: the agent pid in the ledger, so
+/// a live terminal whose agent died is [`hc::Peer::Dead`], not awake.
+fn peer_of(hc_path: &Path, term: &str, agent: Option<u32>) -> Res<hc::Peer> {
+    hc::get_peer(hc_path, term, agent).ok_or_else(|| {
         Fail::new(
             Code::External,
             format!("hc get {term} does not answer"),
@@ -245,13 +246,26 @@ fn run_worker(
         "the brief MODEL line, BANTO_WORKER_MODEL or [models] worker in the config",
     )?;
     let hc_path = hc::check(l, env)?.path;
-    if live(&hc_path, &term)? {
-        println!("Already awake: worker {term} (nothing done)");
-        println!(
-            "{NEXT_MARK}{} and wait for the report (to ask for fixes: {BIN} post rework {task})",
-            wait::bg_step("")
-        );
-        return Ok(());
+    let agent_pid = l.read(|tx| crate::context::term_pid(tx, &term))?;
+    match peer_of(&hc_path, &term, agent_pid)? {
+        hc::Peer::Gone => {}
+        // only the shell is left in the terminal: remove it, so the launch below takes its name
+        hc::Peer::Dead => {
+            hc::kill_and_rm(&hc_path, &term)?;
+            println!("Stopped and removed: worker {term} (its agent was not running)");
+        }
+        hc::Peer::Idle
+        | hc::Peer::Working
+        | hc::Peer::Blocked
+        | hc::Peer::Done
+        | hc::Peer::Other => {
+            println!("Already awake: worker {term} (nothing done)");
+            println!(
+                "{NEXT_MARK}{} and wait for the report (to ask for fixes: {BIN} post rework {task})",
+                wait::bg_step("")
+            );
+            return Ok(());
+        }
     }
     // the resource gates (load average exit 12, worktree free space exit 11; unreadable values pass; going past them with
     // --force is recorded in events)
@@ -487,11 +501,13 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
         "BANTO_REVIEWER_MODEL or [models] reviewer in the config",
     )?;
     let hc_path = hc::check(&mut l, env)?.path;
-    if live(&hc_path, &term)? {
+    let agent_pid = l.read(|tx| crate::context::term_pid(tx, &term))?;
+    let peer = peer_of(&hc_path, &term, agent_pid)?;
+    if peer != hc::Peer::Gone {
         // a reviewer from an earlier round (the worker's report came after it was launched) is stopped and removed even at
         // work, and one with --again (say, a reviewer whose permission wait was cancelled) when not at work; then a new one is
-        // launched. A reviewer at work that is not from an earlier round is left alone
-        let peer = hc::get_peer(&hc_path, &term);
+        // launched. A reviewer at work that is not from an earlier round is left alone. A terminal whose agent died is
+        // removed and launched again
         let stale = l
             .read(|tx| workers::reviewer_older_than_report(tx, &r.name, task))?
             .is_some();
@@ -499,15 +515,32 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
             _ if stale => {
                 Some("reviewer of an earlier round (a worker report came after it was launched)")
             }
-            Some(hc::Peer::Working) => None,
-            _ if a.has("again") => Some("--again"),
-            _ => None,
+            hc::Peer::Dead => Some("its agent was not running"),
+            hc::Peer::Working => None,
+            hc::Peer::Idle
+            | hc::Peer::Blocked
+            | hc::Peer::Done
+            | hc::Peer::Other
+            | hc::Peer::Gone
+                if a.has("again") =>
+            {
+                Some("--again")
+            }
+            hc::Peer::Idle
+            | hc::Peer::Blocked
+            | hc::Peer::Done
+            | hc::Peer::Other
+            | hc::Peer::Gone => None,
         };
         let Some(why) = why else {
             let state = match peer {
-                Some(hc::Peer::Working) => "working",
-                Some(hc::Peer::Blocked) => "waiting for permission",
-                _ => "awake",
+                hc::Peer::Working => "working",
+                hc::Peer::Blocked => "waiting for permission",
+                hc::Peer::Idle
+                | hc::Peer::Done
+                | hc::Peer::Other
+                | hc::Peer::Gone
+                | hc::Peer::Dead => "awake",
             };
             println!("Already awake: reviewer {term} ({state}; nothing done)");
             println!(
@@ -1711,11 +1744,13 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 hc::Peer::Blocked => {
                     "hc read <terminal> to see the screen (waiting for permission; if unsure, question)".to_string()
                 }
-                hc::Peer::Gone => format!(
+                hc::Peer::Gone | hc::Peer::Dead => format!(
                     "if there is no report, relaunch with {BIN} worker {} (the worktree is reused)",
                     k.trim_end_matches("-reviewer")
                 ),
-                _ => format!("check the report with {BIN} inbox"),
+                hc::Peer::Idle | hc::Peer::Working | hc::Peer::Done | hc::Peer::Other => {
+                    format!("check the report with {BIN} inbox")
+                }
             };
             // a lead also keeps the terminal step (shown next to the phase of next)
             out.push(if lead {
@@ -1948,6 +1983,7 @@ fn peer_label(p: hc::Peer) -> &'static str {
         hc::Peer::Working => "working",
         hc::Peer::Blocked => "waiting for permission (blocked)",
         hc::Peer::Gone => "ended or gone",
+        hc::Peer::Dead => "not running its agent (only the shell is left)",
         hc::Peer::Done => "done with its turn (done)",
         hc::Peer::Other => "in an unknown state",
     }

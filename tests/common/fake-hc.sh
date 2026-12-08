@@ -7,7 +7,7 @@
 # after 1 s), idledone (get says idle, send finds the turn already done: exit 10), trustblocked (blocked on the
 # trust screen), nostatus and starting (live with a null status), unreported (reported false), reportedidle
 # (reported true, idle). get's labels come from hc-labels/<terminal> (JSON, default {}; run writes its --label
-# values there). Every call goes to hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
+# values there), and its foreground (the program in front) from hc-foreground/<terminal> (JSON, default null). Every call goes to hc-calls.log and every accepted send to hc-sent.log (terminal<TAB>text).
 # read shows hc-screen/<terminal>, else Claude Code with a suggestion or a typed text, else (a live terminal) Claude
 # Code with an empty input box.
 # A trust screen (one with "Yes, I trust this folder") has a selection, in hc-trust-sel/<terminal> (no file = "No,
@@ -25,6 +25,7 @@ echo "$*" >> "$D/hc-calls.log"
 cmd=$1; shift
 st() { cat "$D/hc-status/$1" 2>/dev/null || echo none; }
 lb() { cat "$D/hc-labels/$1" 2>/dev/null || echo '{}'; }
+fg() { cat "$D/hc-foreground/$1" 2>/dev/null || echo null; }
 # write the state file ($1) under another name (.<name>.<pid>.tmp, which ls's * does not match) and mv it in, so a
 # reader never sees a half-written file
 put() { tmp="${1%/*}/.${1##*/}.$$.tmp"; printf '%s' "$2" > "${tmp}" && mv -f "${tmp}" "$1"; }
@@ -55,11 +56,11 @@ case $cmd in
       unreported) printf '{"name":"%s","state":"live","finished_ms":null,"reported":false,"status":null,"labels":%s}\n' "$t" "$(lb "$t")" ;;
       # reportedidle: a claude that reports its status itself
       reportedidle) printf '{"name":"%s","state":"live","finished_ms":null,"reported":true,"status":{"app":"claude-code","state":"idle"},"labels":%s}\n' "$t" "$(lb "$t")" ;;
-      starting|nostatus) printf '{"name":"%s","state":"live","finished_ms":null,"status":null,"labels":%s}\n' "$t" "$(lb "$t")" ;;
+      starting|nostatus) printf '{"name":"%s","state":"live","finished_ms":null,"status":null,"foreground":%s,"labels":%s}\n' "$t" "$(fg "$t")" "$(lb "$t")" ;;
       # Claude Code 2.1.326 reports blocked (kind permission, msg "trust this folder") while the trust screen is up
       trustblocked) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"app":"claude-code","kind":"permission","msg":"trust this folder","state":"blocked"},"labels":%s}\n' "$t" "$(lb "$t")" ;;
       racy|slow|idledone) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"state":"idle"},"labels":%s}\n' "$t" "$(lb "$t")" ;;
-      *) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"state":"%s"},"labels":%s}\n' "$t" "$s" "$(lb "$t")" ;;
+      *) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"state":"%s"},"foreground":%s,"labels":%s}\n' "$t" "$s" "$(fg "$t")" "$(lb "$t")" ;;
     esac ;;
   send)
     want=
@@ -146,6 +147,8 @@ case $cmd in
     [ -f "$D/hc-run-fail" ] && { echo '{"error":{"kind":"spawn_failed"}}' >&2; exit 5; }
     rs=$(cat "$D/hc-run-status" 2>/dev/null || echo idle)
     [ -n "$name" ] && put "$D/hc-status/$name" "$rs"
+    # a new terminal: the program in front is the started one (no hc-foreground)
+    [ -n "$name" ] && rm -f "$D/hc-foreground/$name"
     # like the real hc, get shows the labels the terminal was started with
     [ -n "$name" ] && { mkdir -p "$D/hc-labels"; put "$D/hc-labels/$name" "{$labels}"; }
     [ -n "$name" ] && [ -f "$D/hc-run-screen" ] && { mkdir -p "$D/hc-screen"; cp "$D/hc-run-screen" "$D/hc-screen/$name"; }

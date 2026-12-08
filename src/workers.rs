@@ -411,7 +411,7 @@ fn status_state(path: &Path, term: &str) -> Option<Result<Status, ()>> {
         };
     }
     let v = c.json()?;
-    if hc::peer_of_terminal(&v) == hc::Peer::Gone {
+    if hc::peer_of_terminal(&v, None) == hc::Peer::Gone {
         return Some(Err(()));
     }
     let status = v.get("status")?;
@@ -1997,7 +1997,7 @@ fn term_owner(hc_path: &Path, s: &Stray) -> Option<Owner> {
         };
     }
     let t = c.json()?;
-    if hc::peer_of_terminal(&t) == hc::Peer::Gone {
+    if hc::peer_of_terminal(&t, None) == hc::Peer::Gone {
         return Some(Owner::Ended);
     }
     let ours = t

@@ -46,6 +46,8 @@ crate::word::word_enum! {
         Done => "done",
         /// hc: no status (the terminal does not report it)
         Other => "other",
+        /// hc: the terminal is live but the role's agent died in it (only the shell is left; [`crate::hc::Peer::Dead`])
+        Dead => "dead",
         /// SDK: the host went down or could not start
         Lost => "lost",
         /// SDK: the conversation was closed
@@ -76,6 +78,7 @@ impl TermStatus {
             TermStatus::Gone => Some(Peer::Gone),
             TermStatus::Done => Some(Peer::Done),
             TermStatus::Other => Some(Peer::Other),
+            TermStatus::Dead => Some(Peer::Dead),
             TermStatus::Lost | TermStatus::Closed => None,
         }
     }
@@ -91,6 +94,7 @@ impl From<crate::hc::Peer> for TermStatus {
             Peer::Gone => TermStatus::Gone,
             Peer::Done => TermStatus::Done,
             Peer::Other => TermStatus::Other,
+            Peer::Dead => TermStatus::Dead,
         }
     }
 }

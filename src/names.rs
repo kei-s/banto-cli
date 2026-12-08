@@ -1116,6 +1116,9 @@ pub const ALARM_BANTO_DOWN: &str = "banto-down";
 pub const ALARM_AGENT_BLOCKED: &str = "agent-blocked";
 /// The agent of a role stopped its turn on a usage limit or an API error, and no normal turn came after it.
 pub const ALARM_AGENT_LIMITED: &str = "agent-limited";
+/// The agent of a lead, or of a worker or reviewer that owes a report, died while its terminal stayed live (only the
+/// shell is left).
+pub const ALARM_AGENT_DEAD: &str = "agent-dead";
 
 /// When the status of role ui was last read (directly under the state root; one line of epoch ms; not in the ledger).
 pub const UI_SEEN_FILE: &str = "ui-seen";

@@ -1327,6 +1327,8 @@ pub type HeldWorkers = BTreeMap<String, Held>;
 pub enum WorkerStop {
     /// the terminal ended or is missing (finished or not_found in hc)
     Gone,
+    /// the terminal is live but its agent is not running ([`Peer::Dead`]; only the shell is left)
+    Dead,
     /// the terminal stayed stopped ([`wait::worker_stopped_since`]) past the threshold (`BANTO_WORKER_IDLE_MS`): (terminal
     /// name, ms it lasted)
     Idle(String, i64),
@@ -1362,8 +1364,9 @@ fn worker_peers(
         let awaited = unreported.get(&key).filter(|a| a.term == term);
         // for a conversation of an Agent SDK host, the state from convs (the host writes terms.status)
         let sdk_peer = l.read(|tx| crate::sdk::conv_peer(tx, &term))?;
+        let agent = l.read(|tx| crate::context::term_pid(tx, &term))?;
         let asked = crate::context::AskedAt::now();
-        let peer = sdk_peer.or_else(|| hc::get_peer(path, &term));
+        let peer = sdk_peer.or_else(|| hc::get_peer(path, &term, agent));
         // copy every state read, working included (the same as wait::peer_now; status_at keeps when it went back to idle)
         if let Some(p) = peer.filter(|_| sdk_peer.is_none()) {
             let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p, asked));
@@ -1371,6 +1374,10 @@ fn worker_peers(
         match peer {
             Some(Peer::Gone) if awaited.is_some() => {
                 stopped.insert(key, WorkerStop::Gone);
+            }
+            // its agent died in the live terminal: stopped now, relaunched like an ended one
+            Some(Peer::Dead) if awaited.is_some() => {
+                stopped.insert(key, WorkerStop::Dead);
             }
             Some(Peer::Blocked) => {
                 held.insert(key, Held::Permission(term));
@@ -2209,6 +2216,13 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
         Step::WorkerStopped(WorkerStop::Gone) => (
             format!(
                 "the worker is down (stopped without a report; the terminal ended. {})",
+                wait::gone_worker_hands(task)
+            ),
+            Some(format!("{BIN} worker {task}")),
+        ),
+        Step::WorkerStopped(WorkerStop::Dead) => (
+            format!(
+                "the worker is down (stopped without a report; its agent is not running, only the shell is left. {})",
                 wait::gone_worker_hands(task)
             ),
             Some(format!("{BIN} worker {task}")),
