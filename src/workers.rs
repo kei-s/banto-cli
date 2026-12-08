@@ -32,7 +32,8 @@ pub const TRUST_POLL_MS: u64 = 2_000;
 /// The mark of the added-folder prompt (when an `--add-dir` folder is not trusted; the next line shows the folder's
 /// absolute path).
 pub const ADD_DIR_MARK: &str = "Adding a new directory:";
-/// The limit of a terminal name without [`names::TERM_PREFIX`] (32 characters; a reviewer adds `-reviewer`).
+/// The longest terminal name `hc run` accepts, [`names::TERM_PREFIX`] and `-reviewer` included (its `--name` help: "1-32
+/// of a-z 0-9 - _"; a longer name fails with exit 6 "bad name").
 pub const TERM_MAX: usize = 32;
 /// The limit of reworks (the third is refused unless the banto answered a question to go on: [`QuestionId`]).
 pub const REWORK_MAX: i64 = 2;
@@ -921,14 +922,28 @@ pub fn worker_precheck(
         JobTerm::Worker(task)
     };
     let term = crate::context::job_term(conn, &r.name, &r.short, jt)?;
-    let max = TERM_MAX + names::TERM_PREFIX.len() + if reviewer { 4 } else { 0 };
-    if term.chars().count() > max {
-        return Err(Fail::usage(
-            format!("terminal name {term} is longer than {max} characters"),
-            "shorten the task name",
-        ));
-    }
+    term_fits(&term, task)?;
     Ok((r, term))
+}
+
+/// Refuses a terminal name longer than [`TERM_MAX`]; the fix names the longest task name that fits in `term`.
+pub fn term_fits(term: &str, task: &str) -> Res<()> {
+    let n = term.chars().count();
+    if n <= TERM_MAX {
+        return Ok(());
+    }
+    let fit = TERM_MAX.saturating_sub(n - task.chars().count());
+    Err(Fail::usage(
+        format!("terminal name {term} is {n} characters; hc run takes at most {TERM_MAX}"),
+        format!("use a task name of at most {fit} characters"),
+    ))
+}
+
+/// Refuses a worker whose reviewer's terminal name would not fit (checked when the brief has `REVIEW: yes`, before
+/// anything is made, so the job does not fail later at the reviewer).
+pub fn review_term_fits(conn: &Connection, r: &JobFull, task: &str) -> Res<()> {
+    let term = crate::context::job_term(conn, &r.name, &r.short, JobTerm::Reviewer(task))?;
+    term_fits(&term, task)
 }
 
 /// The ledger writes of worker (copies the brief into tasks, writes the terminal and the bind).

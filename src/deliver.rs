@@ -561,17 +561,7 @@ fn deliver_inner(
     };
     // do not send messages that were read or delivered while waiting for the lock (after the previous delivery sent and
     // recorded them)
-    let messages: Vec<(i64, MessageKind)> = l.read(|tx| {
-        let mut keep = Vec::new();
-        for (id, kind) in messages {
-            let unread = message::get_message(tx, *id)?
-                .is_some_and(|m| m.state == message::MessageState::Unread);
-            if unread && !was_sent(tx, *id)? {
-                keep.push((*id, *kind));
-            }
-        }
-        Ok(keep)
-    })?;
+    let messages = unsent(l, messages)?;
     if messages.is_empty() {
         return Ok(Delivery::AlreadyDone { term });
     }
@@ -618,16 +608,31 @@ fn deliver_inner(
             term: Some(term.clone()),
         },
         // the recipient is a role, started on the kind of the config (a terminal banto is not sent to)
-        Some(p) => send(
-            &path,
-            &term,
-            p,
-            messages,
-            crate::config::Config::load(env).agent_kind(env)?,
-        ),
+        Some(p) => {
+            let kind = crate::config::Config::load(env).agent_kind(env)?;
+            let (d, sent) = send(l, env, &path, &term, p, messages, kind)?;
+            record_all(l, &sent, peer, &d)?;
+            return Ok(d);
+        }
     };
     record_all(l, messages, peer, &d)?;
     Ok(d)
+}
+
+/// Of `messages`, the ones still unread and not delivered (a read, a withdrawal or another delivery since they were
+/// picked drops them).
+fn unsent(l: &mut Ledger, messages: &[(i64, MessageKind)]) -> Res<Vec<(i64, MessageKind)>> {
+    l.read(|tx| {
+        let mut keep = Vec::new();
+        for (id, kind) in messages {
+            let unread = message::get_message(tx, *id)?
+                .is_some_and(|m| m.state == message::MessageState::Unread);
+            if unread && !was_sent(tx, *id)? {
+                keep.push((*id, *kind));
+            }
+        }
+        Ok(keep)
+    })
 }
 
 /// Wakes the banto after ui answered a ledger ask (after the commit of `bnt ask answer`). Only an SDK banto (an open conv
@@ -717,21 +722,26 @@ fn input_of(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Input {
 /// Sends with `--if idle` to an idle recipient, and without `--if` to one whose turn ended (done) or that has no status
 /// (hc refuses while it waits for a permission). Before sending it reads the input box: when only bnt's own signal is
 /// there it clears it with ctrl+u; when it does not start with `❯`, or there is no input box, it does not send. Other
-/// text is not cleared.
+/// text is not cleared. Right before each hc send it reads the messages again ([`unsent`]): the reader (`bnt inbox`, a
+/// wait) does not take the delivery lock, so a message read during the hc calls before (get, read, keys) is not sent.
+/// Returns the delivery and the messages to record it for (none when all were read meanwhile).
 fn send(
+    l: &mut Ledger,
+    env: &Env,
     path: &Path,
     term: &str,
     peer: Peer,
-    messages: &[(i64, crate::message::MessageKind)],
+    messages: &[(i64, MessageKind)],
     kind: crate::agent::AgentKind,
-) -> Delivery {
+) -> Res<(Delivery, Vec<(i64, MessageKind)>)> {
     let term = term.to_string();
     match input_of(path, &term, kind) {
-        Input::Draft => return Delivery::Draft { term },
+        Input::Draft => return Ok((Delivery::Draft { term }, messages.to_vec())),
         Input::NoBox => {
-            return Delivery::Deferred(format!(
+            let d = Delivery::Deferred(format!(
                 "the agent's input box is not on the screen of {term} (only a shell, or a prompt)"
             ));
+            return Ok((d, messages.to_vec()));
         }
         Input::OwnWake => {
             // send even when the keys cannot be pressed (it is only pasted after the leftover signal; no person's text mixes in)
@@ -739,29 +749,45 @@ fn send(
         }
         Input::Clear => {}
     }
-    let text = wake_text(messages);
+    // the test door between the hc calls above and the reread (`BANTO_DEV_DELIVER_HOLD`, only with `BANTO_DEV=1`)
+    if env.dev_enabled()
+        && let Some(h) = env.banto("DEV_DELIVER_HOLD")
+    {
+        crate::sys::dev_hold(Path::new(&h));
+    }
+    let mut messages = unsent(l, messages)?;
+    if messages.is_empty() {
+        return Ok((Delivery::AlreadyDone { term }, messages));
+    }
     let mut out = if peer == Peer::Idle {
-        hc::send_if_idle(path, &term, &text)
+        hc::send_if_idle(path, &term, &wake_text(&messages))
     } else {
-        hc::send_plain(path, &term, &text)
+        hc::send_plain(path, &term, &wake_text(&messages))
     };
     // the turn ended (done) between seeing idle and the send, and so on: read the state again, and when not working, send
-    // once without --if
+    // once without --if (reading the messages again after that hc get)
     if out == SendOutcome::Mismatch && peer == Peer::Idle {
         out = match hc::get_peer(path, &term) {
-            Some(Peer::Done | Peer::Other) => hc::send_plain(path, &term, &text),
+            Some(Peer::Done | Peer::Other) => {
+                messages = unsent(l, &messages)?;
+                if messages.is_empty() {
+                    return Ok((Delivery::AlreadyDone { term }, messages));
+                }
+                hc::send_plain(path, &term, &wake_text(&messages))
+            }
             Some(Peer::Blocked) => SendOutcome::Blocked,
             Some(Peer::Gone) => SendOutcome::Gone,
             _ => SendOutcome::Mismatch,
         };
     }
-    match out {
+    let d = match out {
         SendOutcome::Sent => Delivery::Sent { term },
         SendOutcome::Mismatch => Delivery::Working { term },
         SendOutcome::Blocked => Delivery::Blocked { term },
         SendOutcome::Gone => Delivery::Gone { term: Some(term) },
         SendOutcome::Failed(why) => Delivery::Deferred(why),
-    }
+    };
+    Ok((d, messages))
 }
 
 /// Delivers one posted message (at the end of post). For a working recipient, the look after 3 seconds goes to a child
@@ -1236,7 +1262,7 @@ pub fn spawn_redeliver(env: &Env, ids: &[i64], delay_ms: u64) -> Res<()> {
     let mut c = crate::sys::bnt_cmd(env)?;
     c.args(["hook", "redeliver", "--delay-ms", &delay_ms.to_string()])
         .args(ids.iter().map(i64::to_string));
-    let child = crate::sys::spawn_detached(&mut c, crate::sys::Detach::Group)?;
+    let child = crate::sys::spawn_detached(env, &mut c, crate::sys::Detach::Group)?;
     trace_redeliver(env, &format!("spawn {}", child.id()));
     Ok(())
 }

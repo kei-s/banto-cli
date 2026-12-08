@@ -382,7 +382,7 @@ pub fn refuse_if_busy(
 pub fn spawn(env: &Env, run: i64) -> Res<std::process::Child> {
     let mut c = sys::bnt_cmd(env)?;
     c.args(["__verify-run", &run.to_string()]);
-    Ok(sys::spawn_detached(&mut c, sys::Detach::Group)?)
+    Ok(sys::spawn_detached(env, &mut c, sys::Detach::Group)?)
 }
 
 /// How long to wait for the child to start (against a child that lives but never takes the lock; normally the child's

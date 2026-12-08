@@ -111,6 +111,24 @@ fn working_is_not_sent_then_rechecked_once_after_3s() {
     assert_eq!(d[1], (Some("idle".into()), "sent".into()));
 }
 
+/// The recheck child of a post to a working lead is still waiting when the test ends: the Sandbox's drop stops it, so it
+/// does not write into the removed folder later.
+#[test]
+fn drop_stops_a_recheck_child_still_waiting() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "working");
+    request(&s, "arrives while working").ok();
+    let log = std::fs::read_to_string(s.dir.join(CHILD_LOG)).unwrap_or_default();
+    let pids: Vec<i32> = log.lines().map(|l| l.parse().unwrap()).collect();
+    assert_eq!(pids.len(), 1, "one recheck child: {log:?}");
+    // SAFETY: signal 0 only checks whether the child's group is there
+    let alive = |p: i32| unsafe { libc::kill(-p, 0) } == 0;
+    assert!(alive(pids[0]), "the recheck waits 3 s");
+    drop(s);
+    assert!(!alive(pids[0]), "the drop stopped the recheck child");
+}
+
 #[test]
 fn working_recheck_does_not_send_if_still_working_or_already_read() {
     let s = Sandbox::seeded();
@@ -623,4 +641,38 @@ fn a_message_held_while_limited_is_sent_once_after_the_mark_is_cleared() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, LEAD_TERM);
     assert!(sent[0].1.contains(&id.to_string()), "{sent:?}");
+}
+
+/// The lead reads a message with `bnt inbox` while a redelivery of it is between its first look (the message was
+/// unread) and the hc send: the redelivery sends nothing and records no `sent` for it. The redelivery is held at the
+/// test door before the send (`BANTO_DEV_DELIVER_HOLD`) until the inbox has run.
+#[test]
+fn a_message_read_before_the_send_is_not_sent_by_a_redelivery() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    let id = s.insert_message("request", "banto", "lead", "read on the way");
+    let hold = s.dir.join("deliver-hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut child = Bg::spawn(
+        s.with_hc(
+            s.dev()
+                .env(names::env_var("DEV_DELIVER_HOLD"), &hold)
+                .args(["hook", "redeliver", &id.to_string()]),
+        ),
+        "",
+    );
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(20), || ready.exists()),
+        "the redelivery did not reach the door"
+    );
+    run(s.lead().arg("inbox"), None).ok();
+    std::fs::remove_file(&hold).unwrap();
+    child
+        .wait_for(Duration::from_secs(20))
+        .expect("the redelivery ends")
+        .ok();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    assert!(!was_sent(&s, id), "{:?}", deliveries(&s, id));
 }
