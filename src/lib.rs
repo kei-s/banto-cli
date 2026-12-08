@@ -71,6 +71,8 @@ pub mod steps;
 pub mod stray;
 pub mod sync;
 pub mod sys;
+#[cfg(test)]
+pub mod testdir;
 pub mod timefmt;
 pub mod verify;
 pub mod wait;

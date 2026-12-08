@@ -32,6 +32,20 @@ repository, so git in a test never finds the outer clone), removed on drop. `San
 `Sandbox::seeded()` adds one job, its bound lead and a registered banto. `banto()`, `lead()`, `worker()` and `dev()`
 add the variables of each role.
 
+## Temp folders
+
+Every throwaway folder of a test is removed by the tests themselves:
+
+- Integration tests make theirs under `common::test_tmp()`: `bnt-test-<hash of the target dir>` in the system temp
+  folder, one per checkout, reused by its next run. Sandboxes, templates and install roots (`InstallRoot`) live there
+  and are removed on drop. The base holds an `owner` file with its target dir; each test process removes the bases of
+  other checkouts whose owner no longer exists (`common::remove_stale_bases`), with what killed tests left in them,
+  and the sandboxes and install roots in its own base whose test process is gone (`common::remove_dead_test_dirs`:
+  what a killed test, or a process a test left behind writing after the drop, left there).
+- Unit tests in `src/` use `testdir::TestDir`: `bnt-<tag>-<pid>-<n>` in the system temp folder, removed on drop (also
+  when the test fails). Declare it before anything that writes into it.
+- Do not call `std::env::temp_dir()` for a new folder in a test; use one of the two above.
+
 ## Fake tools
 
 `common::Tool` lists the external tools and is the one place that names the environment variable through which `bnt`

@@ -2206,7 +2206,7 @@ mod tests {
 
     #[test]
     fn add_dir_matches_through_symlink_both_ways() {
-        let base = std::env::temp_dir().join(format!("bnt-adddir-{}", std::process::id()));
+        let base = crate::testdir::TestDir::new("adddir");
         let real = base.join("real");
         let link = base.join("link");
         std::fs::create_dir_all(&real).unwrap();
@@ -2222,7 +2222,6 @@ mod tests {
             &base.join("real/../other"),
             std::slice::from_ref(&real)
         ));
-        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// An answered screen that stays is answered again, but not on the reread right after the answer (a slow redraw must

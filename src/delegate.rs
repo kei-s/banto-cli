@@ -653,22 +653,20 @@ pub fn today() -> String {
 mod tests {
     use super::*;
 
-    /// Makes a repo under a throwaway temporary folder and puts the files in it.
-    fn scratch(tag: &str, rel: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-        let base = std::env::temp_dir().join(format!("bnt-delegate-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
+    /// Makes a repo under a throwaway temporary folder (removed when the first value drops) and puts the files in it.
+    fn scratch(rel: &str, files: &[(&str, &str)]) -> (crate::testdir::TestDir, std::path::PathBuf) {
+        let base = crate::testdir::TestDir::new("delegate");
         let r = base.join(rel);
         std::fs::create_dir_all(&r).unwrap();
         for (f, body) in files {
             std::fs::write(r.join(f), body).unwrap();
         }
-        r
+        (base, r)
     }
 
     #[test]
     fn repo_id_by_contents_and_core_patterns() {
-        let cli = scratch(
-            "cli",
+        let (_base, cli) = scratch(
             "example/banto-cli",
             &[("Cargo.toml", "[package]\nname = \"banto-cli\"\n")],
         );
@@ -689,26 +687,22 @@ mod tests {
             files(&["src/delegate.rs", "sdk-host/a/b.ts"])
         );
         assert!(core_hits(&cli, &files(&["sdk-hostx/a.ts", "docs/x.md"]), &[]).is_empty());
-        let _ = std::fs::remove_dir_all(cli.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn fork_with_other_owner_and_folder_keeps_core() {
-        let r = scratch(
-            "fork",
+        let (_base, r) = scratch(
             "alice/my-bnt",
             &[("Cargo.toml", "[package]\nname = \"banto-cli\"\n")],
         );
         let hits = core_hits(&r, &["src/delegate.rs".to_string()], &[]);
-        let _ = std::fs::remove_dir_all(r.parent().unwrap().parent().unwrap());
         assert_eq!(hits, vec!["src/delegate.rs".to_string()]);
     }
 
     /// Splitting a core file into `src/<name>/` keeps it core, and the new layers store and wake are core too.
     #[test]
     fn split_dirs_and_new_layers_stay_core() {
-        let r = scratch(
-            "split",
+        let (_base, r) = scratch(
             "example/banto-cli",
             &[("Cargo.toml", "[package]\nname = \"banto-cli\"\n")],
         );
@@ -721,7 +715,6 @@ mod tests {
         ]
         .map(String::from);
         let hits = core_hits(&r, &files, &[]);
-        let _ = std::fs::remove_dir_all(r.parent().unwrap().parent().unwrap());
         assert_eq!(
             hits,
             vec![
