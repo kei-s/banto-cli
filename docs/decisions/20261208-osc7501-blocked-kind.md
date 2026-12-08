@@ -1,6 +1,6 @@
 # The status OSC also writes blocked with a kind
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #131
 
 ## Context
 
