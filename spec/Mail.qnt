@@ -809,14 +809,14 @@ module Mail {
     val nudge = killedOwed(r) and not(nudged.get(r)) and not(IDLE_UNSEEN)
     // the state after the step: the ghost reads where the lead ends up, not the choice above
     val ag = if (nudge) agent else agent.set(r, "idle")
-    val nd = if (nudge) nudged.set(r, true) else nudged
+    val nudgedNext = if (nudge) nudged.set(r, true) else nudged
     all {
       agent.get(r) == "working",
       unreadTo(r) == Set() or wlock.get(r),
       agent' = ag,
-      nudged' = nd,
+      nudged' = nudgedNext,
       wspan' = wspan,
-      silentIdle' = (silentIdle or (ag.get(r) == "idle" and killedOwed(r) and not(nd.get(r)))),
+      silentIdle' = (silentIdle or (ag.get(r) == "idle" and killedOwed(r) and not(nudgedNext.get(r)))),
       deaths' = deaths, turns' = turns,
       keepMsgs, keepWait, keepPush, keepParty, keepOther, pend' = pend,
     }
