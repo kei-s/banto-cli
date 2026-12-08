@@ -295,6 +295,8 @@ pub struct Config {
     agent_blocked_min: Option<u64>,
     /// `[banto] subscriptions` (the subscription kinds allowed for an SDK banto; empty: no limit)
     banto_subscriptions: Option<Vec<String>>,
+    /// `[banto] next_steps_head` (the heading text of the next steps in the banto's reply; unset: no check)
+    next_steps_head: Option<String>,
     /// `[mcp] required` (the servers checked for an --mcp job; all servers in the log when absent)
     mcp_required: Option<Vec<String>>,
     /// `[mcp] wait_s` (seconds to wait for the MCP servers to load)
@@ -497,6 +499,7 @@ impl Config {
             answer_wait_min: None,
             agent_blocked_min: None,
             banto_subscriptions: None,
+            next_steps_head: None,
             mcp_required: None,
             mcp_wait_s: None,
             readers: Vec::new(),
@@ -670,6 +673,9 @@ impl Config {
                             r.sec = "banto";
                             c.banto_subscriptions = r.cmds(k, v);
                             r.sec = "limits";
+                        }
+                        names::BANTO_KEY_NEXT_STEPS_HEAD => {
+                            c.next_steps_head = r.nonblank("banto", k, v)
                         }
                         _ => return false,
                     }
@@ -1305,6 +1311,16 @@ impl Config {
         clean(self.banto_subscriptions.clone().unwrap_or_default())
     }
 
+    /// The heading text of the next steps in the banto's reply: `BANTO_NEXT_STEPS_HEAD` → `[banto] next_steps_head` →
+    /// None (no check). Blank counts as unset.
+    pub fn next_steps_head(&self, env: &Env) -> Option<String> {
+        env.banto(names::NEXT_STEPS_HEAD)
+            .map(str::to_string)
+            .or_else(|| self.next_steps_head.clone())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     /// The MCP servers checked for an --mcp job: `BANTO_MCP_REQUIRED` (comma-separated) → `[mcp] required` → empty (all
     /// servers in the log).
     pub fn mcp_required(&self, env: &Env) -> Vec<String> {
@@ -1710,6 +1726,7 @@ schema = {SCHEMA}
 # (a cwd elsewhere loads that folder's instructions and not the guide, and doctor warns)
 # cwd = \"~/work\"               # only to override the home ({env}CWD. Absolute or ~/)
 # {k_subs} = [\"Claude Max\"]  # subscription kinds allowed ({env}{subs_var}. Comma-separated). By default any; bnt only checks that the login is a subscription
+# {k_next} = \"## Next steps\"  # the heading of the next steps in the banto's reply ({env}{next_var}). Its Stop blocks a reply whose items under it have no q<N>, B<N> or job name. Unset: no check
 
 [{mcp_t}]
 # For an --mcp job, after the lead starts, {BIN} mcp check checks from the conversation log whether the MCP tools work
@@ -1808,6 +1825,8 @@ schema = {SCHEMA}
         grace_default = crate::limits::CLAIM_GRACE_MS,
         grace_var = names::SDK_CLAIM_GRACE_MS,
         k_subs = names::BANTO_KEY_SUBSCRIPTIONS,
+        k_next = names::BANTO_KEY_NEXT_STEPS_HEAD,
+        next_var = names::NEXT_STEPS_HEAD,
         mcp_t = names::MCP_TABLE,
         mcp_req = names::MCP_KEY_REQUIRED,
         mcp_req_var = names::MCP_REQUIRED,
@@ -2666,6 +2685,24 @@ impl Reader<'_> {
                 k.get_ref()
             ),
             format!("write it as {} = \"~/src\"", k.get_ref()),
+        );
+        None
+    }
+
+    /// A string that is not blank (`[banto] next_steps_head`).
+    fn nonblank(&mut self, sec: &str, k: &Key, v: &Spanned<DeValue>) -> Option<String> {
+        if let DeValue::String(s) = v.get_ref()
+            && !s.trim().is_empty()
+        {
+            return Some(s.to_string());
+        }
+        self.ng(
+            v.span(),
+            format!(
+                "[{sec}] {} is not a string with text. Used the default (unset)",
+                k.get_ref()
+            ),
+            format!("write it as {} = \"## Next steps\"", k.get_ref()),
         );
         None
     }

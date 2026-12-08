@@ -88,14 +88,29 @@ pub fn fmt_id(id: i64) -> String {
     format!("{}{id}", names::BACKLOG_ID_PREFIX)
 }
 
+/// The digits of a backlog ID: `B12` and `b12` give `12`, and with `bare` a plain `12` too. None for anything else.
+fn id_of(s: &str, bare: bool) -> Option<i64> {
+    let p = names::BACKLOG_ID_PREFIX;
+    let d = match s
+        .strip_prefix(p)
+        .or_else(|| s.strip_prefix(&p.to_lowercase()))
+    {
+        Some(d) => d,
+        None if bare => s,
+        None => return None,
+    };
+    d.parse::<i64>().ok().filter(|n| *n > 0)
+}
+
+/// The backlog ID of a word written with its prefix (`B12`, `b12`); None for any other word.
+pub fn bref(s: &str) -> Option<i64> {
+    id_of(s, false)
+}
+
 /// Takes `B12`, `b12` and `12`.
 pub fn parse_id(s: &str) -> Res<i64> {
     let p = names::BACKLOG_ID_PREFIX;
-    let d = s
-        .strip_prefix(p)
-        .or_else(|| s.strip_prefix(&p.to_lowercase()))
-        .unwrap_or(s);
-    d.parse::<i64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+    id_of(s, true).ok_or_else(|| {
         Fail::usage(
             format!("cannot read the backlog ID: {s}"),
             format!("write {p}<number> (e.g. {p}3; see {BIN} backlog list)"),

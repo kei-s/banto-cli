@@ -46,6 +46,7 @@ pub mod mcpcheck;
 pub mod message;
 pub mod messageview;
 pub mod names;
+pub mod nextcheck;
 pub mod num;
 pub mod pause;
 pub mod pretool;

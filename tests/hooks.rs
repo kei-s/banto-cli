@@ -2433,6 +2433,57 @@ fn banto_stop_tells_delegate_config_change_once() {
     );
 }
 
+// ---- next steps in the banto's reply that have no row in bnt -----------------------------------------
+
+/// The banto's Stop with the next-steps heading set, for a reply that ends with `steps` under that heading
+fn banto_stop_next(s: &Sandbox, steps: &str, active: bool) -> Out {
+    let tr = transcript_text(s, &format!("Merged.\n\n**Next steps**\n{steps}\n"));
+    let o = run(
+        s.banto()
+            .env(names::env_var(names::NEXT_STEPS_HEAD), "## Next steps")
+            .args(["hook", "stop"]),
+        Some(&input(
+            &json!({"session_id": BANTO_SID, "hook_event_name": "Stop",
+                            "stop_hook_active": active, "transcript_path": tr}),
+        )),
+    );
+    o.ok();
+    o
+}
+
+/// A next step with no ID is blocked and named; in a continuation (stop_hook_active) it passes
+#[test]
+fn banto_stop_blocks_a_next_step_without_an_id_once() {
+    let s = Sandbox::seeded();
+    let r = block_reason(&banto_stop_next(&s, "- fill the PR numbers", false))
+        .expect("blocks a step with no ID");
+    assert!(r.contains("fill the PR numbers"), "{r}");
+    assert_eq!(
+        block_reason(&banto_stop_next(&s, "- fill the PR numbers", true)),
+        None,
+        "no block in the continuation"
+    );
+}
+
+/// A step that carries q<N> of a queued item passes; once that item is cancelled, the same step is blocked again
+#[test]
+fn banto_stop_counts_only_a_live_queue_item_as_recorded() {
+    let s = Sandbox::seeded();
+    queue_add(&s, "qa");
+    let step = "- fill the PR numbers (q1)";
+    assert_eq!(block_reason(&banto_stop_next(&s, step, false)), None);
+    run(
+        s.banto()
+            .args(["queue", "cancel", "1", "--reason", "not needed"]),
+        None,
+    )
+    .ok();
+    assert!(
+        block_reason(&banto_stop_next(&s, step, false)).is_some(),
+        "a cancelled item does not count"
+    );
+}
+
 // ---- asks whose answer was not passed on to the lead -------------------------------------------------
 
 /// Posts a lead's question and puts an ask that refers to that message in the ledger (state `state`). Returns the message ID
