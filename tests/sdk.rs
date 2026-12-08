@@ -3133,7 +3133,8 @@ fn deliver_posts_to_an_idle_host_that_holds_its_queue_after_a_limit() {
     assert_eq!(s.delivery_count(id, Some("sent")), 1, "{}", o.stdout);
 }
 
-/// An ask built from a final's decision gives each part of the decision as its own key in `questions[]` of `show a<N> --json`
+/// An ask built from a final's decision gives each part of the decision (the full title, not the cut header) as its own
+/// key in `asks[].questions[]` of `show <job> --json`, read from the ask, so they stay after the final is withdrawn
 #[test]
 fn ask_ref_on_final_carries_decision_fields() {
     let s = Sandbox::seeded();
@@ -3157,10 +3158,11 @@ fn ask_ref_on_final_carries_decision_fields() {
         None,
     )
     .ok();
-    let o = run(ledger_banto(&s).args(["show", "a1", "--json"]), None);
+    run(s.lead().args(["withdraw", &f.to_string()]), None).ok();
+    let o = run(ledger_banto(&s).args(["show", JOB, "--json"]), None);
     o.ok();
     let v: Value = serde_json::from_str(o.stdout.lines().next().unwrap()).unwrap();
-    let q = &v["ask"]["questions"][0];
+    let q = &v["asks"][0]["questions"][0];
     assert_eq!(
         (
             &q["title"],
