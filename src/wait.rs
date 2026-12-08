@@ -526,34 +526,69 @@ pub fn wait_mark_path(root: &Path, job: &str, addr: &str) -> PathBuf {
 
 /// The held lock of a wait for messages (job, recipient) and its mark: while it lives, delivery leaves new messages to
 /// the wait instead of waking the recipient, and [`waiting_for_message`] is true. Taken by [`begin_wait`] and
-/// [`try_wait_lock`]; dropping it lets both go (the mark first).
+/// [`try_wait_lock`]; dropping it writes the end of the span in the mark ([`last_span`]) and lets both go (the mark
+/// first).
 #[derive(Debug)]
 pub struct WaitLock {
-    #[expect(dead_code, reason = "held for its flock until dropped")]
     mark: File,
     #[expect(dead_code, reason = "held for its flock until dropped")]
     lock: File,
 }
 
+impl Drop for WaitLock {
+    /// Every return of the process that holds the lock (its messages, Stopped:, its limit, an error, a panic) drops it;
+    /// a killed process does not, so its span stays open ([`Span::Killed`]). Best effort: a failed write leaves the span
+    /// open, and the lead's Stop then tells of it once.
+    fn drop(&mut self) {
+        let _ = write_mark(&self.mark, SPAN_END);
+    }
+}
+
+/// What the mark of a wait holds once its span ended ([`last_span`]).
+const SPAN_END: &str = "end";
+
+/// Writes `text` as the whole content of the wait's mark.
+fn write_mark(mark: &File, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt as _;
+    mark.set_len(0)?;
+    mark.write_all_at(text.as_bytes(), 0)
+}
+
 /// Held lock -> held lock and mark. Only the holder of the wait lock takes the mark, and a look shares it only for the
-/// instant of one flock call ([`waiting_for_message`]), so this waits at most for that instant. The mark's modification
-/// time becomes now: it starts a new [`wait_span`].
+/// instant of one flock call ([`waiting_for_message`]), so this waits at most for that instant. It writes the start of
+/// a new span in the mark (the time in ns; best effort: a failed write must not make the wait fail, it only leaves the
+/// last span's state in the mark).
 fn hold(root: &Path, job: &str, addr: &str, lock: File) -> Res<WaitLock> {
     let mark = crate::sys::open_lock(&wait_mark_path(root, job, addr))?;
     mark.lock()?;
-    mark.set_modified(std::time::SystemTime::now())?;
+    let start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let _ = write_mark(&mark, &start.to_string());
     Ok(WaitLock { mark, lock })
 }
 
-/// The span of the waits for messages of (job, recipient): it starts each time a wait or a land takes the wait lock
-/// ([`hold`]), and is the modification time of the wait's mark in ns (0 when no wait ever ran). The lead's Stop hook
-/// tells a lead that has no wait at most once per span (`hook::idle_without_wait`).
-pub fn wait_span(root: &Path, job: &str, addr: &str) -> u128 {
-    fs::metadata(wait_mark_path(root, job, addr))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos())
+/// The last span of the waits for messages of (job, recipient): a span starts when a wait or a land takes the wait
+/// lock ([`hold`]) and ends when it lets it go ([`WaitLock`]'s drop).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Span {
+    /// no wait ever took the lock
+    None,
+    /// the last wait or land returned
+    Ended,
+    /// the last wait or land took the lock and did not return: it is running, or it was killed (then the lock is free,
+    /// [`waiting_for_message`]). The start names the span
+    Open(String),
+}
+
+/// The last span of the waits for messages of (job, recipient), read from the wait's mark. The lead's Stop hook tells a
+/// lead whose wait was killed once per span (`hook::idle_without_wait`).
+pub fn last_span(root: &Path, job: &str, addr: &str) -> Span {
+    match fs::read_to_string(wait_mark_path(root, job, addr)) {
+        Err(_) => Span::None,
+        Ok(s) if s == SPAN_END => Span::Ended,
+        Ok(s) => Span::Open(s),
+    }
 }
 
 /// Free -> held: takes the lock of a wait for messages without waiting. None when another wait holds it (that wait

@@ -657,10 +657,11 @@ pub fn lead_next_text(l: &mut crate::ledger::Ledger, env: &Env, ctx: &Ctx) -> Re
 }
 
 /// The background command of the lead's next step (`land --timeout 1800`, `wait … --timeout 1800`;
-/// [`wait::bg_cmd_of`]), read from the ledger alone: the lead's Stop hook returns within 100 ms, so there is no hc, gh
-/// or git read ([`lead_inputs`]). It is the step bnt next shows when no worker is stopped or held and the PR is not
-/// read; a job the ledger knows as merged (its PR, or the integration branch in the base) is left out, since its steps
-/// after the merge are the lead's own. None for any other step.
+/// [`wait::bg_cmd_of`]), read from the ledger and the job's files (briefs, reports) only: the lead's Stop hook returns
+/// within 100 ms, so there is no hc, gh or git read ([`lead_inputs`]). The held workers come from the ledger
+/// ([`ledger_held`]); no worker counts as stopped and the PR is not read. A job the ledger knows as merged (its PR, or
+/// the integration branch in the base) is left out, since its steps after the merge are the lead's own. None for any
+/// other step.
 pub fn lead_bg_cmd(
     conn: &Connection,
     root: &Path,
@@ -670,9 +671,43 @@ pub fn lead_bg_cmd(
     if approval::merged_head(conn, job)?.is_some() {
         return Ok(None);
     }
-    let peers = (&BTreeMap::new(), &BTreeMap::new(), &Install::default());
+    let held = ledger_held(conn, job)?;
+    let peers = (&BTreeMap::new(), &held, &Install::default());
     let n = lead_step(conn, root, job, wave_parallel, peers, Reports::Count)?;
     Ok(n.next.strip_prefix("run ").and_then(wait::bg_cmd_of))
+}
+
+/// The held workers and reviewers as the ledger knows them, with no hc read: the usage-limit mark
+/// ([`crate::alarm::is_limited`]), else the terminal's last stored state blocked (terms.status, written by
+/// `deliver::store_status`).
+fn ledger_held(conn: &Connection, job: &str) -> Res<HeldWorkers> {
+    let mut held = BTreeMap::new();
+    for (key, term) in wait::worker_terms(conn, job)? {
+        if crate::alarm::is_limited(conn, &party_role(&key), Some(job))? {
+            held.insert(key, Held::Limited);
+            continue;
+        }
+        let status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM terms WHERE name=?1",
+                params![term],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if status.as_deref().and_then(context::TermStatus::read) == Some(context::TermStatus::Blocked) {
+            held.insert(key, Held::Permission(term));
+        }
+    }
+    Ok(held)
+}
+
+/// The role of a key of [`wait::worker_terms`] (`<task>` or `<task>-reviewer`).
+fn party_role(key: &str) -> Role {
+    match key.strip_suffix("-reviewer") {
+        Some(task) => Role::Reviewer(task.into()),
+        None => Role::Worker(key.into()),
+    }
 }
 
 /// What the lead's phase needs (stopped workers, waiting for a permission, the PR and install).
@@ -1291,10 +1326,7 @@ fn worker_peers(
     let mut stopped = BTreeMap::new();
     let mut held = BTreeMap::new();
     for (key, term) in workers {
-        let role = match key.strip_suffix("-reviewer") {
-            Some(task) => Role::Reviewer(task.into()),
-            None => Role::Worker(key.clone()),
-        };
+        let role = party_role(&key);
         if l.read(|tx| crate::alarm::is_limited(tx, &role, Some(job)))? {
             held.insert(key, Held::Limited);
             continue;

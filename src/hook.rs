@@ -922,18 +922,18 @@ fn banto_stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     ))
 }
 
-/// The mark of the wait span ([`crate::wait::wait_span`]) in which the lead's Stop told it that no wait runs (a meta key,
-/// per binding).
+/// The mark of the wait span ([`crate::wait::last_span`]) whose killed wait the lead's Stop told (a meta key, per
+/// binding).
 pub(crate) fn idle_key(bind: &str) -> String {
     format!("hook_stop_idle:{bind}")
 }
 
-/// When a lead stops with no wait for messages running ([`crate::wait::waiting_for_message`]: the wait was killed by
-/// memory pressure, a time limit or a restart) while its next step is the background wait or land
-/// ([`crate::guide::lead_bg_cmd`]) and no question or final waits for the banto, returns the block reason with the
-/// command to run again. Only once per wait span ([`crate::wait::wait_span`]): a Stop with no wait run since passes, so
-/// a lead that cannot run it is not looped. The check and the mark are one write; when the ledger lock is held (past the
-/// run's deadline) it does not block.
+/// When a lead stops while its last wait or land was killed (memory pressure, a time limit, a restart: its span is open,
+/// [`crate::wait::last_span`], and no wait holds the lock, [`crate::wait::waiting_for_message`]), its next step is the
+/// background wait or land ([`crate::guide::lead_bg_cmd`]) and no question or final waits for the banto, returns the
+/// block reason with the command to run again. Once per killed span: a Stop with no wait run since passes, and a wait
+/// that returns (also at once, as a land that stops) ends its span, so a lead that cannot run it is not looped. The check
+/// and the mark are one write; when the ledger lock is held (past the run's deadline) it does not block.
 fn idle_without_wait(
     env: &Env,
     l: &mut Ledger,
@@ -946,10 +946,12 @@ fn idle_without_wait(
         Role::Banto | Role::Worker(_) | Role::Reviewer(_) | Role::Ui => return None,
     }
     let addr = role.addr();
+    let crate::wait::Span::Open(span) = crate::wait::last_span(&l.root, job, &addr) else {
+        return None;
+    };
     if crate::wait::waiting_for_message(&l.root, job, &addr) {
         return None;
     }
-    let span = crate::wait::wait_span(&l.root, job, &addr).to_string();
     let bin = env.home().ok()?.join(names::BIN_LINK_REL);
     let wave_parallel = Config::load(env).wave_parallel(env);
     let root = l.root.clone();
@@ -969,14 +971,16 @@ fn idle_without_wait(
     })
     .ok()
     .flatten()
+    // a wait that took the lock since the first look runs now (its span is new, so the mark does not hide a later kill)
+    .filter(|_| !crate::wait::waiting_for_message(&l.root, job, &addr))
 }
 
 /// The reason returned to a lead that stops with no wait running while its next step needs one ([`idle_without_wait`]).
 pub fn idle_reason(bin: &Path, cmd: &str) -> String {
     format!(
-        "No {BIN} wait or land is running, but the next step of {BIN} needs one in the background (it was stopped: memory pressure, a time limit or a restart; \
-         a notice that said not to start it again does not apply to this step). Run {} {cmd} with Bash run_in_background now. \
-         If you cannot, end the turn as it is (this reminder does not come again until a wait runs)",
+        "Your last {BIN} wait or land was stopped before it returned (memory pressure, a time limit or a restart), and the next step of {BIN} needs one in the background \
+         (a notice that said not to start it again does not apply to this step). Run {} {cmd} with Bash run_in_background now. \
+         If you cannot, end the turn as it is (this reminder comes once for each wait that was stopped)",
         bin.display()
     )
 }

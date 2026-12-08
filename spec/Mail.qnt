@@ -31,7 +31,7 @@
 // | LandEnd(r) | bnt land stops or ends (Stopped:, the final draft, after the merge, its limit or hold): take_unread, then it prints and marks as a lead's wait does |
 // | Inbox(r) | bnt inbox: messageview::worker_inbox -> message::inbox_claim -> inbox_mark -> mark_read |
 // | Withdraw(m) | message::withdraw -> withdraw_row -> set_withdrawn |
-// | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock; a lead with nothing unread whose next step is the background wait or land (guide::lead_bg_cmd) and no wait lock is blocked once per wait span (hook::idle_without_wait, wait::wait_span); else the turn ends |
+// | AgentStop(r) | hook::stop (src/hook.rs): blocks while unread and no wait lock; a lead with nothing unread whose last wait or land was killed (its span open, wait::last_span, and no wait lock) while its next step is the background wait or land (guide::lead_bg_cmd) is blocked once per span (hook::idle_without_wait); else the turn ends |
 // | AgentStopAgain(r) | hook::stop in the turn after a block (stop_hook_active) with no newer unread: the turn ends with the messages unread, and deliver::hand_back makes the delivered ones undelivered again |
 // | AgentTurn(r) | a turn the recipient starts by itself (a person types, a background task ends) |
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
@@ -69,10 +69,12 @@
 // - A wait in the background is not killed while its agent is idle (BG_WAIT_DIES drops this assumption; then the
 //   design finds the lost wait with DeadWaitFound, and MailBgWaitFound checks that the messages are still read).
 // - A lead idle without a wait: the lead's next step is the background wait or land while a party it watches runs or
-//   has a new stop or end (owesWait; bnt next reads more, such as the reports and the PR, which are not here). The
-//   Stop hook notices it at the end of the lead's turn (AgentStop); a wait killed while the lead is idle is noticed at
-//   the end of the next turn, which Claude Code's task notice or a person starts (AgentTurn, counted with MISS)
-//   (docs/decisions/20261208-stop-hook-dead-wait.md).
+//   has a new stop or end (owesWait; bnt next reads more, such as the reports and the PR, which are not here). A span
+//   starts when a wait or land takes the wait lock and ends when it returns (take: any return); a wait that dies
+//   (WaitDie, AgentDie) leaves it open. The Stop hook notices a killed span at the end of the lead's turn (AgentStop);
+//   a wait killed while the lead is idle is noticed at the end of the next turn, which Claude Code's task notice or a
+//   person starts (AgentTurn, counted with MISS). A wait that returned is not told of (a land that stops at once would
+//   loop) (docs/decisions/20261208-stop-hook-dead-wait.md).
 // - The parties a lead's wait watches (P) are their own small state: a stop, an end, or an event that needs no hand.
 //   Their terminals are not recipients here; the messages between them are the messages of R.
 // - bnt land returns on a message only (LandTake, LandEnd): its own stops for a worker or reviewer are not modeled
@@ -340,8 +342,11 @@ module Mail {
   // the hc events stream of a lead's wait is live (false: dropped, not reconnected yet); how many drops so far
   var ev: bool
   var drops: int
-  // the lead's Stop told it in this wait span that no wait runs (the span starts when a wait or land takes the wait
-  // lock, wait::wait_span); a turn of the lead ended with no wait while its next step needs one, untold (ghost)
+  // the last wait span of r (wait::last_span): "none" (no wait ever took the wait lock), "open" (a wait or land took it
+  // and did not return: it runs, or it was killed when the lock is free) or "ended" (it returned); the lead's Stop told
+  // it of the killed wait of this span; a turn of the lead ended after its wait was killed while its next step needs
+  // one, untold (ghost)
+  var wspan: str -> str
   var nudged: str -> bool
   var silentIdle: bool
 
@@ -403,6 +408,8 @@ module Mail {
   // the lead's next step is the background wait or land (guide::lead_bg_cmd): a party it watches runs, or its stop or
   // end is new
   def owesWait(r: str): bool = watches(r) and P.exists(p => Set("run", "call").contains(pst.get(p)) or pnew.get(p))
+  // r's last wait was killed (its span is open and no wait holds the lock) while its next step needs one
+  def killedOwed(r: str): bool = owesWait(r) and wspan.get(r) == "open" and not(wlock.get(r))
   // (PUSH_NO_FALLBACK: nothing while its events stream is down)
   def sees(p: str): bool = (ev or not(PUSH_NO_FALLBACK)) and (
     (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)))
@@ -417,7 +424,7 @@ module Mail {
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
     pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap, keepSend,
   }
-  action keepIdle = all { nudged' = nudged, silentIdle' = silentIdle }
+  action keepIdle = all { wspan' = wspan, nudged' = nudged, silentIdle' = silentIdle }
   action keepCounts = all { deaths' = deaths, turns' = turns, keepIdle }
   action keepParty = all {
     pst' = pst, pnew' = pnew, rd' = rd, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
@@ -538,7 +545,8 @@ module Mail {
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
     pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
     // the wait takes the wait lock: a new wait span
-    deaths' = deaths, turns' = turns, nudged' = nudged.set(r, false), silentIdle' = silentIdle,
+    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
+    silentIdle' = silentIdle,
     keepMsgs, keepParty, keepOther,
     agent' = agent, pend' = pend,
   }
@@ -559,7 +567,9 @@ module Mail {
     pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
     pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
-    waits' = waits, pend' = pend, keepCounts,
+    // any return ends the span
+    waits' = waits, pend' = pend, deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "ended"), nudged' = nudged,
+    silentIdle' = silentIdle,
     told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, marked' = marked,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
     pst' = pst, rd' = rd, partyEvents' = partyEvents, plim' = plim,
@@ -695,7 +705,8 @@ module Mail {
     waits' = waits + 1,
     lsync' = lsync.set(r, false),
     // the land takes the wait lock: a new wait span
-    deaths' = deaths, turns' = turns, nudged' = nudged.set(r, false), silentIdle' = silentIdle,
+    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
+    silentIdle' = silentIdle,
     keepMsgs, keepPush, keepParty, keepOther,
     agent' = agent, pend' = pend,
   }
@@ -792,17 +803,20 @@ module Mail {
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
-  // the Stop hook: it blocks while a message is unread and no wait holds the lock; a lead whose next step needs a
-  // wait and that has none is blocked once per wait span (the turn goes on: it may start the wait); else the turn ends
+  // the Stop hook: it blocks while a message is unread and no wait holds the lock; a lead whose wait was killed while
+  // its next step needs one is blocked once per span (the turn goes on: it may start the wait); else the turn ends
   action AgentStop(r: str): bool = {
-    val idle = owesWait(r) and not(wlock.get(r))
-    val nudge = idle and not(nudged.get(r)) and not(IDLE_UNSEEN)
+    val nudge = killedOwed(r) and not(nudged.get(r)) and not(IDLE_UNSEEN)
+    // the state after the step: the ghost reads where the lead ends up, not the choice above
+    val ag = if (nudge) agent else agent.set(r, "idle")
+    val nd = if (nudge) nudged.set(r, true) else nudged
     all {
       agent.get(r) == "working",
       unreadTo(r) == Set() or wlock.get(r),
-      agent' = if (nudge) agent else agent.set(r, "idle"),
-      nudged' = if (nudge) nudged.set(r, true) else nudged,
-      silentIdle' = (silentIdle or (idle and not(nudge) and not(nudged.get(r)))),
+      agent' = ag,
+      nudged' = nd,
+      wspan' = wspan,
+      silentIdle' = (silentIdle or (ag.get(r) == "idle" and killedOwed(r) and not(nd.get(r)))),
       deaths' = deaths, turns' = turns,
       keepMsgs, keepWait, keepPush, keepParty, keepOther, pend' = pend,
     }
@@ -1129,6 +1143,7 @@ module Mail {
     stuckAge' = R.mapBy(r => 0),
     ev' = true,
     drops' = 0,
+    wspan' = R.mapBy(r => "none"),
     nudged' = R.mapBy(r => false),
     silentIdle' = false,
   }
@@ -1268,8 +1283,8 @@ module Mail {
   // to start it again): the mark wins over hc's idle, as in bnt next
   val LimitedIsNotToldStopped = not(limitStopped)
 
-  // 18. a lead's turn does not end with no wait running while its next step is the background wait or land, unless
-  // its Stop told it so once in this wait span (docs/decisions/20261208-stop-hook-dead-wait.md)
+  // 18. a lead's turn does not end after its wait or land was killed while its next step is the background wait or
+  // land, unless its Stop told it so once in that span (docs/decisions/20261208-stop-hook-dead-wait.md)
   val IdleWithoutWaitIsNoticed = not(silentIdle)
 
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
@@ -1329,6 +1344,7 @@ module Mail {
     stuckAge.in(setOfMaps(R, 0.to(max(K_TELL + 1, 0)))),
     ev.in(Set(false, true)),
     drops.in(0.to(DROPS)),
+    wspan.in(setOfMaps(R, Set("none", "open", "ended"))),
     nudged.in(setOfMaps(R, Set(false, true))),
     silentIdle.in(Set(false, true)),
   }
@@ -1562,18 +1578,34 @@ module MailBase {
       .then(by("lead", WaitTake("lead")))
       .expect(sent.get(1) and wph.get("lead") == "got" and Safety)
 
-  // a lead whose next step needs a wait and that has none is blocked once at its Stop; the Stop right after passes,
-  // and a wait it starts begins a new span
+  // a lead whose wait was killed while its next step needs one is blocked once at its Stop, and the Stop right after
+  // passes; a lead that never ran a wait is not told
   run idleLeadIsToldOnceTest =
     initWith(toLead, terms)
       .then(by("lead", AgentTurn("lead")))
       .then(by("lead", AgentStop("lead")))
+      .expect(agent.get("lead") == "idle" and not(nudged.get("lead")))
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", WaitStart("lead")))
+      .then(by("lead", WaitDie("lead")))
+      .then(by("lead", AgentStop("lead")))
       .expect(agent.get("lead") == "working" and nudged.get("lead") and Safety)
       .then(by("lead", AgentStop("lead")))
       .expect(agent.get("lead") == "idle" and not(silentIdle) and Safety)
+
+  // after the block the lead starts a wait (a new span); a wait that returned is not told of
+  run returnedWaitIsNotToldTest =
+    initWith(toLead, terms)
       .then(by("lead", AgentTurn("lead")))
       .then(by("lead", WaitStart("lead")))
-      .expect(not(nudged.get("lead")))
+      .then(by("lead", WaitDie("lead")))
+      .then(by("lead", AgentStop("lead")))
+      .expect(nudged.get("lead"))
+      .then(by("lead", WaitStart("lead")))
+      .expect(not(nudged.get("lead")) and wspan.get("lead") == "open")
+      .then(by("lead", WaitTimeout("lead")))
+      .then(by("lead", AgentStop("lead")))
+      .expect(agent.get("lead") == "idle" and wspan.get("lead") == "ended" and Safety)
 
   // a lead's wait returns once for a stopped reviewer, and the next wait does not return for the same stop
   run waitReturnsOnceForStopTest =
