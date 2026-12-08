@@ -31,7 +31,7 @@ without knowing the job's flow.
 
 ## Options not chosen
 
-- Raise `JSON_VERSION`: only keys are added, and a raise would block paddock until its JSONMax moves.
+- Raise `JSON_VERSION`: only keys are added, and a raise would block the UI readers until they accept the new version.
 - Read the parts from the ref message when the JSON is built: breaks when the ref is closed, handed off or missing.
 
 ## Unverified
