@@ -282,6 +282,7 @@ pub fn spawn_read(conn: &Connection, env: &Env) -> Res<Option<Child>> {
     let mut c = crate::sys::bnt_cmd(env)?;
     c.args(["hook", names::HOOK_HELD_PR]);
     Ok(Some(crate::sys::spawn_detached(
+        env,
         &mut c,
         crate::sys::Detach::Group,
     )?))
