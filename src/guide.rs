@@ -339,7 +339,7 @@ worker:
    If not, create it first, tell the URL with info, then ask the rest (merge, hold, discard) in final
 3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file and stops before the PR without them).
    Write the title and body to the target repository's rules (its AGENTS.md, CLAUDE.md, CONTRIBUTING.md), not a form of your own
-4. After the merge approval (a --approve merge answer if main-merge is in the list), {land_bg} runs {BIN} automerge enable (the same as the last
+4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} {land} (in the foreground, as {BIN} next says) runs {BIN} automerge enable (the same as the last
    merged PR's method; if unreadable, merge; if not allowed, the first allowed. To choose: {BIN} automerge enable --method merge|squash|rebase).
    A repo that does not allow auto-merge takes the serial merge: {BIN} merges the approved head when GitHub shows it mergeable.
    Enable it even if another job in the same repo is in auto-merge (GitHub's branch rules keep the order).
@@ -1094,7 +1094,7 @@ fn feedback_step(n: u64) -> String {
 /// pr-seen) or told but not yet back in wait --pr (no pr-ack).
 fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-    let wait_cmd = land_next(&wait::bg_step("--pr --message"));
+    let wait_cmd = land_next(&wait::bg_step("--pr --message"), LandRun::Background);
     let pr = format!("PR #{}", p.number);
     let Some(v) = &p.view else {
         let mut n = Next::new(
@@ -1133,7 +1133,7 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
         None => wait_cmd,
         Some(flow::PrChange::Behind) => format!(
             "{} When the approval carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info",
-            land_next(&format!("{BIN} sync"))
+            land_next(&format!("{BIN} sync"), LandRun::Background)
         ),
         Some(flow::PrChange::Dirty) => format!(
             "check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with git merge origin/{base} in the task worktree ({BIN} help merge, step 5. The resolved head keeps the approval if the PR's changed lines are the same as at approval. If not, ask final again)"
@@ -1142,7 +1142,9 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             "for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs of PR #{n} in JSON and sends rework with that path); for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question",
             n = p.number
         ),
-        Some(flow::PrChange::Ready) => land_next(&format!("{BIN} automerge enable")),
+        Some(flow::PrChange::Ready) => {
+            land_next(&format!("{BIN} automerge enable"), LandRun::Background)
+        }
         Some(flow::PrChange::AutoOff) => format!(
             "enable it again with {BIN} automerge enable (checks the change since the approval head again. If it cannot carry over, ask final again)"
         ),
@@ -2276,12 +2278,67 @@ fn lands(s: &Step) -> bool {
     }
 }
 
-/// The lead's Next that runs `bnt land` in the background. `by_hand` is the one command of the step, for when land
-/// stopped with `phase`.
-fn land_next(by_hand: &str) -> String {
+/// How the lead runs `bnt land` ([`land_run`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandRun {
+    /// land waits in this step (workers, a verify, the PR): [`wait::bg_form`]
+    Background,
+    /// land is known to end or stop without waiting: a background run would return in seconds and cost the lead one more
+    /// turn. Without `--timeout` land keeps to the foreground limit ([`wait::TIMEOUT_S`]) if it still has to wait
+    Foreground,
+}
+
+impl LandRun {
+    /// The form of `cmd` (`land` and its arguments) to run.
+    pub fn form(self, cmd: &str) -> String {
+        match self {
+            LandRun::Background => wait::bg_form(cmd),
+            LandRun::Foreground => format!(
+                "{BIN} {cmd} once in the foreground (no --timeout and no run_in_background: it returns at once)"
+            ),
+        }
+    }
+}
+
+/// Whether `bnt land` waits in the step `act` or ends without waiting (ledger reads only). Without waiting: the merge into
+/// the base (merge-base; then the job is merged), automerge enable (approved; with auto-merge on, land then stops with
+/// hold at once), and the final-ready steps once the integration verify passed after the last merge (land does not run
+/// it again; it syncs, creates the PR or stops for its text, and ends with the final draft).
+pub fn land_run(conn: &Connection, job: &str, act: &Act) -> Res<LandRun> {
+    let quick = match act {
+        Act::ToBase | Act::Enable => true,
+        Act::Integrate { .. } => integration_passed(conn, job)?,
+        Act::Lead | Act::Task(..) | Act::WaitWorkers | Act::PrWait(_) | Act::Merged => false,
+    };
+    Ok(if quick {
+        LandRun::Foreground
+    } else {
+        LandRun::Background
+    })
+}
+
+/// Whether the last integration verify passed and started after the last merge of a task.
+fn integration_passed(conn: &Connection, job: &str) -> Res<bool> {
+    let Some(last) = verify::last_run(conn, job, crate::workers::INTEGRATION)? else {
+        return Ok(false);
+    };
+    if !last.done.as_ref().is_some_and(verify::Done::passed) {
+        return Ok(false);
+    }
+    let merge: Option<i64> = conn.query_row(
+        "SELECT MAX(seq) FROM events WHERE job=?1 AND ev=?2",
+        params![job, flow::EV_MERGE],
+        |r| r.get(0),
+    )?;
+    Ok(merge.is_none_or(|m| m < last.run))
+}
+
+/// The lead's Next that runs `bnt land` (in the background unless `run` says it returns at once). `by_hand` is the one
+/// command of the step, for when land stopped with `phase`.
+fn land_next(by_hand: &str, run: LandRun) -> String {
     format!(
         "run {} (it runs the fixed steps, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
-        wait::bg_form(names::LAND_CMD),
+        run.form(names::LAND_CMD),
         names::STOPPED_MARK,
         names::land_why::PHASE
     )
@@ -2485,7 +2542,10 @@ fn to_base_next(
                 Some(id) => format!("{why}. Merge approval: {id}"),
                 None => format!("{why}. {} is set to not ask", flow::ASK_MERGE),
             },
-            land_next(&format!("{BIN} merge --to-base")),
+            land_next(
+                &format!("{BIN} merge --to-base"),
+                land_run(conn, &r.name, &Act::ToBase)?,
+            ),
         )
         .help("merge")
         .act(Act::ToBase),
@@ -2494,7 +2554,10 @@ fn to_base_next(
             why,
             format!(
                 "{} After the answer (--approve merge), {BIN} merge --to-base",
-                land_next(&format!("{BIN} verify --integration"))
+                land_next(
+                    &format!("{BIN} verify --integration"),
+                    land_run(conn, &r.name, &Act::Integrate { local: true })?
+                )
             ),
         )
         .help("finish")
@@ -2633,7 +2696,7 @@ fn lead_step(
                 .all(|(_, kind, _)| *kind == MessageKind::Report);
         let read = format!("{BIN} inbox");
         let next = if reports {
-            land_next(&read)
+            land_next(&read, LandRun::Background)
         } else {
             format!("read the full text with {read} (reading marks it done)")
         };
@@ -2889,7 +2952,10 @@ fn lead_step(
             let mut n = Next::new(
                 "approved",
                 format!("{why}. Merge approval: {id}"),
-                land_next(&format!("{BIN} automerge enable")),
+                land_next(
+                    &format!("{BIN} automerge enable"),
+                    land_run(conn, job, &Act::Enable)?,
+                ),
             )
             .help("pr")
             .act(Act::Enable);
@@ -2899,7 +2965,10 @@ fn lead_step(
         let mut n = Next::new(
             "final-ready",
             why,
-            land_next(&format!("{BIN} verify --integration")),
+            land_next(
+                &format!("{BIN} verify --integration"),
+                land_run(conn, job, &Act::Integrate { local: false })?,
+            ),
         )
         .help("finish")
         .act(Act::Integrate { local: false });
@@ -2996,14 +3065,22 @@ fn lead_step(
     );
     let mut n = match best {
         Some((_, c, h, s, task)) => {
-            let c = if lands(&s) { land_next(&c) } else { c };
+            let c = if lands(&s) {
+                land_next(&c, LandRun::Background)
+            } else {
+                c
+            };
             Next::new("workers", why, c)
                 .help(h)
                 .act(Act::Task(s, task.to_string()))
         }
-        None => Next::new("workers", why, land_next(&wait::bg_form("wait")))
-            .help("worker")
-            .act(Act::WaitWorkers),
+        None => Next::new(
+            "workers",
+            why,
+            land_next(&wait::bg_form("wait"), LandRun::Background),
+        )
+        .help("worker")
+        .act(Act::WaitWorkers),
     };
     n.lines = lines;
     n.lines.extend(bad_lines);
