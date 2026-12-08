@@ -1,6 +1,6 @@
 # Guide text that depends on the case comes from bnt output
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #130
 
 ## Context
 
