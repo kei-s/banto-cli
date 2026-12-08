@@ -111,6 +111,24 @@ fn working_is_not_sent_then_rechecked_once_after_3s() {
     assert_eq!(d[1], (Some("idle".into()), "sent".into()));
 }
 
+/// The recheck child of a post to a working lead is still waiting when the test ends: the Sandbox's drop stops it, so it
+/// does not write into the removed folder later.
+#[test]
+fn drop_stops_a_recheck_child_still_waiting() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "working");
+    request(&s, "arrives while working").ok();
+    let log = std::fs::read_to_string(s.dir.join(CHILD_LOG)).unwrap_or_default();
+    let pids: Vec<i32> = log.lines().map(|l| l.parse().unwrap()).collect();
+    assert_eq!(pids.len(), 1, "one recheck child: {log:?}");
+    // SAFETY: signal 0 only checks whether the child's group is there
+    let alive = |p: i32| unsafe { libc::kill(-p, 0) } == 0;
+    assert!(alive(pids[0]), "the recheck waits 3 s");
+    drop(s);
+    assert!(!alive(pids[0]), "the drop stopped the recheck child");
+}
+
 #[test]
 fn working_recheck_does_not_send_if_still_working_or_already_read() {
     let s = Sandbox::seeded();
