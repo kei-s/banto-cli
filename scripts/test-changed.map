@@ -119,6 +119,8 @@ src/reportdoc.rs worker guide
 src/external.rs sync flow lifecycle cli message
 src/sys.rs hooks sdk worker sync lifecycle cli flow guide
 src/langcheck.rs message
+# testdir.rs: the temp folder guard of the unit tests (cfg(test) only); the unit tests (--lib) that every src change runs
+src/testdir.rs none
 # ext: the external processes (git, gh); their callers' tests
 src/ext/* flow sync worker guide delegate reach_final message cli config lifecycle
 # The catch-all for a src file no line above matches: --lib and the three entry tests (most new code goes through

@@ -3158,16 +3158,9 @@ mod tests {
     const SHA: &str = "cafe0000000000000000000000000000000000ab";
 
     /// One job in the ledger of a throwaway root (drop removes the root).
-    struct Tmp(std::path::PathBuf, Ledger);
-    impl Drop for Tmp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    fn ledger(tag: &str) -> Tmp {
-        let root =
-            std::env::temp_dir().join(format!("bnt-guide-install-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    struct Tmp(crate::testdir::TestDir, Ledger);
+    fn ledger() -> Tmp {
+        let root = crate::testdir::TestDir::new("guide-install");
         let l = Ledger::open(&root).unwrap();
         l.conn
             .execute(
@@ -3201,7 +3194,7 @@ mod tests {
     /// installed (history has ok for this version) gives the installed phase, with more in help installed
     #[test]
     fn installed_next_points_to_help_installed() {
-        let t = ledger("installed");
+        let t = ledger();
         let l = &t.1;
         let r = records::must_job_full(&l.conn, JOB).unwrap();
         let m = MergedPr {
@@ -3298,7 +3291,7 @@ mod tests {
     /// A diff only in docs/ asks no install and gives the installed phase (no install command).
     #[test]
     fn merged_docs_only_needs_no_install() {
-        let t = ledger("docs-only");
+        let t = ledger();
         let sha = commit_only(&t.0, "docs/a.md");
         let n = merged_next(&t, &sha);
         assert_eq!(n.phase, "installed", "{}", all(&n));
@@ -3308,7 +3301,7 @@ mod tests {
     /// A diff that touches src/ gives the install phase (asks for the approval).
     #[test]
     fn merged_src_needs_install() {
-        let t = ledger("src");
+        let t = ledger();
         let sha = commit_only(&t.0, "src/a.rs");
         let n = merged_next(&t, &sha);
         assert_eq!(n.phase, "install", "{}", all(&n));
@@ -3321,7 +3314,7 @@ mod tests {
     /// an answer, only the text that waits for the approval (no install command).
     #[test]
     fn install_next_embeds_approved_id_or_waits() {
-        let t = ledger("embed");
+        let t = ledger();
         let l = &t.1;
         answer(l, Some("merge"));
         answer(l, None);
@@ -3365,7 +3358,7 @@ mod tests {
     /// filled in.
     #[test]
     fn install_next_without_ask_still_needs_answer() {
-        let t = ledger("noask");
+        let t = ledger();
         let l = &t.1;
         let n = next(l, false);
         let s = all(&n);

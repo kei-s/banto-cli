@@ -30,6 +30,65 @@ fn sandbox_is_not_inside_a_git_repository() {
     );
 }
 
+/// The base of the test folders of a checkout that is gone (its owner target dir does not exist) is removed with what a
+/// killed test left in it; a base whose checkout exists, a base with no owner record and other `bnt-` folders stay.
+#[test]
+fn stale_test_bases_are_removed_and_live_ones_kept() {
+    let s = Sandbox::new();
+    let tmp = s.dir.join("tmp");
+    let base = |hash: &str, owner: Option<&std::path::Path>| {
+        let d = tmp.join(format!("{}{hash}", base_prefix()));
+        std::fs::create_dir_all(d.join("bnt-test-1-0-0/root")).unwrap();
+        if let Some(o) = owner {
+            std::fs::write(d.join(OWNER_FILE), o.as_os_str().as_encoded_bytes()).unwrap();
+        }
+        d
+    };
+    let live_target = s.dir.join("live/target/tmp");
+    std::fs::create_dir_all(&live_target).unwrap();
+    let stale = base("00000000000000aa", Some(&s.dir.join("gone/target/tmp")));
+    let live = base("00000000000000bb", Some(&live_target));
+    let unowned = base("00000000000000cc", None);
+    let other = tmp.join(format!("{BIN}-latency.x"));
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join(OWNER_FILE), "/no/such/dir").unwrap();
+    remove_stale_bases(&tmp);
+    assert!(!stale.exists());
+    assert!(live.join("bnt-test-1-0-0/root").is_dir());
+    assert!(unowned.is_dir());
+    assert!(other.is_dir());
+}
+
+/// In a base, the folders of a test process that is gone are removed (what a killed test or a process it left behind
+/// wrote there); those of a live process, the templates and the owner record stay.
+#[test]
+fn dead_test_dirs_in_a_base_are_removed() {
+    let s = Sandbox::new();
+    let base = s.dir.join("base");
+    let mut gone = std::process::Command::new("/usr/bin/true")
+        .env_clear()
+        .spawn()
+        .unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    let me = std::process::id();
+    let dirs = [
+        format!("{BIN}-test-{dead}-0-1"),
+        format!("{BIN}-release-test-{dead}-0"),
+        format!("{BIN}-test-{me}-0-1"),
+        format!("{BIN}-release-test-{me}-0"),
+        format!("{BIN}-tpl"),
+    ];
+    for d in &dirs {
+        std::fs::create_dir_all(base.join(d).join("root")).unwrap();
+    }
+    std::fs::write(base.join(OWNER_FILE), "/no/such/dir").unwrap();
+    remove_dead_test_dirs(&base);
+    let left: Vec<bool> = dirs.iter().map(|d| base.join(d).is_dir()).collect();
+    assert_eq!(left, [false, false, true, true, true]);
+    assert!(base.join(OWNER_FILE).is_file());
+}
+
 #[test]
 fn version_includes_git_short_hash() {
     let s = Sandbox::new();

@@ -77,21 +77,84 @@ pub fn path_with_git() -> String {
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-/// The base folder of every throwaway folder of the tests (sandboxes, templates). It is under the system temp folder,
-/// outside the repository, so git run inside a test never finds the outer clone and its refs. One folder per checkout
-/// (named by a hash of its target dir) so templates are reused within a run and parallel checkouts do not share it.
-/// Canonical, so macOS `/var` and `/private/var` paths compare equal.
+/// The base folder of every throwaway folder of the tests (sandboxes, templates, install roots). It is under the system
+/// temp folder, outside the repository, so git run inside a test never finds the outer clone and its refs. One folder per
+/// checkout (`bnt-test-<hash of its target dir>`) so templates are reused within a run and parallel checkouts do not
+/// share it. It records its owner (the target dir) in [`OWNER_FILE`], and the first use in each test process removes the
+/// bases of other checkouts whose owner is gone ([`remove_stale_bases`]). Canonical, so macOS `/var` and `/private/var`
+/// paths compare equal.
 pub fn test_tmp() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         use std::hash::{Hash, Hasher};
+        let owner = env!("CARGO_TARGET_TMPDIR");
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        env!("CARGO_TARGET_TMPDIR").hash(&mut h);
+        owner.hash(&mut h);
         let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        let dir = tmp.join(format!("{}-test-{:016x}", names::BIN, h.finish()));
+        let dir = tmp.join(format!("{}{:016x}", base_prefix(), h.finish()));
         std::fs::create_dir_all(&dir).unwrap();
+        // write and rename, so the cleanup of another checkout never reads a half-written owner
+        let part = dir.join(format!("{OWNER_FILE}.{}", std::process::id()));
+        std::fs::write(&part, owner).unwrap();
+        std::fs::rename(&part, dir.join(OWNER_FILE)).unwrap();
+        remove_stale_bases(&tmp);
+        remove_dead_test_dirs(&dir);
         dir
     })
+}
+
+/// Removes the folders in `base` of tests whose process is gone (`bnt-[<name>-]test-<pid>-…`: sandboxes and install
+/// roots), with what a killed test or a process it left behind wrote there after the drop. Folders of a live process,
+/// and any other entry (templates, the owner record), stay.
+pub fn remove_dead_test_dirs(base: &Path) {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid = name
+            .strip_prefix(&format!("{}-", names::BIN))
+            .and_then(|n| n.split_once("test-"))
+            .and_then(|(_, rest)| rest.split('-').next()?.parse::<i64>().ok());
+        let Some(pid) = pid else {
+            continue;
+        };
+        if e.file_type().is_ok_and(|t| t.is_dir()) && !banto_cli::sys::pid_alive(pid) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// The file in a base of [`test_tmp`] that holds the target dir of the checkout that owns the base.
+pub const OWNER_FILE: &str = "owner";
+
+/// The start of the name of a base of [`test_tmp`]; 16 hex digits follow.
+pub fn base_prefix() -> String {
+    format!("{}-test-", names::BIN)
+}
+
+/// Removes the folders in `tmp` that are a base of [`test_tmp`] (the name and an [`OWNER_FILE`]) whose owner no longer
+/// exists (a removed worktree, a cleaned target dir), with all inside (also what a killed test left). A base whose owner
+/// exists, and any other folder, stays.
+pub fn remove_stale_bases(tmp: &Path) {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let is_base = name
+            .strip_prefix(&base_prefix())
+            .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !is_base || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(owner) = std::fs::read_to_string(e.path().join(OWNER_FILE)) else {
+            continue;
+        };
+        if !Path::new(&owner).exists() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// How long to watch for "does not wake" after the watcher subscribed to hc events. On the first events line the

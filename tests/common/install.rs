@@ -26,10 +26,10 @@ impl Drop for InstallRoot {
 }
 
 impl InstallRoot {
-    /// A new root `bnt-<name>-test-<pid>-<n>` with tmp/ and the fakes (home/ is not made)
+    /// A new root `<test_tmp>/bnt-<name>-test-<pid>-<n>` with tmp/ and the fakes (home/ is not made)
     pub fn new(name: &str) -> InstallRoot {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = common::test_tmp().join(format!(
             "bnt-{name}-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)

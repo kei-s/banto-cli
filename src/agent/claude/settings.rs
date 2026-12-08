@@ -900,13 +900,11 @@ mod tests {
     #[test]
     fn claude_past_its_limit_is_exit_13() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("bnt-claude-limit-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testdir::TestDir::new("claude-limit");
         let p = dir.join("claude");
         fs::write(&p, "#!/bin/sh\nexec sleep 30\n").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         let got = claude_within(&p, &["plugin", "list"], Duration::from_millis(200));
-        let _ = fs::remove_dir_all(&dir);
         assert_eq!(got.map_err(|f| f.code), Err(Code::External));
     }
 }
