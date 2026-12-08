@@ -1,6 +1,6 @@
 # bnt wait hears terminal states from hc events
 
-Date: 2026-12-06. PR: not opened yet
+Date: 2026-12-06. PR: #109
 
 ## Context
 

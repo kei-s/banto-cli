@@ -1,6 +1,6 @@
 # Ask questions keep their decision's parts; decisions are written for a reader outside the job
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #123
 
 ## Context
 

@@ -1,6 +1,6 @@
 # An old watcher line keeps a newer status
 
-Date: 2026-12-04. PR: not opened yet
+Date: 2026-12-04. PR: #74
 
 ## Context
 

@@ -1,6 +1,6 @@
 # Tests stop the detached children of bnt when they end
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #120
 
 ## Context
 

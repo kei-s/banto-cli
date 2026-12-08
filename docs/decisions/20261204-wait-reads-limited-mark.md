@@ -1,6 +1,6 @@
 # A lead's wait tells a usage-limited worker as limited
 
-Date: 2026-12-04. PR: #<n>
+Date: 2026-12-04. PR: #91
 
 ## Context
 
