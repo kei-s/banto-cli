@@ -632,6 +632,27 @@ fn worker_low_space_for_worktree_is_exit_11_and_makes_nothing() {
     assert_eq!(n, 0);
 }
 
+fn task_rows(s: &Sandbox) -> i64 {
+    s.db()
+        .query_row("SELECT count(*) FROM tasks", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// hc run takes terminal names of at most 32 characters: `bnt-demox-` (10) and a task of 22 launches, a task of 23 is
+/// refused before anything is made
+#[test]
+fn worker_terminal_name_over_hc_limit_is_refused_and_makes_nothing() {
+    let s = lab("repo");
+    let long = "a".repeat(23);
+    let o = start_worker(&s, &long, &brief("true", "none", "no", None));
+    assert_ne!(o.code, 0, "{}", o.stderr);
+    assert!(!wt(&s, &long).exists());
+    assert_eq!(s.hc_run_count(), 0);
+    assert_eq!(task_rows(&s), 0);
+    start_worker(&s, &"a".repeat(22), &brief("true", "none", "no", None)).ok();
+    assert_eq!(s.hc_run_count(), 1);
+}
+
 /// Answers the trust dialog with down, then enter once "Yes" shows selected: both before a state shows (starting), and
 /// when hc shows blocked (msg "trust this folder") during the dialog as the real Claude Code 2.1.326 reports
 #[test]
