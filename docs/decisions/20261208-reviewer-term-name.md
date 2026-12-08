@@ -1,6 +1,6 @@
 # A reviewer's terminal name is as long as its worker's
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #125
 
 ## Context
 
