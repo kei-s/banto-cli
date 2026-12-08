@@ -36,14 +36,14 @@ it is not mistaken for the banto role.
 | JSON keys | role values as above | role values as above | `worker` | `reviewer` | none |
 | Screen words | banto | lead | worker | reviewer | autopilot |
 | Subcommands | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff` | none | `bnt worker <task>`; `bnt wait --worker <task>` | `bnt reviewer <task>` | none |
-| Config | table `[banto]` (`subscriptions`); `[limits] banto_context_k` | `[models] lead`; `[limits] max_leads` | `[models] worker` | `[models] reviewer` | `[autopilot]` is retired: read only to warn |
-| Environment | `BANTO_SUBSCRIPTIONS`, `BANTO_CONTEXT_K`, `BANTO_CWD` (see the rule below) | `BANTO_LEAD_MODEL`, `BANTO_MAX_LEADS` | `BANTO_WORKER_MODEL`, `BANTO_WORKER_IDLE_MS` | `BANTO_REVIEWER_MODEL` | none |
+| Config | table `[banto]` (`subscriptions`, `next_steps_head`); `[limits] banto_context_k` | `[models] lead`; `[limits] max_leads` | `[models] worker` | `[models] reviewer` | `[autopilot]` is retired: read only to warn |
+| Environment | `BANTO_SUBSCRIPTIONS`, `BANTO_CONTEXT_K`, `BANTO_CWD`, `BANTO_NEXT_STEPS_HEAD` (see the rule below) | `BANTO_LEAD_MODEL`, `BANTO_MAX_LEADS` | `BANTO_WORKER_MODEL`, `BANTO_WORKER_IDLE_MS` | `BANTO_REVIEWER_MODEL` | none |
 | Files and modules | `share/docs/banto.md`, `banto-recover.md`; state folder `banto/` (handoff notes); Herdr app tab `banto` (optional) | `share/docs/lead.md`, `lead-start.md`, `lead-workers.md`, `lead-merge.md`, `lead-install.md`, `lead-decision.md`, `lead-finish.md` | `share/docs/worker.md`; `src/workers.rs`, `src/workercmd.rs`, `tests/worker.rs`; `reports/<task>.worker-verify.log`; Herdr app tab suffix `-workers` (optional) | `share/docs/reviewer.md`; `reports/<task>.reviewer.md` | none |
 | Events and meta | `banto-ask`, `banto-handoff`; meta `banto_hold`, `banto_kick`, `banto_taken:`, `ask_stop_named:<ask ID>` (`names::ASK_STOP_NAMED_META`); SDK terminal names `banto-sdk-<secs>`; job terminal names `bnt-<short>`, `bnt-<short>-<task>`, `bnt-<short>_<task>` for a reviewer (`names::TERM_PREFIX`, `names::REVIEWER_TERM_SEP`; a reviewer opened before it keeps `bnt-<short>-<task>-reviewer`) | none | none | none | none |
 
 Rule: an environment variable never repeats the product prefix. Where the role banto would follow it
 (`BANTO_BANTO_…`), the role word is dropped, because only the banto has the setting: `BANTO_CONTEXT_K`,
-`BANTO_SUBSCRIPTIONS`, `BANTO_CWD` (the cwd of an SDK banto; `[banto] cwd`).
+`BANTO_SUBSCRIPTIONS`, `BANTO_CWD` (the cwd of an SDK banto; `[banto] cwd`), `BANTO_NEXT_STEPS_HEAD`.
 
 The pre-tool hook calls "the lead or the banto" together a leader (`pretool::Leader`, `find_leader`); "lead" is
 only the one role. Some names that cover workers and reviewers together say worker (`worker_pids`,

@@ -132,7 +132,7 @@ fn last_text_in(path: &Path) -> Option<String> {
 }
 
 /// The last reply: `last_assistant_message` of the Stop input first, else the transcript.
-fn last_reply(input: &Value) -> Option<String> {
+pub(crate) fn last_reply(input: &Value) -> Option<String> {
     if let Some(s) = input
         .get("last_assistant_message")
         .and_then(Value::as_str)

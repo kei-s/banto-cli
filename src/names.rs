@@ -307,6 +307,11 @@ pub const LIMITS_KEY_AGENT_BLOCKED_MIN: &str = "agent_blocked_min";
 /// word, because only the banto has it and `BANTO_BANTO_…` would repeat the product prefix.
 pub const BANTO_SUBSCRIPTIONS: &str = "SUBSCRIPTIONS";
 pub const BANTO_KEY_SUBSCRIPTIONS: &str = "subscriptions";
+/// The env suffix and the `[banto]` key of the heading text of the next steps in the banto's reply
+/// (`BANTO_NEXT_STEPS_HEAD`). The banto's Stop blocks a reply whose items under it carry no bnt ID
+/// (`nextcheck::stop`). Unset: no check. The text is the user's own wording, so it has no default.
+pub const NEXT_STEPS_HEAD: &str = "NEXT_STEPS_HEAD";
+pub const BANTO_KEY_NEXT_STEPS_HEAD: &str = "next_steps_head";
 /// The bnt-sdk-host argument of the allowed subscription types (comma-separated; the same name as parseArgs in
 /// host.ts).
 pub const SDK_HOST_SUBSCRIPTIONS_ARG: &str = "--subscriptions";

@@ -422,12 +422,15 @@ fn job_state(conn: &Connection, name: &str) -> Res<NameState> {
     })
 }
 
-fn name_state(conn: &Connection, name: &str) -> Res<NameState> {
-    let qid = name
-        .strip_prefix(names::QUEUE_AFTER_QID_PREFIX)
+/// The queue ID of a `q<ID>` name (`q3` → 3); None for any other word (a job name).
+pub fn qref(name: &str) -> Option<i64> {
+    name.strip_prefix(names::QUEUE_AFTER_QID_PREFIX)
         .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|d| d.parse::<i64>().ok());
-    let Some(qid) = qid else {
+        .and_then(|d| d.parse::<i64>().ok())
+}
+
+fn name_state(conn: &Connection, name: &str) -> Res<NameState> {
+    let Some(qid) = qref(name) else {
         return job_state(conn, name);
     };
     let Some(q) = get(conn, qid)? else {

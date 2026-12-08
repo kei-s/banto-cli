@@ -906,6 +906,7 @@ fn banto_stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
         crate::handoff::stop(env, input, deadline),
         crate::apprnotice::stop(env, input, deadline),
         crate::askrelay::stop(env, input, deadline),
+        crate::nextcheck::stop(env, input, deadline),
     ] {
         match r {
             Ok(Some(s)) => reasons.push(s),
