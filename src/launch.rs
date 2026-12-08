@@ -39,6 +39,50 @@ pub struct Launch {
     /// a job that makes things (`start --artifact`): only the lead gets the artifact tools and starts so that the
     /// Claude Docs connector is visible ([`agent::role_args`]). No effect on workers, reviewers or judge conversations
     pub artifact: bool,
+    /// the saved session this launch continues ([`Resume`]); None starts a new session
+    pub resume: Option<Resume>,
+}
+
+/// A launch that continues the saved session of a role whose agent died ([`start_role`]).
+#[derive(Debug, Clone)]
+pub struct Resume {
+    /// the session ID (its bind is marked for it, [`crate::context::mark_resume`])
+    pub sid: String,
+    /// the first input of the resumed session ([`resume_prompt`]); the launch's own prompt is for a fresh start
+    pub prompt: String,
+}
+
+/// Whether a role whose agent died continues its saved session (`bnt worker --fresh` always starts a new one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    Resume,
+    Fresh,
+}
+
+/// How [`start_role`] started the role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Started {
+    /// a new session
+    Fresh,
+    /// the saved session goes on
+    Resumed(String),
+    /// the resume of the saved session did not start (why), so a new session was started
+    FreshAfterResume { sid: String, why: String },
+}
+
+impl Started {
+    /// The line for the output, when the start was not a plain fresh one.
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Started::Fresh => None,
+            Started::Resumed(sid) => Some(format!(
+                "Resumed: session {sid} goes on in the new terminal (its agent had died)"
+            )),
+            Started::FreshAfterResume { sid, why } => Some(format!(
+                "Could not resume session {sid} ({why}): started a new session"
+            )),
+        }
+    }
 }
 
 impl Launch {
@@ -51,6 +95,7 @@ impl Launch {
             bind: &self.bind,
             agent: self.agent,
             cwd: &self.cwd,
+            resume: self.resume.is_some(),
         }
     }
 }
@@ -252,7 +297,14 @@ pub fn lead_add_dirs(
 /// arguments ([`agent::role_args`]).
 pub fn hc_run_args(env: &Env, l: &Launch, bin: &Path) -> Res<Vec<String>> {
     let mut a = hc_run_head(env, l);
-    a.extend([bin.display().to_string(), l.prompt.clone()]);
+    a.push(bin.display().to_string());
+    match &l.resume {
+        Some(r) => {
+            a.extend(agent::resume_args(l.agent, &r.sid));
+            a.push(r.prompt.clone());
+        }
+        None => a.push(l.prompt.clone()),
+    }
     a.extend(agent::role_args(l.agent, env, l)?);
     Ok(a)
 }
@@ -367,6 +419,55 @@ pub fn launch(env: &Env, hc_path: &Path, l: &Launch) -> Res<()> {
         })
 }
 
+/// Launches `la` ([`launch`]; its failure goes through `fix`) and waits until it runs
+/// ([`crate::workers::wait_started`]). A resume (`la.resume`) counts as started only when its own session bound the
+/// marked bind; when it does not (in time, or it runs in another permission mode), its terminal is stopped and removed,
+/// and the role is launched again with a new bind and a new session. The normal launch waits as before.
+pub fn start_role(
+    env: &Env,
+    l: &mut crate::ledger::Ledger,
+    hc_path: &Path,
+    la: &mut Launch,
+    allow_trust: bool,
+    fix: &dyn Fn(Fail) -> Fail,
+) -> Res<(crate::workers::Answered, Started)> {
+    launch(env, hc_path, la).map_err(fix)?;
+    let first =
+        crate::workers::wait_started(env, l, hc_path, &la.boot(), allow_trust, &la.add_dirs);
+    let Some(r) = la.resume.take() else {
+        return first.map(|a| (a, Started::Fresh));
+    };
+    let why = match first {
+        Ok(a) => return Ok((a, Started::Resumed(r.sid))),
+        Err(f) => f.msg,
+    };
+    let _ = hc::kill_and_rm(hc_path, &la.term);
+    let old = std::mem::replace(&mut la.bind, new_bind()?);
+    l.write(|tx| {
+        crate::context::forget_resume(tx, &old)?;
+        crate::context::register_term(tx, &la.term, &la.job, &la.role, &la.bind)
+    })?;
+    launch(env, hc_path, la).map_err(fix)?;
+    let a = crate::workers::wait_started(env, l, hc_path, &la.boot(), allow_trust, &la.add_dirs)?;
+    Ok((a, Started::FreshAfterResume { sid: r.sid, why }))
+}
+
+/// The first input of a resumed session: the agent's process was restarted, so what ran in the background (a `bnt wait`)
+/// is gone, and `bnt next` says where to go on. `extra` follows (a reopen's unread messages).
+pub fn resume_prompt(env: &Env, extra: &str) -> Res<String> {
+    let bin = env.home()?.join(names::BIN_LINK_REL);
+    let mut s = format!(
+        "Your agent process ended and {BIN} restarted it on this same session in a new terminal. Background shells and tool calls that were running (such as {BIN} wait) ended with it. Run {} next and go on from what it says. {}",
+        bin.display(),
+        quiet_rule(env)
+    );
+    if !extra.is_empty() {
+        s.push(' ');
+        s.push_str(extra);
+    }
+    Ok(s)
+}
+
 /// The output rule in the start text of leads, workers and reviewers ([`Config::output_rule`]; empty when `[output]
 /// narration` is true). By default they write nothing for the screen: the user rarely looks at the screens of leads and
 /// workers, and prose costs output. To check something, the banto answers with a message or `show`. Then the line of the
@@ -420,6 +521,7 @@ mod tests {
             mcp: false,
             web: false,
             artifact: false,
+            resume: None,
         };
         let head = |pairs: &[(&str, &str)]| {
             let mut v = vec![
@@ -476,6 +578,7 @@ mod tests {
             mcp: false,
             web: false,
             artifact: false,
+            resume: None,
         };
         let a = hc_run_args(&env, &l, Path::new("/bin/claude")).unwrap();
         let i = a.iter().position(|x| x == "/bin/claude").unwrap();

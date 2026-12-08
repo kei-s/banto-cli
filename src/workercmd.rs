@@ -131,14 +131,15 @@ fn brief_warnings(root: &Path, r: &records::JobFull, task: &str) {
 
 pub fn cmd_worker(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} worker <task> [--force] [--{ext} <path>] (brief: <root>/{}/<job>/briefs/<task>.md. --{ext}: text the user pasted, wrapped as external text and given to the worker right after the brief; the brief file does not change)",
+        "{BIN} worker <task> [--force] [--{fresh}] [--{ext} <path>] (brief: <root>/{}/<job>/briefs/<task>.md. --{ext}: text the user pasted, wrapped as external text and given to the worker right after the brief; the brief file does not change. --{fresh}: a worker whose agent died starts a new session instead of resuming its saved one)",
         names::JOBS_DIR,
-        ext = names::EXTERNAL_FILE_FLAG
+        ext = names::EXTERNAL_FILE_FLAG,
+        fresh = names::FRESH_FLAG
     );
     let a = Args::parse(
         rest,
         &[names::EXTERNAL_FILE_FLAG],
-        &[names::FORCE_FLAG],
+        &[names::FORCE_FLAG, names::FRESH_FLAG],
         &usage,
     )?;
     let [task] = a.pos.as_slice() else {
@@ -163,6 +164,11 @@ pub fn cmd_worker(rest: &[String], env: &Env) -> Res<()> {
                 env,
                 task,
                 a.has(names::FORCE_FLAG),
+                if a.has(names::FRESH_FLAG) {
+                    launch::Restart::Fresh
+                } else {
+                    launch::Restart::Resume
+                },
                 external.as_deref(),
             )
         },
@@ -210,6 +216,7 @@ fn run_worker(
     env: &Env,
     task: &String,
     force: bool,
+    restart: launch::Restart,
     external: Option<&str>,
 ) -> Res<()> {
     let (r, term) = l.read(|tx| workers::worker_precheck(tx, ctx, task, false))?;
@@ -247,10 +254,16 @@ fn run_worker(
     )?;
     let hc_path = hc::check(l, env)?.path;
     let agent_pid = l.read(|tx| crate::context::term_pid(tx, &term))?;
+    let role = Role::Worker(task.clone());
+    // the session of a worker whose agent died, read before the launch registers the terminal again
+    let mut saved = None;
     match peer_of(&hc_path, &term, agent_pid)? {
         hc::Peer::Gone => {}
         // only the shell is left in the terminal: remove it, so the launch below takes its name
         hc::Peer::Dead => {
+            if restart == launch::Restart::Resume {
+                saved = l.read(|tx| context::saved_session(tx, &term, &r.name, &role))?;
+            }
             hc::kill_and_rm(&hc_path, &term)?;
             println!("Stopped and removed: worker {term} (its agent was not running)");
         }
@@ -388,20 +401,26 @@ fn run_worker(
         crate::external::record_wraps(&root, &r.name, w);
     }
     let bind = launch::new_bind()?;
+    // the saved session goes on only in the same worktree (one made just now is not the one it ran in)
+    let resume =
+        saved.filter(|sid| !wt.created && crate::agent::can_resume(agent, env, &wt.path, sid));
     // the origin/<base> this attempt starts from (the fetch runs outside the ledger transaction; when it cannot be read it is
     // recorded as unknown, not dropped)
     let declare = l.read(|tx| records::get_declare(tx, &r.name))?;
     let base = basesha::reading(&r, declare.as_ref());
     l.write(|tx| {
         workers::worker_tx(tx, ctx, task, &b, &brief_sha, &term, &bind, &wt, &model)?;
+        if let Some(sid) = &resume {
+            context::mark_resume(tx, &bind, sid)?;
+        }
         basesha::record(tx, &r.name, task, Via::Worker, Some(&term), None, &base)
     })?;
     let home = env.home()?;
     let lead_term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
-    let la = Launch {
+    let mut la = Launch {
         agent,
         term: term.clone(),
-        role: Role::Worker(task.clone()),
+        role,
         job: r.name.clone(),
         bind,
         cwd: wt.path.clone(),
@@ -425,16 +444,28 @@ fn run_worker(
         web: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Web))?,
         // only the lead gets --artifact (not workers and reviewers)
         artifact: false,
+        resume: resume
+            .map(|sid| {
+                Ok::<_, Fail>(launch::Resume {
+                    sid,
+                    prompt: launch::resume_prompt(env, "")?,
+                })
+            })
+            .transpose()?,
     };
-    launch::launch(env, &hc_path, &la)
-        .map_err(|f| relaunch_fix(f, &format!("{BIN} worker {task}")))?;
     let allow_trust = la.cwd.starts_with(root.join(names::JOBS_DIR));
-    let answered = workers::wait_started(env, l, &hc_path, &la.boot(), allow_trust, &la.add_dirs)?;
+    let again = format!("{BIN} worker {task}");
+    let (answered, started) = launch::start_role(env, l, &hc_path, &mut la, allow_trust, &|f| {
+        relaunch_fix(f, &again)
+    })?;
     println!(
         "Launched: worker {term} (model {model}). Worktree {} (branch {})",
         wt.path.display(),
         wt.branch.as_deref().unwrap_or("none")
     );
+    if let Some(x) = started.line() {
+        println!("{x}");
+    }
     if wt.created {
         println!(
             "Made the worktree (copied {} from .worktreeinclude)",
@@ -503,6 +534,9 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     let hc_path = hc::check(&mut l, env)?.path;
     let agent_pid = l.read(|tx| crate::context::term_pid(tx, &term))?;
     let peer = peer_of(&hc_path, &term, agent_pid)?;
+    let role = Role::Reviewer(task.clone());
+    // the session of a reviewer of this round whose agent died, read before the launch registers the terminal again
+    let mut saved = None;
     if peer != hc::Peer::Gone {
         // a reviewer from an earlier round (the worker's report came after it was launched) is stopped and removed even at
         // work, and one with --again (say, a reviewer whose permission wait was cancelled) when not at work; then a new one is
@@ -532,6 +566,9 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
             | hc::Peer::Other
             | hc::Peer::Gone => None,
         };
+        if peer == hc::Peer::Dead && !stale {
+            saved = l.read(|tx| context::saved_session(tx, &term, &r.name, &role))?;
+        }
         let Some(why) = why else {
             let state = match peer {
                 hc::Peer::Working => "working",
@@ -556,14 +593,21 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
     crate::agent::gate_ready(agent, env)?;
     let root = l.root.clone();
     let bind = launch::new_bind()?;
-    l.write(|tx| workers::reviewer_tx(tx, &ctx, task, &term, &bind, &model))?;
-    let home = env.home()?;
     let cwd = PathBuf::from(t.wt.clone().unwrap_or_default());
+    let resume = saved.filter(|sid| crate::agent::can_resume(agent, env, &cwd, sid));
+    l.write(|tx| {
+        workers::reviewer_tx(tx, &ctx, task, &term, &bind, &model)?;
+        match &resume {
+            Some(sid) => context::mark_resume(tx, &bind, sid),
+            None => Ok(()),
+        }
+    })?;
+    let home = env.home()?;
     let lead_term = l.read(|tx| context::job_term(tx, &r.name, &r.short, JobTerm::Lead))?;
-    let la = Launch {
+    let mut la = Launch {
         agent,
         term: term.clone(),
-        role: Role::Reviewer(task.clone()),
+        role,
         job: r.name.clone(),
         bind,
         cwd: cwd.clone(),
@@ -581,21 +625,31 @@ pub fn cmd_reviewer(rest: &[String], env: &Env) -> Res<()> {
         web: l.read(|tx| records::allowed(tx, &r.name, records::JobFlag::Web))?,
         // only the lead gets --artifact (not workers and reviewers)
         artifact: false,
+        resume: resume
+            .map(|sid| {
+                Ok::<_, Fail>(launch::Resume {
+                    sid,
+                    prompt: launch::resume_prompt(env, "")?,
+                })
+            })
+            .transpose()?,
     };
-    launch::launch(env, &hc_path, &la)
-        .map_err(|f| relaunch_fix(f, &format!("{BIN} reviewer {task}")))?;
-    let answered = workers::wait_started(
+    let again = format!("{BIN} reviewer {task}");
+    let (answered, started) = launch::start_role(
         env,
         &mut l,
         &hc_path,
-        &la.boot(),
+        &mut la,
         cwd.starts_with(root.join(names::JOBS_DIR)),
-        &la.add_dirs,
+        &|f| relaunch_fix(f, &again),
     )?;
     println!(
         "Launched: reviewer {term} (model {model}). Report: {}",
         workers::reviewer_report_path(&root, &r.name, task).display()
     );
+    if let Some(x) = started.line() {
+        println!("{x}");
+    }
     for x in answered.lines() {
         println!("{x}");
     }

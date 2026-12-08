@@ -1049,6 +1049,8 @@ pub struct Reopened {
     pub out: ReopenOut,
     pub term: String,
     pub answered: crate::workers::Answered,
+    /// whether the lead's saved session goes on ([`launch::start_role`])
+    pub started: launch::Started,
 }
 
 /// `bnt reopen` after its arguments: whether the lead's agent runs (hc), the transition ([`reopen_tx`]), and the start
@@ -1089,6 +1091,27 @@ pub fn reopen_launch(
     crate::agent::may_run(agent, job_use)?;
     crate::agent::bin(agent, env)?;
     crate::agent::gate_ready(agent, env)?;
+    // a terminal lead whose agent died (only the shell is left, and the agent pid in the ledger is gone): its saved
+    // session, read before reopen_tx registers the terminal again
+    let saved = if !job_use.sdk && seen == Some(hc::Presence::Shell) {
+        let pid = l.read(|tx| context::term_pid(tx, &term))?;
+        match hc::get_peer(&hc_path, &term, pid) {
+            Some(hc::Peer::Dead) => {
+                l.read(|tx| context::saved_session(tx, &term, &r.name, &Role::Lead))?
+            }
+            Some(
+                hc::Peer::Gone
+                | hc::Peer::Idle
+                | hc::Peer::Working
+                | hc::Peer::Blocked
+                | hc::Peer::Done
+                | hc::Peer::Other,
+            )
+            | None => None,
+        }
+    } else {
+        None
+    };
     let bind = launch::new_bind()?;
     let out = l.write(|tx| reopen_tx(tx, ctx, &r.name, live, body, &bind))?;
     if seen == Some(hc::Presence::Shell) {
@@ -1106,7 +1129,12 @@ pub fn reopen_launch(
     let mcp = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Mcp))?;
     let web = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Web))?;
     let artifact = l.read(|tx| records::allowed(tx, &out.job.name, records::JobFlag::Artifact))?;
-    let la = Launch {
+    // the saved session goes on only in the same folder
+    let resume = saved.filter(|sid| crate::agent::can_resume(agent, env, &cwd, sid));
+    if let Some(sid) = &resume {
+        l.write(|tx| context::mark_resume(tx, &bind, sid))?;
+    }
+    let mut la = Launch {
         agent,
         term: term.clone(),
         role: Role::Lead,
@@ -1120,29 +1148,30 @@ pub fn reopen_launch(
         mcp,
         web,
         artifact,
+        resume: resume
+            .map(|sid| {
+                Ok::<_, Fail>(launch::Resume {
+                    sid,
+                    prompt: launch::resume_prompt(env, &reopen_extra(&out))?,
+                })
+            })
+            .transpose()?,
     };
     // a job on surface sdk restarts its Agent SDK host by resuming the same conversation (no trust prompt to wait for)
     let sdk = l.read(|tx| records::surface_of(tx, &out.job.name))? == crate::limits::SURFACE_SDK;
-    if sdk {
+    let (answered, started) = if sdk {
         crate::sdk::reopen_lead_host(l, env, &hc_path, &la, &reopen_extra(&out))?;
+        (crate::workers::Answered::default(), launch::Started::Fresh)
     } else {
-        launch::launch(env, &hc_path, &la)?;
-    }
-    let answered = if sdk {
-        crate::workers::Answered::default()
-    } else {
-        lead_wait_started(
-            env,
-            l,
-            &hc_path,
-            &la,
-            out.job.repo.as_deref().map(Path::new),
-        )?
+        let allow =
+            crate::workers::trust_allowed(&l.root, &la.cwd, out.job.repo.as_deref().map(Path::new));
+        launch::start_role(env, l, &hc_path, &mut la, allow, &|f| f)?
     };
     Ok(Reopened {
         out,
         term,
         answered,
+        started,
     })
 }
 

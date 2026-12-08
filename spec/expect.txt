@@ -140,6 +140,9 @@ Handoff HandoffNoStartText invariant:NewBantoReadsWithinK
 Handoff HandoffWakeKeepsMark invariant:NoteGivenOnce
 Handoff HandoffClearSilent invariant:NewBantoReadsWithinK
 Handoff HandoffSwapSilent invariant:NewBantoReadsWithinK
+Handoff RoleBindBase pass
+Handoff RoleBindAll pass
+Handoff RoleBindAnyResume invariant:ResumeBindsOwnSession
 
 # Slots: the VERIFY slots, their queue, the steps, the load gate, pause and a land that runs its verify
 Slots SlotsBase pass
