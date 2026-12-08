@@ -1,0 +1,184 @@
+#!/bin/sh
+# guide-reads: how much of each bnt guide the agent sessions read, from the conversation logs of Claude Code.
+# A manual measurement (not run in CI), so that a change to the size of the guides can be checked with numbers.
+#
+# Usage: scripts/guide-reads [--since YYYY-MM-DD] [--projects <dir>] [--guides <dir>]
+#   --since     only logs modified on or after this local date (default: 14 days ago)
+#   --projects  the folder of the logs; reads <dir>/*/*.jsonl, not the subagent logs (default: $HOME/.claude/projects)
+#   --guides    the installed guides; one row per *.md in it (default: $HOME/.local/share/banto)
+#
+# It only reads. It prints counts, sizes and guide file names, never paths or text from the logs.
+# The rules (docs/contributing/testing.md, "Guide reads"):
+# - Role: the first user message holds "You are the bnt <lead|worker|reviewer>" (the start prompt of bnt). A session
+#   whose instructions load banto.md from the banto home ($HOME/.local/state/banto/banto/home) is the banto. Other
+#   sessions are left out and only counted.
+# - A read: an instructions attachment that loads the guide, a Read of the guide, or a Bash command that runs
+#   cat, sed, head, tail or awk and names the guide (grep alone is not a read).
+# - Tokens: the bytes the read returned (at most the guide's size; one command that printed several guides is split by
+#   their sizes) / 4. reads/s and tok/s are over every session of the role, also those that did not read the guide.
+set -eu
+exec python3 -I - "$@" <<'PY'
+import argparse, datetime, json, os, re, sys
+
+ROLES = ["banto", "lead", "worker", "reviewer"]
+START = re.compile(r"You are the bnt (lead|worker|reviewer)\b")
+READER = re.compile(r"(^|[\s;|&(`])(cat|sed|head|tail|awk)\s")
+
+home = os.environ.get("HOME", "")
+since_default = (datetime.date.today() - datetime.timedelta(days=14)).isoformat()
+ap = argparse.ArgumentParser(prog="guide-reads")
+ap.add_argument("--since", default=since_default)
+ap.add_argument("--projects", default=os.path.join(home, ".claude", "projects"))
+ap.add_argument("--guides", default=os.path.join(home, ".local", "share", "banto"))
+args = ap.parse_args(sys.argv[1:])
+try:
+    since = datetime.datetime.strptime(args.since, "%Y-%m-%d").timestamp()
+except ValueError:
+    sys.exit("guide-reads: --since takes YYYY-MM-DD")
+
+gdir = os.path.realpath(args.guides)
+banto_home = os.path.join(home, ".local", "state", "banto", "banto", "home")
+sizes = {}
+for name in sorted(os.listdir(gdir)):
+    p = os.path.join(gdir, name)
+    if name.endswith(".md") and os.path.isfile(p):
+        sizes[name] = os.path.getsize(p)
+
+# the folders a guide is read from, in the forms a command may write them
+roots = []
+for d in {args.guides.rstrip("/"), gdir, banto_home}:
+    roots.append(d)
+    if home and d.startswith(home + "/"):
+        rest = d[len(home):]
+        roots += ["~" + rest, "$HOME" + rest, "${HOME}" + rest]
+NAMED = re.compile("(?:" + "|".join(re.escape(r) for r in sorted(roots, key=len, reverse=True)) + r")/([\w.-]+\.md)")
+
+
+def guide_of(path):
+    """The guide name when the path is a guide in one of the guide folders, else None"""
+    path = os.path.expanduser(path)
+    name = os.path.basename(path)
+    if name in sizes and os.path.dirname(path) in (args.guides.rstrip("/"), gdir, banto_home):
+        return name
+    return None
+
+
+def text_len(content):
+    if isinstance(content, str):
+        return len(content.encode())
+    if isinstance(content, list):
+        return sum(len(x.get("text", "").encode()) for x in content if isinstance(x, dict))
+    return 0
+
+
+def session(path):
+    """(role or None, {guide: [reads, bytes]})"""
+    role, first, banto = None, True, False
+    got = {}
+    pending = {}  # tool_use id -> the guides it reads
+
+    def add(names, nbytes):
+        total = sum(sizes[n] for n in names)
+        nbytes = min(nbytes, total)
+        for n in names:
+            r = got.setdefault(n, [0, 0])
+            r[0] += 1
+            r[1] += nbytes * sizes[n] / total if total else 0
+
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(o, dict) or o.get("isSidechain"):
+                continue
+            t = o.get("type")
+            if t == "attachment":
+                a = o.get("attachment") or {}
+                if a.get("type") != "instructions":
+                    continue
+                for x in a.get("files") or []:
+                    p = x.get("path", "")
+                    n = guide_of(p)
+                    if n:
+                        add([n], len(x.get("content", "").encode()))
+                    if p == os.path.join(banto_home, "banto.md"):
+                        banto = True
+            elif t == "assistant":
+                for c in (o.get("message") or {}).get("content") or []:
+                    if not isinstance(c, dict) or c.get("type") != "tool_use":
+                        continue
+                    inp = c.get("input") or {}
+                    names = []
+                    if c.get("name") == "Read":
+                        n = guide_of(inp.get("file_path", ""))
+                        names = [n] if n else []
+                    elif c.get("name") == "Bash":
+                        cmd = inp.get("command", "")
+                        if READER.search(cmd):
+                            names = sorted({n for n in NAMED.findall(cmd) if n in sizes})
+                    if names:
+                        pending[c.get("id")] = names
+            elif t == "user":
+                content = (o.get("message") or {}).get("content")
+                if first and not o.get("isMeta"):
+                    text = content if isinstance(content, str) else " ".join(
+                        x.get("text", "") for x in content or [] if isinstance(x, dict))
+                    m = START.search(text)
+                    role = m.group(1) if m else None
+                    first = False
+                if isinstance(content, list):
+                    for x in content:
+                        if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("tool_use_id") in pending:
+                            add(pending.pop(x["tool_use_id"]), text_len(x.get("content")))
+    if role is None and banto:
+        role = "banto"
+    return role, got
+
+
+files = []
+pdir = args.projects
+for proj in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
+    d = os.path.join(pdir, proj)
+    if not os.path.isdir(d):
+        continue
+    for name in sorted(os.listdir(d)):
+        p = os.path.join(d, name)
+        if name.endswith(".jsonl") and os.path.isfile(p) and os.path.getmtime(p) >= since:
+            files.append(p)
+
+count = {r: 0 for r in ROLES}
+no_role = 0
+# role -> guide -> [sessions that read it, reads, bytes]
+table = {r: {} for r in ROLES}
+for p in files:
+    role, got = session(p)
+    if role is None:
+        no_role += 1
+        continue
+    count[role] += 1
+    for n, (reads, nbytes) in got.items():
+        row = table[role].setdefault(n, [0, 0, 0.0])
+        row[0] += 1
+        row[1] += reads
+        row[2] += nbytes
+
+print("period: %s .. today; files %d; sessions: %s; no role %d" % (
+    args.since, len(files), ", ".join("%s %d" % (r, count[r]) for r in ROLES), no_role))
+head = ["guide", "bytes", "~tok"]
+for r in ROLES:
+    head += [r + ":n", "%", "reads/s", "tok/s"]
+rows = [head]
+for n, size in sizes.items():
+    row = [n, str(size), str(size // 4)]
+    for r in ROLES:
+        s, reads, nbytes = table[r].get(n, [0, 0, 0.0])
+        c = count[r]
+        row += [str(s), "%d%%" % round(100 * s / c) if c else "-",
+                "%.2f" % (reads / c) if c else "-", "%d" % round(nbytes / 4 / c) if c else "-"]
+    rows.append(row)
+width = [max(len(r[i]) for r in rows) for i in range(len(head))]
+for r in rows:
+    print("  ".join(v.ljust(width[0]) if i == 0 else v.rjust(width[i]) for i, v in enumerate(r)).rstrip())
+PY
