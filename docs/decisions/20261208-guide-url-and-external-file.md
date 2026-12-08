@@ -1,6 +1,6 @@
 # Guide: absolute URLs and --external-file for rework and briefs
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #129
 
 ## Context
 
