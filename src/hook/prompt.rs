@@ -4,7 +4,8 @@
 //! prompt for a while. `bnt hook notification` ([`record`]) tells the banto once per prompt of a bound lead, worker or
 //! reviewer: one waking info from that role, kept from a second one by the meta mark
 //! `<AGENT_PROMPT_META>:<role addr>:<job>`. The next tool call, Stop or UserPromptSubmit of the same role ([`clear`])
-//! removes the mark. bnt never answers the prompt: only the user does, in that terminal.
+//! removes the mark. For an agent that does not report its status to hc, it also writes blocked (kind permission) into
+//! the agent's pty ([`super::hcstatus::permission_prompt`]). bnt never answers the prompt: only the user does, in that terminal.
 
 use std::time::Instant;
 
@@ -74,6 +75,8 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
     if input.notification_type.as_deref() != Some(PERMISSION_PROMPT) {
         return Ok(());
     }
+    // An agent that does not report its status to hc: write blocked (kind permission) first (best-effort)
+    super::hcstatus::permission_prompt(env, deadline);
     let Some((mut l, who)) = open(env, input.session_id.as_deref(), deadline)? else {
         return Ok(());
     };

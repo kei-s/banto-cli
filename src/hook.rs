@@ -305,7 +305,7 @@ fn with_session(env: &Env, session_id: Option<&str>) -> Env {
 /// UserPromptSubmit does, so the mode warning is only here.
 fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A lead's, worker's or reviewer's agent that does not report its status to hc: write working
-    hcstatus::turn_on(env, deadline);
+    hcstatus::turn_on(env, deadline, hcstatus::State::Working);
     // a normal turn: the usage-limit mark goes (best-effort)
     let _ = limited::clear(env, input_str(input, "session_id"), deadline);
     // the agent moved on: the permission prompt mark goes (best-effort)
@@ -690,7 +690,9 @@ fn pre_tool(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
         let _ = turn_goes_on(env, bind, deadline);
         // the agent moved on: the permission prompt mark goes (best-effort)
         let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
-        hcstatus::turn_on(env, deadline);
+        // working, or blocked on a question for the agent's ask tool (the last write of this hook)
+        let state = hcstatus::pre_tool_state(env, input_str(input, "tool_name"));
+        hcstatus::turn_on(env, deadline, state);
     }
     Ok(match crate::pretool::decide(env, input)? {
         Some(v) => HookOut::json(&v),
