@@ -45,6 +45,7 @@ fn default_root_is_under_home() {
     let s = Sandbox::new();
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_bnt"));
     c.env_clear().env("HOME", &s.dir).arg("status");
+    s.track_children(&mut c);
     run(&mut c, None).ok();
     assert!(
         s.dir

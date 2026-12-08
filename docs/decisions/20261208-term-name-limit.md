@@ -1,3 +1,5 @@
+Superseded by 20261208-reviewer-term-name.md
+
 # Terminal names are checked against the 32 characters hc run takes
 
 Date: 2026-12-08. PR: #121
