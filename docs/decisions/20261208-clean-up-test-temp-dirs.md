@@ -1,6 +1,6 @@
 # Test temp folders are removed, also those of gone checkouts
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #119
 
 ## Context
 
