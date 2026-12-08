@@ -50,8 +50,18 @@ struct Stop {
     lines: Vec<String>,
     /// the next step in place of the Next of next (the fix of a merge or sync conflict, …)
     next: Option<String>,
-    /// the hand-over to `bnt finish hold` is the first option (land again would stop the same way)
-    hold: bool,
+    /// what option 1 says after the Next
+    then: Then,
+}
+
+/// What the lead does after the Next of a stop (option 1).
+enum Then {
+    /// run land again in the background
+    Again,
+    /// nothing more: the Next itself runs land again in the form it needs
+    Next,
+    /// the hand-over to `bnt finish hold` (land again would stop the same way)
+    Hold,
 }
 
 impl Stop {
@@ -61,7 +71,7 @@ impl Stop {
             msg: msg.into(),
             lines: Vec::new(),
             next: None,
-            hold: false,
+            then: Then::Again,
         }
     }
 }
@@ -193,11 +203,6 @@ enum NewRun {
     Busy,
     /// a new run that ended
     Ended,
-}
-
-/// A verify end that passes the merge and sync guards (a timeout, uncommitted changes or no slot is not a pass).
-fn passed(d: &verify::Done) -> bool {
-    d.rc == Some(0) && !d.timed_out && !d.dirty && !d.busy
 }
 
 impl Land<'_> {
@@ -740,7 +745,7 @@ impl Land<'_> {
         if !last
             .as_ref()
             .and_then(|x| x.done.as_ref())
-            .is_some_and(passed)
+            .is_some_and(verify::Done::passed)
         {
             return self.integration_failed(l, "the integration verify failed");
         }
@@ -760,7 +765,9 @@ impl Land<'_> {
                 .is_none();
         if r.pr_url.is_none() && !ask_pr {
             let Some((title, file)) = self.pr.clone() else {
-                return Ok(End::Stop(self.pr_text()));
+                let run =
+                    l.read(|tx| guide::land_run(tx, &job, &Act::Integrate { local: false }))?;
+                return Ok(End::Stop(pr_text(run)));
             };
             let o = flow::pr_create(l, self.env, &self.ctx, &title, &file)?;
             let what = if o.created { "created" } else { "exists" };
@@ -870,7 +877,7 @@ impl Land<'_> {
                 let d = l
                     .read(|tx| verify::last_run(tx, &job, INTEGRATION))?
                     .and_then(|x| x.done);
-                if !d.as_ref().is_some_and(passed) {
+                if !d.as_ref().is_some_and(verify::Done::passed) {
                     return Ok(Some(self.integration_failed(
                         l,
                         "the VERIFY of sync failed (nothing was pushed)",
@@ -973,27 +980,6 @@ impl Land<'_> {
             "{NEXT_MARK}write the decisions (the reports are below), then cat final.md | {BIN} post final"
         ));
         Ok(out)
-    }
-
-    /// The stop before the PR when no `--title` and `--file` were given: the title and body follow the target
-    /// repository's rules, which only the lead reads (bnt does not make them up from the theme).
-    fn pr_text(&self) -> Stop {
-        let mut s = Stop::new(
-            land_why::PR_TEXT,
-            "the PR needs a title and body written by you (no --title and --file)",
-        );
-        s.lines = vec![format!(
-            "- read the rules of the target repository for PRs first (its {}); write the title and body in its language and form",
-            names::REPO_RULE_FILES.join(", ")
-        )];
-        s.next = Some(format!(
-            "write the body to a file, then run {}",
-            wait::bg_form(&format!(
-                "{} --title '<title>' --file <body.md>",
-                names::LAND_CMD
-            ))
-        ));
-        s
     }
 
     /// Waits as the lead's bnt wait with no name does, but passes the unread reports (it returns on a new one).
@@ -1153,10 +1139,12 @@ impl Land<'_> {
                 out.push(s.msg.clone());
                 out.extend(s.lines);
                 out.push("Options:".into());
-                if s.hold {
-                    out.push(format!("1) the Next below (hand the wait over to {BIN})"));
-                } else {
-                    out.push(format!("1) the Next below, then {again}"));
+                match s.then {
+                    Then::Again => out.push(format!("1) the Next below, then {again}")),
+                    Then::Next => out.push("1) the Next below".into()),
+                    Then::Hold => {
+                        out.push(format!("1) the Next below (hand the wait over to {BIN})"));
+                    }
                 }
                 out.push(format!(
                     "2) ask the banto with cat question.md | {BIN} post question"
@@ -1198,6 +1186,29 @@ impl Land<'_> {
     }
 }
 
+/// The stop before the PR when no `--title` and `--file` were given: the title and body follow the target repository's
+/// rules, which only the lead reads (bnt does not make them up from the theme). `run` is how land runs again with them
+/// ([`guide::land_run`]; it is reached after the integration verify passed, so it returns at once).
+fn pr_text(run: guide::LandRun) -> Stop {
+    let mut s = Stop::new(
+        land_why::PR_TEXT,
+        "the PR needs a title and body written by you (no --title and --file)",
+    );
+    s.lines = vec![format!(
+        "- read the rules of the target repository for PRs first (its {}); write the title and body in its language and form",
+        names::REPO_RULE_FILES.join(", ")
+    )];
+    s.next = Some(format!(
+        "write the body to a file, then run {}",
+        run.form(&format!(
+            "{} --title '<title>' --file <body.md>",
+            names::LAND_CMD
+        ))
+    ));
+    s.then = Then::Next;
+    s
+}
+
 /// The PR wait returned with nothing: with auto-merge on, hand the wait over to `bnt finish hold` (bnt watches the PR
 /// while held); on the serial path the limit ran out (`Not yet: `).
 fn pr_quiet(watch: &flow::Watch) -> End {
@@ -1213,7 +1224,7 @@ fn pr_quiet(watch: &flow::Watch) -> End {
             s.next = Some(format!(
                 "cat notice.md | {BIN} finish hold --result success (first line of the body: waiting for auto-merge; this closes your terminal)"
             ));
-            s.hold = true;
+            s.then = Then::Hold;
             End::Stop(s)
         }
         flow::Watch::Serial | flow::Watch::Off => {
