@@ -700,6 +700,25 @@ fn next_runs_land(o: &Out) -> bool {
     last_line(o).starts_with(names::NEXT_MARK) && last_line(o).contains(&land)
 }
 
+/// The lead's next holds the MCP steps only in an MCP-ok job and the Artifact steps only in an Artifact-ok job (the
+/// lead's guide does not hold them)
+#[test]
+fn lead_next_shows_mcp_and_artifact_steps_only_in_such_a_job() {
+    let mcp_step = "BLOCKED";
+    let artifact_step = "Claude Docs";
+    let s = Sandbox::seeded();
+    let o = out_next(&mut s.lead());
+    assert!(!o.stdout.contains(mcp_step), "{}", o.stdout);
+    assert!(!o.stdout.contains(artifact_step), "{}", o.stdout);
+    s.allow_artifact(JOB);
+    let o = out_next(&mut s.lead());
+    assert!(o.stdout.contains(artifact_step), "{}", o.stdout);
+    assert!(!o.stdout.contains(mcp_step), "{}", o.stdout);
+    s.allow_mcp(JOB);
+    let o = out_next(&mut s.lead());
+    assert!(o.stdout.contains(mcp_step), "{}", o.stdout);
+}
+
 /// A report that came (unread, and after it was read) points the lead to `bnt land`; a failed verify keeps the one
 /// command of the rework, which is the lead's own step
 #[test]
@@ -2424,6 +2443,53 @@ fn ask_style_of_inbox(s: &Sandbox, channel: Option<&str>) -> String {
         .find(|l| l.starts_with("How to ask (config [ask])"))
         .unwrap_or_else(|| panic!("no How to ask line: {}", o.stdout))
         .to_string()
+}
+
+/// Has the banto's inbox show one question and returns the "How to ask" line with the step lines under it
+fn ask_steps_of_inbox(s: &Sandbox, channel: &str) -> String {
+    run(
+        s.lead().args(["post", "question"]),
+        Some(&decisions_body(1, false)),
+    )
+    .ok();
+    let o = run(
+        s.banto()
+            .env(names::env_var(names::ASK_CHANNEL), channel)
+            .arg("inbox"),
+        None,
+    );
+    o.ok();
+    let mut lines = o
+        .stdout
+        .lines()
+        .skip_while(|l| !l.starts_with("How to ask (config [ask])"));
+    let head = lines
+        .next()
+        .unwrap_or_else(|| panic!("no How to ask line: {}", o.stdout));
+    std::iter::once(head)
+        .chain(lines.take_while(|l| l.starts_with("  ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The dialog way: inbox shows how to build the answer line, and not the ledger way's withdraw
+#[test]
+fn inbox_shows_only_dialog_steps_for_dialog_way() {
+    let s = Sandbox::seeded();
+    let steps = ask_steps_of_inbox(&s, "dialog");
+    assert!(steps.contains("show <ID> --answer-line"), "{steps}");
+    assert!(!steps.contains("ask withdraw"), "{steps}");
+}
+
+/// The ledger way (an SDK banto with `[ask] channel = ledger`): inbox shows how to withdraw an ask, and not the dialog
+/// way's answer line
+#[test]
+fn inbox_shows_only_ledger_steps_for_ledger_way() {
+    let s = Sandbox::seeded();
+    as_sdk_banto(&s);
+    let steps = ask_steps_of_inbox(&s, "ledger");
+    assert!(steps.contains("ask withdraw a<N>"), "{steps}");
+    assert!(!steps.contains("--answer-line"), "{steps}");
 }
 
 /// Puts an open surface sdk conversation on the registered banto's terminal (the owner pid is the test itself; it is alive, so not lost)

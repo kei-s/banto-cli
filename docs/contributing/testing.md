@@ -156,3 +156,10 @@ choice and why, and runs nothing. On GitHub Actions it is skipped: `.github/work
 fixture `spec/joblife-table.itf.json`. After a change to `nextOf`, run `sh scripts/joblife-table` and commit the
 fixture; the steps of JobLife in `scripts/spec-changed` (and so `mise run spec`) fail while it is stale
 (docs/decisions/20261206-joblife-conformance.md).
+
+## Guide reads
+
+`scripts/guide-reads [--since YYYY-MM-DD] [--projects <dir>] [--guides <dir>]` measures how much of each installed
+guide the banto, lead, worker and reviewer sessions read, from the Claude Code conversation logs (read only; it prints
+counts and guide names, no paths or text). Run it by hand before and after a change to the size of the guides to
+compare the numbers; CI does not run it. The rules it counts by are at the top of the script.
