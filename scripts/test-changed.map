@@ -108,6 +108,8 @@ src/approval.rs pretool flow sync guide release self_install message
 src/apprledger.rs hooks delegate sdk
 src/ask.rs message sdk ledger cli delegate
 src/askrelay.rs hooks sdk
+# the next-steps check of the banto's Stop (tests/hooks.rs)
+src/nextcheck.rs hooks
 # wake.rs: the wake reasons of the watcher and the SDK tick, their marks and the redelivery hand-off
 src/wake.rs hooks sdk robust
 src/backlog.rs flow ledger json
