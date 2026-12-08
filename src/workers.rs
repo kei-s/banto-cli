@@ -32,8 +32,9 @@ pub const TRUST_POLL_MS: u64 = 2_000;
 /// The mark of the added-folder prompt (when an `--add-dir` folder is not trusted; the next line shows the folder's
 /// absolute path).
 pub const ADD_DIR_MARK: &str = "Adding a new directory:";
-/// The longest terminal name `hc run` accepts, [`names::TERM_PREFIX`] and `-reviewer` included (its `--name` help: "1-32
-/// of a-z 0-9 - _"; a longer name fails with exit 6 "bad name").
+/// The longest terminal name `hc run` accepts, [`names::TERM_PREFIX`] included (its `--name` help: "1-32 of a-z 0-9 -
+/// _"; a longer name fails with exit 6 "bad name"). A reviewer's name is as long as its worker's
+/// ([`names::REVIEWER_TERM_SEP`]), so only the worker's is checked.
 pub const TERM_MAX: usize = 32;
 /// The limit of reworks (the third is refused unless the banto answered a question to go on: [`QuestionId`]).
 pub const REWORK_MAX: i64 = 2;
@@ -937,13 +938,6 @@ pub fn term_fits(term: &str, task: &str) -> Res<()> {
         format!("terminal name {term} is {n} characters; hc run takes at most {TERM_MAX}"),
         format!("use a task name of at most {fit} characters"),
     ))
-}
-
-/// Refuses a worker whose reviewer's terminal name would not fit (checked when the brief has `REVIEW: yes`, before
-/// anything is made, so the job does not fail later at the reviewer).
-pub fn review_term_fits(conn: &Connection, r: &JobFull, task: &str) -> Res<()> {
-    let term = crate::context::job_term(conn, &r.name, &r.short, JobTerm::Reviewer(task))?;
-    term_fits(&term, task)
 }
 
 /// The ledger writes of worker (copies the brief into tasks, writes the terminal and the bind).

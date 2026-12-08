@@ -689,16 +689,17 @@ fn worker_terminal_name_over_hc_limit_is_refused_and_makes_nothing() {
     assert_eq!(s.hc_run_count(), 1);
 }
 
-/// With REVIEW: yes the reviewer's name (`-reviewer`, 9 more) must fit too: a task of 14 fits only for the worker
+/// With REVIEW: yes, a task whose worker name is exactly 32 characters (`bnt-demox-` and 22) launches its reviewer
+/// under a name hc run takes
 #[test]
-fn worker_with_review_refuses_a_task_whose_reviewer_name_does_not_fit() {
+fn reviewer_of_a_worker_with_the_longest_name_fits_hc_limit() {
     let s = lab("repo");
-    let task = "a".repeat(14);
-    let o = start_worker(&s, &task, &brief("true", "none", "yes", None));
-    assert_ne!(o.code, 0, "{}", o.stderr);
-    assert!(!wt(&s, &task).exists());
-    assert_eq!(s.hc_run_count(), 0);
-    assert_eq!(task_rows(&s), 0);
+    let task = "a".repeat(22);
+    start_worker(&s, &task, &brief("true", "none", "yes", None)).ok();
+    run(herd(&s).args(["reviewer", &task]), None).ok();
+    let a = s.hc_run_args(s.hc_run_count() - 1);
+    let name = a.windows(2).find(|w| w[0] == "--name").unwrap()[1].clone();
+    assert!(name.chars().count() <= 32, "{name}");
 }
 
 /// Answers the trust dialog with down, then enter once "Yes" shows selected: both before a state shows (starting), and
@@ -1257,7 +1258,7 @@ fn reviewer_report_refuses_missing_verdict_without_posting() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let bind = s.bind_of("bnt-demox-t1-reviewer");
+    let bind = s.bind_of("bnt-demox_t1");
     s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     let f = job_dir(&s).join("reports/t1.reviewer.md");
     let reviewer_report = || {
@@ -1378,7 +1379,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     o.ok();
     let n = s.hc_run_count() - 1;
     let a = s.hc_run_args(n);
-    assert!(has_pair(&a, "--name", "bnt-demox-t1-reviewer"), "{a:?}");
+    assert!(has_pair(&a, "--name", "bnt-demox_t1"), "{a:?}");
     assert!(has_pair(&a, "--model", "opus"));
     assert!(has_pair(&a, "--cwd", &wt(&s, T).display().to_string()));
     assert!(has_pair(
@@ -1408,7 +1409,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     assert!(o.stdout.contains("Already awake"));
     assert_eq!(s.hc_run_count(), n + 1);
     // the reviewer's report is reports/<task>.reviewer.md by default
-    let bind = s.bind_of("bnt-demox-t1-reviewer");
+    let bind = s.bind_of("bnt-demox_t1");
     s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     fs::write(job_dir(&s).join("reports/t1.reviewer.md"), "VERDICT: OK\n").unwrap();
     let mut v = s.cmd();
@@ -3797,7 +3798,7 @@ fn worker_and_reviewer_use_config_models_and_refuse_broken_config() {
     assert!(o.stderr.contains("broken config"), "{}", o.stderr);
     let mut c = herd(&s);
     c.env(names::env_var("CONFIG"), &cfg).args(["reviewer", T]);
-    s.set_status("bnt-demox-t1-reviewer", "finished");
+    s.set_status("bnt-demox_t1", "finished");
     run(&mut c, None).fails(5);
     assert_eq!(s.hc_run_count(), n0 + 2);
 }
@@ -4127,7 +4128,7 @@ fn worker_and_reviewer_go_to_the_leads_workers_tab_and_name_it() {
     c.env(names::env_var("HERDR_APP_BIN"), &app);
     run(c.args(["reviewer", T]), None).ok();
     let a = s.hc_run_args(s.hc_run_count() - 1);
-    assert!(has_pair(&a, "--name", "bnt-demox-t1-reviewer"), "{a:?}");
+    assert!(has_pair(&a, "--name", "bnt-demox_t1"), "{a:?}");
     assert_eq!(herdr_labels(&a), want);
     assert!(a.iter().any(|x| x == "--no-parent"), "{a:?}");
     // only set again with the same name (harmless)
@@ -4555,7 +4556,7 @@ fn wait_returns_once_when_reviewer_stops_without_report() {
     run(herd(&s).arg("inbox"), None).ok();
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    s.set_status("bnt-demox-t1-reviewer", "done");
+    s.set_status("bnt-demox_t1", "done");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .env(names::env_var(IDLE_MS), "100")
@@ -4592,7 +4593,7 @@ fn land_stops_when_reviewer_stops_without_report() {
     run(herd(&s).arg("inbox"), None).ok();
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    s.set_status("bnt-demox-t1-reviewer", "done");
+    s.set_status("bnt-demox_t1", "done");
     let mut c = herd(&s);
     c.env(names::env_var("WAIT_POLL_MS"), "50")
         .env(names::env_var(IDLE_MS), "100")
@@ -5494,53 +5495,22 @@ fn next_for_blocked_reviewer_says_reviewer_again_not_rework() {
     let s = lab("repo");
     start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
     run(herd(&s).args(["reviewer", T]), None).ok();
-    s.set_status("bnt-demox-t1-reviewer", "blocked");
+    s.set_status("bnt-demox_t1", "blocked");
     let (out, last) = next_last(&s);
     assert!(
         out.starts_with("Phase: blocked (waiting for permission: 1)"),
         "{out}"
     );
     assert!(
-        out.contains(
-            "- t1: the reviewer is waiting for permission (terminal bnt-demox-t1-reviewer)"
-        ),
+        out.contains("- t1: the reviewer is waiting for permission (terminal bnt-demox_t1)"),
         "{out}"
     );
-    assert!(last.contains("hc interrupt bnt-demox-t1-reviewer"), "{out}");
+    assert!(last.contains("hc interrupt bnt-demox_t1"), "{out}");
     assert!(
         last.contains(&format!("{} reviewer {T} --again", names::BIN)),
         "{out}"
     );
     assert!(!last.contains("post rework"), "{out}");
-}
-
-/// The reviewer of `t1` would be `bnt-demox-t1-reviewer`, the name of the worker `t1-reviewer` of the same job. While
-/// that worker is live, `reviewer t1 --again` is refused before it touches the terminal: hc gets no kill, rm or run, and
-/// the row stays with the worker.
-#[test]
-fn reviewer_refuses_a_name_held_by_another_role_without_touching_it() {
-    let s = lab("repo");
-    start_worker(&s, T, &brief("true", "none", "yes", None)).ok();
-    start_worker(&s, "t1-reviewer", &brief("true", "none", "no", None)).ok();
-    let n = s.hc_run_count();
-    let o = run(herd(&s).args(["reviewer", T, "--again"]), None);
-    assert!(o.code != 0, "{}\n{}", o.stdout, o.stderr);
-    assert_eq!(s.hc_run_count(), n);
-    let touched: Vec<String> = s
-        .hc_calls()
-        .into_iter()
-        .filter(|c| c.starts_with("kill") || c.starts_with("rm"))
-        .collect();
-    assert!(touched.is_empty(), "{touched:?}");
-    let role: String = s
-        .db()
-        .query_row(
-            "SELECT role FROM terms WHERE name='bnt-demox-t1-reviewer'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(role, "worker:t1-reviewer");
 }
 
 #[test]
@@ -5560,20 +5530,20 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     o.ok();
     assert!(
         o.stdout
-            .contains("Stopped and removed: reviewer bnt-demox-t1-reviewer (--again)"),
+            .contains("Stopped and removed: reviewer bnt-demox_t1 (--again)"),
         "{}",
         o.stdout
     );
     assert_eq!(s.hc_run_count(), n + 1);
     // a working reviewer is not touched, even with --again
-    s.set_status("bnt-demox-t1-reviewer", "working");
+    s.set_status("bnt-demox_t1", "working");
     let o = run(herd(&s).args(["reviewer", T, "--again"]), None);
     o.ok();
     assert!(o.stdout.contains("working; nothing done"), "{}", o.stdout);
     assert_eq!(s.hc_run_count(), n + 1);
     // the worker's report came after the reviewer started (after a rework): the earlier reviewer is stopped and
     // started again, even while it is working
-    s.set_status("bnt-demox-t1-reviewer", "working");
+    s.set_status("bnt-demox_t1", "working");
     // Order by time explicitly: the reviewer launches are earlier than the report below
     s.db()
         .execute(
@@ -5587,9 +5557,8 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     let o = run(herd(&s).args(["reviewer", T]), None);
     o.ok();
     assert!(
-        o.stdout.contains(
-            "Stopped and removed: reviewer bnt-demox-t1-reviewer (reviewer of an earlier round"
-        ),
+        o.stdout
+            .contains("Stopped and removed: reviewer bnt-demox_t1 (reviewer of an earlier round"),
         "{}",
         o.stdout
     );
@@ -5598,7 +5567,7 @@ fn reviewer_relaunches_stale_or_again_but_not_working_reviewer() {
     assert!(
         fs::read_to_string(s.dir.join("hc-calls.log"))
             .unwrap()
-            .contains("kill --json bnt-demox-t1-reviewer")
+            .contains("kill --json bnt-demox_t1")
     );
 }
 
@@ -5634,7 +5603,7 @@ fn strays_sandbox() -> Sandbox {
         "bind-held-b1-reviewer",
         None,
     );
-    s.set_job_term("bnt-heldz-b1-reviewer", HELD_JOB, "idle");
+    s.set_job_term("bnt-heldz_b1", HELD_JOB, "idle");
     // a worker of a done job that has already stopped (not counted)
     s.bind(DONE_JOB, "worker", Some("a2"), "bind-old-a2", None);
     s.set_status("bnt-oldy-a2", "finished");
@@ -5662,7 +5631,7 @@ fn status_warns_about_stray_workers_of_closed_jobs() {
         o.stdout
     );
     assert!(
-        o.stdout.contains("bnt-heldz-b1-reviewer") && o.stdout.contains(HELD_JOB),
+        o.stdout.contains("bnt-heldz_b1") && o.stdout.contains(HELD_JOB),
         "{}",
         o.stdout
     );
@@ -5688,7 +5657,7 @@ fn status_warns_about_stray_workers_of_closed_jobs() {
         .as_array()
         .unwrap_or_else(|| panic!("{v}"));
     let names: Vec<&str> = a.iter().map(|x| x["term"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["bnt-heldz-b1-reviewer", "bnt-oldy-a1"], "{v}");
+    assert_eq!(names, vec!["bnt-heldz_b1", "bnt-oldy-a1"], "{v}");
     assert_eq!(a[1]["job"], DONE_JOB);
     assert_eq!(a[1]["task"], "a1");
 }
@@ -5724,12 +5693,12 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
     let o = run(fore(&s).args(["cleanup", "--stray"]), None);
     o.ok();
     assert!(
-        o.stdout.contains("bnt-oldy-a1") && o.stdout.contains("bnt-heldz-b1-reviewer"),
+        o.stdout.contains("bnt-oldy-a1") && o.stdout.contains("bnt-heldz_b1"),
         "{}",
         o.stdout
     );
     let calls = s.hc_calls();
-    for t in ["bnt-oldy-a1", "bnt-heldz-b1-reviewer"] {
+    for t in ["bnt-oldy-a1", "bnt-heldz_b1"] {
         let k = calls.iter().position(|c| c == &format!("kill --json {t}"));
         let r = calls.iter().position(|c| c == &format!("rm --json {t}"));
         assert!(k.is_some() && r.is_some() && k < r, "{t} {calls:?}");
@@ -5758,7 +5727,7 @@ fn cleanup_stray_kills_only_closed_jobs_workers() {
     assert_eq!(
         evs,
         vec![
-            (HELD_JOB.to_string(), "bnt-heldz-b1-reviewer".to_string()),
+            (HELD_JOB.to_string(), "bnt-heldz_b1".to_string()),
             (DONE_JOB.to_string(), "bnt-oldy-a1".to_string())
         ]
     );
@@ -6559,7 +6528,7 @@ fn reviewer_report_after_newer_worker_report_is_refused_as_old_attempt() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let reviewer_bind = s.bind_of("bnt-demox-t1-reviewer");
+    let reviewer_bind = s.bind_of("bnt-demox_t1");
     s.session_start("reviewer", JOB, Some(T), &reviewer_bind, "session-reviewer");
     // move the time the reviewer started back (no rows in the same millisecond; no fixed sleep)
     s.db()
@@ -6586,7 +6555,7 @@ fn reviewer_report_after_newer_worker_report_is_refused_as_old_attempt() {
     assert!(!reports(&s).iter().any(|r| r.0 == "reviewer:t1"));
     // the reviewer started again (the current attempt) can report
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let reviewer_bind2 = s.bind_of("bnt-demox-t1-reviewer");
+    let reviewer_bind2 = s.bind_of("bnt-demox_t1");
     assert_ne!(reviewer_bind2, reviewer_bind);
     s.session_start(
         "reviewer",
@@ -6827,7 +6796,7 @@ fn cleanup_task_stops_its_reviewer_too() {
     report_done(&s, T);
     verified(&s, T);
     run(herd(&s).args(["reviewer", T]), None).ok();
-    let bind = s.bind_of("bnt-demox-t1-reviewer");
+    let bind = s.bind_of("bnt-demox_t1");
     s.session_start("reviewer", JOB, Some(T), &bind, "session-reviewer");
     fs::write(job_dir(&s).join("reports/t1.reviewer.md"), "VERDICT: OK\n").unwrap();
     run(
@@ -6837,10 +6806,7 @@ fn cleanup_task_stops_its_reviewer_too() {
     .ok();
     run(herd(&s).args(["cleanup", T]), None).ok();
     assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
-    assert_eq!(
-        s.term_status("bnt-demox-t1-reviewer").as_deref(),
-        Some("gone")
-    );
+    assert_eq!(s.term_status("bnt-demox_t1").as_deref(), Some("gone"));
 }
 
 // ---------------------------------------------------------------- the readers of the JSON version
