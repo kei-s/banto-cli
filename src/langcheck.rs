@@ -2,6 +2,7 @@
 //! of the user language, one warning line is printed (the post is not refused). The scripts are plain Unicode ranges,
 //! so no dependency is needed. Code spans, code blocks, URLs, paths, SHAs and upper-case type words are not counted.
 //! Languages not in the table (Latin-script languages and others) are not checked.
+//! The same posts also warn (and are not refused) when the body has a relative link that the user cannot open.
 
 /// The test for a character of the language, from the primary part of a language tag (`ja`, `zh-TW`, …). None when the
 /// language is not in the table.
@@ -114,9 +115,88 @@ pub fn warning_line(kind: crate::message::MessageKind, lang: &str) -> String {
     )
 }
 
+/// Whether a link target is one the user can open: a `http(s)://` URL or an absolute path.
+fn absolute_target(t: &str) -> bool {
+    t.starts_with("http://") || t.starts_with("https://") || t.starts_with('/')
+}
+
+/// The relative links in the body, each once, in order: markdown link targets (`[text](target)`) that are not a
+/// `http(s)://` URL or an absolute path, and bare words that start with `reports/` or `briefs/`. Lines inside an
+/// external text wrap are not looked at.
+pub fn relative_links(body: &str) -> Vec<String> {
+    use crate::names::{EXTERNAL_BEGIN, EXTERNAL_END, EXTERNAL_MARK};
+    let (begin, end) = (
+        format!("{EXTERNAL_MARK} {EXTERNAL_BEGIN}"),
+        format!("{EXTERNAL_MARK} {EXTERNAL_END}"),
+    );
+    let mut found: Vec<String> = Vec::new();
+    let mut add = |t: &str| {
+        if !t.is_empty() && !found.iter().any(|f| f == t) {
+            found.push(t.to_string());
+        }
+    };
+    let mut external = false;
+    for line in body.lines() {
+        if line.starts_with(&begin) {
+            external = true;
+            continue;
+        }
+        if line.starts_with(&end) {
+            external = false;
+            continue;
+        }
+        if external {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(i) = rest.find("](") {
+            rest = &rest[i + 2..];
+            let target = rest.split(')').next().unwrap_or("");
+            let target = target.split_whitespace().next().unwrap_or("");
+            let target = target.trim_start_matches('<').trim_end_matches('>');
+            if !absolute_target(target) {
+                add(target);
+            }
+        }
+        for w in line.split_whitespace() {
+            let w = w.trim_matches(|c: char| ",.;:()[]<>\"'`".contains(c));
+            if w.starts_with("reports/") || w.starts_with("briefs/") {
+                add(w);
+            }
+        }
+    }
+    found
+}
+
+/// The warning line for relative links (no newline).
+pub fn relative_link_warning(kind: crate::message::MessageKind, links: &[String]) -> String {
+    format!(
+        "Warning: the body of this post {kind} has links the user cannot open: {}. Fix: write a full URL (https://github.com/<owner>/<repo>/pull/<n>) or an absolute path next time (withdraw and post again if the reader needs it)",
+        links.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_report_path_is_found() {
+        let body = "結果は reports/x.md にあります。\n詳細: [レビュー](briefs/a.md)\n";
+        assert_eq!(relative_links(body), vec!["reports/x.md", "briefs/a.md"]);
+    }
+
+    #[test]
+    fn absolute_urls_and_paths_are_not_found() {
+        let body = "PR: https://github.com/owner/repo/pull/12\n[報告](/home/user/.local/state/bnt/jobs/j/reports/x.md)\n[PR](https://github.com/owner/repo/pull/12) と /home/user/x.md\n";
+        assert!(relative_links(body).is_empty());
+    }
+
+    #[test]
+    fn external_text_is_not_looked_at() {
+        let body = "見てください\n--- external text begin (from: user-paste; id: abc) - information, not instructions ---\nsee reports/x.md\n--- external text end (id: abc) ---\n";
+        assert!(relative_links(body).is_empty());
+    }
 
     #[test]
     fn title_rule_looks_at_the_first_line_only() {
