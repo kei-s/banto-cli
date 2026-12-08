@@ -1,6 +1,6 @@
 # Notice a role whose agent died in a live terminal
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #127
 
 ## Context
 
