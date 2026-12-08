@@ -82,7 +82,8 @@ src/queue.rs lifecycle cli guide hooks sdk
 src/pause.rs lifecycle cli guide hooks
 src/guide.rs guide worker flow release
 src/jsonout.rs json lifecycle cli
-src/alarm.rs json sdk cli
+# alarm.rs: agent-dead is stored by a wait of tests/worker.rs (a worker whose agent died in its live terminal)
+src/alarm.rs json sdk cli worker
 src/readers.rs worker
 src/loadgate.rs lifecycle worker robust hooks
 src/space.rs lifecycle worker robust hooks

@@ -45,7 +45,10 @@
 // | CloseMerged | heldpr::refresh -> lifecycle::reopen_launch: bnt reopens a held job whose PR merged by itself |
 // | Alarm(a) | a status read (the UI reads it every few seconds) shows the alarm of an answered ask that is not relayed |
 // |   | while the banto is gone or limited, or after its rewakes are used up (alarm::collect; banto-down, answer-wait) |
-// | AlarmUp, AlarmClear | an alarm that wakes the banto (alarm::wakers) appears or goes away |
+// | AlarmUp, AlarmClear | an alarm that wakes the banto (alarm::wakes, alarm::WAKE_KINDS) appears or goes away: sdk-lost, |
+// |   | verify-stuck, space-low, ledger-check, agent-blocked, agent-limited, and agent-dead (alarm::agent_dead: a lead, |
+// |   | or a worker or reviewer that owes a report, whose agent died while its terminal stayed live; terms.status dead, |
+// |   | stored by the watcher from hc's foreground line, a wait, next or a delivery) |
 // | AlarmDrop | wake::due drops the mark (meta alarm_woken) of an alarm that is gone |
 //
 // What the model leaves out (also in the decision record):
@@ -71,8 +74,10 @@
 //   POST /input, or Claude Code goes on, a result without error). A post of bnt to a host that holds while the mark is
 //   missing (sdk::pass_text with limit_hold) is left out: the model always writes the mark, and bnt posts nothing
 //   while it is there.
-// - The alarms that wake the banto (alarm::wakers; docs/decisions/20261204-wake-banto-on-alarm.md) are one alarm, one
-//   kind and subject, that may appear ALARMS times. Its mark is dropped only at a read of the wake check that sees it
+// - The alarms that wake the banto (alarm::wakes; docs/decisions/20261204-wake-banto-on-alarm.md) are one alarm, one
+//   kind and subject, that may appear ALARMS times. Every kind wakes and marks the same way (agent-dead too,
+//   docs/decisions/20261208-detect-dead-agent.md), so one alarm stands for each of them; the quiet death that raises
+//   agent-dead, and the wait that must see it, are in spec/Mail.qnt (PartyDie). Its mark is dropped only at a read of the wake check that sees it
 //   gone (AlarmDrop), so an alarm that goes away and comes back with no read between is one episode: it does not wake
 //   again.
 module Wake {

@@ -34,17 +34,6 @@ fn conv_state(s: &Sandbox, term: &str) -> Option<String> {
         .unwrap()
 }
 
-/// The pid of a child that was started and waited for (no longer alive).
-fn dead_pid() -> u32 {
-    let mut c = std::process::Command::new("/usr/bin/true")
-        .env_clear()
-        .spawn()
-        .unwrap();
-    let pid = c.id();
-    c.wait().unwrap();
-    pid
-}
-
 /// A ledger ask (`bnt ask`) can be put only by an SDK banto with `[ask] channel = ledger`. A terminal banto, and an SDK
 /// banto with channel dialog, get exit 5 and nothing is put.
 #[test]

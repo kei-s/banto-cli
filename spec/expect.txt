@@ -53,6 +53,7 @@ Mail MailMarkStays invariant:HeldIsSentAfterLimit
 Mail MailWaitIgnoresLimit invariant:LimitedIsNotToldStopped
 Mail MailPushNoFallback invariant:WaitReturnsOnStop
 Mail MailIdleUnseen invariant:IdleWithoutWaitIsNoticed
+Mail MailQuietDeathUnseen invariant:WaitReturnsOnStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass

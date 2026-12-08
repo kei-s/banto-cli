@@ -4561,6 +4561,82 @@ fn wait_and_next_catch_worker_gone_after_rework_without_report() {
     run(&mut c, None).fails(16);
 }
 
+/// The worker's claude died while hc kept its terminal live (a restart with hc keep): hc still says working, the
+/// program in front is a shell, and the claude pid in the ledger is not alive
+fn kill_worker_agent_quietly(s: &Sandbox) {
+    s.set_status("bnt-demox-t1", "working");
+    s.set_foreground(
+        "bnt-demox-t1",
+        &serde_json::json!({"name": "zsh", "pid": 1, "argv": ["/bin/zsh", "-l"]}),
+    );
+    set_term_pid(s, "bnt-demox-t1", dead_pid());
+}
+
+/// A wait for a worker whose agent died in its live terminal returns stopped at once (hc's kept status says working),
+/// next shows the worker down, and status has the agent-dead alarm
+#[test]
+fn wait_returns_for_worker_whose_agent_died_in_live_terminal() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    kill_worker_agent_quietly(&s);
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .args(["wait", "--worker", T, "--timeout", "5"]);
+    let o = run(&mut c, None);
+    o.ok();
+    assert!(o.stdout.contains("without reporting"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains(&format!("{} worker {T}", names::BIN)),
+        "{}",
+        o.stdout
+    );
+    let (out, last) = next_last(&s);
+    assert!(out.contains("- t1: the worker is down"), "{out}");
+    assert_eq!(last, format!("Next: {} worker {T}", names::BIN), "{out}");
+    let o = run(herd(&s).args(["status", "--json", "--no-hc"]), None);
+    o.ok();
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    let dead: Vec<&serde_json::Value> = v["alarms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == names::ALARM_AGENT_DEAD)
+        .collect();
+    assert_eq!(dead.len(), 1, "{v}");
+    assert_eq!(dead[0]["task"], T, "{v}");
+}
+
+/// bnt worker relaunches a worker whose agent died in its live terminal (it does not say "Already awake")
+#[test]
+fn worker_relaunches_when_its_agent_died_in_live_terminal() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let runs = s.hc_run_count();
+    kill_worker_agent_quietly(&s);
+    let o = run(herd(&s).args(["worker", T]), None);
+    o.ok();
+    assert!(!o.stdout.contains("Already awake"), "{}", o.stdout);
+    assert_eq!(s.hc_run_count(), runs + 1, "{}", o.stdout);
+}
+
+/// A worker whose agent lives (the claude pid in the ledger is alive) is awake even with another program in front
+#[test]
+fn worker_with_live_agent_and_other_program_in_front_is_awake() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let runs = s.hc_run_count();
+    s.set_status("bnt-demox-t1", "working");
+    s.set_foreground(
+        "bnt-demox-t1",
+        &serde_json::json!({"name": "zsh", "pid": 1, "argv": ["/bin/zsh"]}),
+    );
+    set_term_pid(&s, "bnt-demox-t1", std::process::id());
+    let o = run(herd(&s).args(["worker", T]), None);
+    o.ok();
+    assert!(o.stdout.contains("Already awake"), "{}", o.stdout);
+    assert_eq!(s.hc_run_count(), runs, "{}", o.stdout);
+}
+
 /// A bare lead wait (short limit) that returns. None when nothing came (exit 16)
 fn bare_wait(s: &Sandbox, gate: Option<&str>) -> Option<String> {
     let mut c = herd(s);
