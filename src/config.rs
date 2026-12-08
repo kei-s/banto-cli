@@ -1071,22 +1071,33 @@ impl Config {
         }
     }
 
-    /// The one line on how the banto asks about a question or final (the banto's inbox shows it). `sdk_banto` says whether
-    /// the registered banto in the ledger is an SDK conversation (`ask::banto_is_sdk`). An SDK banto with
+    /// How the banto asks about a question or final (the banto's inbox shows it): the `How to ask (config [ask]):` line and
+    /// under it the steps of only that way, so the banto's guide does not carry both. `sdk_banto` says whether the
+    /// registered banto in the ledger is an SDK conversation (`ask::banto_is_sdk`). An SDK banto with
     /// `[ask] channel = ledger` gets ledger asks (`bnt ask --ref`); others (a terminal banto, dialog) get the AskUserQuestion
-    /// form (`[ask] one_at_a_time`, `later_option`). bnt decides the way, not the banto.
+    /// form (`[ask] one_at_a_time`, `later_option`). bnt decides the way, not the banto. No trailing newline.
     pub fn ask_style_line(&self, env: &Env, sdk_banto: bool) -> String {
+        let tool = crate::agent::profile(crate::agent::BANTO).ask_tool;
+        let ask = names::ASK_CMD;
+        let conv = names::ASK_CONV_FLAG;
         if sdk_banto && self.ask_channel(env) == names::ASK_CHANNEL_LEDGER {
             return format!(
-                "How to ask (config [ask]): for a question or final, put an ask in the ledger with {BIN} ask --ref <ID> and end the turn \
-                 (do not use {}. bnt builds the question text, options and recommendation from the decisions. When the answer comes, {BIN} inbox shows a {BIN} post answer line)",
-                crate::agent::profile(crate::agent::BANTO).ask_tool
+                "How to ask (config [ask]): for a question or final, put an ask in the ledger with {BIN} {ask} --ref <ID> and end the turn \
+                 (do not use {tool}; do not stop the conversation. bnt builds the job name and #PR at the head of the question, the options, \
+                 the recommendation and the last \"{later}\" option from the decisions)\n\
+                 \x20 When the user answers on the card, bnt wakes you and the head of {BIN} inbox shows the answer and a one-line {BIN} post answer; \
+                 run that line (bnt adds --approve; do not add --via)\n\
+                 \x20 To show the answer field under the question in the conversation, write the question text first, then run {BIN} {ask} … --{conv} \
+                 in the same turn (a bare --{conv} marks the last text of the turn; on exit 5, follow its Fix line or run the ask without --{conv})\n\
+                 \x20 An ask no longer needed: {BIN} {ask} withdraw a<N> --reason '<reason>' (when the message closes, bnt withdraws it). \
+                 If {BIN} {ask} refuses with exit 5, ask with {tool} as its Fix line says",
+                later = names::ASK_LATER_LABEL
             );
         }
         let how = if self.ask_one_at_a_time(env) {
-            "ask with AskUserQuestion, one question per decision"
+            format!("ask with {tool}, one question per decision")
         } else {
-            "ask all decisions in one AskUserQuestion"
+            format!("ask all decisions in one {tool}")
         };
         let later = if self.ask_later_option(env) {
             format!(
@@ -1096,7 +1107,13 @@ impl Config {
         } else {
             format!(". Recommendation first (no \"{}\")", names::ASK_LATER_LABEL)
         };
-        format!("How to ask (config [ask]): for a question or final, {how}{later}")
+        format!(
+            "How to ask (config [ask]): for a question or final, {how}{later}\n\
+             \x20 To answer, run {BIN} show <ID> --answer-line 1=2,2=1 (the chosen numbers) and run the line it prints with \
+             printf '%s' '<answer text>' | in front (bnt adds --approve from the options' --approve X and the - Approval: of decisions \
+             where the recommendation was chosen; do not add --via)\n\
+             \x20 If the --approve X of a chosen option is missing, bnt refuses and shows the fix; a type that is only in - Approval: gets a warning"
+        )
     }
 
     /// The parallel count of one wave: `BANTO_WAVE_PARALLEL` → `[limits] wave_parallel` → the default.
