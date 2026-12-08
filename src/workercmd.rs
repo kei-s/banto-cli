@@ -17,6 +17,7 @@ use crate::ctx::{Args, no_args, open_ctx, read_body, read_body_opt};
 use crate::deliver::{self, Delivery};
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
+use crate::external::{append_external, load_external_file};
 use crate::flow;
 use crate::hc;
 use crate::launch::{self, Launch};
@@ -130,13 +131,24 @@ fn brief_warnings(root: &Path, r: &records::JobFull, task: &str) {
 
 pub fn cmd_worker(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} worker <task> [--force] (brief: <root>/{}/<job>/briefs/<task>.md)",
-        names::JOBS_DIR
+        "{BIN} worker <task> [--force] [--{ext} <path>] (brief: <root>/{}/<job>/briefs/<task>.md. --{ext}: text the user pasted, wrapped as external text and given to the worker right after the brief; the brief file does not change)",
+        names::JOBS_DIR,
+        ext = names::EXTERNAL_FILE_FLAG
     );
-    let a = Args::parse(rest, &[], &[names::FORCE_FLAG], &usage)?;
+    let a = Args::parse(
+        rest,
+        &[names::EXTERNAL_FILE_FLAG],
+        &[names::FORCE_FLAG],
+        &usage,
+    )?;
     let [task] = a.pos.as_slice() else {
         return Err(Fail::usage("give one task", usage));
     };
+    // read and wrap the pasted text before the ledger is opened (nothing is written if it cannot be read)
+    let external = a
+        .val(names::EXTERNAL_FILE_FLAG)
+        .map(load_external_file)
+        .transpose()?;
     let (mut l, ctx) = open_ctx(env)?;
     let s = worker_spec(&mut l, &ctx, task)?;
     steps::cli_guarded(
@@ -144,7 +156,16 @@ pub fn cmd_worker(rest: &[String], env: &Env) -> Res<()> {
         &ctx.actor(),
         &s,
         &format!("{BIN} worker {task}"),
-        |l| run_worker(l, &ctx, env, task, a.has(names::FORCE_FLAG)),
+        |l| {
+            run_worker(
+                l,
+                &ctx,
+                env,
+                task,
+                a.has(names::FORCE_FLAG),
+                external.as_deref(),
+            )
+        },
     )
 }
 
@@ -183,7 +204,14 @@ fn held_worker_key(conn: &rusqlite::Connection, job: &str, task: &str) -> Res<Op
 }
 
 /// The body of `bnt worker <task>` (the caller takes the lock).
-fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) -> Res<()> {
+fn run_worker(
+    l: &mut Ledger,
+    ctx: &Ctx,
+    env: &Env,
+    task: &String,
+    force: bool,
+    external: Option<&str>,
+) -> Res<()> {
     let (r, term) = l.read(|tx| workers::worker_precheck(tx, ctx, task, false))?;
     // a name held by another live (job, role) is refused before hc is asked about it (not reported as this worker)
     l.read(|tx| context::refuse_held_name(tx, &term, &r.name, &Role::Worker(task.clone())))?;
@@ -348,6 +376,9 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         })?;
         setup_line = Some(format!("SETUP done (log {})", log.display()));
     }
+    if let Some(w) = external {
+        crate::external::record_wraps(&root, &r.name, w);
+    }
     let bind = launch::new_bind()?;
     // the origin/<base> this attempt starts from (the fetch runs outside the ledger transaction; when it cannot be read it is
     // recorded as unknown, not dropped)
@@ -369,7 +400,7 @@ fn run_worker(l: &mut Ledger, ctx: &Ctx, env: &Env, task: &String, force: bool) 
         model: model.clone(),
         prompt: {
             let steps = l.read(|tx| crate::guide::worker_wake(tx, &root, &r.name, task))?;
-            workers::worker_prompt(env, &root, &r.name, task, &steps)?
+            workers::worker_prompt(env, &root, &r.name, task, &steps, external)?
         },
         add_dirs: {
             let mut v = vec![
@@ -781,9 +812,15 @@ fn warn_strays(l: &mut crate::ledger::Ledger, env: &Env, job: &str, role: &Role)
 
 pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} post rework <task> [--file <path>] [--answered <question ID>] (body from stdin or --file) | {BIN} post rework <task> --from-pr [--answered <question ID>] (--answered: one rework past the limit after the banto answered that question)"
+        "{BIN} post rework <task> [--file <path>] [--answered <question ID>] [--{ext} <path>] (body from stdin or --file) | {BIN} post rework <task> --from-pr [--answered <question ID>] (--answered: one rework past the limit after the banto answered that question. --{ext}: text the user pasted, wrapped as external text and appended after the body)",
+        ext = names::EXTERNAL_FILE_FLAG
     );
-    let a = Args::parse(rest, &["file", "answered"], &["from-pr"], &usage)?;
+    let a = Args::parse(
+        rest,
+        &["file", "answered", names::EXTERNAL_FILE_FLAG],
+        &["from-pr"],
+        &usage,
+    )?;
     let [task] = a.pos.as_slice() else {
         return Err(Fail::usage("rework takes one task", usage));
     };
@@ -803,6 +840,20 @@ pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
         ),
     };
     let from_pr = a.has("from-pr");
+    if from_pr && a.val(names::EXTERNAL_FILE_FLAG).is_some() {
+        return Err(Fail::usage(
+            format!(
+                "--from-pr and --{} cannot be used together",
+                names::EXTERNAL_FILE_FLAG
+            ),
+            usage,
+        ));
+    }
+    // read and wrap the pasted text before the ledger is opened (nothing is written if it cannot be read)
+    let external = a
+        .val(names::EXTERNAL_FILE_FLAG)
+        .map(load_external_file)
+        .transpose()?;
     if from_pr && a.val("file").is_some() {
         return Err(Fail::usage(
             "--from-pr and --file cannot be used together",
@@ -876,8 +927,12 @@ pub fn cmd_post_rework(rest: &[String], env: &Env) -> Res<()> {
     let (body, wrapped) = if from_pr {
         (body, Vec::new())
     } else {
-        crate::external::rewrap_for(&l.root, &job, &body)
+        let (body, wrapped) = crate::external::rewrap_for(&l.root, &job, &body);
+        (append_external(&body, external.as_deref()), wrapped)
     };
+    if let Some(w) = &external {
+        crate::external::record_wraps(&l.root, &job, w);
+    }
     let r = l.write(|tx| {
         let r = workers::rework_tx(tx, &ctx, task, &body, answered)?;
         if let Posted::New(id) = r.posted {

@@ -14,3 +14,4 @@ Read this in the start phase of `~/.local/share/banto/bin/bnt next` (no tasks ye
 
 ## Briefs
 - Write in the form of `~/.local/share/banto/brief.md` (how to write ACCEPTANCE, VERIFY, the `Paths:` of SCOPE and FORBIDDEN, and REVIEW is there too). Summarize the project's goals and conventions, and the related record lines that `~/.local/share/banto/bin/bnt next` shows in the start phase, into NOTES (the worker does not read records outside the repository and briefs/)
+- Someone else's text you would copy into NOTES (an issue body, a log, a message) goes in a file passed with `~/.local/share/banto/bin/bnt worker <task> --external-file <path>` (bnt gives it to the worker wrapped as external text after the brief; the brief file does not change)

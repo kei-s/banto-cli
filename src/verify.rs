@@ -77,6 +77,11 @@ impl Done {
             busy: false,
         }
     }
+
+    /// A pass: exit 0 at a clean HEAD (a timeout, uncommitted changes or no slot is not a pass).
+    pub fn passed(&self) -> bool {
+        self.rc == Some(0) && !self.timed_out && !self.dirty && !self.busy
+    }
 }
 
 /// The last run (the run's seq, the HEAD at start, and the result once it ended).
