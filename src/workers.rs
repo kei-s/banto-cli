@@ -1041,8 +1041,16 @@ pub fn reviewer_tx(
 
 /// The worker's start text. It holds the whole brief and the "next steps" that `next` gives now
 /// ([`crate::guide::worker_wake`]), so the worker need not read worker.md, the brief and next right after it starts (the
-/// brief file stays the source).
-pub fn worker_prompt(env: &Env, root: &Path, job: &str, task: &str, steps: &str) -> Res<String> {
+/// brief file stays the source). `external` (the wrapped text of `bnt worker --external-file`) goes right after the
+/// brief text.
+pub fn worker_prompt(
+    env: &Env,
+    root: &Path,
+    job: &str,
+    task: &str,
+    steps: &str,
+    external: Option<&str>,
+) -> Res<String> {
     let home = env.home()?;
     let doc = home.join(names::DOCS_DIR_REL).join(names::WORKER_DOC);
     let bin = home.join(names::BIN_LINK_REL);
@@ -1054,7 +1062,7 @@ pub fn worker_prompt(env: &Env, root: &Path, job: &str, task: &str, steps: &str)
         doc.display(),
         crate::launch::quiet_rule(env),
         brief.display(),
-        body.trim_end(),
+        crate::external::append_external(body.trim_end(), external).trim_end(),
         steps.trim_end()
     ))
 }

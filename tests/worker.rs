@@ -157,6 +157,42 @@ fn worker_prompt_embeds_brief_and_next_step() {
     );
 }
 
+/// `worker --external-file`: the pasted text goes, wrapped, right after the brief in the start text; the brief file
+/// stays as it was
+#[test]
+fn worker_external_file_is_wrapped_after_brief_in_start_text() {
+    let s = lab("scratch");
+    let b = brief("true", "none", "no", None);
+    s.write_brief(T, &b);
+    let paste = s.dir.join("paste.txt");
+    fs::write(&paste, "pasted-note-1\npasted-note-2\n").unwrap();
+    run(
+        herd(&s)
+            .args(["worker", T])
+            .arg(format!("--{}", names::EXTERNAL_FILE_FLAG))
+            .arg(&paste),
+        None,
+    )
+    .ok();
+    let prompt = s.hc_run_args(0).join("\n");
+    let lines: Vec<&str> = prompt.lines().collect();
+    let begin = format!("{} {}", names::EXTERNAL_MARK, names::EXTERNAL_BEGIN);
+    let end = format!("{} {}", names::EXTERNAL_MARK, names::EXTERNAL_END);
+    let goal = lines.iter().position(|l| *l == "REVIEW: no");
+    let b0 = lines.iter().position(|l| l.starts_with(&begin));
+    let e0 = lines.iter().position(|l| l.starts_with(&end));
+    let next = lines.iter().position(|l| *l == "## Next step");
+    let (Some(goal), Some(b0), Some(e0), Some(next)) = (goal, b0, e0, next) else {
+        panic!("{prompt}");
+    };
+    assert!(goal < b0 && b0 < e0 && e0 < next, "{prompt}");
+    assert_eq!(&lines[b0 + 1..e0], &["pasted-note-1", "pasted-note-2"]);
+    assert_eq!(
+        fs::read_to_string(job_dir(&s).join("briefs/t1.md")).unwrap(),
+        b
+    );
+}
+
 #[test]
 fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_and_launches() {
     let s = lab("repo");
@@ -1470,6 +1506,68 @@ fn rework_from_pr_writes_failed_checks_and_open_threads_and_sends_only_the_path(
             && !body.contains("RESOLVEDTHREAD"),
         "{body}"
     );
+}
+
+/// `post rework --external-file`: the pasted text goes, wrapped, after the lead's words in the rework body
+#[test]
+fn rework_external_file_is_wrapped_after_body() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let paste = s.dir.join("paste.txt");
+    fs::write(&paste, "pasted-review-1\npasted-review-2\n").unwrap();
+    run(
+        herd(&s)
+            .args(["post", "rework", T])
+            .arg(format!("--{}", names::EXTERNAL_FILE_FLAG))
+            .arg(&paste),
+        Some("fix what the reviewer said\n"),
+    )
+    .ok();
+    let body: String = s
+        .db()
+        .query_row(
+            "SELECT body FROM messages WHERE kind='rework' AND recipient='worker:t1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let lines: Vec<&str> = body.lines().collect();
+    let begin = format!("{} {}", names::EXTERNAL_MARK, names::EXTERNAL_BEGIN);
+    let end = format!("{} {}", names::EXTERNAL_MARK, names::EXTERNAL_END);
+    let own = lines
+        .iter()
+        .position(|l| *l == "fix what the reviewer said");
+    let b0 = lines.iter().position(|l| l.starts_with(&begin));
+    let e0 = lines.iter().position(|l| l.starts_with(&end));
+    let (Some(own), Some(b0), Some(e0)) = (own, b0, e0) else {
+        panic!("{body}");
+    };
+    assert!(own < b0 && b0 < e0, "{body}");
+    assert_eq!(&lines[b0 + 1..e0], &["pasted-review-1", "pasted-review-2"]);
+}
+
+/// A missing --external-file is refused before anything is written
+#[test]
+fn rework_external_file_missing_writes_nothing() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let o = run(
+        herd(&s)
+            .args(["post", "rework", T])
+            .arg(format!("--{}", names::EXTERNAL_FILE_FLAG))
+            .arg(s.dir.join("no-such-file.txt")),
+        Some("fix it\n"),
+    );
+    o.fails(2);
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE kind='rework'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
 }
 
 #[test]
