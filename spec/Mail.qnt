@@ -13,7 +13,7 @@
 // | Post(m) | message::insert_message (src/message.rs), from bnt post and bnt report |
 // | DeliverPost(m) | deliver::deliver_posted -> deliver_to -> deliver_inner (src/deliver.rs) |
 // | Redeliver(r) | deliver::redeliver -> deliver_inner (the watcher, the Stop hook's spawn_redeliver, the recheck child, sdk::after_idle) |
-// | (inside both) | deliver_inner: wait::share_wait_lock (held until the delivery ends), the reread (MessageState::Unread and was_sent), alarm::is_limited (Delivery::Limited: nothing is pushed while the mark is there), sdk::deliver with Passing { Passed, Kept }, send, record_all |
+// | (inside both) | deliver_inner: wait::share_wait_lock (held until the delivery ends), the reread (deliver::unsent: MessageState::Unread and was_sent), alarm::is_limited (Delivery::Limited: nothing is pushed while the mark is there), sdk::deliver with Passing { Passed, Kept }, send (after hc get and read, unsent once more right before the hc send), record_all |
 // | WaitStart(r) | wait::wait: wait::begin_wait (src/wait.rs); while a delivery shares the wait lock it returns at once (Came::Sending) |
 // | WaitTake(r) | wait::wait: take_unread (records sent), then the lock goes when wait returns |
 // | WaitTimeout(r) | wait::wait at its limit: deliver::deliver_lock, take_unread, then drop(lock) |
@@ -36,7 +36,7 @@
 // | AgentTurn(r) | a turn the recipient starts by itself (a person types, a background task ends) |
 // | HostPass(r) | the SDK host passes an input it kept at its idle (sdk-host/src/host.ts) |
 // | AgentDie(r) | the recipient's terminal or host ends, or its agent quits and only the shell is left (deliver::send then finds no input box and sends nothing) |
-// | DeliverSend(r) | SEND_GAP only: the hc send of a deliver_inner that only looked at the wait lock (the code before 20261203) |
+// | DeliverSend(r) | SEND_GAP only: the hc send of a deliver_inner that only looked at the wait lock (the code before 20261203); REREAD_EARLY only: the hc send of a deliver_inner that read the messages again only before its hc get and read (the code before 20261208) |
 // | DeadWaitFound(r) | deliver::hand_back_lost_waits (the watcher's redeliver_due, sdk tick): a recipient that is idle with sent messages unread and no wait gets them handed back |
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | TellCapped(m) | deliver::stale_wake for a message pushed deliver::REDELIVER_MAX times (deliver::Pending::capped; its own once-per-message mark) |
@@ -64,6 +64,11 @@
 //   share and returns at once (WaitStart is not enabled: Came::Sending changes nothing here). So a wait at its limit
 //   (WaitTimeout, one step) never meets a delivery that pushes; it takes the delivery lock, which only short holders
 //   hold then.
+// - The reread and the push are one step, but bnt inbox and a wait do not take the delivery lock. The code reads the
+//   messages again right before each hc send, after its hc get and read (deliver::send), so a read that comes
+//   during those calls is seen; what is left out is the time from that ledger read to hc typing the text, with no
+//   other call between them (docs/decisions/20261208-redeliver-read-race.md). REREAD_EARLY puts back the reread
+//   before the hc calls, with the send in its own step (DeliverSend).
 // - One terminal per role and job (context::latest_term); two rows of one role come only from bnt dev bind.
 // - bnt inbox prints what it marked in the same process run by the agent; its output reaching the agent is assumed.
 // - A wait in the background is not killed while its agent is idle (BG_WAIT_DIES drops this assumption; then the
@@ -161,6 +166,11 @@ module Mail {
   const SEND_GAP: bool
   // delivery to an SDK host does not look at the wait lock (the code before that record: waiting needed no conv)
   const SDK_IGNORES_WAIT: bool
+  // Broken variant fixed in docs/decisions/20261208-redeliver-read-race.md (spec/expect.txt, broken variants)
+  // delivery reads the messages again only before its hc calls (get, read), not right before the hc send: it holds the
+  // delivery lock and its share of the wait lock from the look, and the hc send comes in a step of its own
+  // (DeliverSend), after which a read by bnt inbox or a wait (they do not take the delivery lock) may come
+  const REREAD_EARLY: bool
 
   // Broken variants fixed in docs/decisions/20261203-fix-today-lines.md (spec/expect.txt, broken variants)
   // the banto is told only of unread messages that were not sent (deliver::stale_due without deliver::dead_sent)
@@ -277,6 +287,8 @@ module Mail {
   // history: an hc send while the recipient's wait was waiting; a push of a withdrawn message
   var sendInWait: bool
   var pushedWithdrawn: bool
+  // history: a push included a message that was read before it (by bnt inbox or a wait)
+  var pushedRead: bool
   // history: a push to an SDK host while the recipient's wait was waiting
   var sdkInWait: bool
   // history: a push (an hc send or an SDK input) to an agent stopped on its usage limit
@@ -284,7 +296,8 @@ module Mail {
   // the usage-limit mark of the agent (meta names::AGENT_LIMITED_META: hook::limited::record writes it,
   // hook::limited::clear removes it on the next normal turn)
   var marked: str -> bool
-  // SEND_GAP only: the messages a delivery looked at and will send, without a look at the wait lock again
+  // SEND_GAP and REREAD_EARLY only: the messages a delivery looked at and will send, without a look at the wait lock
+  // or at the messages again
   var gap: str -> Set[int]
   // a delivery that pushed to the recipient still holds its delivery lock and its share of the wait lock (its push
   // runs)
@@ -400,7 +413,7 @@ module Mail {
   action keepSend = all { sending' = sending, waitedOnSend' = waitedOnSend }
   action keepPush = all {
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap, keepSend,
+    pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap, keepSend,
   }
   action keepCounts = all { deaths' = deaths, turns' = turns }
   action keepParty = all {
@@ -425,6 +438,7 @@ module Mail {
     sendInWait' = (sendInWait or (push and surf.get(r) == "term" and waitWaits(r))),
     sdkInWait' = (sdkInWait or (push and surf.get(r) == "sdk" and waitWaits(r))),
     pushedWithdrawn' = (pushedWithdrawn or (push and s.exists(m => st.get(m) == "withdrawn"))),
+    pushedRead' = (pushedRead or (push and s.exists(m => st.get(m) == "read"))),
     pushedLimited' = (pushedLimited or (push and Limited.contains(agent.get(r)))),
     sending' = if (push) sending.set(r, true) else sending,
     waitedOnSend' = waitedOnSend,
@@ -439,10 +453,12 @@ module Mail {
     // a push to an SDK host: Passed (the agent starts at once) or Kept (the host passes it at its idle)
     nondet kept = Set(false, true).oneOf()
     val keptNow = push and surf.get(r) == "sdk" and kept
-    if (push and SEND_GAP and surf.get(r) == "term") all {
+    if (push and (SEND_GAP or REREAD_EARLY) and surf.get(r) == "term") all {
       gap' = gap.set(r, s),
       sent' = sent, pushes' = pushes, backs' = backs, agent' = agent, hostq' = hostq, sendInWait' = sendInWait,
-      sdkInWait' = sdkInWait, pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, keepSend,
+      sdkInWait' = sdkInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited,
+      // REREAD_EARLY holds the delivery lock and its share of the wait lock from the look (SEND_GAP does not)
+      sending' = if (REREAD_EARLY) sending.set(r, true) else sending, waitedOnSend' = waitedOnSend,
     } else all {
       gap' = gap,
       pushTo(r, s, push, keptNow),
@@ -465,7 +481,7 @@ module Mail {
     keepMsgs, keepWait, keepCounts, keepParty, keepOther,
   }
 
-  // SEND_GAP only: the hc send after the look at the wait lock, with no look at it again
+  // SEND_GAP and REREAD_EARLY only: the hc send after the look, with no look at the wait lock or the messages again
   action DeliverSend(r: str): bool = all {
     gap.get(r) != Set(),
     gap' = gap.set(r, Set()),
@@ -499,7 +515,7 @@ module Mail {
       sent' = M.mapBy(m => sent.get(m) and not(lost.contains(m))),
       backs' = M.mapBy(m => if (lost.contains(m)) backs.get(m) + 1 else backs.get(m)),
       pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, sdkInWait' = sdkInWait,
-      pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, gap' = gap, keepSend,
+      pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, gap' = gap, keepSend,
       keepMsgs, keepWait, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
     }
   }
@@ -520,7 +536,7 @@ module Mail {
     waitedOnSend' = (waitedOnSend or sending.get(r)),
     sending' = sending,
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
+    pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
     keepMsgs, keepCounts, keepParty, keepOther,
     agent' = agent, pend' = pend,
   }
@@ -538,7 +554,7 @@ module Mail {
     // a wait that returns with nothing: its Bash call ends, so a background wait's agent gets a turn too
     agent' = if (agent.get(r) == "idle") agent.set(r, "working") else agent,
     inCtx' = inCtx,
-    pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
     pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     waits' = waits, pend' = pend, keepCounts,
@@ -597,10 +613,11 @@ module Mail {
   // the delivery that pushed ends and lets its share of the wait lock and the delivery lock go
   action DeliverEnd(r: str): bool = all {
     sending.get(r),
+    gap.get(r) == Set(),
     sending' = sending.set(r, false),
     waitedOnSend' = waitedOnSend,
     sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
+    pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
     keepMsgs, keepWait, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
   }
 
@@ -794,7 +811,7 @@ module Mail {
       agent' = agent.set(r, "idle"),
       sent' = M.mapBy(m => sent.get(m) and not(back.contains(m))),
       backs' = M.mapBy(m => if (back.contains(m)) backs.get(m) + 1 else backs.get(m)),
-      pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+      pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
       pushedLimited' = pushedLimited,
       sdkInWait' = sdkInWait, gap' = gap, keepSend,
       keepMsgs, keepWait, keepParty, keepOther, pend' = pend,
@@ -815,7 +832,7 @@ module Mail {
     agent.get(r) == "idle",
     hostq' = hostq.set(r, false),
     agent' = agent.set(r, "working"),
-    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
     pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     keepMsgs, keepWait, keepCounts, keepParty, keepOther, pend' = pend,
@@ -833,7 +850,7 @@ module Mail {
     wlock' = wlock.set(r, false),
     lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
-    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn,
+    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
     pushedLimited' = pushedLimited,
     sdkInWait' = sdkInWait, gap' = gap, keepSend,
     keepMsgs, keepParty, keepOther, pend' = pend,
@@ -1077,7 +1094,7 @@ module Mail {
     wlock' = R.mapBy(r => false),
     lsync' = R.mapBy(r => false),
     deaths' = 0, turns' = 0, waits' = 0,
-    sendInWait' = false, pushedWithdrawn' = false, sdkInWait' = false, pushedLimited' = false,
+    sendInWait' = false, pushedWithdrawn' = false, pushedRead' = false, sdkInWait' = false, pushedLimited' = false,
     marked' = R.mapBy(r => false),
     gap' = R.mapBy(r => Set()),
     sending' = R.mapBy(r => false), waitedOnSend' = false,
@@ -1236,9 +1253,13 @@ module Mail {
   // to start it again): the mark wins over hc's idle, as in bnt next
   val LimitedIsNotToldStopped = not(limitStopped)
 
+  // 18. a message read before a delivery's push (bnt inbox, a wait) is not pushed: a redelivery that looked while it
+  // was unread reads it again right before the hc send (docs/decisions/20261208-redeliver-read-race.md)
+  val ReadIsNotPushed = not(pushedRead)
+
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop and NoWaitOnSend
-    and PushesWithinCap and OneTellPerStall and NoSendWhileLimited and LimitedIsNotToldStopped
+    and PushesWithinCap and OneTellPerStall and NoSendWhileLimited and LimitedIsNotToldStopped and ReadIsNotPushed
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
     and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold and HeldIsSentAfterLimit and LimitedIsNotToldStopped
 
@@ -1264,6 +1285,7 @@ module Mail {
     waits.in(0.to(WAITS)),
     sendInWait.in(Set(false, true)),
     pushedWithdrawn.in(Set(false, true)),
+    pushedRead.in(Set(false, true)),
     sdkInWait.in(Set(false, true)),
     pushedLimited.in(Set(false, true)),
     marked.in(setOfMaps(R, Set(false, true))),
@@ -1316,8 +1338,8 @@ module Mail {
     // the reports a land acted on are its recipient's, posted, and unread or read only with LAND_MARKS_EARLY
     R.forall(r => wph.get(r) == "land" implies wset.get(r).forall(m => rcpt.get(m) == r and rep.get(m) and st.get(m) != "none")),
     not(SLOW_WAIT) implies R.forall(r => wph.get(r) != "seen"),
-    // a split send is only in SEND_GAP
-    not(SEND_GAP) implies R.forall(r => gap.get(r) == Set()),
+    // a split send is only in SEND_GAP and REREAD_EARLY
+    not(SEND_GAP or REREAD_EARLY) implies R.forall(r => gap.get(r) == Set()),
     // a gone recipient has no wait and no host queue
     R.forall(r => not(alive(r)) implies (wph.get(r) == "none" and not(hostq.get(r)))),
     // what a wait holds is its recipient's and was posted (it was recorded as sent when taken, but a Stop that lets the
@@ -1369,6 +1391,7 @@ module MailBase {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1590,6 +1613,7 @@ module MailLeadReadTerm {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1624,6 +1648,7 @@ module MailLeadReadSdk {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1658,6 +1683,7 @@ module MailLeadWait {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1690,6 +1716,7 @@ module MailWorkerReadTerm {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1724,6 +1751,7 @@ module MailWorkerReadSdk {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1758,6 +1786,7 @@ module MailWorkerWait {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1794,6 +1823,7 @@ module MailLandWaitTermRep {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1831,6 +1861,7 @@ module MailLandWaitTermNoRep {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1868,6 +1899,7 @@ module MailLandWaitSdkRep {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1905,6 +1937,7 @@ module MailLandWaitSdkNoRep {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1945,6 +1978,7 @@ module MailLandAfter {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -1979,6 +2013,7 @@ module MailLeadStop {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2011,6 +2046,7 @@ module MailWaitIgnoresLimit {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2043,6 +2079,7 @@ module MailPushNoFallback {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2075,6 +2112,7 @@ module MailReadBeforePrint {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2107,6 +2145,7 @@ module MailUnlockBeforeReread {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2139,6 +2178,7 @@ module MailBgWaitDies {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2171,6 +2211,7 @@ module MailDeliverNoReread {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2203,6 +2244,7 @@ module MailKeptDeferred {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2235,6 +2277,7 @@ module MailNoHandBack {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2267,6 +2310,7 @@ module MailLateSend {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2299,6 +2343,7 @@ module MailSlowWait {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2332,6 +2377,7 @@ module MailWaitSkipsSent {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2364,6 +2410,7 @@ module MailIdleInCall {
     IDLE_IN_CALL = true,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2396,6 +2443,7 @@ module MailWaitOnSend {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = true,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2429,6 +2477,7 @@ module MailLandBlocksOnSync {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2462,6 +2511,7 @@ module MailLandPrBlocks {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2495,6 +2545,7 @@ module MailLandMarksEarly {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2528,6 +2579,7 @@ module MailWaitWorkerOnly {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2560,6 +2612,7 @@ module MailSendGap {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = true,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2574,6 +2627,41 @@ module MailSendGap {
     STALE_GONE = false,
     READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// deliver_inner reads the messages again only before its hc calls, and sends in a step of its own (the code before
+// 20261208): a read that comes before the send is pushed
+module MailRereadEarly {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = true,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+
 }
 
 // delivery to an SDK host does not look at the wait lock (the code before 20261203)
@@ -2592,6 +2680,7 @@ module MailSdkIgnoresWait {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = true,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2625,6 +2714,7 @@ module MailStaleGone {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2658,6 +2748,7 @@ module MailOldReadWins {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2691,6 +2782,7 @@ module MailWriteTimeCompare {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2725,6 +2817,7 @@ module MailOldLineWins {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2757,6 +2850,7 @@ module MailBgWaitFound {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2791,6 +2885,7 @@ module MailStalls {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2824,6 +2919,7 @@ module MailSendWhileLimited {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2856,6 +2952,7 @@ module MailMarkStays {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2888,6 +2985,7 @@ module MailDeadSentSilent {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = true,
     WAIT_DEATH_UNSEEN = false,
@@ -2920,6 +3018,7 @@ module MailNoBlockedAlarm {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2954,6 +3053,7 @@ module MailPushCap {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -2986,6 +3086,7 @@ module MailNoCap {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -3018,6 +3119,7 @@ module MailNoCapTell {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -3050,6 +3152,7 @@ module MailTellNoMark {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = false,
@@ -3082,6 +3185,7 @@ module MailBgWaitLost {
     IDLE_IN_CALL = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
+    REREAD_EARLY = false,
     SDK_IGNORES_WAIT = false,
     DEAD_SENT_SILENT = false,
     WAIT_DEATH_UNSEEN = true,

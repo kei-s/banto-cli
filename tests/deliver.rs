@@ -642,3 +642,37 @@ fn a_message_held_while_limited_is_sent_once_after_the_mark_is_cleared() {
     assert_eq!(sent[0].0, LEAD_TERM);
     assert!(sent[0].1.contains(&id.to_string()), "{sent:?}");
 }
+
+/// The lead reads a message with `bnt inbox` while a redelivery of it is between its first look (the message was
+/// unread) and the hc send: the redelivery sends nothing and records no `sent` for it. The redelivery is held at the
+/// test door before the send (`BANTO_DEV_DELIVER_HOLD`) until the inbox has run.
+#[test]
+fn a_message_read_before_the_send_is_not_sent_by_a_redelivery() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    let id = s.insert_message("request", "banto", "lead", "read on the way");
+    let hold = s.dir.join("deliver-hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut child = Bg::spawn(
+        s.with_hc(
+            s.dev()
+                .env(names::env_var("DEV_DELIVER_HOLD"), &hold)
+                .args(["hook", "redeliver", &id.to_string()]),
+        ),
+        "",
+    );
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(20), || ready.exists()),
+        "the redelivery did not reach the door"
+    );
+    run(s.lead().arg("inbox"), None).ok();
+    std::fs::remove_file(&hold).unwrap();
+    child
+        .wait_for(Duration::from_secs(20))
+        .expect("the redelivery ends")
+        .ok();
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    assert!(!was_sent(&s, id), "{:?}", deliveries(&s, id));
+}
