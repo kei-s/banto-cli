@@ -13,6 +13,12 @@ measurement (2026-11-22 to 12-06, backlog B42) found parts of these guides that 
   [ask]):` line of the banto's inbox already chose one (from whether the registered banto is an SDK conversation and
   `[ask] channel`). The ledger way was used in 21 of 22 banto sessions, the dialog way in 3 of 22. A banto session has a
   median of 174 turns.
+- lead: `share/docs/lead.md` is read in every lead session (406 of 406, 1.10 times each, about 2,600 tokens). Its MCP
+  and Artifact bullets (about 1,500 B) matter only in a job that `bnt show` marks `MCP-ok` or `Artifact-ok`
+  (`bnt mcp check` ran in 10 of 406 lead sessions). The `## Waiting` bullets for the special cases (about 1,850 B: exit
+  16 while a delivery handles the messages, a free VERIFY slot, the load and free space gates) matter in about 3% of
+  lead sessions (`Got: a VERIFY slot is free` 11 of 406, `Not yet: a delivery` 1 of 406). `bnt` already knows each of
+  these cases when it prints its output.
 
 ## Decision
 
@@ -21,6 +27,10 @@ measurement (2026-11-22 to 12-06, backlog B42) found parts of these guides that 
   every case.
 - banto: `Config::ask_style_line` (the `How to ask (config [ask]):` line of `bnt inbox`, shown when a question or final
   is in inbox) prints, under that line, the steps of only the chosen way.
+- lead: `bnt next` (and the return of the lead's `bnt wait` and `bnt land`, which print the same next) prints the MCP
+  steps only in an `MCP-ok` job and the Artifact steps only in an `Artifact-ok` job. `bnt wait` and `bnt land` print
+  the step of a return with exit 16 while a delivery handles the messages; `bnt worker` refused at a gate (exit 12 or
+  11) and land's `Stopped: gate-wait` print the background wait that runs the worker again.
 
 ### Guide changes
 
@@ -37,6 +47,22 @@ measurement (2026-11-22 to 12-06, backlog B42) found parts of these guides that 
 - Moved to inbox, ledger way: do not use AskUserQuestion and do not stop the conversation, what bnt builds for the
   question, the card answer and the one-line `post answer`, `--conv`, `bnt ask withdraw`, and exit 5 of `bnt ask`.
 
+- `share/docs/lead.md`: the MCP bullet, its `bnt mcp check` sub-bullet and the Artifact bullet become one line that
+  says `bnt next` shows those steps in an `MCP-ok` or `Artifact-ok` job. Moved to `bnt next` (`guide::allow_lines`):
+  run `bnt mcp check` first, what to do on answers 1, 2 and 3, MCP writes are external-publish (ask first), workers and
+  reviewers only read and raise BLOCKED for a write; the Artifact and Claude Docs tools are the lead's, briefs ask only
+  for the material, sharing is external-publish.
+- `share/docs/lead.md`, `## Waiting`: the bullets for exit 16 while a delivery handles the messages, the VERIFY slot
+  and the gates become one line (land takes its own slot; a verify, sync or worker by hand may exit 16, 12 or 11;
+  follow the Next or fix it shows). Moved to output: exit 16 of a delivery (`Next:` of land, `For these messages:` of
+  the lead's wait: read inbox, then the same wait or land again); the gate (the fix of `bnt worker` exit 12 or 11 and
+  the grounds and Next of `Stopped: gate-wait`: the background wait runs the worker again, a foreground wait returns
+  `Got: the gate opened`). Already in output, so only dropped: `Got: a VERIFY slot is free` with its Next (the same
+  verify or sync again within the seconds), the fix of verify and sync exit 16 (join the slot queue with the wait it
+  shows), and `For this worker: run bnt worker <task> again` after `Got: the gate opened`. The general rules (land
+  once in the background with `--timeout 1800`, the order of reading a return, no `&`, no own loop) stay. Why not a
+  guide: the case decides the text, and `bnt` knows the case when it prints (Deterministic first).
+
 ## Options not chosen
 
 - Keep both ways in the guide: every banto turn carries about 2,300 B that only one surface uses.
@@ -48,4 +74,6 @@ measurement (2026-11-22 to 12-06, backlog B42) found parts of these guides that 
 ## Unverified
 
 - That a banto follows the inbox lines as well as it followed the guide text; only the next banto sessions show it.
-- The saving per session in tokens (bytes: `wc -c share/docs/banto.md` 20,643 before, 18,331 after).
+- The saving per session in tokens (bytes: `wc -c share/docs/banto.md` 20,643 before, 18,331 after;
+  `wc -c share/docs/lead.md` 10,437 before, 7,679 after).
+- That a lead in an `MCP-ok` job follows the MCP lines of `bnt next` as well as it followed the guide.

@@ -637,7 +637,30 @@ pub(crate) fn lead_next_of(
     if writes_user_text(&n) {
         n.lines.push(cfg.user_lang_rule(env));
     }
+    // the steps of an MCP-ok or Artifact-ok job come only in such a job (the lead's guide does not hold them)
+    let allow = l.read(|tx| records::Allow::read(tx, &job))?;
+    n.lines.extend(allow_lines(&allow));
     Ok(n)
+}
+
+/// The lead's steps for the marks `start --mcp` and `start --artifact` gave the job (none for a plain job).
+fn allow_lines(a: &records::Allow) -> Vec<String> {
+    let mut v = Vec::new();
+    if a.mcp {
+        let check = format!("{BIN} {} {}", names::MCP_CMD, names::MCP_CHECK_SUB);
+        v.push(format!(
+            "MCP (this job is MCP-ok): when you wake, run {check} first. If the MCP tools do not work, {BIN} asks the banto and refuses {BIN} worker and {BIN} reviewer until the answer: on 1 (fix it and relaunch) wait for the relaunch; on 2 (fall back to a CLI or similar) go on and write the fallback in an info; on 3 {BIN} finish hold"
+        ));
+        v.push(
+            "MCP writes outward (send, post, publish, create, update) are external-publish: ask with a question and run them after the approval. Briefs limit workers and reviewers to reading; a write they need comes back as BLOCKED".into(),
+        );
+    }
+    if a.artifact {
+        v.push(
+            "Artifact (this job is Artifact-ok): only the lead can use the Artifact and Claude Docs tools (other MCP only in an MCP-ok job). The lead makes and fixes Artifacts and Docs; briefs ask workers only for the material (files in reports/). Sharing or publishing an Artifact or Doc is external-publish: ask with a question".into(),
+        );
+    }
+    v
 }
 
 /// Whether the next step makes it write a question, final or info (user-facing text); [`lead_next_of`] then adds the
