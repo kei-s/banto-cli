@@ -1,6 +1,6 @@
 # Warn in doctor when a terminal banto may get the built-in nudge
 
-Date: 2026-12-04. PR: #<n>
+Date: 2026-12-04. PR: #88
 
 ## Context
 

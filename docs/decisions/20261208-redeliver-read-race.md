@@ -1,6 +1,6 @@
 # A delivery reads the messages again right before its hc send
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #121
 
 ## Context
 

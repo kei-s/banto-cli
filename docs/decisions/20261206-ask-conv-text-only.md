@@ -1,6 +1,6 @@
 # A bare `ask --conv` marks only the text of the turn
 
-Date: 2026-12-06. PR: #TBD
+Date: 2026-12-06. PR: #103
 
 ## Context
 
