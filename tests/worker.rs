@@ -867,7 +867,7 @@ fn worker_bound_by_session_start_is_started_without_status() {
     let s = lab("scratch");
     fs::write(s.dir.join("hc-run-status"), "starting").unwrap();
     let script = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do case $a in {bv}=*) b=${{a#*=}} ;; esac; done\nprintf '%s' '{{\"session_id\":\"{sid}\",\"source\":\"startup\"}}' | env -i HOME='{home}' {root}='{rootv}' {role}=worker {job}='{rq}' {task}='{T}' {bv}=\"$b\" '{bnt}' hook session-start >/dev/null 2>&1\n",
+        "#!/bin/sh\nfor a in \"$@\"; do case $a in {bv}=*) b=${{a#*=}} ;; esac; done\nprintf '%s' '{{\"session_id\":\"{sid}\",\"source\":\"startup\"}}' | env -i HOME='{home}' {root}='{rootv}' {role}=worker {job}='{rq}' {task}='{T}' {bv}=\"$b\" {cl}='{clv}' '{bnt}' hook session-start >/dev/null 2>&1\n",
         bv = names::env_var("BIND"),
         sid = WORKER_SID,
         home = s.dir.display(),
@@ -877,6 +877,8 @@ fn worker_bound_by_session_start_is_started_without_status() {
         job = names::env_var("JOB"),
         rq = JOB,
         task = names::env_var("TASK"),
+        cl = names::env_var(names::CHILD_LOG),
+        clv = s.dir.join(CHILD_LOG).display(),
         bnt = env!("CARGO_BIN_EXE_bnt"),
     );
     let p = s.dir.join("hc-on-run");

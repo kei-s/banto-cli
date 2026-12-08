@@ -1249,7 +1249,7 @@ fn finish_guards_t7() {
 /// While the workers are being stopped (inside hc kill), the banto posts a request
 fn post_during_kill(s: &Sandbox, body: &str) {
     let script = format!(
-        "#!/bin/sh\nrm -f \"$0\"\nprintf '%s' '{body}' | env -i HOME='{home}' {root}='{rootv}' {hcb}='{hc}' HC_TERMINAL_ID='{ft}' CLAUDE_CODE_SESSION_ID='{fs}' {dev}=1 {dpid}='{pid}' '{bnt}' post request '{job}' >/dev/null 2>&1\n",
+        "#!/bin/sh\nrm -f \"$0\"\nprintf '%s' '{body}' | env -i HOME='{home}' {root}='{rootv}' {hcb}='{hc}' HC_TERMINAL_ID='{ft}' CLAUDE_CODE_SESSION_ID='{fs}' {dev}=1 {dpid}='{pid}' {cl}='{clv}' '{bnt}' post request '{job}' >/dev/null 2>&1\n",
         // the banto role checks the pid of the registered claude too; register runs from this test's process
         dev = names::env_var("DEV"),
         dpid = names::env_var("DEV_CLAUDE_PID"),
@@ -1261,6 +1261,8 @@ fn post_during_kill(s: &Sandbox, body: &str) {
         hc = s.dir.join("hc").display(),
         ft = BANTO_TERM,
         fs = BANTO_SID,
+        cl = names::env_var(names::CHILD_LOG),
+        clv = s.dir.join(CHILD_LOG).display(),
         bnt = env!("CARGO_BIN_EXE_bnt"),
         job = JOB,
     );
