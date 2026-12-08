@@ -375,6 +375,10 @@ pub enum Peer {
     Done,
     /// No status (the terminal does not report to 7501; live worker terminals are like this)
     Other,
+    /// The terminal is live but the role's agent is not running in it (it died and left only the shell, as after a
+    /// restart with hc keep). hc keeps its last status word; [`agent_dead`] tells it from hc's `foreground` and the
+    /// agent pid in the ledger
+    Dead,
 }
 
 impl Peer {
@@ -388,6 +392,7 @@ impl Peer {
             Peer::Gone => "gone",
             Peer::Done => "done",
             Peer::Other => "other",
+            Peer::Dead => "dead",
         }
     }
 
@@ -398,14 +403,25 @@ impl Peer {
         matches!(self, Peer::Idle | Peer::Done)
     }
 
+    /// The agent is not there: the terminal ended ([`Peer::Gone`]) or its agent died in it ([`Peer::Dead`]). Waiting
+    /// on it brings nothing; it is relaunched.
+    pub fn is_down(self) -> bool {
+        match self {
+            Peer::Gone | Peer::Dead => true,
+            Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other => false,
+        }
+    }
+
     /// Delivery may send to it (idle, the turn ended, or no status; hc refuses a blocked one itself)
     pub fn takes_send(self) -> bool {
         matches!(self, Peer::Idle | Peer::Done | Peer::Other)
     }
 }
 
-/// Reads the state from an hc Terminal (`hc get --json`, the data of events, the items of a snapshot).
-pub fn peer_of_terminal(t: &serde_json::Value) -> Peer {
+/// Reads the state from an hc Terminal (`hc get --json`, the data of events, the items of a snapshot). `agent`: the pid
+/// of the role's agent in the ledger (`term_pid:<term>`, [`crate::context::term_pid`]); None reads only hc's words.
+/// A live terminal whose agent is gone ([`agent_dead`]) is [`Peer::Dead`], whatever status word hc kept.
+pub fn peer_of_terminal(t: &serde_json::Value, agent: Option<u32>) -> Peer {
     if t.get("state")
         .and_then(|s| s.as_str())
         .is_some_and(is_finished_state)
@@ -413,6 +429,33 @@ pub fn peer_of_terminal(t: &serde_json::Value) -> Peer {
     {
         return Peer::Gone;
     }
+    if agent_dead(foreground_pid(t), agent) {
+        return Peer::Dead;
+    }
+    status_peer(t)
+}
+
+/// The pid of the program in front of an hc Terminal (`foreground.pid`; None when hc gives none).
+fn foreground_pid(t: &serde_json::Value) -> Option<u32> {
+    t.get("foreground")
+        .and_then(|f| f.get("pid"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+}
+
+/// Whether the role's agent no longer runs in its live terminal: the program in front (`fg`, hc's `foreground.pid`) is
+/// not the agent pid the ledger has (`agent`), and that pid is not alive. Both must agree, so a reused pid or a child
+/// in front of a live agent is never read as dead. False when either pid is unknown (an agent never bound is the start
+/// check's case, `workers::wait_started`).
+pub fn agent_dead(fg: Option<u32>, agent: Option<u32>) -> bool {
+    match (fg, agent) {
+        (Some(f), Some(a)) => f != a && !crate::sys::pid_alive(i64::from(a)),
+        _ => false,
+    }
+}
+
+/// The state from hc's status word alone (the terminal is live).
+fn status_peer(t: &serde_json::Value) -> Peer {
     match t
         .get("status")
         .and_then(|s| s.get("state"))
@@ -448,7 +491,7 @@ pub fn gone_among(path: &Path, names: &[String]) -> Option<Vec<String>> {
     let v = ls.json()?;
     let mut listed: std::collections::HashMap<String, Peer> = std::collections::HashMap::new();
     for t in v.get("terminals")?.as_array()? {
-        let p = peer_of_terminal(t);
+        let p = peer_of_terminal(t, None);
         for k in ["name", "address"] {
             if let Some(n) = t.get(k).and_then(|n| n.as_str()) {
                 listed.insert(n.to_string(), p);
@@ -470,16 +513,16 @@ pub const GET_TIMEOUT: Duration = Duration::from_secs(1);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// `hc get <t> --json`. None when hc does not answer or it cannot be read (the caller falls back to terms.status of the
-/// ledger).
-pub fn get_peer(path: &Path, term: &str) -> Option<Peer> {
-    get_peer_within(path, term, GET_TIMEOUT)
+/// ledger). `agent`: the agent pid of the terminal in the ledger ([`peer_of_terminal`]).
+pub fn get_peer(path: &Path, term: &str, agent: Option<u32>) -> Option<Peer> {
+    get_peer_within(path, term, agent, GET_TIMEOUT)
 }
 
 /// [`get_peer`] with the wait passed in (unit tests use it; production uses [`GET_TIMEOUT`]).
-fn get_peer_within(path: &Path, term: &str, timeout: Duration) -> Option<Peer> {
+fn get_peer_within(path: &Path, term: &str, agent: Option<u32>, timeout: Duration) -> Option<Peer> {
     let c = call(path, &["get", term, "--json"], timeout).ok()?;
     if c.code == Some(0) {
-        return c.json().map(|v| peer_of_terminal(&v));
+        return c.json().map(|v| peer_of_terminal(&v, agent));
     }
     match c.error_kind().as_deref() {
         Some("not_found" | "finished") => Some(Peer::Gone),
@@ -552,7 +595,7 @@ pub fn is_live(path: &Path, term: &str) -> Option<bool> {
 
 /// [`is_live`] with the wait passed in (unit tests use it; production uses [`GET_TIMEOUT`]).
 fn is_live_within(path: &Path, term: &str, timeout: Duration) -> Option<bool> {
-    get_peer_within(path, term, timeout).map(|p| p != Peer::Gone)
+    get_peer_within(path, term, None, timeout).map(|p| p != Peer::Gone)
 }
 
 /// What runs in a terminal ([`presence`]).
@@ -571,7 +614,7 @@ pub enum Presence {
 /// screen without an input box (a panel, a prompt, the screen right after start) is [`Presence::Agent`]: it is not
 /// stopped by guess.
 pub fn presence(path: &Path, term: &str, kind: crate::agent::AgentKind) -> Option<Presence> {
-    let peer = get_peer(path, term)?;
+    let peer = get_peer(path, term, None)?;
     if peer == Peer::Gone {
         return Some(Presence::Gone);
     }
@@ -725,13 +768,32 @@ pub const HEARTBEAT_GAP: Duration = Duration::from_secs(20);
 pub const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 
 /// One terminal state on a line of hc events: its name and its address (a change line may give only the address), its
-/// state, and the time of the state ([`known_at`]).
+/// state from hc's words (None for a `foreground` line, which says only what runs in front), the pid of the program in
+/// front, the time of the state ([`known_at`]) and when the line was read. The agent pid is in the ledger, so the
+/// reader turns it into a state with [`TermState::seen`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermState {
     pub name: Option<String>,
     pub address: Option<String>,
-    pub peer: Peer,
+    pub peer: Option<Peer>,
+    pub fg: Option<u32>,
     pub at: AskedAt,
+    pub read: AskedAt,
+}
+
+impl TermState {
+    /// The state to store for the terminal whose agent pid in the ledger is `agent`, with its time: [`Peer::Dead`]
+    /// when the terminal is not gone and its agent is ([`agent_dead`]), at the time the line was read (the program in
+    /// front is current; the kept status word may be old); else hc's state at its own time. None when the line tells
+    /// nothing about this terminal's state (a `foreground` line of a live agent).
+    pub fn seen(&self, agent: Option<u32>) -> Option<(Peer, AskedAt)> {
+        match self.peer {
+            Some(Peer::Gone) => Some((Peer::Gone, self.at)),
+            _ if agent_dead(self.fg, agent) => Some((Peer::Dead, self.read)),
+            Some(p) => Some((p, self.at)),
+            None => None,
+        }
+    }
 }
 
 /// One line of `hc events --json`, parsed once where it is read.
@@ -742,7 +804,7 @@ pub enum EventLine {
     /// the state of every terminal hc knows: the first line, or `missed` (hc dropped lines and sends a new snapshot;
     /// a line of another method is taken as one too, with what terminals it has)
     Snapshot(Vec<TermState>),
-    /// a change of one terminal (empty when the event carries no state)
+    /// a change of one terminal (empty when the event carries no state and no program in front)
     Change(Vec<TermState>),
     /// not JSON
     Unreadable,
@@ -755,7 +817,9 @@ pub enum EventLine {
 fn known_at(t: &serde_json::Value, peer: Peer, read: AskedAt) -> AskedAt {
     let key = match peer {
         Peer::Gone => "finished_ms",
-        Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other => "status_ms",
+        Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other | Peer::Dead => {
+            "status_ms"
+        }
     };
     t.get(key)
         .and_then(serde_json::Value::as_i64)
@@ -763,7 +827,7 @@ fn known_at(t: &serde_json::Value, peer: Peer, read: AskedAt) -> AskedAt {
 }
 
 fn term_state(t: &serde_json::Value, read: AskedAt) -> TermState {
-    let peer = peer_of_terminal(t);
+    let peer = peer_of_terminal(t, None);
     let text = |k: &str| {
         t.get(k)
             .and_then(serde_json::Value::as_str)
@@ -772,14 +836,17 @@ fn term_state(t: &serde_json::Value, read: AskedAt) -> TermState {
     TermState {
         name: text("name"),
         address: text("address"),
-        peer,
+        peer: Some(peer),
+        fg: foreground_pid(t),
         at: known_at(t, peer, read),
+        read,
     }
 }
 
 /// Parses one line of `hc events --json` read at `read`. The state of an `event` line comes from its type: `finished`
-/// and `removed` say the terminal ended (their data has no `state`; hc 0.1.23), other types give a state only when
-/// their data has `state` or `status` (a `foreground` line has neither). The terminal name comes only from a
+/// and `removed` say the terminal ended (their data has no `state`; hc 0.1.23), a `foreground` line gives the pid of
+/// the program in front (its data is that program: `name`, `pid`, `argv`; [`TermState::seen`] reads it against the
+/// agent pid), other types give a state only when their data has `state` or `status`. The terminal name comes only from a
 /// `created` line (and the snapshot): the data of other types gives no name, or another one (`foreground`: the name
 /// of the program in front); every event line gives the address in `params.terminal`.
 pub fn parse_event_line(line: &str, read: AskedAt) -> EventLine {
@@ -801,6 +868,28 @@ pub fn parse_event_line(line: &str, read: AskedAt) -> EventLine {
                 Some(Value::Object(o)) => o.clone(),
                 _ => serde_json::Map::new(),
             };
+            if kind == "foreground" {
+                let fg = data
+                    .get("pid")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u32::try_from(p).ok());
+                let address = p
+                    .get("terminal")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                return EventLine::Change(
+                    fg.map(|fg| TermState {
+                        name: None,
+                        address,
+                        peer: None,
+                        fg: Some(fg),
+                        at: read,
+                        read,
+                    })
+                    .into_iter()
+                    .collect(),
+                );
+            }
             if kind != "created" {
                 data.remove("name");
             }
@@ -1042,9 +1131,9 @@ mod tests {
     #[test]
     fn hidden_finished_terminal_is_gone() {
         let t = serde_json::json!({"name": "a", "state": "hidden_finished", "status": {"state": "working"}});
-        assert_eq!(peer_of_terminal(&t), Peer::Gone);
+        assert_eq!(peer_of_terminal(&t, None), Peer::Gone);
         let t = serde_json::json!({"name": "a", "state": "live", "status": {"state": "working"}});
-        assert_eq!(peer_of_terminal(&t), Peer::Working);
+        assert_eq!(peer_of_terminal(&t, None), Peer::Working);
     }
 
     #[test]
@@ -1053,7 +1142,7 @@ mod tests {
             "nf",
             r#"echo '{"error":{"kind":"not_found","message":"no terminal"}}' >&2; exit 3"#,
         );
-        assert_eq!(get_peer_within(&p, "x", WAIT), Some(Peer::Gone));
+        assert_eq!(get_peer_within(&p, "x", None, WAIT), Some(Peer::Gone));
         assert_eq!(is_live_within(&p, "x", WAIT), Some(false));
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
         {
@@ -1061,10 +1150,10 @@ mod tests {
                 "fin",
                 r#"echo '{"error":{"kind":"finished"}}' >&2; exit 11"#,
             );
-            assert_eq!(get_peer_within(&p, "x", WAIT), Some(Peer::Gone));
+            assert_eq!(get_peer_within(&p, "x", None, WAIT), Some(Peer::Gone));
             std::fs::remove_dir_all(p.parent().unwrap()).ok();
             let p = script("oth", "echo boom >&2; exit 1");
-            assert_eq!(get_peer_within(&p, "x", WAIT), None);
+            assert_eq!(get_peer_within(&p, "x", None, WAIT), None);
             std::fs::remove_dir_all(p.parent().unwrap()).ok();
         }
     }
@@ -1075,7 +1164,7 @@ mod tests {
             "big",
             r#"head -c 300000 /dev/zero | tr '\0' x >&2; echo '{"error":{"kind":"not_found"}}'; exit 3"#,
         );
-        assert_eq!(get_peer_within(&p, "x", WAIT), Some(Peer::Gone));
+        assert_eq!(get_peer_within(&p, "x", None, WAIT), Some(Peer::Gone));
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 

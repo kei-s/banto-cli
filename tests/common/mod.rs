@@ -785,6 +785,11 @@ impl Sandbox {
         spawned.len()
     }
 
+    /// The program in front (a JSON object: `name`, `pid`, `argv`) the fake hc's `get` returns for a terminal.
+    pub fn set_foreground(&self, term: &str, fg: &serde_json::Value) {
+        swap_in(&self.dir.join("hc-foreground"), term, &fg.to_string());
+    }
+
     /// The labels (a JSON object) the fake hc's `get` returns for a terminal.
     pub fn set_labels(&self, term: &str, labels: &serde_json::Value) {
         swap_in(&self.dir.join("hc-labels"), term, &labels.to_string());
@@ -1175,6 +1180,17 @@ fn fake_claude_plugin_as(dir: &Path, name: &str, installed: bool) -> PathBuf {
         .unwrap();
     }
     p
+}
+
+/// The pid of a child that was started and waited for (no longer alive).
+pub fn dead_pid() -> u32 {
+    let mut c = std::process::Command::new("/usr/bin/true")
+        .env_clear()
+        .spawn()
+        .unwrap();
+    let pid = c.id();
+    c.wait().unwrap();
+    pid
 }
 
 /// Sets the claude pid of terminal `term` in the ledger (the value session-start stores), to point it at a fake.

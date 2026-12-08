@@ -6,8 +6,9 @@
 //!   runs with `--no-hc` too
 //! - when one check cannot read or write, it warns and the others go on (status does not stop)
 //! - the time the status of role ui last read is in a file under the root ([`mark_ui_seen`]), not in the ledger
-//! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`], [`agent_limited`]) read only rows the ledger
-//!   already has (agent-limited reads the meta marks of `hook::limited`)
+//! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`], [`agent_limited`], [`agent_dead`]) read only
+//!   rows the ledger already has (agent-limited reads the meta marks of `hook::limited`; agent-dead reads the `dead`
+//!   that the watcher, a wait or a delivery stored from hc)
 //! - some alarms wake the banto, once while they stay ([`wakes`], [`wake`], [`mark_woken`]; the reason
 //!   `wake::WakeReason::Alarm`)
 
@@ -91,6 +92,7 @@ pub fn collect(l: &mut Ledger, env: &Env, lost: &crate::sdk::LostScan) -> Vec<Al
         agent_blocked(l, now, blocked_ms),
     );
     warn(names::ALARM_AGENT_LIMITED, agent_limited(l, now));
+    warn(names::ALARM_AGENT_DEAD, agent_dead(l));
     out
 }
 
@@ -125,13 +127,14 @@ pub struct AlarmWake {
 /// agent-limited of the banto, which has no job): a banto that is down or on its limit cannot take the wake. Not
 /// ui-stale: the screen may just be closed. Not answer-wait: the banto was woken for the question or final, and the
 /// ask rewake (`askrelay::rewake`) covers an answer it does not relay.
-const WAKE_KINDS: [&str; 6] = [
+const WAKE_KINDS: [&str; 7] = [
     names::ALARM_SDK_LOST,
     names::ALARM_VERIFY_STUCK,
     names::ALARM_SPACE_LOW,
     names::ALARM_LEDGER_CHECK,
     names::ALARM_AGENT_BLOCKED,
     names::ALARM_AGENT_LIMITED,
+    names::ALARM_AGENT_DEAD,
 ];
 
 /// Whether `a` wakes the banto ([`WAKE_KINDS`], and not about the banto itself).
@@ -543,7 +546,7 @@ fn banto_down(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
                 return Ok(Vec::new());
             };
             match st {
-                TermStatus::Gone | TermStatus::Lost | TermStatus::Closed => (
+                TermStatus::Gone | TermStatus::Dead | TermStatus::Lost | TermStatus::Closed => (
                     format!("banto terminal {name} is {st}"),
                     at.unwrap_or(oldest),
                 ),
@@ -570,6 +573,64 @@ fn banto_down(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
             timefmt::minutes_since(since, now)
         ),
     }])
+}
+
+/// The lead of a job that is not done, or a worker or reviewer that owes its lead a report
+/// ([`crate::wait::unreported_workers`]), whose agent died while its terminal stayed live (terms.status `dead`,
+/// [`crate::hc::Peer::Dead`]). Nothing waiting on it would end, so the banto is woken to relaunch it.
+fn agent_dead(l: &mut Ledger) -> Res<Vec<Alarm>> {
+    l.read(|tx| {
+        let mut st = tx.prepare(
+            "SELECT t.name, t.job, t.role, t.status_at
+               FROM terms t JOIN jobs r ON r.name=t.job AND r.state<>'done'
+              WHERE t.status=?1
+              ORDER BY t.status_at, t.rowid",
+        )?;
+        let rows = st
+            .query_map(params![TermStatus::Dead], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::new();
+        for (term, job, role, at) in rows {
+            let Some(role) = Role::from_addr(&role) else {
+                continue;
+            };
+            let fix = match &role {
+                Role::Lead => format!("{BIN} reopen {job}"),
+                Role::Worker(task) => format!("the lead runs {BIN} worker {task}"),
+                Role::Reviewer(task) => format!("the lead runs {BIN} reviewer {task} --again"),
+                Role::Banto | Role::Ui => continue,
+            };
+            let awaited = match &role {
+                Role::Lead => true,
+                Role::Worker(_) | Role::Reviewer(_) => crate::wait::unreported_workers(tx, &job)?
+                    .values()
+                    .any(|a| a.term == term),
+                Role::Banto | Role::Ui => false,
+            };
+            if !awaited {
+                continue;
+            }
+            out.push(Alarm {
+                kind: names::ALARM_AGENT_DEAD,
+                text: format!(
+                    "the agent of {} of job {job} is not running (terminal {term} is left with only the shell). Relaunch it: {fix}",
+                    role.addr()
+                ),
+                task: role.task().map(str::to_string),
+                agent: Some(role.addr()),
+                job: Some(job),
+                since: at,
+            });
+        }
+        Ok(out)
+    })
 }
 
 /// A lead, worker or reviewer of a job that is not done blocked for `wait_ms` or more: its terminal state is blocked (a

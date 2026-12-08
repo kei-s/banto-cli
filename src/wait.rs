@@ -139,8 +139,8 @@ pub fn worker_idle_after(env: &Env) -> Duration {
 /// [`Awaited`]) has been stopped without reporting, or None if it is not stopped now. The one judgment for bnt wait and
 /// bnt next:
 ///
-/// - hc idle, done or error ([`Peer::is_idle_like`]), or gone: stopped since terms.status_at (when the state last
-///   changed)
+/// - hc idle, done or error ([`Peer::is_idle_like`]), gone, or its agent died in the live terminal ([`Peer::Dead`]):
+///   stopped since terms.status_at (when the state last changed)
 /// - no hc status ([`Peer::Other`]; worker terminals do not report to hc): stopped only if the last of bnt's own hooks
 ///   was a Stop that ended the turn (meta [`names::TURN_END_META`] of the terminal's bind), since that Stop.
 ///   A PreToolUse or SessionStart after it removes the mark (a long foreground Bash is not stopped)
@@ -156,28 +156,29 @@ pub fn worker_stopped_since(
     from: Option<i64>,
 ) -> Res<Option<i64>> {
     // when it stopped (None when the terminal row has no time)
-    let at: Option<i64> = if peer.is_idle_like() || peer == Peer::Gone {
-        conn.query_row(
-            "SELECT status_at FROM terms WHERE name=?1",
-            params![term],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten()
-    } else if peer == Peer::Other {
-        let end: Option<String> = conn
+    let at: Option<i64> = match peer {
+        Peer::Idle | Peer::Done | Peer::Gone | Peer::Dead => conn
             .query_row(
-                "SELECT m.value FROM terms t JOIN meta m ON m.key=?2 || ':' || t.bind WHERE t.name=?1",
-                params![term, names::TURN_END_META],
-                |r| r.get(0),
+                "SELECT status_at FROM terms WHERE name=?1",
+                params![term],
+                |r| r.get::<_, Option<i64>>(0),
             )
-            .optional()?;
-        match end.and_then(|v| v.parse::<i64>().ok()) {
-            Some(ms) => Some(ms),
-            None => return Ok(None),
+            .optional()?
+            .flatten(),
+        Peer::Other => {
+            let end: Option<String> = conn
+                .query_row(
+                    "SELECT m.value FROM terms t JOIN meta m ON m.key=?2 || ':' || t.bind WHERE t.name=?1",
+                    params![term, names::TURN_END_META],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match end.and_then(|v| v.parse::<i64>().ok()) {
+                Some(ms) => Some(ms),
+                None => return Ok(None),
+            }
         }
-    } else {
-        return Ok(None);
+        Peer::Working | Peer::Blocked => return Ok(None),
     };
     Ok(Some(at.max(from).unwrap_or_else(crate::timefmt::now_ms)))
 }
@@ -286,13 +287,19 @@ pub struct StoppedNotice {
 pub fn stopped_notice(who: &Party, term: &str, peer: Peer, idle: Duration) -> StoppedNotice {
     let key = who.key();
     let (role, hand) = match (who, peer) {
-        (Party::Worker(task), Peer::Gone) => ("worker", gone_worker_hands(task)),
-        (Party::Worker(task), _) => ("worker", idle_worker_hands(task, term)),
-        (Party::Reviewer(task), Peer::Gone) => (
+        (Party::Worker(task), Peer::Gone | Peer::Dead) => ("worker", gone_worker_hands(task)),
+        (
+            Party::Worker(task),
+            Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other,
+        ) => ("worker", idle_worker_hands(task, term)),
+        (Party::Reviewer(task), Peer::Gone | Peer::Dead) => (
             "reviewer",
             format!("relaunch with {BIN} reviewer {task} --again"),
         ),
-        (Party::Reviewer(task), _) => (
+        (
+            Party::Reviewer(task),
+            Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other,
+        ) => (
             "reviewer",
             format!(
                 "hc read {term} to see the screen → to relaunch: {BIN} reviewer {task} --again"
@@ -303,7 +310,10 @@ pub fn stopped_notice(who: &Party, term: &str, peer: Peer, idle: Duration) -> St
         Peer::Gone => format!(
             "Got: terminal {key} ended or is gone (the {role} stopped without reporting; terminal {term})"
         ),
-        p => format!(
+        Peer::Dead => format!(
+            "Got: the agent of terminal {key} is not running (only the shell is left; the {role} stopped without reporting; terminal {term})"
+        ),
+        p @ (Peer::Idle | Peer::Working | Peer::Blocked | Peer::Done | Peer::Other) => format!(
             "Got: terminal {key} stayed idle for {} seconds without reporting (the {role} stopped without reporting; terminal {term}, state {})",
             idle.as_secs_f64(),
             p.word()
@@ -736,8 +746,11 @@ impl Pushed {
         for t in ts {
             match &t.name {
                 Some(n) if watched.values().any(|w| w == n) => {
-                    self.states.insert(n.clone(), t.peer);
-                    writes.push((n.clone(), t.peer, t.at));
+                    let agent = l.read(|tx| crate::context::term_pid(tx, n)).ok().flatten();
+                    if let Some((p, at)) = t.seen(agent) {
+                        self.states.insert(n.clone(), p);
+                        writes.push((n.clone(), p, at));
+                    }
                 }
                 Some(_) => {}
                 None => untied = true,
@@ -796,11 +809,21 @@ fn peer_now(
     doors: ReadDoors,
 ) -> Res<Option<Peer>> {
     // for a conversation of an Agent SDK host, the state from convs (hc get only gives the state of the host's terminal)
-    if let Some(p) = l.read(|tx| crate::sdk::conv_peer(tx, term))? {
+    // and the agent pid in the ledger, in the same read
+    let (conv, agent) = l.read(|tx| {
+        Ok((
+            crate::sdk::conv_peer(tx, term)?,
+            crate::context::term_pid(tx, term)?,
+        ))
+    })?;
+    if let Some(p) = conv {
         return Ok(Some(p));
     }
-    // what the live events stream said (already copied into terms.status)
-    if let Some(p) = pushed.and_then(|e| e.state(term)) {
+    // what the live events stream said (already copied into terms.status). A live state is trusted only while the
+    // agent pid lives: an agent that died quietly leaves hc's last status word, so ask hc ([`hc::agent_dead`])
+    if let Some(p) = pushed.and_then(|e| e.state(term))
+        && !(!p.is_down() && agent.is_some_and(|a| !crate::sys::pid_alive(i64::from(a))))
+    {
         return Ok(Some(p));
     }
     if let Some(h) = doors.ask {
@@ -808,7 +831,7 @@ fn peer_now(
     }
     let asked = crate::context::AskedAt::now();
     if let Some(p) = hc_path
-        && let Some(peer) = hc::get_peer(p, term)
+        && let Some(peer) = hc::get_peer(p, term, agent)
     {
         let held = doors.read.filter(|h| h.exists());
         if let Some(h) = held {
@@ -922,7 +945,7 @@ fn stop_unseen(
         return Ok(false);
     }
     let gated = match party {
-        Party::Worker(task) if peer == Peer::Gone => loadgate::pending_refusals(conn, Some(job))?
+        Party::Worker(task) if peer.is_down() => loadgate::pending_refusals(conn, Some(job))?
             .iter()
             .any(|w| w.cmd == loadgate::CMD_WORKER && w.task == *task),
         Party::Worker(_) | Party::Reviewer(_) => false,
@@ -1244,7 +1267,7 @@ pub fn wait(
             // an awaiting worker or reviewer: ended (even if already at the start), or stopped past the threshold
             if let Some((r, a, p, since)) = stop {
                 let at = *idle_since.entry(k.clone()).or_insert_with(Instant::now);
-                if p == Peer::Gone || at.elapsed() >= idle {
+                if p.is_down() || at.elapsed() >= idle {
                     // the test door between the read of the stop and the write of its note (`BANTO_DEV_WAIT_TELL_HOLD`)
                     if let Some(h) = tell_hold {
                         crate::sys::dev_hold(h);
@@ -1261,7 +1284,7 @@ pub fn wait(
             // [`tell_stop`]): a wait that lost the note to another wait does not tell it again here
             let came = match now {
                 Some(Peer::Blocked) => true,
-                Some(Peer::Gone) => explicit || (was != Some(Peer::Gone) && awaited.is_none()),
+                Some(p) if p.is_down() => explicit || (was != Some(p) && awaited.is_none()),
                 Some(p) => explicit && was.is_some() && was != Some(p),
                 None => false,
             };

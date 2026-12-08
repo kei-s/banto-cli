@@ -1397,14 +1397,19 @@ impl Watch {
         }
     }
 
-    /// Copies terminal states into terms.status (only for terminals in the ledger), each with the time of its state
-    /// ([`hc::TermState::at`]), so a line that waited in the pipe does not overwrite a newer state another reader stored.
+    /// Copies terminal states into terms.status (only for terminals in the ledger; `dead` when the program in front
+    /// says the agent died), each with the time of its state ([`hc::TermState::seen`]), so a line that waited in the pipe does not overwrite a newer state another reader stored.
     fn mirror(&mut self, terms: &[hc::TermState]) -> Res<()> {
         let mut writes: Vec<(String, Peer, context::AskedAt)> = Vec::new();
         for t in terms {
             for n in t.name.iter().chain(&t.address) {
-                if self.known.contains(n) {
-                    writes.push((n.clone(), t.peer, t.at));
+                if !self.known.contains(n) {
+                    continue;
+                }
+                // the agent pid in the ledger tells a live terminal whose agent died ([`hc::TermState::seen`])
+                let agent = self.l.read(|tx| context::term_pid(tx, n))?;
+                if let Some((p, at)) = t.seen(agent) {
+                    writes.push((n.clone(), p, at));
                 }
             }
         }

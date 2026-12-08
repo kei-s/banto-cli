@@ -45,6 +45,7 @@
 // | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record); for a permission prompt, hook::prompt::record posts one waking info to the banto (its once-per-prompt mark) |
 // | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn, and delivery holds nothing more |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again (its next normal turn: hook::limited::clear drops its usage-limit mark) |
+// | PartyDie(p) | the party's agent dies quietly while its terminal stays live (a restart with hc keep leaves only the shell): no Stop hook runs and hc keeps its last status word. The wait still sees it: hc::peer_of_terminal reads Peer::Dead from hc's foreground and the agent pid in the ledger (context::term_pid, hc::agent_dead), wait.rs peer_now asks hc when the pushed state is live but that pid is not alive, and wait::worker_stopped_since takes Dead as stopped now, like gone |
 // | PartyLimit(p) | the party stops on its usage limit: hook::limited::record writes its mark (alarm::limited_key), and hc shows its terminal idle |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Limited, Came::Term and Came::Gate (a lead's wait returns for a party); the awaiting parties' usage-limit marks are read with them (wait::limited_marks, the mark of alarm::is_limited), and a party with the mark is told as limited (once per mark, wait::tell_limited, events op=limit-told), never as stopped |
@@ -258,6 +259,10 @@ module Mail {
   // a lead's wait trusts its hc events stream alone: while the stream is down it does not ask hc, so it does not see
   // a stop or end whose line it had not read (docs/decisions/20261206-wait-hc-events-push.md)
   const PUSH_NO_FALLBACK: bool
+  // a lead's wait trusts hc's status word only: a party whose agent died quietly (PartyDie) still shows its last word
+  // (working, or none with no Stop hook), so the wait never sees it (the code before
+  // docs/decisions/20261208-detect-dead-agent.md)
+  const QUIET_DEATH_UNSEEN: bool
 
   // MessageState (src/message.rs), with "none" before the post
   var st: int -> str
@@ -372,7 +377,7 @@ module Mail {
   pure val Phases = Set("none", "loop", "seen", "reread", "blocked", "land", "got", "shown")
   // the phases that hold the wait lock and return on a message
   pure val Waiting = Set("loop", "seen", "land")
-  pure val PartyStates = Set("run", "call", "stop", "gone")
+  pure val PartyStates = Set("run", "call", "stop", "gone", "dead")
   pure val ReadStates = Set("none", "asked", "old", "oldnew", "new", "line", "lineold", "moved")
 
   def unreadTo(r: str): Set[int] = M.filter(m => rcpt.get(m) == r and st.get(m) == "unread")
@@ -425,10 +430,10 @@ module Mail {
   def killedOwed(r: str): bool = owesWait(r) and wspan.get(r) == "open" and not(wlock.get(r))
   // (PUSH_NO_FALLBACK: nothing while its events stream is down)
   def sees(p: str): bool = (ev or not(PUSH_NO_FALLBACK)) and (
-    (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)))
+    (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)) and not(QUIET_DEATH_UNSEEN and pst.get(p) == "dead"))
     or (STALE_GONE and p == "worker" and pst.get(p) == "gone")
     or (IDLE_IN_CALL and pst.get(p) == "call")
-    or (rd.get(p) == "moved" and Set("stop", "gone").contains(pst.get(p))))
+    or (rd.get(p) == "moved" and Set("stop", "gone", "dead").contains(pst.get(p))))
 
   action keepMsgs = all { st' = st, inCtx' = inCtx }
   action keepWait = all { wph' = wph, wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync }
@@ -969,11 +974,13 @@ module Mail {
   action PartyStop(p: str): bool = partyStep(p, Set("run"), "stop", true)
   // it stops on its usage limit: hc shows it idle, and it goes on by itself when the limit ends (PartyRun)
   action PartyLimit(p: str): bool = limitStep(p, Set("run"), "stop", true, true)
-  action PartyGone(p: str): bool = partyStep(p, Set("run", "call", "stop"), "gone", true)
+  action PartyGone(p: str): bool = partyStep(p, Set("run", "call", "stop", "dead"), "gone", true)
+  // its agent dies quietly: the terminal stays live with only the shell, and hc keeps its last status word
+  action PartyDie(p: str): bool = partyStep(p, Set("run", "call"), "dead", true)
   // an event that needs no hand: an idle within a tool call, the end of its own verify, a gate step run again
   action PartyCall(p: str): bool = partyStep(p, Set("run"), "call", false)
   // the call ends, or the lead started it again after the wait returned for its stop
-  action PartyRun(p: str): bool = all { not(pnew.get(p)), partyStep(p, Set("call", "stop"), "run", false) }
+  action PartyRun(p: str): bool = all { not(pnew.get(p)), partyStep(p, Set("call", "stop", "dead"), "run", false) }
   // the lead runs bnt worker again for the ended worker (it read next) and the gate refuses it: the end is no longer
   // new, and the wait waits for the gate (GateWait in spec/Slots.qnt) instead of returning for the end. It stays
   // gone; at most once per end, so it is not a counted event
@@ -1080,7 +1087,7 @@ module Mail {
 
   action partySteps: bool = {
     nondet p = P.oneOf()
-    any { PartyStop(p), PartyLimit(p), PartyGone(p), PartyCall(p), PartyRun(p), PartyGated(p) }
+    any { PartyStop(p), PartyLimit(p), PartyGone(p), PartyDie(p), PartyCall(p), PartyRun(p), PartyGated(p) }
   }
 
   // nothing is left to do: every message is posted, delivered by its post, and not unread for a live recipient (the
@@ -1463,7 +1470,7 @@ module MailBase {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "ask", DROPS = 1, PUSH_NO_FALLBACK = false,
+    READS = "ask", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 
@@ -1715,7 +1722,7 @@ module MailLeadReadTerm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "term"))
   action step = L::step
@@ -1751,7 +1758,7 @@ module MailLeadReadSdk {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "sdk"))
   action step = L::step
@@ -1787,7 +1794,7 @@ module MailLeadWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -1821,7 +1828,7 @@ module MailWorkerReadTerm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "term"))
   action step = L::step
@@ -1857,7 +1864,7 @@ module MailWorkerReadSdk {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "sdk"))
   action step = L::step
@@ -1893,7 +1900,7 @@ module MailWorkerWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -1931,7 +1938,7 @@ module MailLandWaitTermRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -1970,7 +1977,7 @@ module MailLandWaitTermNoRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -2009,7 +2016,7 @@ module MailLandWaitSdkRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -2048,7 +2055,7 @@ module MailLandWaitSdkNoRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -2090,7 +2097,7 @@ module MailLandAfter {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 }
@@ -2126,7 +2133,42 @@ module MailLeadStop {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+// a lead's wait trusts hc's status word only (the code before docs/decisions/20261208-detect-dead-agent.md): a party
+// whose agent died quietly keeps its last word, the wait never returns for it, and it ends at its limit with the death
+// new or waits past the bound
+module MailQuietDeathUnseen {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = 11,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = true,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 // the lead's Stop does not look at whether the wait its next step needs runs (the code before
@@ -2160,7 +2202,7 @@ module MailIdleUnseen {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 // a lead's wait does not read a party's usage-limit mark (the code before
@@ -2194,7 +2236,7 @@ module MailWaitIgnoresLimit {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = true,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 // a lead's wait trusts its hc events stream alone and does not ask hc while the stream is down: it misses a stop
@@ -2228,7 +2270,7 @@ module MailPushNoFallback {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = true,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = true, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2262,7 +2304,7 @@ module MailReadBeforePrint {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2296,7 +2338,7 @@ module MailUnlockBeforeReread {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2330,7 +2372,7 @@ module MailBgWaitDies {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2364,7 +2406,7 @@ module MailDeliverNoReread {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2398,7 +2440,7 @@ module MailKeptDeferred {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2432,7 +2474,7 @@ module MailNoHandBack {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2466,7 +2508,7 @@ module MailLateSend {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2500,7 +2542,7 @@ module MailSlowWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2535,7 +2577,7 @@ module MailWaitSkipsSent {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2569,7 +2611,7 @@ module MailIdleInCall {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2603,7 +2645,7 @@ module MailWaitOnSend {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2638,7 +2680,7 @@ module MailLandBlocksOnSync {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2673,7 +2715,7 @@ module MailLandPrBlocks {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = true).*
 
 }
@@ -2708,7 +2750,7 @@ module MailLandMarksEarly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2743,7 +2785,7 @@ module MailWaitWorkerOnly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2777,7 +2819,7 @@ module MailSendGap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2812,7 +2854,7 @@ module MailRereadEarly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
 }
@@ -2847,7 +2889,7 @@ module MailSdkIgnoresWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2882,7 +2924,7 @@ module MailStaleGone {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = true,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2917,7 +2959,7 @@ module MailOldReadWins {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "wins", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "wins", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2952,7 +2994,7 @@ module MailWriteTimeCompare {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "write", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "write", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -2988,7 +3030,7 @@ module MailOldLineWins {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "line", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "line", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3022,7 +3064,7 @@ module MailBgWaitFound {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3058,7 +3100,7 @@ module MailStalls {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3093,7 +3135,7 @@ module MailSendWhileLimited {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3127,7 +3169,7 @@ module MailMarkStays {
     MARK_STAYS = true,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3161,7 +3203,7 @@ module MailDeadSentSilent {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3195,7 +3237,7 @@ module MailNoBlockedAlarm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3231,7 +3273,7 @@ module MailPushCap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3265,7 +3307,7 @@ module MailNoCap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3299,7 +3341,7 @@ module MailNoCapTell {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3333,7 +3375,7 @@ module MailTellNoMark {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
 
@@ -3367,6 +3409,6 @@ module MailBgWaitLost {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }

@@ -594,8 +594,9 @@ fn deliver_inner(
             return Ok(d);
         }
     };
+    let agent = l.read(|tx| context::term_pid(tx, &term))?;
     let asked = context::AskedAt::now();
-    let live = hc::get_peer(&path, &term);
+    let live = hc::get_peer(&path, &term, agent);
     if let Some(p) = live {
         l.write_quiet(|tx| store_status(tx, &term, p, asked))?;
     }
@@ -604,11 +605,13 @@ fn deliver_inner(
         None => Delivery::Deferred("hc get did not answer and the ledger has no state".into()),
         Some(Peer::Working) => Delivery::Working { term: term.clone() },
         Some(Peer::Blocked) => Delivery::Blocked { term: term.clone() },
-        Some(Peer::Gone) => Delivery::Gone {
+        // an agent that died in its live terminal: nothing is sent into the shell, and the stale notice comes as early
+        // as for an ended terminal
+        Some(Peer::Gone | Peer::Dead) => Delivery::Gone {
             term: Some(term.clone()),
         },
         // the recipient is a role, started on the kind of the config (a terminal banto is not sent to)
-        Some(p) => {
+        Some(p @ (Peer::Idle | Peer::Done | Peer::Other)) => {
             let kind = crate::config::Config::load(env).agent_kind(env)?;
             let (d, sent) = send(l, env, &path, &term, p, messages, kind)?;
             record_all(l, &sent, peer, &d)?;
@@ -767,7 +770,8 @@ fn send(
     // the turn ended (done) between seeing idle and the send, and so on: read the state again, and when not working, send
     // once without --if (reading the messages again after that hc get)
     if out == SendOutcome::Mismatch && peer == Peer::Idle {
-        out = match hc::get_peer(path, &term) {
+        let agent = l.read(|tx| context::term_pid(tx, &term))?;
+        out = match hc::get_peer(path, &term, agent) {
             Some(Peer::Done | Peer::Other) => {
                 messages = unsent(l, &messages)?;
                 if messages.is_empty() {
@@ -776,8 +780,8 @@ fn send(
                 hc::send_plain(path, &term, &wake_text(&messages))
             }
             Some(Peer::Blocked) => SendOutcome::Blocked,
-            Some(Peer::Gone) => SendOutcome::Gone,
-            _ => SendOutcome::Mismatch,
+            Some(Peer::Gone | Peer::Dead) => SendOutcome::Gone,
+            Some(Peer::Idle | Peer::Working) | None => SendOutcome::Mismatch,
         };
     }
     let d = match out {
