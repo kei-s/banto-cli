@@ -653,6 +653,18 @@ fn worker_terminal_name_over_hc_limit_is_refused_and_makes_nothing() {
     assert_eq!(s.hc_run_count(), 1);
 }
 
+/// With REVIEW: yes the reviewer's name (`-reviewer`, 9 more) must fit too: a task of 14 fits only for the worker
+#[test]
+fn worker_with_review_refuses_a_task_whose_reviewer_name_does_not_fit() {
+    let s = lab("repo");
+    let task = "a".repeat(14);
+    let o = start_worker(&s, &task, &brief("true", "none", "yes", None));
+    assert_ne!(o.code, 0, "{}", o.stderr);
+    assert!(!wt(&s, &task).exists());
+    assert_eq!(s.hc_run_count(), 0);
+    assert_eq!(task_rows(&s), 0);
+}
+
 /// Answers the trust dialog with down, then enter once "Yes" shows selected: both before a state shows (starting), and
 /// when hc shows blocked (msg "trust this folder") during the dialog as the real Claude Code 2.1.326 reports
 #[test]
