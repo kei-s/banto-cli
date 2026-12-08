@@ -160,6 +160,8 @@ fn post_from_lead(
     let lang = crate::config::Config::load(env).user_lang(env).lang;
     let slip = crate::langcheck::likely_wrong_lang(&lang, &body)
         || crate::langcheck::title_wrong_lang(&lang, &body);
+    // a link the user cannot open (a relative path or URL) only warns too
+    let relative = crate::langcheck::relative_links(&body);
     let r = l.write(|tx| {
         let out = lead_post_tx(tx, &job, kind.kind(), &body, &cands, wake)?;
         if slip && matches!(out.0.posted, Posted::New(_)) {
@@ -184,6 +186,12 @@ fn post_from_lead(
     let (mut r, added) = r;
     if slip {
         eprintln!("{}", crate::langcheck::warning_line(kind.kind(), &lang));
+    }
+    if !relative.is_empty() {
+        eprintln!(
+            "{}",
+            crate::langcheck::relative_link_warning(kind.kind(), &relative)
+        );
     }
     if !added.is_empty() {
         let ids: Vec<String> = added.iter().map(|i| crate::backlog::fmt_id(*i)).collect();
