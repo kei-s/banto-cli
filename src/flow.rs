@@ -34,7 +34,7 @@ pub const ASK_PR: &str = "pr-create";
 pub const ASK_MERGE: &str = "main-merge";
 pub const ASK_DISCARD: &str = "data-delete";
 
-const EV_MERGE: &str = "merge";
+pub(crate) const EV_MERGE: &str = "merge";
 pub const EV_CLEANUP: &str = "cleanup";
 pub(crate) const EV_PR: &str = "pr";
 pub const EV_AUTOMERGE: &str = "automerge";

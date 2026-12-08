@@ -712,13 +712,11 @@ fn next_in_local_repo_points_to_merge_to_base() {
     r.approve("merge");
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: merge-base"), "{}", o.stdout);
-    let next = o
-        .stdout
-        .lines()
-        .find(|l| l.starts_with(names::NEXT_MARK))
-        .unwrap_or_default();
+    let next = next_line(&o);
+    assert!(next.contains("bnt merge --to-base"), "{}", o.stdout);
+    // land merges into the base and ends without waiting: not the background form
     assert!(
-        next.contains("bnt land --timeout 1800") && next.contains("bnt merge --to-base"),
+        next.contains(&land_cmd()) && !next.contains(BG_MARK),
         "{}",
         o.stdout
     );
@@ -741,6 +739,65 @@ fn next_in_local_repo_points_to_merge_to_base() {
     let o = lead_next(&r);
     assert!(o.stdout.starts_with("Phase: final-ready"), "{}", o.stdout);
     assert!(!o.stdout.contains("--to-base"), "{}", o.stdout);
+}
+
+/// The `Next:` line of an output (the last one)
+fn next_line(o: &Out) -> String {
+    o.stdout
+        .lines()
+        .rfind(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// `bnt land` in any form
+fn land_cmd() -> String {
+    format!("{} {}", names::BIN, names::LAND_CMD)
+}
+
+/// The mark of the background form of `bnt land` and `bnt wait` (their long limit)
+const BG_MARK: &str = "--timeout 1800";
+
+/// final-ready: before the integration verify passed land waits for it (background); once it passed after the last
+/// merge, land ends at once with the final draft (or stops for the PR text), so next gives the foreground run
+#[test]
+fn final_ready_runs_land_in_the_foreground_once_the_integration_verify_passed() {
+    let r = Repo::new();
+    r.merged_task("t1");
+    let o = lead_next(&r);
+    assert!(o.stdout.starts_with("Phase: final-ready"), "{}", o.stdout);
+    assert!(
+        next_line(&o).contains(&format!("{} {BG_MARK}", land_cmd())),
+        "{}",
+        o.stdout
+    );
+
+    r.verify_integration();
+    let o = lead_next(&r);
+    assert!(o.stdout.starts_with("Phase: final-ready"), "{}", o.stdout);
+    let next = next_line(&o);
+    assert!(
+        next.contains(&land_cmd()) && !next.contains(BG_MARK),
+        "{}",
+        o.stdout
+    );
+}
+
+/// approved: land runs automerge enable and, with auto-merge on, stops with hold at once: the foreground run
+#[test]
+fn approved_runs_land_in_the_foreground() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    r.approve("merge");
+    let o = lead_next(&r);
+    assert!(o.stdout.starts_with("Phase: approved"), "{}", o.stdout);
+    let next = next_line(&o);
+    assert!(
+        next.contains(&land_cmd()) && !next.contains(BG_MARK),
+        "{}",
+        o.stdout
+    );
 }
 
 // ---------------------------------------------------------------- cleanup
@@ -4222,6 +4279,26 @@ fn land_stops_before_the_pr_without_title_and_file() {
         r.gh_calls()
     );
     assert_eq!(r.job_col("pr_url"), None);
+    // the integration verify passed: land with the text ends at once, so the step is the foreground run
+    let next = next_line(&o);
+    assert!(
+        next.contains(&format!("{} --title", land_cmd())) && !next.contains(BG_MARK),
+        "{}",
+        o.stdout
+    );
+    let body = r.dir().join("body.md");
+    std::fs::write(&body, "what and why\n").unwrap();
+    let f = body.display().to_string();
+    let o = run(
+        &mut land(&r, &["--title", "feat: add t1", "--file", &f]),
+        None,
+    );
+    o.ok();
+    assert!(
+        r.gh_calls().iter().any(|c| c.starts_with("pr create")),
+        "{:?}",
+        r.gh_calls()
+    );
 }
 
 /// A task whose VERIFY fails: land stops (exit 17) with the rework as the next step and does not merge it
