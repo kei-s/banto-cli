@@ -211,7 +211,11 @@ fn lead_stop_passes_while_a_wait_runs() {
 fn lead_stop_passes_after_a_wait_or_land_returned() {
     let s = lead_owes_land();
     kill_wait(running_wait(&s));
-    run(s.lead().args(["wait", "--message", "--timeout", "0.5"]), None).fails(16);
+    run(
+        s.lead().args(["wait", "--message", "--timeout", "0.5"]),
+        None,
+    )
+    .fails(16);
     assert_eq!(block_reason(&lead_stop(&s, false)), None);
     kill_wait(running_wait(&s));
     run(s.lead().args([names::LAND_CMD, "--timeout", "0.5"]), None);

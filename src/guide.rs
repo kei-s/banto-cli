@@ -695,7 +695,9 @@ fn ledger_held(conn: &Connection, job: &str) -> Res<HeldWorkers> {
             )
             .optional()?
             .flatten();
-        if status.as_deref().and_then(context::TermStatus::read) == Some(context::TermStatus::Blocked) {
+        if status.as_deref().and_then(context::TermStatus::read)
+            == Some(context::TermStatus::Blocked)
+        {
             held.insert(key, Held::Permission(term));
         }
     }
