@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn find_tool_falls_back_to_path_then_none() {
-        let tmp = std::env::temp_dir().join(format!("bnt-find-tool-{}", std::process::id()));
+        let tmp = crate::testdir::TestDir::new("find-tool");
         let bin = tmp.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let ps = bin.join("ps");
@@ -259,7 +259,6 @@ mod tests {
         let cands = [PathBuf::from("/no/such/ps")];
         let got = find_tool("ps", &cands, Some(bin.as_os_str()));
         let none = find_tool("ps", &cands, None);
-        let _ = fs::remove_dir_all(&tmp);
         assert_eq!(got, Some(ps));
         assert_eq!(none, None);
     }

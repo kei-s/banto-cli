@@ -366,20 +366,11 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     /// A throwaway folder under the system temp folder, removed on drop.
-    struct Scratch(PathBuf);
+    struct Scratch(crate::testdir::TestDir);
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let p = std::env::temp_dir().join(format!(
-                "bnt-briefcheck-{name}-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir_all(&p).unwrap();
-            Scratch(p)
+            Scratch(crate::testdir::TestDir::new(&format!("briefcheck-{name}")))
         }
 
         fn write(&self, rel: &str, body: &str) -> PathBuf {
@@ -387,12 +378,6 @@ mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(&p, body).unwrap();
             p
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

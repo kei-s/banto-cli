@@ -568,14 +568,9 @@ impl Drop for Seat {
 mod tests {
     use super::*;
 
-    fn tmp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "bnt-slotq-{}-{}",
-            std::process::id(),
-            timefmt::now_ms()
-        ));
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// Declared first in a test, so it is dropped after the seats (a seat's drop writes into the queue folder).
+    fn tmp() -> crate::testdir::TestDir {
+        crate::testdir::TestDir::new("slotq")
     }
 
     const T: Times = Times {
@@ -608,7 +603,6 @@ mod tests {
         assert!(b.reserved().unwrap().is_some());
         b.leave();
         assert!(peek(&root).unwrap().is_empty());
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// A kept seat turns into a reservation, and joining again with the same name reuses it.
@@ -629,6 +623,5 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].key, ka);
         assert_eq!(v[1].key, "job-b/integration (verify)");
-        let _ = fs::remove_dir_all(&root);
     }
 }
