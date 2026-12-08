@@ -661,6 +661,7 @@ fn claude_pid_skips_wrapping_shell() {
             "\"$0\" hook session-start; exit $?",
             env!("CARGO_BIN_EXE_bnt"),
         ]);
+    s.track_children(&mut c);
     run(
         &mut c,
         Some(&input(&json!({"session_id": "S1", "source": "startup"}))),

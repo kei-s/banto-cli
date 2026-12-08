@@ -2484,6 +2484,7 @@ fn banto_install_skip(r: &Repo, sha: &str) -> Out {
         .args(["self", "install", "--first-install", "--repo"])
         .arg(r.repo())
         .args(["--sha", sha, "--skip-contained"]);
+    r.s.track_children(&mut c);
     run(&mut c, None)
 }
 
