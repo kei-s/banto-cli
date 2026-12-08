@@ -744,6 +744,51 @@ impl Sandbox {
         assert_eq!(o.code, 0, "{}", o.stderr);
     }
 
+    /// Makes every `hc run` of the fake hc play the SessionStart hook of the started agent: `bnt hook session-start` with
+    /// the role variables, the `BANTO_BIND` of the started command, and the input `{session_id, source}` (plus
+    /// `permission_mode` when `mode` is given).
+    pub fn session_start_on_run(
+        &self,
+        role: &str,
+        job: &str,
+        task: Option<&str>,
+        sid: &str,
+        source: &str,
+        mode: Option<&str>,
+    ) {
+        let mode = mode
+            .map(|m| format!(r#","permission_mode":"{m}""#))
+            .unwrap_or_default();
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case $a in {bv}=*) b=${{a#*=}} ;; esac; done\nprintf '%s' '{{\"session_id\":\"{sid}\",\"source\":\"{source}\"{mode}}}' | env -i HOME='{home}' {root}='{rootv}' {role_v}={role} {job_v}='{job}' {task_v}='{task}' {bv}=\"$b\" '{bnt}' hook session-start >/dev/null 2>&1\n",
+            bv = names::env_var("BIND"),
+            home = self.dir.display(),
+            root = names::env_var("ROOT"),
+            rootv = self.root().display(),
+            role_v = names::env_var("ROLE"),
+            job_v = names::env_var("JOB"),
+            task_v = names::env_var("TASK"),
+            task = task.unwrap_or_default(),
+            bnt = env!("CARGO_BIN_EXE_bnt"),
+        );
+        let p = self.dir.join("hc-on-run");
+        std::fs::write(&p, script).unwrap();
+        make_executable(&p);
+    }
+
+    /// Writes an empty conversation record of claude session `sid` for the work folder `cwd`, where claude keeps it
+    /// (`$HOME/.claude/projects/<cwd with every character other than letters and digits turned into ->/<sid>.jsonl`).
+    pub fn write_transcript(&self, cwd: &Path, sid: &str) {
+        let name: String = cwd
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let d = self.dir.join(".claude/projects").join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{sid}.jsonl")), "{}\n").unwrap();
+    }
+
     /// Makes the command log each redelivery child it starts and ends to `redeliver.log` (a dev build switch).
     pub fn trace_redeliver<'a>(&self, c: &'a mut Command) -> &'a mut Command {
         c.env(names::env_var(names::DEV), "1").env(

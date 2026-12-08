@@ -428,11 +428,28 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
             let root = env.state_root()?;
             match Ledger::open_existing(&root)? {
                 Some(mut l) => {
-                    let pid = crate::agent::caller_pid(crate::agent::running(env), env);
+                    let kind = crate::agent::running(env);
+                    let pid = crate::agent::caller_pid(kind, env);
+                    // a resumed session may keep its saved permission mode: compare with the mode bnt launches with
+                    let mode = match input_str(input, "permission_mode") {
+                        None => context::ModeSeen::Unknown,
+                        Some(m) if m == crate::agent::profile(kind).auto_mode => {
+                            context::ModeSeen::Same
+                        }
+                        Some(m) => context::ModeSeen::Other(m),
+                    };
                     l.write_quiet(|tx| {
                         // A new or resumed session: the turn goes on
                         clear_turn_end(tx, bind)?;
-                        context::bind_session(tx, bind, sid, source, env.get(HC_TERMINAL_VAR), pid)
+                        context::bind_session(
+                            tx,
+                            bind,
+                            sid,
+                            source,
+                            env.get(HC_TERMINAL_VAR),
+                            pid,
+                            mode,
+                        )
                     })?;
                     Ok(None)
                 }

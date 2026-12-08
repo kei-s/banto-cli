@@ -1643,6 +1643,46 @@ fn reopen_rebuilds_a_terminal_with_only_a_shell() {
     );
 }
 
+/// A terminal lead whose agent died (only the shell left, its claude pid gone) is reopened on its saved session:
+/// `--resume <session>` in the new terminal of the same name, and the session binds again
+#[test]
+fn reopen_resumes_the_saved_session_of_a_dead_lead() {
+    let s = seeded_lc("none");
+    s.set_screen(LEAD_TERM, "user@host ~ % \n");
+    s.set_foreground(
+        LEAD_TERM,
+        &serde_json::json!({"name": "zsh", "pid": 1, "argv": ["/bin/zsh", "-l"]}),
+    );
+    set_term_pid(&s, LEAD_TERM, dead_pid());
+    let repo: Option<String> = s
+        .db()
+        .query_row("SELECT repo FROM jobs WHERE name=?1", [JOB], |r| r.get(0))
+        .unwrap();
+    let cwd = repo
+        .map(PathBuf::from)
+        .unwrap_or_else(|| s.root().join(names::JOBS_DIR).join(JOB));
+    std::fs::create_dir_all(&cwd).unwrap();
+    s.write_transcript(&cwd, SID);
+    s.session_start_on_run("lead", JOB, None, SID, "resume", Some("auto"));
+    run(fore(&s).args(["reopen", JOB]), None).ok();
+    assert_eq!(s.hc_run_count(), 1);
+    assert_eq!(run_name(&s), LEAD_TERM);
+    let a = s.hc_run_args(0);
+    assert!(
+        a.windows(2).any(|w| w[0] == "--resume" && w[1] == SID),
+        "{a:?}"
+    );
+    let sid: Option<String> = s
+        .db()
+        .query_row(
+            "SELECT session_id FROM terms WHERE name=?1",
+            [LEAD_TERM],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sid.as_deref(), Some(SID));
+}
+
 /// A Claude Code that is alive but hides its input box (a panel such as /model) is not taken for a shell: reopen refuses
 /// it and stops nothing.
 #[test]

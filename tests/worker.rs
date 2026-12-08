@@ -4720,6 +4720,92 @@ fn worker_relaunches_when_its_agent_died_in_live_terminal() {
     assert_eq!(s.hc_run_count(), runs + 1, "{}", o.stdout);
 }
 
+/// A worker whose agent died, bound to a session whose conversation record is in its worktree (with `transcript`), with
+/// the next `hc run` playing the SessionStart of a resume of that session in permission mode `mode`; returns the number
+/// of `hc run`s before `bnt worker`
+fn dead_worker_with_saved_session(s: &Sandbox, transcript: bool, mode: &str) -> usize {
+    start_worker(s, T, &brief("true", "none", "no", None)).ok();
+    s.session_start(
+        "worker",
+        JOB,
+        Some(T),
+        &s.bind_of("bnt-demox-t1"),
+        WORKER_SID,
+    );
+    kill_worker_agent_quietly(s);
+    if transcript {
+        s.write_transcript(&wt(s, T), WORKER_SID);
+    }
+    s.session_start_on_run("worker", JOB, Some(T), WORKER_SID, "resume", Some(mode));
+    s.hc_run_count()
+}
+
+fn bound_session(s: &Sandbox) -> Option<String> {
+    s.db()
+        .query_row(
+            "SELECT session_id FROM terms WHERE name='bnt-demox-t1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// bnt worker continues the saved session of a worker whose agent died: one new terminal of the same name, with
+/// `--resume <session>` (never `--fork-session`) and the role's usual arguments, and the session binds again
+#[test]
+fn worker_whose_agent_died_resumes_its_saved_session() {
+    let s = lab("scratch");
+    let runs = dead_worker_with_saved_session(&s, true, "auto");
+    run(herd(&s).args(["worker", T]), None).ok();
+    assert_eq!(s.hc_run_count(), runs + 1);
+    let a = s.hc_run_args(runs);
+    assert!(
+        a.windows(2)
+            .any(|w| w[0] == "--resume" && w[1] == WORKER_SID),
+        "{a:?}"
+    );
+    assert!(!a.iter().any(|x| x == "--fork-session"), "{a:?}");
+    assert!(
+        a.windows(2)
+            .any(|w| w[0] == "--permission-mode" && w[1] == "auto"),
+        "{a:?}"
+    );
+    assert!(
+        a.windows(2)
+            .any(|w| w[0] == "--name" && w[1] == "bnt-demox-t1"),
+        "{a:?}"
+    );
+    assert_eq!(bound_session(&s).as_deref(), Some(WORKER_SID));
+}
+
+/// Without the conversation record of the saved session, a worker whose agent died starts a new session
+#[test]
+fn worker_whose_agent_died_without_its_record_starts_fresh() {
+    let s = lab("scratch");
+    let runs = dead_worker_with_saved_session(&s, false, "auto");
+    run(herd(&s).args(["worker", T]), None).ok();
+    assert_eq!(s.hc_run_count(), runs + 1);
+    let a = s.hc_run_args(runs);
+    assert!(!a.iter().any(|x| x == "--resume"), "{a:?}");
+}
+
+/// A resumed session that comes back in another permission mode does not bind; the worker is started again as a new
+/// session
+#[test]
+fn worker_resumed_in_another_mode_starts_fresh() {
+    let s = lab("scratch");
+    let runs = dead_worker_with_saved_session(&s, true, "default");
+    let mut c = herd(&s);
+    c.env(names::env_var("TRUST_WAIT_MS"), "3000")
+        .args(["worker", T]);
+    run(&mut c, None).ok();
+    assert_eq!(s.hc_run_count(), runs + 2);
+    assert!(s.hc_run_args(runs).iter().any(|x| x == "--resume"));
+    let a = s.hc_run_args(runs + 1);
+    assert!(!a.iter().any(|x| x == "--resume"), "{a:?}");
+    assert_ne!(bound_session(&s).as_deref(), Some(WORKER_SID));
+}
+
 /// A worker whose agent lives (the claude pid in the ledger is alive) is awake even with another program in front
 #[test]
 fn worker_with_live_agent_and_other_program_in_front_is_awake() {

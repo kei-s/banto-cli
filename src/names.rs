@@ -314,6 +314,9 @@ pub const SDK_HOST_SUBSCRIPTIONS_ARG: &str = "--subscriptions";
 /// The argument that goes past the load gate (`--force`; no value; start, worker and queue next). Going past is
 /// recorded in events.
 pub const FORCE_FLAG: &str = "force";
+/// The flag of `bnt worker` that starts a new session for a worker whose agent died (without it, its saved session is
+/// resumed when it can be)
+pub const FRESH_FLAG: &str = "fresh";
 /// The flag of `bnt banto register` and `bnt banto start --sdk` that takes over the registration of another live
 /// banto (no value; without it, exit 7).
 pub const TAKE_OVER_FLAG: &str = "take-over";

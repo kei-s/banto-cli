@@ -55,6 +55,10 @@ const EXE: &str = "claude";
 pub const PERMISSION_MODE_ARG: &str = "--permission-mode";
 pub const PERMISSION_MODE_AUTO: &str = "auto";
 
+/// The claude argument that continues a saved session by its ID (the same ID goes on; bnt never adds `--fork-session`,
+/// which would give it a new one).
+pub const RESUME_ARG: &str = "--resume";
+
 /// The env (`K=V`) that turns off the input suggestion (the grey text in the input box) of each claude `bnt` starts.
 /// Claude Code reads it before the setting `promptSuggestionEnabled`.
 pub const NO_PROMPT_SUGGESTION: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false";

@@ -107,6 +107,7 @@ pub(super) fn cmd_dev(rest: &[String], env: &Env) -> Res<()> {
                         a.val("source").unwrap_or("startup"),
                         a.val("hc-term"),
                         None,
+                        context::ModeSeen::Unknown,
                     )?)),
                     None => Ok(None),
                 }

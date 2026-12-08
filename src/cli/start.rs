@@ -306,6 +306,7 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         mcp: allow.mcp,
         web: allow.web,
         artifact: allow.artifact,
+        resume: None,
     };
     // a lead on surface sdk starts in the Agent SDK host (it shows no trust prompt, so there is nothing to wait for)
     let sdk = surface == crate::limits::SURFACE_SDK;
@@ -359,6 +360,7 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         out,
         term,
         answered,
+        started,
     } = lifecycle::reopen_launch(env, &mut l, &ctx, target, body.as_deref())?;
     let rule = match out.rule {
         Rule::T9 => "held → active",
@@ -379,6 +381,9 @@ pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
         | Rule::T14) => unreachable!("reopen made {r}"),
     };
     println!("Restarted: {} (lead {term}. {rule})", out.job.name);
+    if let Some(x) = started.line() {
+        println!("{x}");
+    }
     for x in lifecycle::reopen_overlap_notice(&out.overlaps) {
         println!("{x}");
     }
