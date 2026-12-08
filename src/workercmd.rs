@@ -286,7 +286,15 @@ fn run_worker(
             message::event(tx, Some(&r.name), &ctx.actor(), "note", &d).map(|_| ())
         });
     }
-    let forced = gated?;
+    // the lead need not watch the gate: a background wait runs this worker again when the gate opens
+    let forced = gated.map_err(|mut f| {
+        f.fix = format!(
+            "{}. Or {} once: when the gate opens and your turn comes, it runs {BIN} {gate_cmd} again (a foreground wait does not run it; it returns Got: the gate opened)",
+            f.fix,
+            wait::bg_step("")
+        );
+        f
+    })?;
     crate::agent::bin(agent, env)?;
     crate::agent::gate_ready(agent, env)?;
     if let Some((g, why)) = &forced {
@@ -1703,9 +1711,15 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         }
         Some(Came::Sending) => {
             out.push(format!("Not yet: {SENDING_NOW}"));
-            out.extend(hand(format!(
-                "read them with {BIN} inbox, then {BIN} wait again"
-            )));
+            let again = format!("read them with {BIN} inbox, then {BIN} wait again");
+            out.push(if lead {
+                format!(
+                    "For these messages: {again} with the same arguments (in the background: --timeout {})",
+                    wait::BG_TIMEOUT_S
+                )
+            } else {
+                format!("{NEXT_MARK}{again}")
+            });
             Err(Fail::new(
                 Code::Later,
                 "a delivery was handling messages when the wait began",

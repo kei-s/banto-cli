@@ -446,10 +446,15 @@ impl Land<'_> {
                     .iter()
                     .any(|w| w.cmd == crate::loadgate::CMD_WORKER && w.task == task)
                 {
-                    return stop(
+                    let mut s = Stop::new(
                         land_why::GATE_WAIT,
                         format!("{BIN} worker {task} was refused at the gate (load or free space)"),
                     );
+                    s.lines.push(format!(
+                        "When the gate opens and your turn comes, a background wait runs {BIN} worker {task} again; if it starts, the wait keeps waiting and its next return begins with the Ran: line"
+                    ));
+                    s.next = Some(wait::bg_step(""));
+                    return Ok(Some(End::Stop(s)));
                 }
                 stop(
                     land_why::LATER_WAVE,
@@ -1128,6 +1133,9 @@ impl Land<'_> {
             }
             Ok(End::Sending) => {
                 out.push(format!("{NOT_YET_MARK}{SENDING_NOW}"));
+                out.push(format!(
+                    "{NEXT_MARK}read them with {BIN} inbox, then {again}"
+                ));
                 Err(Fail::new(
                     Code::Later,
                     "a delivery was handling messages when the land began",

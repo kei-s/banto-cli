@@ -172,6 +172,8 @@ scripts/test-changed none
 scripts/test-changed.map none
 scripts/perf-status none
 scripts/latency none
+# the guide reads measurement (run by hand on the real logs): tests/guide_reads.rs runs it on a fixture
+scripts/guide-reads guide_reads
 
 # The Quint models, their map and their checks: scripts/spec-changed (run after the tests) checks the models a change
 # touches, mise run spec and spec-verify check them all (mise run lint runs the map check); no test does
