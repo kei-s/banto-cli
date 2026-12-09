@@ -1,4 +1,4 @@
-//! `bnt-stats [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--cache] [--json|--brief]`.
+//! `bnt-stats [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--cache|--tokens [--split <when>]] [--json|--brief]`.
 //! A separate bin of the same crate (`src/bin/bnt-stats.rs`): it opens the ledger read-only ([`open_read_only`]), so it
 //! cannot write by construction. [`inbox_brief_line`] stays for `bnt inbox`.
 //!
@@ -41,8 +41,17 @@
 //!     [`GAP_SHORT_MS`], up to [`GAP_LONG_MS`], over it)
 //!   - top_tools: the last tool call of the turn before a miss (Bash with the first two words of its command), the
 //!     [`CACHE_TOP_TOOLS`] most common
+//! - `--tokens` counts token use per role and per job instead, from the same sessions as `--cache` (the job is the job
+//!   column of convs and term_sessions; the banto has none):
+//!   - sessions and not_found: as `--cache` (every recorded session, not only those with turns in the period)
+//!   - turns, input, cache_write, cache_read, output: the assistant turns of the main conversation whose answer is in
+//!     the period, and their usage; total is the sum of the four. jobs: the distinct jobs with such turns
+//!   - per job: the same sums per job and role (lead, worker, reviewer)
+//!   - `--split <when>` (a local `YYYY-MM-DD`, a local `YYYY-MM-DDTHH:MM`, or a version whose first install ok line in
+//!     the release history gives the time) counts the turns answered before it and the rest apart: per role the sums,
+//!     the total per job (total / jobs) and its change in percent (null when a side has no job)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OpenFlags, params};
@@ -58,7 +67,9 @@ use crate::error::{install_panic_fix, print_fail_as};
 use crate::handoff::OP_MEMO;
 use crate::jsonout;
 use crate::ledger::{self, Ledger};
-use crate::names::{BANTO_HANDOFF_EVENT, BIN, STATS_BIN, STATS_BRIEF_LABEL};
+use crate::names::{
+    BANTO_HANDOFF_EVENT, BIN, RELEASES_HISTORY, RELEASES_REL, STATS_BIN, STATS_BRIEF_LABEL,
+};
 use crate::workers::{INTEGRATION, OP_REWORK_ANSWER};
 
 /// Counts per task.
@@ -666,61 +677,98 @@ impl CacheCount {
     }
 }
 
-/// The sessions bnt recorded: session_id → (role, work folder when known). convs has the work folder; term_sessions
-/// has every session each terminal has had. The ui role has no conversation of its own and is not counted.
-fn recorded_sessions(conn: &Connection) -> Res<BTreeMap<String, (RoleKind, Option<PathBuf>)>> {
+/// A session bnt recorded: its role, its work folder when known, and its job (None for the banto).
+struct Session {
+    role: RoleKind,
+    cwd: Option<PathBuf>,
+    job: Option<String>,
+}
+
+/// The sessions bnt recorded, by session_id. convs has the work folder; term_sessions has every session each terminal
+/// has had. The ui role has no conversation of its own and is not counted.
+fn recorded_sessions(conn: &Connection) -> Res<BTreeMap<String, Session>> {
     let mut m = BTreeMap::new();
-    let mut q = conn.prepare("SELECT role, session_id FROM term_sessions")?;
-    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut q = conn.prepare("SELECT role, session_id, job FROM term_sessions")?;
+    let rows = q.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
     for row in rows {
-        let (role, sid) = row?;
+        let (role, sid, job) = row?;
         if let Some(r) = Role::from_addr(&role) {
-            m.insert(sid, (r.kind(), None));
+            let s = Session {
+                role: r.kind(),
+                cwd: None,
+                job,
+            };
+            m.insert(sid, s);
         }
     }
-    let mut q = conn.prepare("SELECT role, session_id, cwd FROM convs")?;
+    let mut q = conn.prepare("SELECT role, session_id, cwd, job FROM convs")?;
     let rows = q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
         ))
     })?;
     for row in rows {
-        let (role, sid, cwd) = row?;
+        let (role, sid, cwd, job) = row?;
         if let Some(r) = RoleKind::parse(&role) {
-            m.insert(sid, (r, Some(PathBuf::from(cwd))));
+            let s = Session {
+                role: r,
+                cwd: Some(PathBuf::from(cwd)),
+                job,
+            };
+            m.insert(sid, s);
         }
     }
     Ok(m)
 }
 
-/// The cache counts per role (counted as the module doc says). Reads the conversation records; writes nothing.
+/// Calls `f` with each recorded session (except the ui role) and its turns: None when its record is not found or bnt
+/// cannot read its agent's usage. Reads the conversation records; writes nothing.
+fn each_session(
+    conn: &Connection,
+    env: &Env,
+    mut f: impl FnMut(&Session, Option<&[UsageTurn]>),
+) -> Res<()> {
+    let job_kind = Config::load(env).agent_kind(env)?;
+    for (sid, s) in recorded_sessions(conn)? {
+        let kind = match s.role {
+            RoleKind::Banto => agent::BANTO,
+            RoleKind::Lead | RoleKind::Worker | RoleKind::Reviewer => job_kind,
+            RoleKind::Ui => continue,
+        };
+        let root = agent::projects_dir(kind, env)?;
+        let turns = agent::transcript_of_session(kind, &root, s.cwd.as_deref(), &sid)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| agent::usage_turns(kind, &text));
+        f(&s, turns.as_deref());
+    }
+    Ok(())
+}
+
+/// The cache counts per role (counted as the module doc says).
 pub fn collect_cache(
     conn: &Connection,
     env: &Env,
     since: i64,
     until: i64,
 ) -> Res<BTreeMap<RoleKind, CacheCount>> {
-    let job_kind = Config::load(env).agent_kind(env)?;
     let mut out: BTreeMap<RoleKind, CacheCount> = BTreeMap::new();
-    for (sid, (role, cwd)) in recorded_sessions(conn)? {
-        let kind = match role {
-            RoleKind::Banto => agent::BANTO,
-            RoleKind::Lead | RoleKind::Worker | RoleKind::Reviewer => job_kind,
-            RoleKind::Ui => continue,
-        };
-        let c = out.entry(role).or_default();
+    each_session(conn, env, |s, turns| {
+        let c = out.entry(s.role).or_default();
         c.sessions += 1;
-        let root = agent::projects_dir(kind, env)?;
-        let turns = agent::transcript_of_session(kind, &root, cwd.as_deref(), &sid)
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| agent::usage_turns(kind, &text));
         match turns {
-            Some(t) => c.add_session(&t, since, until),
+            Some(t) => c.add_session(t, since, until),
             None => c.not_found += 1,
         }
-    }
+    })?;
     Ok(out)
 }
 
@@ -803,9 +851,367 @@ pub fn cache_table(
     o
 }
 
+/// The token sums of some turns.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokenSum {
+    pub input: i64,
+    pub cache_write: i64,
+    pub cache_read: i64,
+    pub output: i64,
+}
+
+impl TokenSum {
+    fn add(&mut self, t: &UsageTurn) {
+        self.input += t.input;
+        self.cache_write += t.cache_write;
+        self.cache_read += t.cache_read;
+        self.output += t.output;
+    }
+
+    pub fn total(&self) -> i64 {
+        self.input + self.cache_write + self.cache_read + self.output
+    }
+
+    fn json(&self) -> serde_json::Map<String, Value> {
+        [
+            ("input", self.input),
+            ("cache_write", self.cache_write),
+            ("cache_read", self.cache_read),
+            ("output", self.output),
+            ("total", self.total()),
+        ]
+        .into_iter()
+        .map(|(k, n)| (k.to_string(), json!(n)))
+        .collect()
+    }
+}
+
+/// The token counts of one role.
+#[derive(Debug, Default, Clone)]
+pub struct RoleTokens {
+    pub sessions: i64,
+    pub not_found: i64,
+    /// the jobs with turns
+    pub jobs: BTreeSet<String>,
+    pub turns: i64,
+    pub sum: TokenSum,
+}
+
+impl RoleTokens {
+    /// The total per job (None without a job).
+    fn per_job(&self) -> Option<f64> {
+        (!self.jobs.is_empty()).then(|| self.sum.total() as f64 / self.jobs.len() as f64)
+    }
+}
+
+/// The token counts of one period (or one side of a split).
+#[derive(Debug, Default, Clone)]
+pub struct Tokens {
+    pub roles: BTreeMap<RoleKind, RoleTokens>,
+    /// job → role → sums (the banto has no job)
+    pub jobs: BTreeMap<String, BTreeMap<RoleKind, TokenSum>>,
+}
+
+impl Tokens {
+    /// Counts the turns of one session whose answer is in [since, until).
+    fn add_session(&mut self, s: &Session, turns: Option<&[UsageTurn]>, since: i64, until: i64) {
+        let r = self.roles.entry(s.role).or_default();
+        r.sessions += 1;
+        let Some(turns) = turns else {
+            r.not_found += 1;
+            return;
+        };
+        for t in turns.iter().filter(|t| t.at >= since && t.at < until) {
+            r.turns += 1;
+            r.sum.add(t);
+            if let Some(job) = &s.job {
+                r.jobs.insert(job.clone());
+                self.jobs
+                    .entry(job.clone())
+                    .or_default()
+                    .entry(s.role)
+                    .or_default()
+                    .add(t);
+            }
+        }
+    }
+
+    fn role(&self, r: RoleKind) -> RoleTokens {
+        self.roles.get(&r).cloned().unwrap_or_default()
+    }
+
+    fn roles_json(&self) -> serde_json::Map<String, Value> {
+        CACHE_ROLES
+            .iter()
+            .map(|r| {
+                let t = self.role(*r);
+                let mut m = serde_json::Map::new();
+                m.insert("sessions".into(), json!(t.sessions));
+                m.insert("not_found".into(), json!(t.not_found));
+                m.insert("jobs".into(), json!(t.jobs.len()));
+                m.insert("turns".into(), json!(t.turns));
+                m.extend(t.sum.json());
+                m.insert("per_job".into(), json!(t.per_job()));
+                (r.as_str().to_string(), Value::Object(m))
+            })
+            .collect()
+    }
+
+    fn jobs_json(&self) -> Vec<Value> {
+        self.jobs
+            .iter()
+            .map(|(job, by)| {
+                let mut m = serde_json::Map::new();
+                m.insert("job".into(), json!(job));
+                for r in JOB_ROLES {
+                    let sum = by.get(&r).copied().unwrap_or_default();
+                    m.insert(r.as_str().into(), Value::Object(sum.json()));
+                }
+                Value::Object(m)
+            })
+            .collect()
+    }
+}
+
+/// The roles that have a job, in the order printed.
+const JOB_ROLES: [RoleKind; 3] = [RoleKind::Lead, RoleKind::Worker, RoleKind::Reviewer];
+
+/// Where `--split` divides the period: a turn whose answer is before `at` is before.
+pub struct Split {
+    /// as given on the command line
+    pub when: String,
+    pub at: i64,
+}
+
+/// The token counts of `--tokens`: the whole period, and its two sides when split.
+pub struct TokenReport {
+    pub all: Tokens,
+    pub split: Option<(Split, Tokens, Tokens)>,
+}
+
+/// The token counts per role and job (counted as the module doc says).
+pub fn collect_tokens(
+    conn: &Connection,
+    env: &Env,
+    since: i64,
+    until: i64,
+    split: Option<Split>,
+) -> Res<TokenReport> {
+    let mut all = Tokens::default();
+    let mut before = Tokens::default();
+    let mut after = Tokens::default();
+    each_session(conn, env, |s, turns| {
+        all.add_session(s, turns, since, until);
+        if let Some(sp) = &split {
+            before.add_session(s, turns, since, sp.at.min(until));
+            after.add_session(s, turns, sp.at.max(since), until);
+        }
+    })?;
+    Ok(TokenReport {
+        all,
+        split: split.map(|sp| (sp, before, after)),
+    })
+}
+
+/// The change of the per-job total from before to after, in percent (None when a side has no job).
+fn change_pct(before: &RoleTokens, after: &RoleTokens) -> Option<f64> {
+    let b = before.per_job().filter(|b| *b > 0.0)?;
+    Some((after.per_job()? - b) / b * 100.0)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS+HHMM` (the time of a release history line) to epoch ms.
+fn parse_history_time(s: &str) -> Option<i64> {
+    let (local, off) = s.split_at_checked(19)?;
+    let num = |t: &str| -> Option<i64> {
+        (!t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let b = local.as_bytes();
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let sign = match off.get(..1)? {
+        "+" => 1,
+        "-" => -1,
+        _ => return None,
+    };
+    if off.len() != 5 {
+        return None;
+    }
+    let off_min = num(&off[1..3])? * 60 + num(&off[3..5])?;
+    let days = days_from_civil(num(&local[0..4])?, num(&local[5..7])?, num(&local[8..10])?);
+    let secs = ((days * 24 + num(&local[11..13])?) * 60 + num(&local[14..16])?) * 60
+        + num(&local[17..19])?;
+    Some((secs - sign * off_min * 60) * 1000)
+}
+
+/// The time of the first `install` line with result `ok` for `version` in the release history text.
+fn install_time(history: &str, version: &str) -> Option<i64> {
+    history
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect::<Vec<&str>>())
+        .find(|f| f.len() >= 5 && f[1] == "install" && f[2] == version && f[4] == "ok")
+        .and_then(|f| parse_history_time(f[0]))
+}
+
+/// `--split <when>`: a local date, a local date and time, or a version installed ok (from the release history).
+fn parse_split(when: &str, env: &Env, usage: &str) -> Res<Split> {
+    let at = crate::timefmt::parse_local(when).or_else(|| {
+        let home = env.home().ok()?;
+        let text = std::fs::read_to_string(home.join(RELEASES_REL).join(RELEASES_HISTORY)).ok()?;
+        install_time(&text, when)
+    });
+    match at {
+        Some(at) => Ok(Split {
+            when: when.to_string(),
+            at,
+        }),
+        None => Err(Fail::usage(
+            format!(
+                "--split must be YYYY-MM-DD, YYYY-MM-DDTHH:MM (local time) or a version with an install ok line in \
+                 $HOME/{RELEASES_REL}/{RELEASES_HISTORY}: {when}"
+            ),
+            usage.to_string(),
+        )),
+    }
+}
+
+pub fn tokens_json(
+    conn: &Connection,
+    rep: &TokenReport,
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Res<Value> {
+    let mut m = jsonout::head(conn)?;
+    let mut t = match &rep.split {
+        None => rep.all.roles_json(),
+        Some((sp, before, after)) => {
+            let change: serde_json::Map<String, Value> = CACHE_ROLES
+                .iter()
+                .map(|r| {
+                    let c = change_pct(&before.role(*r), &after.role(*r));
+                    (r.as_str().to_string(), json!(c))
+                })
+                .collect();
+            let mut t = serde_json::Map::new();
+            t.insert("split".into(), json!(sp.when));
+            t.insert("split_at".into(), json!(sp.at));
+            t.insert("before".into(), Value::Object(before.roles_json()));
+            t.insert("after".into(), Value::Object(after.roles_json()));
+            t.insert("change".into(), Value::Object(change));
+            t
+        }
+    };
+    t.insert("jobs".into(), Value::Array(rep.all.jobs_json()));
+    m.insert("since".into(), json!(since));
+    m.insert("until".into(), json!(until));
+    m.insert("tokens".into(), Value::Object(t));
+    Ok(Value::Object(m))
+}
+
+/// A token count grouped for reading: `950`, `1.2k`, `34k`, `1.2M`, `34M`.
+fn short(n: f64) -> String {
+    let a = n.abs();
+    if a < 1_000.0 {
+        format!("{n:.0}")
+    } else if a < 10_000.0 {
+        format!("{:.1}k", n / 1_000.0)
+    } else if a < 1_000_000.0 {
+        format!("{:.0}k", n / 1_000.0)
+    } else if a < 10_000_000.0 {
+        format!("{:.1}M", n / 1_000_000.0)
+    } else {
+        format!("{:.0}M", n / 1_000_000.0)
+    }
+}
+
+fn short_i(n: i64) -> String {
+    short(n as f64)
+}
+
+/// One role line: `jobs turns; input cache-write cache-read output, total`.
+fn role_line(r: RoleKind, t: &RoleTokens) -> String {
+    format!(
+        "  {}: {} {}; {} {} {} {}, {}",
+        r.as_str(),
+        t.jobs.len(),
+        t.turns,
+        short_i(t.sum.input),
+        short_i(t.sum.cache_write),
+        short_i(t.sum.cache_read),
+        short_i(t.sum.output),
+        short_i(t.sum.total()),
+    )
+}
+
+/// The `--tokens` table for people.
+pub fn tokens_table(rep: &TokenReport, since: Option<&str>, until: Option<&str>) -> String {
+    let mut o = String::new();
+    o.push_str(&format!("Period: {}\n", period_label(since, until)));
+    let sessions: Vec<String> = CACHE_ROLES
+        .iter()
+        .map(|r| {
+            let t = rep.all.role(*r);
+            format!("{} {} {}", r.as_str(), t.sessions, t.not_found)
+        })
+        .collect();
+    o.push_str(&format!(
+        "Sessions (role sessions not-found): {}\n",
+        sessions.join(", ")
+    ));
+    const HEAD: &str = "role: jobs turns; input cache-write cache-read output, total";
+    match &rep.split {
+        None => {
+            o.push_str(&format!("Tokens ({HEAD}):\n"));
+            for r in CACHE_ROLES {
+                o.push_str(&format!("{}\n", role_line(r, &rep.all.role(r))));
+            }
+            if !rep.all.jobs.is_empty() {
+                o.push_str("\nBy job (job: lead worker reviewer totals):\n");
+                for (job, by) in &rep.all.jobs {
+                    let v: Vec<String> = JOB_ROLES
+                        .iter()
+                        .map(|r| short_i(by.get(r).copied().unwrap_or_default().total()))
+                        .collect();
+                    o.push_str(&format!("  {job}: {}\n", v.join(" ")));
+                }
+            }
+        }
+        Some((sp, before, after)) => {
+            o.push_str(&format!(
+                "Split at {} ({}); a turn answered before it is before\n",
+                sp.when,
+                crate::timefmt::local_minute(sp.at)
+            ));
+            for (name, side) in [("Before", before), ("After", after)] {
+                o.push_str(&format!("{name} ({HEAD}; per job):\n"));
+                for r in CACHE_ROLES {
+                    let t = side.role(r);
+                    let pj = t.per_job().map_or_else(|| "-".to_string(), short);
+                    o.push_str(&format!("{}; {pj}\n", role_line(r, &t)));
+                }
+            }
+            let ch: Vec<String> = CACHE_ROLES
+                .iter()
+                .map(|r| {
+                    let c = change_pct(&before.role(*r), &after.role(*r));
+                    let c = c.map_or_else(|| "-".to_string(), |c| format!("{c:+.0}%"));
+                    format!("{} {c}", r.as_str())
+                })
+                .collect();
+            o.push_str(&format!("Change of tokens per job: {}\n", ch.join(", ")));
+        }
+    }
+    o
+}
+
 /// The usage line of `bnt-stats`
 pub fn usage() -> String {
-    format!("{STATS_BIN} [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--cache] [--json|--brief]")
+    format!(
+        "{STATS_BIN} [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--cache|--tokens [--split <when>]] [--json|--brief]"
+    )
 }
 
 /// The entry of the `bnt-stats` bin. Returns the exit code (0, 2 for a usage error, 3 for no ledger or a schema
@@ -874,17 +1280,30 @@ fn cmd_stats(rest: &[String], env: &Env) -> Res<()> {
     let usage = usage();
     let a = Args::parse(
         rest,
-        &["since", "until"],
-        &["json", "brief", "cache"],
+        &["since", "until", "split"],
+        &["json", "brief", "cache", "tokens"],
         &usage,
     )?;
     no_args(&a.pos, &usage)?;
-    if a.has("brief") && (a.has("json") || a.has("cache")) {
+    if a.has("brief") && (a.has("json") || a.has("cache") || a.has("tokens")) {
         return Err(Fail::usage(
-            "--brief cannot be used with --json or --cache",
+            "--brief cannot be used with --json, --cache or --tokens",
             usage,
         ));
     }
+    if a.has("cache") && a.has("tokens") {
+        return Err(Fail::usage(
+            "--cache and --tokens cannot be used together",
+            usage,
+        ));
+    }
+    if a.val("split").is_some() && !a.has("tokens") {
+        return Err(Fail::usage("--split needs --tokens", usage));
+    }
+    let split = a
+        .val("split")
+        .map(|w| parse_split(w, env, &usage))
+        .transpose()?;
     let day = |k: &str| -> Res<Option<(String, i64)>> {
         match a.val(k) {
             None => Ok(None),
@@ -916,6 +1335,14 @@ fn cmd_stats(rest: &[String], env: &Env) -> Res<()> {
     );
     let mut l = open_read_only(env)?;
     let out = l.read(|tx| {
+        if a.has("tokens") {
+            let rep = collect_tokens(tx, env, lo, hi, split)?;
+            return Ok(if a.has("json") {
+                format!("{}\n", tokens_json(tx, &rep, s, u)?)
+            } else {
+                tokens_table(&rep, s, u)
+            });
+        }
         if a.has("cache") {
             let cache = collect_cache(tx, env, lo, hi)?;
             return Ok(if a.has("json") {
