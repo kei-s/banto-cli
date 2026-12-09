@@ -742,3 +742,36 @@ module SlotsChildOutlives {
     PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = true,
     LAND_HANDS_BACK = false).*
 }
+
+// The traces that tests/spec_slots.rs replays against src/slotq.rs with quint-connect (`quint run --mbt`;
+// docs/decisions/20261209-slots-trace-replay.md). Not an instance of spec/expect.txt: it only takes some actions of
+// Slots, under names of its own (the replay reads mbt::actionTaken, so each step must be one named action):
+// three bnt slot parties and one slot; no deaths, load, pause or starts; MISS = 3 so that a reservation can run out.
+module SlotsTrace {
+  import Slots(P = 1.to(3), KINDS = Set("slot"), N = 1, DEATHS = 0, MISS = 3,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
+
+  action traceInit = initWith(P.mapBy(x => "slot"))
+  action join(x: int): bool = all { Join(x), age' = age }
+  action take(x: int): bool = all { Take(x), age' = age }
+  // Seat::take in the loop of bnt slot when the queue does not admit x or no slot is free: it moves the queue on and
+  // takes none (Slots leaves this round out, as it changes nothing that Slots checks)
+  action refused(x: int): bool = all {
+    proc.get(x) == "queue",
+    kind.get(x) == "slot",
+    not(canTake(x)),
+    advance(x, qAdv(x), alive.get(x), keep.get(x) and qAdv(x) != "res", false),
+    want' = want, kind' = kind, proc' = proc, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    badOrder' = badOrder, age' = age, keepCounts, keepEnv, keepHeld,
+  }
+  action waitLimit(x: int): bool = all { WaitLimit(x), age' = age }
+  action finish(x: int): bool = all { Finish(x), age' = age }
+  action expire(x: int): bool = all { Expire(x), age' = age }
+  action traceStep = {
+    nondet x = P.oneOf()
+    any { join(x), take(x), refused(x), waitLimit(x), finish(x), expire(x) }
+  }
+}

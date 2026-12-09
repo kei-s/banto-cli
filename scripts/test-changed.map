@@ -100,7 +100,8 @@ src/askdel.rs message cli
 src/hint.rs message lifecycle
 src/briefcheck.rs worker guide lifecycle
 src/recordcheck.rs flow guide lifecycle
-src/slotq.rs worker sync guide cli
+# slotq.rs: tests/spec_slots.rs replays the traces of SlotsTrace (spec/Slots.qnt) against it
+src/slotq.rs worker sync guide cli spec_slots
 src/stray.rs worker
 src/apprnotice.rs message hooks
 # approval.rs: the one read of the banto's approvals (the pre-tool gate, merge, automerge, sync, next, self install)
@@ -181,6 +182,8 @@ scripts/guide-reads guide_reads
 # touches, mise run spec and spec-verify check them all (mise run lint runs the map check); no test does
 # the table of nextOf that tests/spec_joblife.rs compares with jobstate::next
 spec/joblife-table.itf.json spec_joblife
+# the module SlotsTrace, whose traces tests/spec_slots.rs replays against src/slotq.rs
+spec/Slots.qnt spec_slots
 spec/* none
 scripts/spec-verify none
 scripts/spec-changed spec_changed
