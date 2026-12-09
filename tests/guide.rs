@@ -1043,7 +1043,9 @@ fn worker_next_shows_the_new_test_rule_only_when_acceptance_asks_for_a_test() {
     let s = worker_sandbox();
     let rule = "Make sure a new test fails before the change";
     let brief = |acceptance: &str| {
-        format!("GOAL: g\nSCOPE: a.txt\nACCEPTANCE:\n- {acceptance}\nVERIFY: true\nSETUP: none\nREVIEW: no\n")
+        format!(
+            "GOAL: g\nSCOPE: a.txt\nACCEPTANCE:\n- {acceptance}\nVERIFY: true\nSETUP: none\nREVIEW: no\n"
+        )
     };
     s.write_brief("a", &brief("the survey lists the options"));
     let o = out_next(&mut s.worker("a", WORKER_BIND, WORKER_SID));
