@@ -346,22 +346,57 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
 }
 
 pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} reopen <job> (stdin, if any, is passed as a request)");
-    let a = Args::parse(rest, &[], &[], &usage)?;
+    let usage = format!(
+        "{BIN} reopen <job> [--json] (banto: stdin, if any, is passed as a request. {}: only an open job whose lead does not run; stdin is not read)",
+        context::UI
+    );
+    let a = Args::parse(rest, &[], &["json"], &usage)?;
     let [target] = a.pos.as_slice() else {
         return Err(Fail::usage("one job", usage));
     };
     // do not start with a broken config, so the child does not run with a config other than the parent's (as in start)
     Config::load(env).require_sound("reopen")?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
-    let body = read_body_opt()?;
+    let role = ctx.require_role(
+        &[context::RoleKind::Banto, context::RoleKind::Ui],
+        &format!("{BIN} reopen"),
+    )?;
+    // the ui restarts the lead only: it passes no request (lifecycle::ui_may_reopen)
+    let body = if *role == Role::Ui {
+        None
+    } else {
+        read_body_opt()?
+    };
     let lifecycle::Reopened {
         out,
         term,
         answered,
         started,
     } = lifecycle::reopen_launch(env, &mut l, &ctx, target, body.as_deref())?;
+    if a.has("json") {
+        let surface = l.read(|tx| records::surface_of(tx, &out.job.name))?;
+        let sid = match &started {
+            launch::Started::Resumed(sid) => Some(sid.clone()),
+            launch::Started::Fresh | launch::Started::FreshAfterResume { .. } => None,
+        };
+        crate::jsonout::print_with_head(
+            Some(&mut l),
+            [
+                ("ok", serde_json::json!(true)),
+                ("job", serde_json::json!(out.job.name)),
+                ("role", serde_json::json!(Role::Lead.kind().as_str())),
+                ("term", serde_json::json!(term)),
+                ("surface", serde_json::json!(surface)),
+                ("rule", serde_json::json!(out.rule.to_string())),
+                ("state", serde_json::json!(out.job.state)),
+                ("resumed", serde_json::json!(sid.is_some())),
+                ("session_id", serde_json::json!(sid)),
+                ("posted", serde_json::json!(out.posted)),
+                ("unread", serde_json::json!(out.unread.len())),
+            ],
+        );
+        return Ok(());
+    }
     let rule = match out.rule {
         Rule::T9 => "held → active",
         Rule::T10 => "down → active",

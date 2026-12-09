@@ -673,14 +673,24 @@ pub fn resolve_job(conn: &Connection, arg: &str) -> Res<JobRow> {
                     ))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
-            Err(Fail::usage(
-                format!("job {arg} is not unique"),
+            let f = Fail::usage(
+                if found.is_empty() {
+                    format!("no job {arg}")
+                } else {
+                    format!("job {arg} is not unique")
+                },
                 if cands.is_empty() {
                     format!("no running job (check with {BIN} status)")
                 } else {
                     format!("candidates: {}", cands.join(", "))
                 },
-            ))
+            );
+            // no job at all has that name (more than one open job with that short name is a plain usage error)
+            Err(if found.is_empty() {
+                f.with_reason(crate::error::Reason::NoJob)
+            } else {
+                f
+            })
         }
     }
 }
