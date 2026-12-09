@@ -403,6 +403,21 @@ fn start_refuses_a_theme_that_is_a_main_branch() {
     assert_eq!(run_args_count(&s), 0);
 }
 
+/// Without `--branch` the theme is the integration branch, so a theme that is not a valid branch name is refused.
+#[test]
+fn start_refuses_a_theme_that_is_not_a_branch_name() {
+    let s = lc();
+    let repo = s.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    start_repo(&s, &repo, &[], "sx", "-x").fails(2);
+    assert_eq!(run_args_count(&s), 0);
+    let jobs: i64 = s
+        .db()
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jobs, 0);
+}
+
 #[test]
 fn start_same_short_is_exit_2() {
     let s = seeded_lc("none");

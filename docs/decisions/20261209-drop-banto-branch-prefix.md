@@ -25,7 +25,8 @@ own naming rule (issue #141). The ledger already stores the full names (`jobs.br
 - `bnt start` refuses (exit 2) an integration branch, from the theme or from `--branch`, that is already a local branch
   of the repo. Without the prefix a plain `<theme>` can be the name of a user's branch or of the branch of a job done
   before, and the job would take over its commits. The check that a job not done in the same repo holds the name stays.
-  The refusal of the base and the main branches, before only for `--branch`, now applies to the theme too.
+  The refusal of the base and the main branches, before only for `--branch`, now applies to the theme too, and so do
+  the rules of a valid branch name (a theme such as `-x` is refused).
 - `scripts/latency` keeps its demo names `banto/demo-x`: they are stored in the ledger like any old job, and the script
   measures waiting, not naming.
 

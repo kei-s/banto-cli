@@ -261,7 +261,15 @@ pub fn parallel_notice(p: &[Parallel]) -> Vec<String> {
 fn integration_branch(conn: &Connection, spec: &StartSpec, base: &str) -> Res<String> {
     let branch = match &spec.branch {
         Some(b) => b.as_str().to_string(),
-        None => spec.theme.clone(),
+        None => crate::startargs::BranchName::parse(&spec.theme)
+            .map_err(|why| {
+                Fail::usage(
+                    format!("theme {} is not a valid branch name: {why}", spec.theme),
+                    "choose a theme that is a valid branch name (not starting with '-'), or give --branch <name>",
+                )
+            })?
+            .as_str()
+            .to_string(),
     };
     if branch == base || crate::pretool::MAIN_BRANCHES.contains(&branch.as_str()) {
         return Err(Fail::usage(
