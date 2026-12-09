@@ -414,6 +414,114 @@ fn reopen_sdk_restarts_host() {
     assert_eq!(conv_row(&s, "sid-older").1.as_deref(), Some("closed"));
 }
 
+/// The screen's `bnt reopen` (role ui), with the fakes of an sdk job.
+fn ui_reopen(s: &Sandbox, job: &str) -> Out {
+    let mut c = s.cmd();
+    wire(s, &mut c).env(names::env_var("ROLE"), "ui");
+    s.trace_redeliver(&mut c).args(["reopen", job, "--json"]);
+    let o = run(&mut c, None);
+    s.wait_redelivers_done();
+    o
+}
+
+fn json_of(o: &Out) -> serde_json::Value {
+    serde_json::from_str(o.stdout.trim()).unwrap_or_else(|e| panic!("{e}: {}", o.stdout))
+}
+
+/// Everything a refused reopen must leave as it was: the jobs, convs, terms, events and messages rows.
+fn ledger_rows(s: &Sandbox) -> Vec<String> {
+    let db = s.db();
+    let mut out = Vec::new();
+    for t in ["jobs", "convs", "terms", "events", "messages"] {
+        let mut st = db
+            .prepare(&format!("SELECT * FROM {t} ORDER BY rowid"))
+            .unwrap();
+        let n = st.column_count();
+        let rows = st
+            .query_map([], |r| {
+                (0..n)
+                    .map(|i| {
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .map(|v| format!("{v:?}"))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
+        for r in rows {
+            out.push(format!("{t}: {}", r.unwrap().join("|")));
+        }
+    }
+    out
+}
+
+/// The screen restarts the lead of an active sdk job whose conversation is lost (its host terminal stayed live): the
+/// host is started again with a resume of the same session (a new generation, before its claim), the job stays active,
+/// and the JSON says so.
+#[test]
+fn ui_reopens_lost_sdk_lead() {
+    let s = sdk_job();
+    lead_conv(&s, HSID, 1, None, Some("lost"), None);
+    let o = ui_reopen(&s, JOB);
+    o.ok();
+    let v = json_of(&o);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["job"], JOB, "{v}");
+    assert_eq!(v["role"], "lead", "{v}");
+    assert_eq!(v["term"], HTERM, "{v}");
+    assert_eq!(v["resumed"], true, "{v}");
+    assert_eq!(v["session_id"], HSID, "{v}");
+    assert_eq!(v["state"], "active", "{v}");
+    assert_eq!(conv_row(&s, HSID), (2, None));
+    let a = s.hc_run_args(0);
+    assert!(has_pair(&a, "--resume", HSID), "{a:?}");
+    let state: String = s
+        .db()
+        .query_row("SELECT state FROM jobs WHERE name=?1", [JOB], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "active");
+}
+
+/// The screen cannot restart a lead that runs: exit 4, reason lead-alive, and the ledger is as it was (no host started).
+#[test]
+fn ui_reopen_refuses_live_lead() {
+    let s = sdk_job();
+    lead_conv(&s, HSID, 1, None, Some("idle"), Some(std::process::id()));
+    let before = ledger_rows(&s);
+    let o = ui_reopen(&s, JOB);
+    o.fails(4);
+    let v = json_of(&o);
+    assert_eq!(
+        (v["ok"].clone(), v["reason"].clone()),
+        (false.into(), "lead-alive".into()),
+        "{v}"
+    );
+    assert_eq!(ledger_rows(&s), before);
+    assert!(
+        !s.hc_calls().iter().any(|c| c.starts_with("run")),
+        "{:?}",
+        s.hc_calls()
+    );
+}
+
+/// A held job is the banto's to reopen and a job that does not exist is no job: the screen is refused with those reasons
+/// and nothing changes.
+#[test]
+fn ui_reopen_refuses_held_and_missing_job() {
+    let s = sdk_job();
+    lead_conv(&s, HSID, 1, None, Some("lost"), None);
+    s.db()
+        .execute("UPDATE jobs SET state='held' WHERE name=?1", [JOB])
+        .unwrap();
+    let before = ledger_rows(&s);
+    let o = ui_reopen(&s, JOB);
+    o.fails(6);
+    assert_eq!(json_of(&o)["reason"], "job-held", "{}", o.stdout);
+    let o = ui_reopen(&s, "20261116-nothing");
+    o.fails(2);
+    assert_eq!(json_of(&o)["reason"], "no-job", "{}", o.stdout);
+    assert_eq!(ledger_rows(&s), before);
+}
+
 /// When a later sdk job uses a terminal name whose generation reopen raised (the closed rows of the earlier job stay),
 /// the new row's generation is the next after the highest and the host's claim passes.
 #[test]

@@ -26,13 +26,25 @@ functions for the decisions.
 | banto | `bnt banto register`, `bnt banto start --sdk`, `bnt banto handoff`, `bnt banto home` | banto (home: anyone; `bnt self install` runs it) | `src/cli/show.rs`, `src/context.rs`, `src/sdk.rs`, `src/handoff.rs`, `src/handoff/home.rs` |
 | Agent SDK host | `bnt sdk` | the host | `src/sdk.rs` (`sdk::cmd_sdk`) |
 | hooks | `bnt hook` | the agent (Claude Code) | `src/hook.rs`, `src/pretool.rs`, `src/agent/claude/settings.rs` |
-| numbers | `bnt-stats` (a second, read-only binary; `--cache`: prompt cache misses per role from the conversation logs of every session each terminal had) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
+| numbers | `bnt-stats` (a second, read-only binary; `--cache`: prompt cache misses per role from the conversation logs of every session each terminal had; `--tokens [--split <when>]`: token use per role and per job, before and after a time or version) | anyone | `src/bin/bnt-stats.rs`, `src/stats.rs` |
 
 What `bnt-stats --cache` does not count: a terminal session of a lead, worker or reviewer that an older `bnt` (ledger
 1.9) replaced by a later session of the same terminal before a newer `bnt` opened the ledger. The older `bnt` keeps
 only the current session in `terms.session_id` and writes the replaced one nowhere else with its terminal, so it is
 lost. The banto's sessions are copied in from its `user-prompt` and `ask-answer` events, and Agent SDK conversations
 from `convs`. To lose nothing, update every running `bnt` together (restart the terminals after `bnt self install`).
+
+`bnt-stats --tokens` reads the same sessions as `--cache` and counts, per role (banto, lead, worker, reviewer), the
+assistant turns of the main conversation whose answer is in the period: input, cache write, cache read and output
+tokens, their total, and the jobs that had turns. It also gives the sums per job and role (the banto has no job). The
+output of a turn is the largest `output_tokens` among the lines of its message id. It does not count subagent
+(sidechain) turns, sessions whose agent's usage `bnt` cannot read (counted as not found), or the sessions an older
+`bnt` lost (see above). `--split <when>` counts the turns answered before `<when>` and the rest apart, and gives the
+total per job on each side and its change in percent (null when a side has no job). `<when>` is a local
+`YYYY-MM-DD`, a local `YYYY-MM-DDTHH:MM`, or a version: the time of its first `install` line with result `ok` in
+`$HOME/.local/share/banto/releases/history`. Anything else is exit 2. The table lists the jobs only without
+`--split`; `--json` has every number unrounded under `tokens` (`tokens.before`, `tokens.after`, `tokens.change` with
+`--split`).
 
 `bnt ask … --conv [<uuid>]` (both forms, `--ref <ID>` and `--question`) marks the ask with the conversation bubble it
 came from, so the UI can show the answer field under that bubble (`ask::conv_mark`). The mark is the terminal, session

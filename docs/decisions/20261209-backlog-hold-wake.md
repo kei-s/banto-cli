@@ -1,6 +1,6 @@
 # A backlog item can wait for a job or a date, and the banto is woken once when the wait is over
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #136
 
 ## Context
 
