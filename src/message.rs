@@ -1060,8 +1060,7 @@ pub fn post_as_lead(
                             recipient: "banto".into(),
                             state: JobState::AwaitingFinal,
                             notes: vec![],
-                            next: "end the turn (wait for an answer or request from the banto)"
-                                .into(),
+                            next: final_wait_step(),
                         });
                     }
                     return Err(transition_fail(
@@ -1130,8 +1129,20 @@ pub fn post_as_lead(
         recipient: "banto".into(),
         state,
         notes: vec![],
-        next: "end the turn".into(),
+        next: if state == JobState::AwaitingFinal {
+            final_wait_step()
+        } else {
+            "end the turn".into()
+        },
     })
+}
+
+/// The lead's step after its final: wait in the background for the banto's answer or request.
+fn final_wait_step() -> String {
+    format!(
+        "{} (it returns on an answer or request from the banto)",
+        crate::wait::bg_step("--message")
+    )
 }
 
 /// Reads `--choice 1=2,2=1`.
