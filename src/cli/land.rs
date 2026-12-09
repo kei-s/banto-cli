@@ -100,6 +100,8 @@ struct Land<'a> {
     deadline: Instant,
     /// the background form (`--timeout` at or above [`wait::BG_TIMEOUT_S`]): waits for the reviewer's report itself
     long: bool,
+    /// the limit is the cache limit ([`wait::CACHE_KEEP_S`]): a `Not yet: ` says so ([`wait::cache_return`])
+    keep: bool,
     poll: Duration,
     /// the PR title and body file (`--title` and `--file` go together), written by the lead to the target repository's
     /// rules; without them land stops before the PR ([`land_why::PR_TEXT`])
@@ -128,9 +130,7 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
         ),
         None => None,
     };
-    // the same limit as the lead's bnt wait without --worker (wait::limit); the long limit marks the background form
-    let secs = wait::limit(&Role::Lead, false, given);
-    let long = secs >= wait::LONG_MAX_S;
+    let long = wait::is_bg(given);
     let pr = match (a.val("title"), a.val("file")) {
         (Some(t), Some(f)) => Some((
             t.to_string(),
@@ -149,6 +149,10 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(&[RoleKind::Lead], &format!("{BIN} {}", names::LAND_CMD))?;
     let job = ctx.job_name()?.to_string();
+    // the same limit as the lead's bnt wait without --worker (wait::limit): the background form returns at the cache
+    // limit while the job is in use (keep)
+    let keep = long && l.read(|tx| wait::lead_keeps_cache(tx, &job))?;
+    let secs = wait::limit(&Role::Lead, false, given, keep);
     let root = l.root.clone();
     // held while it runs, as the lead's wait holds it: delivery does not hc send, land returns on the message. As bnt
     // wait: another wait holds it (that wait returns with the messages), or a delivery shares it (land returns at once)
@@ -165,6 +169,7 @@ pub(super) fn cmd_land(rest: &[String], env: &Env) -> Res<()> {
         root,
         deadline: Instant::now() + Duration::from_secs_f64(secs),
         long,
+        keep,
         poll: Duration::from_millis(
             env.banto("WAIT_POLL_MS")
                 .and_then(|v| v.parse().ok())
@@ -1122,9 +1127,13 @@ impl Land<'_> {
                 Ok(())
             }
             Ok(End::NotYet(what)) => {
-                out.push(format!("{NOT_YET_MARK}{what}"));
                 let fix = format!("{again} (it picks up where this one is)");
-                out.push(format!("{NEXT_MARK}{fix}"));
+                if self.keep {
+                    out.extend(wait::cache_return(names::LAND_CMD, &what));
+                } else {
+                    out.push(format!("{NOT_YET_MARK}{what}"));
+                    out.push(format!("{NEXT_MARK}{fix}"));
+                }
                 Err(Fail::new(
                     Code::Later,
                     format!("land did not end: {what}"),

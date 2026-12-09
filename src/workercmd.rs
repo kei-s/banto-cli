@@ -1508,16 +1508,10 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
     let (mut l, ctx) = open_ctx(env)?;
     let role = ctx.require_writer()?.clone();
     let lead = role == Role::Lead;
-    // a background wait (an explicit --timeout at or above BG_TIMEOUT_S) of a lead without --worker, a worker or a reviewer
-    // does not return when the limit passes with nothing (only the long limit stays; wait::limit). Without --timeout
-    // (foreground, 100 seconds by default) and with a short --timeout it waits as given
     let worker = a.val("worker").is_some();
-    let timeout = wait::limit(&role, worker, given);
     // only a lead's background wait that gets the long limit (no --worker, --timeout at or above BG_TIMEOUT_S) runs a
     // refused step again from inside the wait
-    let rerun = lead
-        && wait::gets_long(&role, worker)
-        && given.is_some_and(|t| t >= f64::from(wait::BG_TIMEOUT_S));
+    let rerun = lead && wait::gets_long(&role, worker) && wait::is_bg(given);
     // `--verify --integration` (the form earlier sync and verify messages suggested; now `--integration`) reads
     // `--integration` as the value of --verify; take it as the integration, not as a task name
     let verify_v = a.val("verify").filter(|v| *v != "--integration");
@@ -1546,6 +1540,15 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
         Role::Banto => None,
         _ => Some(ctx.job_name()?.to_string()),
     };
+    // a background wait (an explicit --timeout at or above BG_TIMEOUT_S) of a lead without --worker, a worker or a reviewer
+    // does not return when the limit passes with nothing (only the long limit stays; wait::limit), except the lead's while
+    // its job is in use: it returns at the cache limit (keep). Without --timeout (foreground, 100 seconds by default) and
+    // with a short --timeout it waits as given
+    let keep = match &job {
+        Some(r) if rerun => l.read(|tx| wait::lead_keeps_cache(tx, r))?,
+        _ => false,
+    };
+    let timeout = wait::limit(&role, worker, given, keep);
     let pr = match (&job, a.has("pr")) {
         (Some(r), true) => Some(pr_watch(&mut l, env, r)?),
         _ => None,
@@ -1788,6 +1791,32 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
                 Code::Later,
                 format!("verify {} is still running", verify_arg(&t)),
                 fix,
+            ));
+        }
+        None if keep => {
+            // the same wait again in the background, without the phase and next of next (nothing came, so they did not
+            // change): the turn stays short
+            let args: Vec<String> = [
+                a.has("pr").then(|| "--pr".to_string()),
+                a.has("message").then(|| "--message".to_string()),
+                verify_t.as_deref().map(wait_arg),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let cmd = std::iter::once("wait".to_string())
+                .chain(args)
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.extend(wait::cache_return(&cmd, "nothing came"));
+            emit_reason(&out)?;
+            return Err(Fail::new(
+                Code::Later,
+                "nothing came while waiting (returned to keep the prompt cache)",
+                format!(
+                    "{BIN} {cmd} --timeout {} in the background",
+                    wait::BG_TIMEOUT_S
+                ),
             ));
         }
         None => {
