@@ -8,9 +8,10 @@
 //! - Every write puts one line in events (ev=[`names::BACKLOG_EVENT`])
 //! - hold, unhold: an open item waits for jobs or a time (`after:<job|q<ID>>[,…]` and/or `until:<YYYY-MM-DD[THH:MM]>`,
 //!   read by the queue's parser, [`queue::hold_reason`]). Like the queue's hold it is written only in events (op
-//!   hold|unhold; the last one decides), and the state stays new or kept. When every condition is met the release is
-//!   written once per hold ([`record_released`], ev=[`names::BACKLOG_HOLD_RELEASED_EVENT`]) and the banto is woken
-//!   once for it ([`wake`], [`mark_woken`]; `crate::wake::WakeReason::Backlog`)
+//!   hold|unhold; the last one decides), and the state stays new or kept. When every after: job has ended, with any
+//!   outcome ([`queue::AfterRule::Ended`]), and the until: time came, the release is written once per hold
+//!   ([`record_released`], ev=[`names::BACKLOG_HOLD_RELEASED_EVENT`]) and the banto is woken once for it ([`wake`],
+//!   [`mark_woken`]; `crate::wake::WakeReason::Backlog`); the wake says how each after: job ended
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ use crate::ctx::{Args, no_args, open_ctx, read_body_opt};
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::ledger::Ledger;
+use crate::lifecycle::Outcome;
 use crate::message;
 use crate::names::{self, BIN, NEXT_MARK as NEXT};
 use crate::queue::{self, HoldCheck};
@@ -393,7 +395,7 @@ pub fn hold_of(conn: &Connection, id: i64) -> Res<Option<Hold>> {
     };
     Ok(Some(Hold {
         seq,
-        check: queue::check_spec(conn, spec)?,
+        check: queue::check_spec(conn, spec, queue::AfterRule::Ended)?,
         released: hold_event(conn, names::BACKLOG_HOLD_RELEASED_EVENT, id, seq)?,
         reason,
     }))
@@ -434,7 +436,7 @@ pub fn record_released(conn: &Connection) -> Res<usize> {
             None,
             "banto",
             names::BACKLOG_HOLD_RELEASED_EVENT,
-            &json!({"id": it.id, "hold": h.seq, "jobs": h.check.done}),
+            &json!({"id": it.id, "hold": h.seq, "jobs": h.check.done, "ended": h.check.ended}),
         )?;
         n += 1;
     }
@@ -471,18 +473,30 @@ pub fn wake(conn: &Connection) -> Res<Option<BacklogWake>> {
             continue;
         }
         items.push((it.id, h.seq));
-        lines.push(format!(
+        let mut line = format!(
             "backlog {} {}: its hold is over ({})",
             fmt_id(it.id),
             first_line(&it.title, 60),
             h.reason
-        ));
+        );
+        // how each after: job ended, so the banto decides with the outcome
+        let ended: Vec<String> = h
+            .check
+            .done
+            .iter()
+            .map(|j| format!("{j} (done, {})", Outcome::Success.label()))
+            .chain(h.check.ended.iter().cloned())
+            .collect();
+        if !ended.is_empty() {
+            line.push_str(&format!("; after: jobs ended: {}", ended.join(", ")));
+        }
+        lines.push(line);
     }
     if items.is_empty() {
         return Ok(None);
     }
     lines.push(format!(
-        "{NEXT}see {BIN} backlog list, then start it with {BIN} queue add --{} <B> … or drop it with {BIN} backlog drop <B> --why '<reason>'",
+        "{NEXT}see {BIN} backlog list, then start it with {BIN} queue add --{} <B> …, hold it again with {BIN} backlog hold <B> --reason '<reason>', or drop it with {BIN} backlog drop <B> --why '<reason>'",
         names::QUEUE_CLOSES_FLAG
     ));
     // one wake text, marked like every text bnt passes to the banto
