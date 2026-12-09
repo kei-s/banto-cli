@@ -1545,6 +1545,12 @@ impl Watch {
                     lines.extend(a.lines.iter().cloned());
                     count("alarm", a.keys.len());
                 }
+                WakeReason::Backlog(b) => {
+                    self.l
+                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
+                    lines.extend(b.lines.iter().cloned());
+                    count("backlog-hold", b.items.len());
+                }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)
                 WakeReason::Kick { memo, .. } => {

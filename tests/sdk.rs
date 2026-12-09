@@ -3176,3 +3176,31 @@ fn ask_ref_on_final_carries_decision_fields() {
         "{v}"
     );
 }
+
+// ---- the backlog hold ------------------------------------------------------------------------------------------
+
+/// A backlog hold whose date has come wakes the idle SDK banto once from the tick, with the item; later ticks do not
+#[test]
+fn sdk_tick_wakes_once_for_a_backlog_hold_that_is_over() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "read the notes"]), None).ok();
+    run(
+        s.banto().args([
+            "backlog",
+            "hold",
+            "B1",
+            "--reason",
+            "until:2000-01-01 later",
+        ]),
+        None,
+    )
+    .ok();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains("backlog B1 read the notes"), "{texts:?}");
+}

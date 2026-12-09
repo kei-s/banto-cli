@@ -972,6 +972,15 @@ pub const OP_BACKLOG_DROP: &str = "backlog-drop";
 pub const OP_BACKLOG_CLOSE: &str = "backlog-close";
 /// A queue item tied to backlog items with `bnt queue add --closes`.
 pub const OP_BACKLOG_LINK: &str = "backlog-link";
+/// `bnt backlog hold <B> --reason 'after:… until:…'` and `bnt backlog unhold <B>`: the last of them decides.
+pub const OP_BACKLOG_HOLD: &str = "backlog-hold";
+pub const OP_BACKLOG_UNHOLD: &str = "backlog-unhold";
+/// The events `ev` written once per backlog hold when its after: jobs have finished and its until: time has come
+/// (data `{"id", "hold"}`; hold is the seq of the hold event).
+pub const BACKLOG_HOLD_RELEASED_EVENT: &str = "backlog-hold-released";
+/// The events `ev` written when the banto was woken for a released backlog hold (data `{"id", "hold"}`), so the same
+/// hold does not wake it again.
+pub const BACKLOG_HOLD_WOKEN_EVENT: &str = "backlog-hold-woken";
 
 /// The `bnt queue add` argument of the backlog items it closes (`--closes B1,B2`).
 pub const QUEUE_CLOSES_FLAG: &str = "closes";

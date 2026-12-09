@@ -3273,3 +3273,131 @@ fn watch_gathers_a_message_that_comes_during_the_settle_into_the_same_wake() {
     assert_eq!(o.code, 2, "{}", o.stderr);
     assert!(o.stderr.contains("2 unread"), "{}", o.stderr);
 }
+
+// ---- the backlog hold: wakes the banto once when its wait is over --------------------------------------------------
+
+/// Adds backlog item B1 (title `title`) and holds it with `reason`
+fn backlog_held(s: &Sandbox, title: &str, reason: &str) {
+    run(s.banto().args(["backlog", "add", title]), None).ok();
+    run(
+        s.banto()
+            .args(["backlog", "hold", "B1", "--reason", reason]),
+        None,
+    )
+    .ok();
+}
+
+fn backlog_events(s: &Sandbox, ev: &str) -> i64 {
+    s.db()
+        .query_row("SELECT count(*) FROM events WHERE ev=?1", [ev], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// A hold until a date that has come: the watcher wakes the banto once with the item and the next step, and the next
+/// watcher stays quiet. backlog list reads the item as not held after the release
+#[test]
+fn watch_wakes_once_for_a_backlog_hold_whose_date_came() {
+    let s = Sandbox::seeded();
+    s.hc();
+    backlog_held(
+        &s,
+        "check the release notes",
+        "until:2000-01-01 after the release",
+    );
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes for the hold that is over");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("backlog B1 check the release notes"),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        o.stderr
+            .contains(&format!("{} queue add --closes <B>", names::BIN)),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(backlog_events(&s, "backlog-hold-released"), 1);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the same hold woke the banto already");
+    assert_eq!(backlog_events(&s, "backlog-hold-released"), 1);
+    let o = run(s.banto().args(["backlog", "list", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["backlog"][0]["hold_effective"], false);
+    assert_eq!(v["backlog"][0]["state"], "kept");
+}
+
+/// A hold after a running job: no wake while it runs; once it is done with success, one wake
+#[test]
+fn watch_wakes_for_a_backlog_hold_once_its_job_is_done() {
+    let s = Sandbox::seeded();
+    s.hc();
+    backlog_held(&s, "follow up", &format!("after:{JOB} wait for it"));
+    let o = run(s.banto().args(["backlog", "list"]), None);
+    o.ok();
+    assert!(
+        o.stdout.contains(&format!(
+            "hold=after:{JOB} wait for it (after waiting for: {JOB} ("
+        )),
+        "{}",
+        o.stdout
+    );
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the job still runs");
+    drop(w);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='success' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes once the job is done");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("backlog B1 follow up"), "{}", o.stderr);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the same hold woke the banto already");
+}
+
+/// A hold with an after: name that matches nothing is exit 2 and writes no hold; so are an after: list that ends with
+/// `,` and a reason with neither after: nor until:
+#[test]
+fn backlog_hold_with_unknown_after_name_is_refused() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "later"]), None).ok();
+    for reason in ["after:no-such wait", "after:a, until", "just a note"] {
+        run(
+            s.banto()
+                .args(["backlog", "hold", "B1", "--reason", reason]),
+            None,
+        )
+        .fails(2);
+    }
+    let holds: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE ev='backlog' AND json_extract(data, '$.op')='backlog-hold'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(holds, 0);
+}
+
+/// An unhold before the release: no release and no wake
+#[test]
+fn backlog_unhold_before_release_does_not_wake() {
+    let s = Sandbox::seeded();
+    s.hc();
+    backlog_held(&s, "maybe later", "until:2000-01-01 long ago");
+    run(s.banto().args(["backlog", "unhold", "B1"]), None).ok();
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the hold was removed");
+    assert_eq!(backlog_events(&s, "backlog-hold-released"), 0);
+}
