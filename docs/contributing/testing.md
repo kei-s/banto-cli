@@ -160,6 +160,15 @@ fixture `spec/joblife-table.itf.json`. After a change to `nextOf`, run `sh scrip
 fixture; the steps of JobLife in `scripts/spec-changed` (and so `mise run spec`) fail while it is stale
 (docs/decisions/20261206-joblife-conformance.md).
 
+`tests/spec_slots.rs` replays traces of the module `SlotsTrace` of `spec/Slots.qnt` against `src/slotq.rs` with
+quint-connect: three `bnt slot` parties join the queue, take or are refused a slot, reach their wait limit, finish,
+and their reservations and kept seats run out. After every step it compares who holds the slot and the queue (order,
+waiting, reserved, kept) with the model. It runs `quint run` at test time, so it needs `quint` on PATH (mise provides
+it). The seed is fixed in the test (`seed` of `#[quint_run]`), so a failure comes back on every run: the message
+names the step and the steps of the trace before it, and the two states. To sample other traces, change `seed` there
+(quint-connect reads `QUINT_SEED` and `QUINT_VERBOSE` when it is compiled, not when it runs, and the fixed seed wins
+over `QUINT_SEED`) (docs/decisions/20261209-slots-trace-replay.md).
+
 ## Guide reads
 
 `scripts/guide-reads [--since YYYY-MM-DD] [--projects <dir>] [--guides <dir>]` measures how much of each installed
