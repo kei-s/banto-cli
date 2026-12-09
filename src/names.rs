@@ -124,8 +124,9 @@ pub const RELEASES_HISTORY: &str = "history";
 /// The head of terminal labels (`<this>role`, `<this>job`, `<this>task`).
 pub const LABEL_PREFIX: &str = "banto.";
 
-/// The head of the branches `bnt` makes for its jobs (`<this><theme>--<task>`).
-pub const BRANCH_PREFIX: &str = "banto/";
+/// Between the theme and the task in the name of a task branch (`<theme><this><task>`). The integration branch of a job
+/// started without `--branch` is the theme itself.
+pub const TASK_BRANCH_SEP: &str = "--";
 
 /// The work area of each job, relative to the state root (`jobs/<job>/briefs`, `reports`, `wt`).
 pub const JOBS_DIR: &str = "jobs";

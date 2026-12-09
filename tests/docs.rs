@@ -314,7 +314,7 @@ fn docs_name_only_code_paths_and_commands_that_exist() {
 #[test]
 fn a_doc_that_names_what_is_gone_fails() {
     let help = Help::new();
-    let good = "Read `names::BIN`, `ext::git` and `src/names.rs` `BRANCH_PREFIX`. See `tests/docs.rs`, run \
+    let good = "Read `names::BIN`, `ext::git` and `src/names.rs` `LABEL_PREFIX`. See `tests/docs.rs`, run \
                 `bnt doctor`, `bnt help install`, `x 2>&1; bnt post answer 3` and `bnt queue unhold 2`.\n```sh\n$ bnt status --brief\n```\n";
     assert_eq!(problems("good.md", good, &help), Vec::<String>::new());
     for gone in [

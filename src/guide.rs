@@ -3160,7 +3160,7 @@ fn worker_rules(r: &JobFull, t: Option<&TaskRow>, root: &Path) -> Vec<String> {
         v.push(format!(
             "worktree: {} (commit to branch {})",
             t.wt.as_deref().unwrap_or("-"),
-            flow::task_branch(r, t)
+            flow::task_branch(t).unwrap_or("-")
         ));
     }
     v
@@ -3308,7 +3308,7 @@ fn reviewer_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<N
             .branch
             .clone()
             .unwrap_or_else(|| "<integration branch>".into());
-        let br = flow::task_branch(&r, t);
+        let br = flow::task_branch(t).unwrap_or("<task branch>");
         n.lines.push(format!("Diff: git diff {int}...{br}"));
     }
     n.lines.push(

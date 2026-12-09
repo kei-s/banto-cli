@@ -229,11 +229,10 @@ pub fn integration_wt(root: &Path, r: &JobFull, create: bool) -> Res<PathBuf> {
     Ok(path)
 }
 
-/// The task's branch (tasks.branch, else `banto/<theme>--<task>`).
-pub fn task_branch(r: &JobFull, t: &TaskRow) -> String {
-    t.branch
-        .clone()
-        .unwrap_or_else(|| format!("{}{}--{}", names::BRANCH_PREFIX, r.theme, t.task))
+/// The task's branch: tasks.branch, which `bnt worker` writes with the worktree. None before a worker made one (and for a
+/// job without git).
+pub fn task_branch(t: &TaskRow) -> Option<&str> {
+    t.branch.as_deref().filter(|b| !b.is_empty())
 }
 
 fn must_task(conn: &Connection, job: &str, task: &str) -> Res<TaskRow> {
@@ -311,11 +310,18 @@ fn merge_task(l: &mut Ledger, ctx: &Ctx, task: &str) -> Res<MergeOut> {
         return Ok((m, b, p, None));
     }
     let (repo, _int) = git_target(&r)?;
-    let branch = task_branch(&r, &t);
-    let Some(head) = branch_head(&repo, &branch)? else {
+    let branch = task_branch(&t).unwrap_or_default().to_string();
+    let head = match branch.as_str() {
+        "" => None,
+        b => branch_head(&repo, b)?,
+    };
+    let Some(head) = head else {
         return Err(Fail::new(
             Code::Guard,
-            format!("task {task} has no branch {branch}"),
+            format!(
+                "task {task} has no branch ({})",
+                t.branch.as_deref().unwrap_or("none in the ledger")
+            ),
             format!(
                 "see the task state with {BIN} show (if no worker was started, {BIN} worker {task})"
             ),
@@ -890,7 +896,7 @@ pub struct Cleaned {
 
 struct Target {
     t: TaskRow,
-    branch: String,
+    branch: Option<String>,
     head: Option<String>,
     merged: bool,
     wt: Option<PathBuf>,
@@ -1035,10 +1041,10 @@ fn cleanup_rows(
             });
             continue;
         }
-        let branch = task_branch(&r, &t);
-        let head = match &gitrepo {
-            Some((repo, _)) => branch_head(repo, &branch)?,
-            None => None,
+        let branch = task_branch(&t).map(str::to_string);
+        let head = match (&gitrepo, &branch) {
+            (Some((repo, _)), Some(b)) => branch_head(repo, b)?,
+            _ => None,
         };
         let merged = match (&gitrepo, &head) {
             (Some((repo, int)), Some(h)) => is_ancestor(repo, h, int)?,
@@ -1170,21 +1176,23 @@ fn cleanup_rows(
         }
         if let Some((repo, _)) = &gitrepo {
             for x in &targets {
+                let Some(branch) = &x.branch else {
+                    continue;
+                };
                 let remote = git(
                     repo,
                     &[
                         "for-each-ref",
                         "--format=%(refname)",
-                        &format!("refs/remotes/*/{}", x.branch),
+                        &format!("refs/remotes/*/{branch}"),
                     ],
                 )?;
                 if !remote.stdout.trim().is_empty() {
                     return Err(Fail::new(
                         Code::Guard,
                         format!(
-                            "task {}: branch {} is also on the remote ({})",
+                            "task {}: branch {branch} is also on the remote ({})",
                             x.t.task,
-                            x.branch,
                             remote.stdout.trim()
                         ),
                         format!(
@@ -1241,19 +1249,18 @@ fn cleanup_rows(
         }
         if let Some((repo, int)) = &gitrepo {
             let _ = git(repo, &["worktree", "prune"]);
-            if let Some(h) = &x.head {
+            if let (Some(h), Some(branch)) = (&x.head, &x.branch) {
                 // before -D, check again that it is contained in the integration branch (--discard does not check)
                 if !discard && !is_ancestor(repo, h, int)? {
                     return Err(Fail::new(
                         Code::Guard,
-                        format!("branch {} is not in the integration branch {int}", x.branch),
+                        format!("branch {branch} is not in the integration branch {int}"),
                         format!("{BIN} merge {task}, then clean up"),
                     ));
                 }
-                git_ok(repo, &["branch", "-D", &x.branch], "branch -D")?;
+                git_ok(repo, &["branch", "-D", branch], "branch -D")?;
                 lines.push(format!(
-                    "{task}: removed branch {} ({})",
-                    x.branch,
+                    "{task}: removed branch {branch} ({})",
                     if x.merged {
                         "in the integration branch"
                     } else {
@@ -1480,8 +1487,12 @@ fn sweep_worktrees(
         {
             continue;
         }
-        let branch = task_branch(r, t);
-        let merged = match branch_head(repo, &branch)? {
+        let branch = task_branch(t).unwrap_or("-");
+        let head = match task_branch(t) {
+            Some(b) => branch_head(repo, b)?,
+            None => None,
+        };
+        let merged = match head {
             Some(h) => is_ancestor(repo, &h, int)?,
             None => false,
         };

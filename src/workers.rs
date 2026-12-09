@@ -71,9 +71,10 @@ pub fn wt_path(root: &Path, job: &str, task: &str) -> PathBuf {
     wt_dir(root, job).join(task)
 }
 
-/// The worker's branch (`banto/<theme>--<task>`).
+/// The branch a new worker makes (`<theme>--<task>`). The name is stored in tasks.branch, and only that column is read
+/// afterwards, so a row made with another form keeps its name.
 pub fn worker_branch(theme: &str, task: &str) -> String {
-    format!("{}{theme}--{task}", names::BRANCH_PREFIX)
+    format!("{theme}{}{task}", names::TASK_BRANCH_SEP)
 }
 
 fn ms_env(env: &Env, k: &str, d: u64) -> Duration {
@@ -192,7 +193,7 @@ pub fn check_worktree_space(env: &Env, at: &Path) -> Res<()> {
 }
 
 /// Prepares the task's worktree; an existing one is reused (SETUP does not run again). For kind repo or machine (a git
-/// repository) it is `git worktree add -b banto/<theme>--<task> <wt> <integration branch>` and `.worktreeinclude`;
+/// repository) it is `git worktree add -b <theme>--<task> <wt> <integration branch>` and `.worktreeinclude`;
 /// otherwise only a folder.
 pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
     let path = wt_path(root, &r.name, task);

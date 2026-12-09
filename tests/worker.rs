@@ -206,7 +206,7 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     // the integration branch is made from main, and the task branch from it
     assert_eq!(
         git(&w, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "banto/demo-x--t1"
+        "demo-x--t1"
     );
     assert_eq!(
         git(&repo_dir(&s), &["rev-parse", INT]),
@@ -229,7 +229,7 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     assert_eq!(s.task_col::<String>(T, "allow"), "src/");
     assert_eq!(s.task_col::<String>(T, "worker"), "bnt-demox-t1");
     assert_eq!(s.task_col::<String>(T, "wt"), w.display().to_string());
-    assert_eq!(s.task_col::<String>(T, "branch"), "banto/demo-x--t1");
+    assert_eq!(s.task_col::<String>(T, "branch"), "demo-x--t1");
     // the terminal, the bind and the arguments of hc run
     let bind = s.bind_of("bnt-demox-t1");
     assert_eq!(bind.len(), 32);
@@ -1400,7 +1400,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     let prompt = a.join("\n");
     assert!(prompt.contains("You are the bnt reviewer"), "{prompt}");
     assert!(
-        prompt.contains("t1.reviewer.md") && prompt.contains("banto/demo-x--t1"),
+        prompt.contains("t1.reviewer.md") && prompt.contains("demo-x--t1"),
         "{prompt}"
     );
     // nothing happens when live
