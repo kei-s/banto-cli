@@ -98,6 +98,10 @@ Wake WakeBacklogNoMark invariant:BacklogWakeOncePerHold
 Wake WakeBacklogEarly invariant:BacklogWakeOnlyReleased
 Wake WakeBacklogSuccessOnly invariant:BacklogEndedWokenWithinK
 Wake WakeBacklogAfterUnhold invariant:BacklogWakeOnlyReleased
+Wake WakeBacklogMove pass:Safety
+Wake WakeBacklogNoReread invariant:BacklogWakeOncePerHold
+Wake WakeBacklogRereadWokenOnly invariant:BacklogWakeOncePerHold
+Wake WakeBacklogMarkAtSee invariant:BacklogWakeNotLost
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
