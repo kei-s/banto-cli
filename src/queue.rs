@@ -392,12 +392,15 @@ enum NameState {
     Done(String),
     /// not yet (the word shown)
     Pending(String),
+    /// ended without success: a job done with failure or abort, or a cancelled `q<ID>` (the word shown, with the
+    /// outcome)
+    Ended(String),
     /// not in the ledger
     Missing,
 }
 
-/// A job has finished when its state is done (finish done) and its result is success. done with failure or abort, held
-/// and waiting still wait.
+/// A job has finished when its state is done (finish done) and its result is success. done with failure or abort has
+/// ended without success; held, waiting and active are not yet.
 fn job_state(conn: &Connection, name: &str) -> Res<NameState> {
     let r: Option<(JobState, Option<String>)> = conn
         .query_row(
@@ -416,7 +419,7 @@ fn job_state(conn: &Connection, name: &str) -> Res<NameState> {
             NameState::Done(name.to_string())
         }
         Some((s, Some(res))) if s == JobState::Done => {
-            NameState::Pending(format!("{}, {}", s.label(), lifecycle::result_label(&res)))
+            NameState::Ended(format!("{}, {}", s.label(), lifecycle::result_label(&res)))
         }
         Some((s, _)) => NameState::Pending(s.label().to_string()),
     })
@@ -439,9 +442,10 @@ fn name_state(conn: &Connection, name: &str) -> Res<NameState> {
     Ok(match (&q.started, &q.cancelled) {
         (Some(job), _) => match job_state(conn, job)? {
             NameState::Pending(w) => NameState::Pending(format!("{job}, {w}")),
-            other => other,
+            NameState::Ended(w) => NameState::Ended(format!("{job}, {w}")),
+            other @ (NameState::Done(_) | NameState::Missing) => other,
         },
-        (None, Some(_)) => NameState::Pending("cancelled".into()),
+        (None, Some(_)) => NameState::Ended("cancelled".into()),
         (None, None) => NameState::Pending("not started yet".into()),
     })
 }
@@ -536,14 +540,27 @@ fn resolve_after(
     ))
 }
 
+/// When the after: names of a hold count as met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRule {
+    /// every name finished with success (the queue: a queued start must not run after its prerequisite failed)
+    Success,
+    /// every name ended, with any outcome (the backlog: the banto is woken and decides with the outcome)
+    Ended,
+}
+
 /// The check of a hold with after: or until:.
 #[derive(Debug, Clone)]
 pub struct HoldCheck {
     pub spec: HoldSpec,
+    /// when the after: names count as met
+    pub rule: AfterRule,
     /// the names of finished jobs (`q<ID>` rewritten to the name of the job it started)
     pub done: Vec<String>,
     /// the names not yet finished (`name (state)`)
     pub pending: Vec<String>,
+    /// the names that ended without success (`name (state, outcome)`)
+    pub ended: Vec<String>,
     /// the names not found in the ledger
     pub missing: Vec<String>,
     /// epoch ms of the check (compared with until:)
@@ -551,12 +568,15 @@ pub struct HoldCheck {
 }
 
 impl HoldCheck {
-    /// Whether the after: names (if any) have all finished.
+    /// Whether the after: names (if any) are met by the rule.
     fn after_met(&self) -> bool {
-        self.spec
-            .after
-            .as_ref()
-            .is_none_or(|a| !a.malformed && self.pending.is_empty() && self.missing.is_empty())
+        let ended_ok = match self.rule {
+            AfterRule::Success => self.ended.is_empty(),
+            AfterRule::Ended => true,
+        };
+        self.spec.after.as_ref().is_none_or(|a| {
+            !a.malformed && self.pending.is_empty() && self.missing.is_empty() && ended_ok
+        })
     }
 
     /// Whether the until: time (if any) has come.
@@ -585,8 +605,24 @@ impl HoldCheck {
                 self.missing.join(", ")
             ));
         }
-        if !self.pending.is_empty() {
-            v.push(format!("after waiting for: {}", self.pending.join(", ")));
+        match self.rule {
+            AfterRule::Success => {
+                let waiting = [self.pending.as_slice(), self.ended.as_slice()].concat();
+                if !waiting.is_empty() {
+                    v.push(format!("after waiting for: {}", waiting.join(", ")));
+                }
+            }
+            AfterRule::Ended => {
+                if !self.pending.is_empty() {
+                    v.push(format!("after waiting for: {}", self.pending.join(", ")));
+                }
+                if !self.ended.is_empty() {
+                    v.push(format!(
+                        "after ended without success: {}",
+                        self.ended.join(", ")
+                    ));
+                }
+            }
         }
         match self.spec.until {
             Some(Until::Unreadable) => v.push("cannot read the until time".to_string()),
@@ -623,16 +659,18 @@ pub fn hold_check(conn: &Connection, q: &QueueRow) -> Res<Option<HoldCheck>> {
     else {
         return Ok(None);
     };
-    check_spec(conn, spec).map(Some)
+    check_spec(conn, spec, AfterRule::Success).map(Some)
 }
 
 /// Checks the after: names and the until: time of `spec` now (the queue's holds and the backlog's,
-/// `crate::backlog`).
-pub fn check_spec(conn: &Connection, spec: HoldSpec) -> Res<HoldCheck> {
+/// `crate::backlog`), met by `rule`.
+pub fn check_spec(conn: &Connection, spec: HoldSpec, rule: AfterRule) -> Res<HoldCheck> {
     let mut c = HoldCheck {
         spec,
+        rule,
         done: Vec::new(),
         pending: Vec::new(),
+        ended: Vec::new(),
         missing: Vec::new(),
         now: timefmt::now_ms(),
     };
@@ -646,6 +684,7 @@ pub fn check_spec(conn: &Connection, spec: HoldSpec) -> Res<HoldCheck> {
         match name_state(conn, n)? {
             NameState::Done(r) => c.done.push(r),
             NameState::Pending(w) => c.pending.push(format!("{n} ({w})")),
+            NameState::Ended(w) => c.ended.push(format!("{n} ({w})")),
             NameState::Missing => c.missing.push(n.clone()),
         }
     }

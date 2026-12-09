@@ -29,7 +29,7 @@ src/nextcheck.rs spec/Wake.qnt
 src/ask.rs spec/Wake.qnt
 src/heldpr.rs spec/Wake.qnt
 src/queue.rs spec/Wake.qnt
-# the backlog hold: its release and its wake (BHold, BUnhold, BRelease)
+# the backlog hold: its release and its wake (BHold, BUnhold, BJobEnd, BRelease)
 src/backlog.rs spec/Wake.qnt
 src/sdk.rs spec/Wake.qnt
 sdk-host/src/host.ts spec/Wake.qnt
