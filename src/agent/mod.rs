@@ -627,6 +627,8 @@ pub struct UsageTurn {
     pub input: i64,
     pub cache_write: i64,
     pub cache_read: i64,
+    /// the output tokens (the largest the record gives for this turn)
+    pub output: i64,
     pub write_ttl: CacheTtl,
     /// the last tool call of this turn (Bash with the first two words of its command)
     pub last_tool: Option<String>,
