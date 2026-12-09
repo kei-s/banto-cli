@@ -556,7 +556,7 @@ fn lead_next_by_state_table() {
                     .unwrap();
             },
             "Phase: awaiting-final",
-            "end the turn",
+            "bnt wait --message --timeout 1800 once with Bash run_in_background",
         ),
         (
             "waiting",
@@ -566,7 +566,7 @@ fn lead_next_by_state_table() {
                     .unwrap();
             },
             "Phase: waiting",
-            "end the turn",
+            "bnt wait --message --timeout 1800 once with Bash run_in_background",
         ),
         (
             "closing",
