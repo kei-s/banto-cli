@@ -135,8 +135,8 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `blocked` | 10 | `post answer` | posted; the recipient is waiting for a permission, not sent |
 | `term-down` | 6 | `post answer` | posted; the recipient's terminal is down |
 | `no-term` | 6 | `post answer` | posted; the recipient has no terminal in the ledger |
-| `job-held` | 6 | `post answer` and other posts | not posted; the job is held |
-| `job-done` | 6 | `post answer` and other posts | not posted; the job is done |
+| `job-held` | 6 | `post answer` and other posts, `reopen` (role ui) | not posted; the job is held (`reopen` from the UI: a held job is the banto's to reopen) |
+| `job-done` | 6 | `post answer` and other posts, `reopen` | not posted; the job is done (`reopen`: nothing changed) |
 | `answered` | 7 | `post answer`, `ask answer` | a different answer was already sent |
 | `superseded` | 7 | `post answer`, `ask answer` | the message (or question) was withdrawn |
 | `message-done` | 7 | `post answer` | the message was closed without an answer |
@@ -155,6 +155,9 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `wait-choice` | 5 | `post answer` | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer); nothing posted |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
 | `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
+| `no-job` | 2 | any command that takes a job (`reopen --json` for the UI) | no job has that name, or no open job has that short name |
+| `lead-alive` | 4 | `reopen` | the lead's agent runs (its terminal is live and its SDK conversation has not ended); nothing changed |
+| `lead-unknown` | 13 | `reopen` | hc does not answer, so bnt cannot tell whether the lead runs; nothing changed |
 | `usage` | 2 | any `--json` failure | usage error without a specific word |
 | `context` | 3 | any `--json` failure | context error without a specific word |
 | `guard` | 5 | any `--json` failure | guard error without a specific word |
