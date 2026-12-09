@@ -849,7 +849,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             } else {
                 BacklogState::Dropped
             };
-            // the ui (the paddock screen) may drop an item; closing one (the work is done) stays the banto's
+            // the ui role may drop an item; closing one (the work is done) stays the banto's
             let allowed: &[crate::context::RoleKind] = match state {
                 BacklogState::Dropped => &[
                     crate::context::RoleKind::Banto,
