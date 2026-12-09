@@ -274,7 +274,8 @@ lead:
 6. If the report is STATUS: BLOCKED or NEEDS_CONTEXT, do not verify; read it with {BIN} inbox, and if you know, cat answer.md | {BIN} post rework <task>
    (not counted as a rework; up to {amax} times with instructions before the report). If it hits always-ask, ask with {BIN} post question and pass the answer with rework
 worker:
-- Run the VERIFY target tests first. Make sure a new test fails before the change (if existing tests are already broken, change nothing and report STATUS: NEEDS_CONTEXT)
+- Run the VERIFY target tests first (if existing tests are already broken, change nothing and report STATUS: NEEDS_CONTEXT).
+  If the brief's ACCEPTANCE asks for a test, make sure a new test fails before the change
 - With no worktree (kind scratch, external and so on), commit to no branch and write the output to reports/.
   A machine repo outside git is changed in place ({BIN} worker copies what matches SCOPE paths: to {backup}/<task>/; copy anything else yourself before changing it). Write the changed paths and how to undo in the report
 - When done, {BIN} report (that is the only delivery). After a rework, rewrite it (the same content, or a terminal from before a relaunch, is refused as an earlier attempt)
@@ -3135,15 +3136,30 @@ fn nogit_line(r: &JobFull) -> String {
     )
 }
 
-/// The worker's judgment (shown every time).
+/// Whether ACCEPTANCE asks for a test: the word "test" or "tests" in any case, as a word.
+fn asks_for_test(acceptance: &str) -> bool {
+    acceptance
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case("test") || w.eq_ignore_ascii_case("tests"))
+}
+
+/// The worker's judgment (shown every time). The new-test rule only when the brief's ACCEPTANCE asks for a test
+/// (or the brief is missing or does not parse).
 fn worker_rules(r: &JobFull, t: Option<&TaskRow>, root: &Path) -> Vec<String> {
-    let mut v = vec![
-        "Run the VERIFY target tests first. Make sure a new test fails before the change (if existing tests are already broken, change nothing and report NEEDS_CONTEXT)".to_string(),
-    ];
+    let task = t.map_or("<task>", |t| t.task.as_str());
+    let new_test = std::fs::read_to_string(crate::workers::brief_path(root, &r.name, task))
+        .ok()
+        .and_then(|text| crate::brief::parse(&text).ok())
+        .is_none_or(|b| asks_for_test(&b.acceptance));
+    let mut v = vec![if new_test {
+        "Run the VERIFY target tests first. Make sure a new test fails before the change (if existing tests are already broken, change nothing and report NEEDS_CONTEXT)"
+    } else {
+        "Run the VERIFY target tests first (if existing tests are already broken, change nothing and report NEEDS_CONTEXT)"
+    }
+    .to_string()];
     let no_wt =
         matches!(r.kind, JobKind::Scratch | JobKind::External) || t.is_none_or(|t| t.wt.is_none());
     if flow::is_nogit_machine(r) {
-        let task = t.map_or("<task>", |t| t.task.as_str());
         v.push(format!(
             "Outside git (kind machine): change repo {} in place (commit to no branch). {BIN} worker copied the files matching SCOPE paths: to {}/ (no overwrite). To change anything outside or not copied, copy it yourself before changing it (do not copy secrets or large things; write them in the report)",
             r.repo.as_deref().unwrap_or("-"),

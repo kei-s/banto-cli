@@ -9,6 +9,8 @@
 #   4. every author and committer email in the history, and the configured user.email, is a GitHub noreply address
 #      (except the author of a commit that GitHub made)
 #
+# With --emails, only check 4 runs (mise run test-changed runs it on every task branch; it needs no scan tool).
+#
 # The patterns below are written so that they do not match their own text (for example `kei[-]s`),
 # so this file is scanned like any other.
 #
@@ -20,6 +22,11 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+emails_only=0
+if [ "${1:-}" = --emails ]; then
+	emails_only=1
+fi
+
 show=0
 if [ "${BANTO_SCAN_SHOW:-}" = 1 ]; then
 	if [ -n "${CI:-}" ]; then
@@ -28,6 +35,9 @@ if [ "${BANTO_SCAN_SHOW:-}" = 1 ]; then
 		show=1
 	fi
 fi
+
+# A GitHub noreply address (checks 3 and 4)
+noreply='[0-9]+[+][A-Za-z0-9-]+@users[.]noreply[.]github[.]com'
 
 found=0
 fail() {
@@ -45,64 +55,65 @@ places() {
 	fi
 }
 
-# 1. gitleaks
-if ! gitleaks git --redact --no-banner --log-level warn .; then
-	fail "gitleaks found secrets in the git history"
-fi
-if ! gitleaks dir --redact --no-banner --log-level warn .; then
-	fail "gitleaks found secrets in the directory"
-fi
-
-# 2. trufflehog (exit 183 with --fail when it finds something). Its default output has the raw secret; the GitHub
-# Actions format has only the file and the line
-trufflehog_format=--github-actions
-if [ "$show" -eq 1 ]; then
-	trufflehog_format=--no-github-actions
-fi
-excludes=$(mktemp)
-trap 'rm -f "$excludes"' EXIT
-printf '%s\n' '^\.git/' '^target/' '(^|/)\.git/' '(^|/)target/' '(^|/)node_modules/' >"$excludes"
-if ! trufflehog filesystem . --no-verification --no-update --fail "$trufflehog_format" --exclude-paths="$excludes" 2>/dev/null; then
-	fail "trufflehog found secrets in the directory"
-fi
-
-# 3. grep for personal data. Each entry is "<name>|<extended regex>".
-patterns=(
-	'macOS home directory path|/Users/[A-Za-z]'
-	'machine name|mac[-]mini|Mac[ ]mini'
-	'tailnet host|ts[.]net'
-	'launchd job|Launch[A]gent'
-	'token prefix|(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}'
-)
-for entry in "${patterns[@]}"; do
-	name=${entry%%|*}
-	re=${entry#*|}
-	if hits=$(git grep -n -I -E --untracked -e "$re"); then
-		printf '%s\n' "$hits" | places >&2
-		fail "$name"
+if [ "$emails_only" -eq 0 ]; then
+	# 1. gitleaks
+	if ! gitleaks git --redact --no-banner --log-level warn .; then
+		fail "gitleaks found secrets in the git history"
 	fi
-done
+	if ! gitleaks dir --redact --no-banner --log-level warn .; then
+		fail "gitleaks found secrets in the directory"
+	fi
 
-# Email addresses other than GitHub noreply addresses. Test values may use the reserved example domains (RFC 2606)
-# and the SSH user of a git URL (`git@github.com:owner/repo`); those are not anyone's address.
-email='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}'
-noreply='[0-9]+[+][A-Za-z0-9-]+@users[.]noreply[.]github[.]com'
-example='[^@]+@(example[.](com|org|net)|[A-Za-z0-9.-]+[.](invalid|example|test))|git@github[.]com'
-if hits=$(git grep -n -I -o -E --untracked -e "$email" | grep -v -E ":($noreply|$example)\$"); then
-	printf '%s\n' "$hits" | places >&2
-	fail "email address that is not a GitHub noreply address"
-fi
+	# 2. trufflehog (exit 183 with --fail when it finds something). Its default output has the raw secret; the GitHub
+	# Actions format has only the file and the line
+	trufflehog_format=--github-actions
+	if [ "$show" -eq 1 ]; then
+		trufflehog_format=--no-github-actions
+	fi
+	excludes=$(mktemp)
+	trap 'rm -f "$excludes"' EXIT
+	printf '%s\n' '^\.git/' '^target/' '(^|/)\.git/' '(^|/)target/' '(^|/)node_modules/' >"$excludes"
+	if ! trufflehog filesystem . --no-verification --no-update --fail "$trufflehog_format" --exclude-paths="$excludes" 2>/dev/null; then
+		fail "trufflehog found secrets in the directory"
+	fi
 
-# The owner's account name may appear only in LICENSE (the copyright line), in GitHub URLs, and as the owner and author
-# name of the Claude Code plugin manifests (the manifest format asks for a name; it is the public account of the URL).
-owner='kei[-]s'
-owner_url="https://github[.]com/$owner/"
-manifest_name="^share/plugin/[.]claude-plugin/[a-z]+[.]json:[0-9]+: *\"name\": \"$owner\"\$"
-if hits=$(git grep -n -I -E --untracked -e "$owner" -- ':!LICENSE' |
-	grep -v -E "$manifest_name" |
-	sed -E "s#$owner_url##g" | grep -E "^[^:]+:[0-9]+:.*$owner"); then
-	printf '%s\n' "$hits" | places >&2
-	fail "account name outside LICENSE and GitHub URLs"
+	# 3. grep for personal data. Each entry is "<name>|<extended regex>".
+	patterns=(
+		'macOS home directory path|/Users/[A-Za-z]'
+		'machine name|mac[-]mini|Mac[ ]mini'
+		'tailnet host|ts[.]net'
+		'launchd job|Launch[A]gent'
+		'token prefix|(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}'
+	)
+	for entry in "${patterns[@]}"; do
+		name=${entry%%|*}
+		re=${entry#*|}
+		if hits=$(git grep -n -I -E --untracked -e "$re"); then
+			printf '%s\n' "$hits" | places >&2
+			fail "$name"
+		fi
+	done
+
+	# Email addresses other than GitHub noreply addresses. Test values may use the reserved example domains (RFC 2606)
+	# and the SSH user of a git URL (`git@github.com:owner/repo`); those are not anyone's address.
+	email='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}'
+	example='[^@]+@(example[.](com|org|net)|[A-Za-z0-9.-]+[.](invalid|example|test))|git@github[.]com'
+	if hits=$(git grep -n -I -o -E --untracked -e "$email" | grep -v -E ":($noreply|$example)\$"); then
+		printf '%s\n' "$hits" | places >&2
+		fail "email address that is not a GitHub noreply address"
+	fi
+
+	# The owner's account name may appear only in LICENSE (the copyright line), in GitHub URLs, and as the owner and author
+	# name of the Claude Code plugin manifests (the manifest format asks for a name; it is the public account of the URL).
+	owner='kei[-]s'
+	owner_url="https://github[.]com/$owner/"
+	manifest_name="^share/plugin/[.]claude-plugin/[a-z]+[.]json:[0-9]+: *\"name\": \"$owner\"\$"
+	if hits=$(git grep -n -I -E --untracked -e "$owner" -- ':!LICENSE' |
+		grep -v -E "$manifest_name" |
+		sed -E "s#$owner_url##g" | grep -E "^[^:]+:[0-9]+:.*$owner"); then
+		printf '%s\n' "$hits" | places >&2
+		fail "account name outside LICENSE and GitHub URLs"
+	fi
 fi
 
 # 4. author, committer and configured emails. A commit that GitHub makes (a merge or squash merge of a pull request on

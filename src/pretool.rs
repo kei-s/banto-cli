@@ -322,6 +322,7 @@ fn decide_checks(
     // what passes the reviewer's check (the strictest) and matches no heavy check (heavy_cmds and the VERIFY of tasks that
     // have not ended) passes for everyone; ps is not looked at
     if check_bash(cmd, cwd, home, Kind::Reviewer, None, None).is_none()
+        && check_identity(cmd).is_none()
         && check_heavy(cmd, &heavy_patterns(&heavy_cmds, &[])).is_none()
         && check_heavy(cmd, &heavy_patterns(&[], &live_verifies(env)?)).is_none()
         && check_procs(cmd).is_none()
@@ -339,6 +340,9 @@ fn decide_checks(
         w.wt.as_deref(),
         w.branch.as_deref(),
     ) {
+        return Ok(Some(deny_json(w.kind(), &h)));
+    }
+    if let Some(h) = check_identity(cmd) {
         return Ok(Some(deny_json(w.kind(), &h)));
     }
     if let Some(h) = check_procs(cmd) {
@@ -1323,16 +1327,138 @@ fn short_ref(r: &str) -> &str {
 
 /// The arguments after `push` of `git … push …` (None for another git command).
 fn push_args(args: &[String]) -> Option<&[String]> {
+    let (sub, rest, _) = git_sub(args)?;
+    (sub == "push").then_some(rest)
+}
+
+/// The subcommand of `git <args>`, the arguments after it, and the values of its global `-c` and `--config-env`
+/// (`key=value`).
+fn git_sub(args: &[String]) -> Option<(&str, &[String], Vec<&str>)> {
+    let mut configs = Vec::new();
     let mut i = 0;
     while let Some(a) = args.get(i) {
         match a.as_str() {
-            "-C" | "-c" | "--config-env" | "--namespace" | "--exec-path" | "--super-prefix"
-            | "--git-dir" | "--work-tree" => i += 2,
+            "-c" | "--config-env" => {
+                configs.extend(args.get(i + 1).map(String::as_str));
+                i += 2;
+            }
+            "-C" | "--namespace" | "--exec-path" | "--super-prefix" | "--git-dir"
+            | "--work-tree" => i += 2,
+            a if a.starts_with("--config-env=") => {
+                configs.push(&a["--config-env=".len()..]);
+                i += 1;
+            }
             a if a.starts_with('-') => i += 1,
             _ => break,
         }
     }
-    (args.get(i).map(String::as_str) == Some("push")).then(|| &args[i + 1..])
+    let sub = args.get(i)?;
+    Some((sub.as_str(), &args[i + 1..], configs))
+}
+
+/// The environment variables that set the commit identity.
+const IDENTITY_VARS: &[&str] = &[
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+];
+
+/// Whether a git config key sets the commit identity (`user.email`, `author.name`, … in any case).
+fn is_identity_key(key: &str) -> bool {
+    let Some((section, name)) = key.split_once('.') else {
+        return false;
+    };
+    ["user", "author", "committer"]
+        .iter()
+        .any(|s| section.eq_ignore_ascii_case(s))
+        && ["name", "email"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Whether `git config <rest>` writes an identity key (a value after the key, a writing option or subcommand); reading
+/// it (`git config user.email`, `--get`, `get`) is not.
+fn config_writes_identity(rest: &[String]) -> bool {
+    const VFLAGS: &[&str] = &[
+        "-f",
+        "--file",
+        "--blob",
+        "--type",
+        "--default",
+        "--comment",
+        "--value",
+    ];
+    const READ: &[&str] = &[
+        "--get",
+        "--get-all",
+        "--get-regexp",
+        "--get-urlmatch",
+        "get",
+    ];
+    const WRITE: &[&str] = &[
+        "--unset",
+        "--unset-all",
+        "--replace-all",
+        "--add",
+        "set",
+        "unset",
+    ];
+    let pos = positionals(rest, VFLAGS);
+    let Some(k) = pos.iter().position(|w| is_identity_key(w)) else {
+        return false;
+    };
+    let has = |set: &[&str]| rest.iter().any(|a| set.contains(&a.as_str()));
+    !has(READ) && (pos.len() > k + 1 || has(WRITE))
+}
+
+/// Looks for a command that overrides the commit identity of the worktree's git config: `git -c user.email=…`,
+/// `git config user.name …` with a value, `git commit --author …`, and [`IDENTITY_VARS`] set before the first word
+/// (`VAR=… git`, `env VAR=… git`) or by `export` and the like (inside `$(…)`, `bash -c` and `eval` too).
+fn check_identity(cmd: &str) -> Option<Hit> {
+    // the name of an identity variable that `w` (`NAME=value`) sets
+    let var = |w: &String| {
+        w.split_once('=')
+            .map(|(k, _)| k.to_string())
+            .filter(|k| IDENTITY_VARS.contains(&k.as_str()))
+    };
+    walk_cmds(cmd, 0, &mut |before, words| {
+        if let Some(k) = before.iter().find_map(var) {
+            return Some(identity_hit(&k));
+        }
+        let head = basename(words.first()?);
+        if DECLARE_HEADS.contains(&head.as_str()) {
+            return words[1..].iter().find_map(var).map(|k| identity_hit(&k));
+        }
+        if head != "git" {
+            return None;
+        }
+        let (sub, rest, configs) = git_sub(&words[1..])?;
+        if let Some(k) = configs
+            .iter()
+            .map(|kv| kv.split_once('=').map_or(*kv, |(k, _)| k))
+            .find(|k| is_identity_key(k))
+        {
+            return Some(identity_hit(&format!("git -c {k}")));
+        }
+        if sub == "config" && config_writes_identity(rest) {
+            return Some(identity_hit("git config"));
+        }
+        let author = |a: &String| a == "--author" || a.starts_with("--author=");
+        (sub == "commit" && rest.iter().any(author)).then(|| identity_hit("git commit --author"))
+    })
+}
+
+fn identity_hit(what: &str) -> Hit {
+    Hit {
+        what: what.to_string(),
+        why: "the commit identity is the worktree's git config that bnt set".into(),
+        fix: Some(
+            "Fix: commit with the worktree's git config as it is: no -c user.*, git config user.*, --author, \
+             GIT_AUTHOR_* or GIT_COMMITTER_*"
+                .into(),
+        ),
+    }
 }
 
 /// The options of `git push` that take the next word as their value.
