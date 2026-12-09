@@ -36,7 +36,7 @@ pub(crate) struct StartArgs {
     pub(crate) short: String,
     pub(crate) theme: String,
     pub(crate) base: Option<String>,
-    /// `--branch`: the name of the integration branch (None: [`names::BRANCH_PREFIX`]`<theme>`). Only kind repo and machine take it.
+    /// `--branch`: the name of the integration branch (None: `<theme>`). Only kind repo and machine take it.
     pub(crate) branch: Option<BranchName>,
     pub(crate) wait_ok: bool,
     pub(crate) declare: Option<Declare>,
@@ -53,10 +53,9 @@ pub(crate) struct StartArgs {
 pub(crate) fn start_usage() -> String {
     let args = start_args_rules();
     let chars = BRANCH_CHARS;
-    let prefix = names::BRANCH_PREFIX;
     let mains = crate::pretool::MAIN_BRANCHES.join(" or ");
     format!(
-        "{BIN} start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--branch <name>] [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--surface sdk|term] [--rollback '<how to undo>'] [--external-file <path>] [--force] [<repo>] <short> <theme> (job text on stdin. {args}. --external-file: text the user pasted (wrapped as external text and appended after the job text). repo only for kind repo and machine. --rollback is required for machine and external. --mcp: the job uses MCP. --web: the job reads the web (WebFetch for lead, worker and reviewer). --artifact: a making job (Artifact and Claude Docs tools for the lead only). --surface: where the lead runs (sdk: the Agent SDK host, term: a terminal. Default: config [launch] surface, else term. Workers and reviewers stay in terminals). --branch: the name of the integration branch that bnt pushes as the PR head (default {prefix}<theme>; repo and machine only; a valid git branch name of {chars}, not under {prefix}, not the base or {mains}, and not the branch of another job not done in the same repo). --force passes the load and free space gates) | {BIN} start --from-queue <ID> [--force]"
+        "{BIN} start --project <p> [--kind repo|machine|scratch|external] [--model m] [--base B] [--branch <name>] [--wait-ok] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [--surface sdk|term] [--rollback '<how to undo>'] [--external-file <path>] [--force] [<repo>] <short> <theme> (job text on stdin. {args}. --external-file: text the user pasted (wrapped as external text and appended after the job text). repo only for kind repo and machine. --rollback is required for machine and external. --mcp: the job uses MCP. --web: the job reads the web (WebFetch for lead, worker and reviewer). --artifact: a making job (Artifact and Claude Docs tools for the lead only). --surface: where the lead runs (sdk: the Agent SDK host, term: a terminal. Default: config [launch] surface, else term. Workers and reviewers stay in terminals). --branch: the name of the integration branch that bnt pushes as the PR head (default <theme>; repo and machine only; a valid git branch name of {chars}, not the base or {mains}, and not the branch of another job not done in the same repo). --force passes the load and free space gates) | {BIN} start --from-queue <ID> [--force]"
     )
 }
 
@@ -230,8 +229,7 @@ pub(crate) fn parse_start(rest: &[String]) -> Res<StartArgs> {
 const BRANCH_CHARS: &str = "a-z, A-Z, 0-9, '-', '_', '.' and '/'";
 
 /// The name of a job's integration branch given with `--branch`, checked once where it enters: the rules of
-/// `git check-ref-format --branch` on the characters of [`BRANCH_CHARS`], and not under [`names::BRANCH_PREFIX`] (that
-/// namespace is for the names bnt makes itself: the default integration branch and the task branches).
+/// `git check-ref-format --branch` on the characters of [`BRANCH_CHARS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchName(String);
 
@@ -266,12 +264,6 @@ impl BranchName {
             .any(|c| c.starts_with('.') || c.ends_with(".lock"))
         {
             return Err("a part between '/' starts with '.' or ends with '.lock'".into());
-        }
-        if s.starts_with(names::BRANCH_PREFIX) {
-            return Err(format!(
-                "names under {} are for the branches bnt makes itself; leave out --branch for the default",
-                names::BRANCH_PREFIX
-            ));
         }
         Ok(BranchName(s.to_string()))
     }

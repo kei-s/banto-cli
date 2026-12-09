@@ -140,7 +140,8 @@ impl Repo {
     pub fn task(&self, task: &str, file: &str, text: &str) -> String {
         let wt = self.wt(task);
         std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-        let b = format!("{}{THEME}--{task}", names::BRANCH_PREFIX);
+        // the form older versions stored (`banto/<theme>--<task>`): a stored name is used as it is
+        let b = format!("banto/{THEME}--{task}");
         self.git(
             &self.repo(),
             &[

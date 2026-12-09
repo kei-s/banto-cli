@@ -289,10 +289,7 @@ fn start_repo_kind_writes_repo_branch_base() {
         s.job_col::<Option<String>>(&name, "repo").as_deref(),
         repo.to_str()
     );
-    assert_eq!(
-        s.job_col::<String>(&name, "branch"),
-        format!("{}beta-y", names::BRANCH_PREFIX)
-    );
+    assert_eq!(s.job_col::<String>(&name, "branch"), "beta-y");
     assert_eq!(s.job_col::<String>(&name, "base"), "main");
     assert!(has_pair(&s.hc_run_args(0), "--cwd", repo.to_str().unwrap()));
     // a repo for scratch is a usage error
@@ -337,8 +334,7 @@ fn start_branch_flag_refuses_bad_taken_and_base_names() {
     let s = lc();
     let repo = s.dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let mine = format!("{}x", names::BRANCH_PREFIX);
-    for bad in ["fix..x", "-x", "fix/x.lock", &mine, "main", "a b"] {
+    for bad in ["fix..x", "-x", "fix/x.lock", "main", "a b"] {
         start_repo(&s, &repo, &["--branch", bad], "beta", "beta-y").fails(2);
     }
     start_repo(
@@ -361,6 +357,65 @@ fn start_branch_flag_refuses_bad_taken_and_base_names() {
     let other = s.dir.join("other");
     std::fs::create_dir_all(&other).unwrap();
     start_repo(&s, &other, &["--branch", "fix/x"], "gamma", "gamma-z").ok();
+}
+
+/// A theme (or `--branch`) that is already a local branch of the repo is refused: the job would take over commits that are
+/// not its own. Another name in the same repo starts.
+#[test]
+fn start_refuses_a_branch_that_exists_in_the_repo() {
+    let s = lc();
+    let repo = s.dir.join("grepo");
+    let path = path_with_git();
+    init_repo(&repo, &path, &repo, "main");
+    git_in(
+        &repo,
+        &path,
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "c"],
+    );
+    git_in(&repo, &path, &repo, &["branch", "beta-y"]);
+    git_in(&repo, &path, &repo, &["branch", "fix/x"]);
+    let o = start_repo(&s, &repo, &[], "beta", "beta-y");
+    o.fails(2);
+    assert!(o.stderr.contains("beta-y"), "{}", o.stderr);
+    start_repo(&s, &repo, &["--branch", "fix/x"], "beta", "beta-z").fails(2);
+    assert_eq!(run_args_count(&s), 0);
+    start_repo(&s, &repo, &[], "gamma", "gamma-z").ok();
+    let name = s.job_name("gamma-z");
+    assert_eq!(s.job_col::<String>(&name, "branch"), "gamma-z");
+}
+
+/// Without `--branch` the theme is the integration branch, so a theme that is a main branch is refused like such a
+/// `--branch` (even when the repo has no branch of that name).
+#[test]
+fn start_refuses_a_theme_that_is_a_main_branch() {
+    let s = lc();
+    let repo = s.dir.join("mrepo");
+    let path = path_with_git();
+    init_repo(&repo, &path, &repo, "main");
+    git_in(
+        &repo,
+        &path,
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "c"],
+    );
+    start_repo(&s, &repo, &[], "mst", "master").fails(2);
+    assert_eq!(run_args_count(&s), 0);
+}
+
+/// Without `--branch` the theme is the integration branch, so a theme that is not a valid branch name is refused.
+#[test]
+fn start_refuses_a_theme_that_is_not_a_branch_name() {
+    let s = lc();
+    let repo = s.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    start_repo(&s, &repo, &[], "sx", "-x").fails(2);
+    assert_eq!(run_args_count(&s), 0);
+    let jobs: i64 = s
+        .db()
+        .query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jobs, 0);
 }
 
 #[test]

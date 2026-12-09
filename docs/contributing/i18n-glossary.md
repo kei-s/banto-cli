@@ -15,7 +15,7 @@ The names that `bnt` uses as values live as constants in `src/names.rs`; this ta
 | Product | Banto (in a sentence: banto) |
 | Command | `bnt`; the other binaries and scripts: `bnt-stats`, `bnt-rollback`, `bnt-sdk-host` (provisional) |
 | Code identifiers | crate `banto_cli`; `names::BIN`, `names::CRATE`, `names::ENV_PREFIX`; `Env::banto`, `Env::banto_flag`, `Env::banto_num` |
-| Stored values | ledger file `banto.db`; backup files `banto-<time>.db`; terminal labels `banto.role`, `banto.job`, `banto.task`; branches `banto/<theme>--<task>`; Herdr app tab IDs `tbbanto-<lead>-<secs>` (optional; only the Herdr app reads them); plugin and marketplace name `banto` |
+| Stored values | ledger file `banto.db`; backup files `banto-<time>.db`; terminal labels `banto.role`, `banto.job`, `banto.task`; branches `<theme>` (integration) and `<theme>--<task>` (task); Herdr app tab IDs `tbbanto-<lead>-<secs>` (optional; only the Herdr app reads them); plugin and marketplace name `banto` |
 | Ledger tables and columns | none |
 | JSON keys | `name: "banto-cli"`, `bin: "bnt"` (values, not keys) |
 | Screen words | `bnt` for the command; `bnt: <reason>` and `Fix: <fix>` on stderr |

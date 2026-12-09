@@ -70,7 +70,7 @@ fn a_rule_line_of_agents_md_is_shown_with_its_place() {
         ]
     );
     assert!(l[2].starts_with("Pattern: unknown ("), "{l:?}");
-    assert_eq!(l[3], "Default: banto/<theme>");
+    assert_eq!(l[3], "Default: <theme>");
     assert_eq!(l.len(), 4, "{l:?}");
 }
 
@@ -130,7 +130,7 @@ fn a_branch_name_pattern_of_the_rulesets_is_shown() {
         [
             "Rule: none",
             "Pattern: starts_with feat/",
-            "Default: banto/<theme>"
+            "Default: <theme>"
         ]
     );
     // only reads: every call is a GET of the rulesets of acme/tool

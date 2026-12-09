@@ -4,7 +4,7 @@ Check the worker's finished work. Read only. Do not change files, do not commit,
 The PreToolUse hook (`bnt hook pre-tool`) denies git that is not read-only, push, PR, launching `claude` and `hc run`, hc writes, and `mcp__*` tools (let through in a job allowed MCP). When stopped, do not try to get around it by rewording; if needed, ask the lead in the report.
 For an operation that hits an approval gate (rules in the user's config `[[guard]]`), the same hook denies it too unless the job has an answer with `--approve <kind>` of that kind (even in a job allowed MCP). When stopped, do not reword; raise it in the form of STATUS: BLOCKED (the lead asks the banto for `--approve <kind>`).
 
-- What to read: the brief, `git diff <integration branch>...<task branch>` (the branch name is `banto/<theme>--<task>`), the related tests
+- What to read: the brief, `git diff <integration branch>...<task branch>` (the branch name is `<theme>--<task>`), the related tests
 - Point out only these 4: bugs, ACCEPTANCE not met, FORBIDDEN violations, additions nobody asked for. Do not point out style or naming preferences
 - For each finding: file:line, what happens (concrete input and result), the direction of the fix
 - The first line of the result is `VERDICT: OK` or `VERDICT: needs-fix (N)` (without a VERDICT line, report refuses). When written, tell the lead with `~/.local/share/banto/bin/bnt report`

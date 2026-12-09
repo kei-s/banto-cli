@@ -193,6 +193,28 @@ fn worker_external_file_is_wrapped_after_brief_in_start_text() {
     );
 }
 
+/// A task row whose branch an older version stored (`banto/<theme>--<task>`) and whose worktree was removed: `bnt worker`
+/// makes the worktree on that branch again, and tasks.branch keeps the name (the commits on it are not left behind).
+#[test]
+fn worker_reuses_the_stored_task_branch_after_its_worktree_was_removed() {
+    let s = lab("repo");
+    let repo = repo_dir(&s);
+    git(&repo, &["branch", INT, "main"]);
+    git(&repo, &["branch", "banto/demo-x--t1", INT]);
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, branch) VALUES (?1, ?2, 'echo ok', 0, 'banto/demo-x--t1')",
+            rusqlite::params![JOB, T],
+        )
+        .unwrap();
+    start_worker(&s, T, &brief("echo ok", "", "no", None)).ok();
+    assert_eq!(
+        git(&wt(&s, T), &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "banto/demo-x--t1"
+    );
+    assert_eq!(s.task_col::<String>(T, "branch"), "banto/demo-x--t1");
+}
+
 #[test]
 fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_and_launches() {
     let s = lab("repo");
@@ -206,7 +228,7 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     // the integration branch is made from main, and the task branch from it
     assert_eq!(
         git(&w, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "banto/demo-x--t1"
+        "demo-x--t1"
     );
     assert_eq!(
         git(&repo_dir(&s), &["rev-parse", INT]),
@@ -229,7 +251,7 @@ fn worker_repo_makes_worktree_from_integration_branch_copies_include_runs_setup_
     assert_eq!(s.task_col::<String>(T, "allow"), "src/");
     assert_eq!(s.task_col::<String>(T, "worker"), "bnt-demox-t1");
     assert_eq!(s.task_col::<String>(T, "wt"), w.display().to_string());
-    assert_eq!(s.task_col::<String>(T, "branch"), "banto/demo-x--t1");
+    assert_eq!(s.task_col::<String>(T, "branch"), "demo-x--t1");
     // the terminal, the bind and the arguments of hc run
     let bind = s.bind_of("bnt-demox-t1");
     assert_eq!(bind.len(), 32);
@@ -1413,7 +1435,7 @@ fn reviewer_needs_review_yes_and_launches_with_opus_and_reviewer_labels() {
     let prompt = a.join("\n");
     assert!(prompt.contains("You are the bnt reviewer"), "{prompt}");
     assert!(
-        prompt.contains("t1.reviewer.md") && prompt.contains("banto/demo-x--t1"),
+        prompt.contains("t1.reviewer.md") && prompt.contains("demo-x--t1"),
         "{prompt}"
     );
     // nothing happens when live

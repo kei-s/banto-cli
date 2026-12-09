@@ -63,7 +63,7 @@ The form of each word in code, the ledger, JSON and file names is in [i18n-gloss
 | ledger | `~/.local/state/banto/banto.db` (SQLite): jobs, tasks, messages, terminals and events. Only `bnt` writes to it |
 | message | a note between roles: question (asks for a decision), info, final (the job is done), answer, request, stop, report and rework (work sent back) |
 | job | one thing the user asks for. One lead works on it. The kind is repo (the default), machine, scratch or external |
-| task | one unit of a job, with one brief and one worker. Its branch is `banto/<theme>--<task>` |
+| task | one unit of a job, with one brief and one worker. Its branch is `<theme>--<task>` |
 | wave | the tasks that run side by side. The next wave starts after the previous one (`[limits] wave_parallel`) |
 | decision | a place in a question or final where the user chooses: the options, the recommendation and the approval it needs. The banto asks one at a time |
 | always-ask | the kinds of judgment always asked of the user (external-publish, data-delete, main-merge, claude-home-deploy, billing, secrets-perms and more). By default every kind is asked: `bnt help ask-rules` and `[ask]` of the config |

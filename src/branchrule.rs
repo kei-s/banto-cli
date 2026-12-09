@@ -326,11 +326,7 @@ pub fn report_lines(rules: &[RuleLine], patterns: &Patterns) -> Vec<String> {
             crate::external::inline(why)
         )),
     }
-    out.push(format!(
-        "{}{}<theme>",
-        names::DEFAULT_MARK,
-        names::BRANCH_PREFIX
-    ));
+    out.push(format!("{}<theme>", names::DEFAULT_MARK));
     out
 }
 

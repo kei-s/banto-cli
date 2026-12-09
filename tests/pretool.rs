@@ -71,9 +71,9 @@ fn set_wt(s: &Sandbox, task: &str, wt: &Path) {
     std::fs::create_dir_all(wt.join("src")).unwrap();
     s.db()
         .execute(
-            "INSERT INTO tasks(job, task, verify, review, wt) VALUES (?1, ?2, 'true', 0, ?3)
-             ON CONFLICT(job, task) DO UPDATE SET wt=excluded.wt",
-            rusqlite::params![JOB, task, wt.to_string_lossy()],
+            "INSERT INTO tasks(job, task, verify, review, wt, branch) VALUES (?1, ?2, 'true', 0, ?3, ?4)
+             ON CONFLICT(job, task) DO UPDATE SET wt=excluded.wt, branch=excluded.branch",
+            rusqlite::params![JOB, task, wt.to_string_lossy(), format!("banto/demo-x--{task}")],
         )
         .unwrap();
 }
@@ -607,7 +607,7 @@ fn nohup_detached_child_breaks_the_ancestry() {
     assert_eq!(incidents, 0);
 }
 
-/// The branch of worker t1 (no tasks.branch, so `banto/<theme>--<task>`)
+/// The branch of worker t1 as tasks.branch stores it (the form older versions made: a stored name is used as it is)
 const OWN_BRANCH: &str = "banto/demo-x--t1";
 
 #[test]

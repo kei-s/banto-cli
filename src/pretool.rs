@@ -89,7 +89,7 @@ pub struct Worker {
     pub role: Role,
     /// its own worktree (for a reviewer, the worktree of its task)
     pub wt: Option<PathBuf>,
-    /// its own task's branch (tasks.branch, else `banto/<theme>--<task>`)
+    /// its own task's branch (tasks.branch; None before `bnt worker` wrote it, and for a job without git)
     pub branch: Option<String>,
     /// the job may use MCP (`start --mcp`); then mcp__* passes
     pub mcp: bool,
@@ -626,29 +626,25 @@ pub fn find_worker(env: &Env) -> Res<Option<Worker>> {
     type Row = (
         Option<String>,
         Option<String>,
-        String,
         Option<String>,
         crate::records::JobKind,
     );
     let row: Option<Row> = l.read(|tx| {
         Ok(tx
             .query_row(
-                "SELECT t.wt, t.branch, r.theme, t.verify, r.kind FROM jobs r
+                "SELECT t.wt, t.branch, t.verify, r.kind FROM jobs r
                  LEFT JOIN tasks t ON t.job=r.name AND t.task=?2 WHERE r.name=?1",
                 params![job, task],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?)
     })?;
-    let (wt, branch, theme, verify, job_kind) = match row {
-        Some((wt, branch, theme, verify, kind)) => (wt, branch, theme, verify, Some(kind)),
-        None => (None, None, String::new(), None, None),
+    let (wt, branch, verify, job_kind) = match row {
+        Some((wt, branch, verify, kind)) => (wt, branch, verify, Some(kind)),
+        None => (None, None, None, None),
     };
     let mcp = l.read(|tx| crate::records::allowed(tx, &job, crate::records::JobFlag::Mcp))?;
-    let branch = branch.filter(|s| !s.is_empty()).or_else(|| {
-        (!theme.is_empty() && !task.is_empty())
-            .then(|| format!("{}{theme}--{task}", names::BRANCH_PREFIX))
-    });
+    let branch = branch.filter(|s: &String| !s.is_empty());
     Ok(Some(Worker {
         role,
         wt: wt.filter(|s| !s.is_empty()).map(PathBuf::from),

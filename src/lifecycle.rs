@@ -123,7 +123,7 @@ pub struct StartSpec {
     pub project: String,
     pub model: String,
     pub base: Option<String>,
-    /// `--branch`: the integration branch (None: [`names::BRANCH_PREFIX`]`<theme>`)
+    /// `--branch`: the integration branch (None: `<theme>`)
     pub branch: Option<crate::startargs::BranchName>,
     pub wait_ok: bool,
     pub declare: Option<Declare>,
@@ -253,27 +253,36 @@ pub fn parallel_notice(p: &[Parallel]) -> Vec<String> {
     v
 }
 
-/// The integration branch of a new job of kind repo or machine: `--branch`, else [`names::BRANCH_PREFIX`]`<theme>`. The
-/// ledger row (jobs.branch) is how bnt knows the branch is the job's own, so a name another job not done holds in the same
-/// repo is refused (exit 2), and so is a `--branch` equal to the base or a branch every job guards.
+/// The integration branch of a new job of kind repo or machine: `--branch`, else `<theme>`. The ledger row (jobs.branch)
+/// is how bnt knows the branch is the job's own, so a name another job not done holds in the same repo is refused (exit 2),
+/// and so is a name (`--branch` or the theme) equal to the base or a branch every job guards. A name that is already a
+/// local branch of the repo is refused too: the job would take over commits that are not its own (a branch of the user,
+/// or of a job done before).
 fn integration_branch(conn: &Connection, spec: &StartSpec, base: &str) -> Res<String> {
     let branch = match &spec.branch {
-        Some(b) => {
-            let b = b.as_str();
-            if b == base || crate::pretool::MAIN_BRANCHES.contains(&b) {
-                return Err(Fail::usage(
-                    format!("--branch {b} is the base or a main branch, not an integration branch"),
-                    format!(
-                        "give another name to --branch, or leave it out for {}{}",
-                        names::BRANCH_PREFIX,
-                        spec.theme
-                    ),
-                ));
-            }
-            b.to_string()
-        }
-        None => format!("{}{}", names::BRANCH_PREFIX, spec.theme),
+        Some(b) => b.as_str().to_string(),
+        None => crate::startargs::BranchName::parse(&spec.theme)
+            .map_err(|why| {
+                Fail::usage(
+                    format!("theme {} is not a valid branch name: {why}", spec.theme),
+                    "choose a theme that is a valid branch name (not starting with '-'), or give --branch <name>",
+                )
+            })?
+            .as_str()
+            .to_string(),
     };
+    if branch == base || crate::pretool::MAIN_BRANCHES.contains(&branch.as_str()) {
+        return Err(Fail::usage(
+            format!("branch {branch} is the base or a main branch, not an integration branch"),
+            match &spec.branch {
+                Some(_) => format!(
+                    "give another name to --branch, or leave it out for {}",
+                    spec.theme
+                ),
+                None => "choose another theme, or give --branch <name>".to_string(),
+            },
+        ));
+    }
     let holder: Option<String> = conn
         .query_row(
             "SELECT name FROM jobs WHERE repo=?1 AND branch=?2 AND state<>'done'",
@@ -285,6 +294,15 @@ fn integration_branch(conn: &Connection, spec: &StartSpec, base: &str) -> Res<St
         return Err(Fail::usage(
             format!("branch {branch} is the integration branch of job {other} in the same repo"),
             "give another name to --branch (or another theme), or start after that job is done",
+        ));
+    }
+    if let Some(repo) = spec.repo.as_deref().map(std::path::Path::new)
+        && crate::ext::git::is_git(repo)
+        && crate::ext::git::branch_head(repo, &branch)?.is_some()
+    {
+        return Err(Fail::usage(
+            format!("branch {branch} already exists in {}", repo.display()),
+            "give another name to --branch (or another theme), or delete that branch first if it is not needed",
         ));
     }
     Ok(branch)
