@@ -41,6 +41,13 @@ serde = { version = "1", features = ["derive"] }
 # The personal config is TOML that people write by hand with comments; only the parser is needed (no serializer).
 toml = { version = "1", default-features = false, features = ["std", "parse"] }
 
+[dev-dependencies]
+# tests/spec_slots.rs replays traces of SlotsTrace in spec/Slots.qnt (`quint run --mbt`) against src/slotq.rs and
+# compares the state after every step (docs/decisions/20261209-slots-trace-replay.md). Tests only; it runs `quint` from PATH.
+quint-connect = "0.1.2"
+# The `switch!` macro of quint-connect expands to `anyhow::bail!`, so the test crate must name anyhow itself.
+anyhow = "1"
+
 [package.metadata.dist]
 # `publish = false` hides the package from dist (release archives and the shell installer; dist-workspace.toml).
 dist = true
