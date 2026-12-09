@@ -110,9 +110,11 @@ impl Worker {
     }
 }
 
-/// What the pre-tool hook answers for a tool it does not let through.
+/// What the pre-tool hook answers when it does not leave the tool to the agent's own permission flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
+    /// the tool runs without the agent asking anyone (an approved guard hit that every other check passed)
+    Allow,
     /// the tool does not run; the reason goes back to the agent
     Deny,
     /// the agent asks the person at the screen (the banto's merges, publishing and always-ask actions)
@@ -122,6 +124,7 @@ pub enum Decision {
 /// The PreToolUse answer: every answer of the hook is built here.
 fn gate_json(decision: Decision, reason: impl Into<String>) -> Value {
     let decision = match decision {
+        Decision::Allow => "allow",
         Decision::Deny => "deny",
         Decision::Ask => "ask",
     };
@@ -179,7 +182,7 @@ fn ask_json(env: &Env, reason: String) -> Value {
     }
 }
 
-/// Builds the deny JSON from the hook input (None to let it through).
+/// Builds the hook's answer from the hook input (None leaves the tool to the agent's own permission flow).
 pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     let Some(tool) = input.get("tool_name").and_then(Value::as_str) else {
         return Ok(None);
@@ -190,14 +193,27 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         return Ok(Some(v));
     }
     let cfg = crate::config::Config::load(env);
-    // the approval gate ([[guard]]): checked before mcp__ passes through and before the early return for Bash
-    if let Some(v) = guard_gate(env, &cfg, tool, input)? {
-        return Ok(Some(v));
-    }
+    // the approval gate ([[guard]]): checked before mcp__ passes through and before the early return for Bash. An
+    // approved hit is allowed only where every check below lets the tool through (their deny wins)
+    let allow = match guard_gate(env, &cfg, tool, input)? {
+        Gate::Stop(v) => return Ok(Some(v)),
+        Gate::Approved(v) => Some(v),
+        Gate::Pass => None,
+    };
+    Ok(decide_checks(env, &cfg, tool, input)?.or(allow))
+}
+
+/// The checks of [`decide`] after the approval gate (None lets the tool through).
+fn decide_checks(
+    env: &Env,
+    cfg: &crate::config::Config,
+    tool: &str,
+    input: &Value,
+) -> Res<Option<Value>> {
     // a CLI standing in for an MCP server that does not work ([[mcp_fallback]]): it only leaves a mark and never stops; on a
     // failure the tool still passes
     if tool == "Bash" {
-        let _ = mcp_cli_mark(env, &cfg, input);
+        let _ = mcp_cli_mark(env, cfg, input);
     }
     // the banto's tools are an allowlist. A listed tool whose target is not checked goes on without opening the ledger
     if !(crate::agent::profile(crate::agent::BANTO)
@@ -250,7 +266,7 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         .map(Path::new);
     // the workers and reviewers of a scratch job get the read-only allowlist; what passes still goes through the checks
     // below
-    if let Some(v) = scratch_allowlist(env, &cfg, cmd, cwd)? {
+    if let Some(v) = scratch_allowlist(env, cfg, cmd, cwd)? {
         return Ok(Some(v));
     }
     // an assignment of `BANTO_ROLE=` by the banto or a role bnt starts (nobody makes ui's answers themselves)
@@ -797,20 +813,35 @@ enum BillWho {
     Banto,
 }
 
-/// When the tool input matches a `[[guard]]` rule, returns the deny or ask JSON by role. None when there are no rules,
-/// nothing matches, the job has the approval of the first matching rule's category, or the agent is not in the ledger
-/// (the ledger is opened only on a match).
-fn guard_gate(
-    env: &Env,
-    cfg: &crate::config::Config,
-    tool: &str,
-    input: &Value,
-) -> Res<Option<Value>> {
-    let Some(hit) = crate::guard::first_hit(cfg.guards(), tool, input.get("tool_input")) else {
-        return Ok(None);
+/// What the approval gate found.
+enum Gate {
+    /// the deny or ask JSON: nothing else is checked
+    Stop(Value),
+    /// the allow JSON of an approved hit, answered only when the other checks let the tool through
+    Approved(Value),
+    /// no rule matched, or the agent is not in the ledger
+    Pass,
+}
+
+/// Matches the tool input against the `[[guard]]` rules of the config, then the agent's built-in rules
+/// ([`crate::agent::guard_rules`], those of an always-ask category the config keeps). On a hit: the banto is asked, a lead
+/// or a worker/reviewer whose job has the approval of the rule's category is allowed, and the rest are denied. A built-in
+/// hit of the banto passes on (its tools are an allowlist that refuses them). The ledger is opened only on a hit.
+fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value) -> Res<Gate> {
+    let builtin: Vec<crate::guard::Rule> = crate::agent::guard_rules(crate::agent::running(env))
+        .into_iter()
+        .filter(|r| cfg.asks_id(&r.category))
+        .collect();
+    let ti = input.get("tool_input");
+    let (hit, src) = match crate::guard::first_hit(cfg.guards(), tool, ti) {
+        Some(h) => (h, RuleSource::Config),
+        None => match crate::guard::first_hit(&builtin, tool, ti) {
+            Some(h) => (h, RuleSource::BuiltIn),
+            None => return Ok(Gate::Pass),
+        },
     };
     let Some(who) = bill_who(env)? else {
-        return Ok(None);
+        return Ok(Gate::Pass);
     };
     let k = hit.rule.category.as_str();
     let why = hit
@@ -819,23 +850,34 @@ fn guard_gate(
         .as_deref()
         .map(|w| format!(". {w}"))
         .unwrap_or_default();
-    let what = format!(
-        "an always-ask {k} action ({tool} matched {pat} of config [[{t}]]{why})",
-        t = names::GUARD_TABLE,
-        pat = hit.pat,
-    );
+    let rule = match src {
+        RuleSource::Config => format!(
+            "{pat} of config [[{t}]]",
+            pat = hit.pat,
+            t = names::GUARD_TABLE
+        ),
+        RuleSource::BuiltIn => format!("the built-in {k} rule {}", hit.rule.tools.join(", ")),
+    };
+    let what = format!("an always-ask {k} action ({tool} matched {rule}{why})");
     let deny = |reason: String| gate_json(Decision::Deny, reason);
-    let job = match &who {
-        BillWho::Banto => {
-            return Ok(Some(ask_json(
+    let job = match (&who, src) {
+        (BillWho::Banto, RuleSource::Config) => {
+            return Ok(Gate::Stop(ask_json(
                 env,
                 format!("{what}. The permission is for this one time only"),
             )));
         }
-        BillWho::Worker(r, _) | BillWho::Lead(r) => r.clone(),
+        (BillWho::Banto, RuleSource::BuiltIn) => return Ok(Gate::Pass),
+        (BillWho::Worker(r, _) | BillWho::Lead(r), _) => r.clone(),
     };
     if approved(env, &job, k)? {
-        return Ok(None);
+        return Ok(match crate::agent::caps(crate::agent::running(env)).allow {
+            crate::agent::AllowAnswer::Allow => Gate::Approved(gate_json(
+                Decision::Allow,
+                format!("{what}: the job has the approval --approve {k}"),
+            )),
+            crate::agent::AllowAnswer::NoAnswer => Gate::Pass,
+        });
     }
     let reason = match who {
         BillWho::Worker(_, kind) => {
@@ -853,7 +895,16 @@ fn guard_gate(
             bin = names::BIN,
         ),
     };
-    Ok(Some(deny(reason)))
+    Ok(Gate::Stop(deny(reason)))
+}
+
+/// Where the rule that matched comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleSource {
+    /// the user's `[[guard]]`
+    Config,
+    /// [`crate::agent::guard_rules`]
+    BuiltIn,
 }
 
 /// How many characters of the input go into the info.

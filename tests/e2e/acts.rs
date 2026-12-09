@@ -86,13 +86,16 @@ fn reports(w: &World) -> PathBuf {
     w.job_dir().join("reports")
 }
 
-/// Fills the (unfilled) of the report template and runs the report step
+/// Writes the STATUS word and fills the (unfilled) of the report template, then runs the report step
 /// (`bnt slot -- <VERIFY> > <log> 2>&1; bnt report --verify-log <log>`).
 pub fn report(w: &mut World, verify: &[&str]) {
     let who = Who::Worker(TASK);
     let report = reports(w).join(format!("{TASK}.md"));
     let t = std::fs::read_to_string(&report).unwrap();
-    std::fs::write(&report, t.replace("(unfilled)", "none")).unwrap();
+    let filled = t
+        .replacen("STATUS: (unfilled)", "STATUS: DONE", 1)
+        .replace("(unfilled)", "none");
+    std::fs::write(&report, filled).unwrap();
     let mut args = vec!["slot", "--"];
     args.extend(verify);
     let o = w.bnt(who, &args, None);

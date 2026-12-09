@@ -3390,6 +3390,24 @@ fn backlog_hold_with_unknown_after_name_is_refused() {
     assert_eq!(holds, 0);
 }
 
+/// A hold with another condition after `／` is never released, so it is exit 2 and the item stays without a hold
+#[test]
+fn backlog_hold_with_other_condition_is_refused() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "later"]), None).ok();
+    let reason = format!("after:{JOB} wait{}other", names::QUEUE_AFTER_OTHER_SEP);
+    run(
+        s.banto()
+            .args(["backlog", "hold", "B1", "--reason", &reason]),
+        None,
+    )
+    .fails(2);
+    let o = run(s.banto().args(["backlog", "list", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["backlog"][0]["hold_reason"], Value::Null);
+}
+
 /// An unhold before the release: no release and no wake
 #[test]
 fn backlog_unhold_before_release_does_not_wake() {

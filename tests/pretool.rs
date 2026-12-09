@@ -1454,8 +1454,9 @@ fn guard_rules_need_the_category_approval_and_banto_is_asked() {
             rusqlite::params![JOB],
         )
         .unwrap();
-    assert_eq!(guarded(&f, WORKER_PID, &ce), None);
-    assert_eq!(guarded(&f, WORKER_PID, &mcp), None);
+    let allow = Some("allow".to_string());
+    assert_eq!(guarded(&f, WORKER_PID, &ce), allow);
+    assert_eq!(guarded(&f, WORKER_PID, &mcp), allow);
     assert_eq!(guarded(&f, WORKER_PID, &rm), deny);
 }
 
@@ -1479,9 +1480,10 @@ fn guard_approval_passes_again_until_it_is_withdrawn() {
     )
     .unwrap();
     let id = db.last_insert_rowid();
+    let allow = Some("allow".to_string());
     for _ in 0..2 {
-        assert_eq!(guarded(&f, WORKER_PID, &ce), None);
-        assert_eq!(guarded(&f, WORKER_PID, &rm), None);
+        assert_eq!(guarded(&f, WORKER_PID, &ce), allow);
+        assert_eq!(guarded(&f, WORKER_PID, &rm), allow);
     }
     db.execute(
         "UPDATE messages SET superseded=1, read_at=1, done_at=1 WHERE id=?1",
@@ -1490,6 +1492,69 @@ fn guard_approval_passes_again_until_it_is_withdrawn() {
     .unwrap();
     assert_eq!(guarded(&f, WORKER_PID, &ce), deny);
     assert_eq!(guarded(&f, WORKER_PID, &rm), deny);
+}
+
+/// Inserts an answer with `--approve <kinds>` into the job
+fn approve(f: &Farm, kinds: &str) {
+    f.s.db()
+        .execute(
+            "INSERT INTO messages(job, kind, sender, recipient, body, approve, created_at) VALUES (?1, 'answer', 'banto', 'lead', 'you may', ?2, 0)",
+            rusqlite::params![JOB, kinds],
+        )
+        .unwrap();
+}
+
+/// An approved guard hit is allowed outright (Claude Code asks nobody); a call that matches no rule gets no answer
+#[test]
+fn approved_guard_hit_is_allowed_and_unmatched_call_is_not() {
+    let f = farm();
+    f.s.write_config(GUARDS);
+    let rm = bash_input("aws s3 rm s3://b/k", &f.main);
+    let ls = bash_input("aws s3 ls", &f.main);
+    assert_eq!(guarded(&f, LEAD_PID, &rm), Some("deny".to_string()));
+    approve(&f, "data-delete");
+    assert_eq!(guarded(&f, LEAD_PID, &rm), Some("allow".to_string()));
+    assert_eq!(guarded(&f, LEAD_PID, &ls), None);
+}
+
+/// The Artifact delete tools are data-delete without a [[guard]] of the user: the lead of an --artifact job is denied
+/// until an answer with --approve data-delete, then allowed
+#[test]
+fn artifact_delete_needs_data_delete_approval() {
+    let f = farm();
+    f.s.allow_artifact(JOB);
+    let del = json!({
+        "session_id": "x",
+        "cwd": f.main.to_string_lossy(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__claude-artifacts__delete_artifact",
+        "tool_input": {"slug": "test-page", "artifact_title": "Test page"},
+    })
+    .to_string();
+    assert_eq!(guarded(&f, LEAD_PID, &del), Some("deny".to_string()));
+    approve(&f, "billing");
+    assert_eq!(guarded(&f, LEAD_PID, &del), Some("deny".to_string()));
+    approve(&f, "data-delete");
+    assert_eq!(guarded(&f, LEAD_PID, &del), Some("allow".to_string()));
+}
+
+/// An approval does not open what the other checks stop: a worker of a job without --mcp is still denied an MCP tool
+/// that matches an approved rule
+#[test]
+fn approved_guard_hit_still_denied_by_worker_mcp_check() {
+    let f = farm();
+    f.s.write_config(GUARDS);
+    approve(&f, "billing");
+    let mcp = json!({
+        "session_id": "x",
+        "cwd": f.wt.to_string_lossy(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": RUN_SCRIPT,
+        "tool_input": {"code": "call_boto3(service_name=\"ce\", operation_name=\"GetCostForecast\")"},
+    })
+    .to_string();
+    assert_eq!(guarded(&f, WORKER_PID, &mcp), Some("deny".to_string()));
+    assert_eq!(guarded(&f, LEAD_PID, &mcp), Some("deny".to_string()));
 }
 
 // ---- a CLI in place of an unavailable MCP ([[mcp_fallback]]) -------------------------------------

@@ -1282,6 +1282,11 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
     let arg = verify_arg(&task);
     let wait = wait_arg(&task);
     let log = verify::log_path(&root, &job.name, &task);
+    // the lead checks a worker that owes its report: the run checks work in progress, so the Next is to wait for the report
+    let unreported = !matches!(role, Role::Worker(_))
+        && task != INTEGRATION
+        && l.read(|tx| workers::report_due(tx, &job.name, &Role::Worker(task.clone())))?
+            .is_some();
     // idempotent: the last run passed and the HEAD at its end (recorded only when the work tree stayed clean) is the same
     // as now
     if !again
@@ -1319,6 +1324,9 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
             Ok(())
         })?;
         *handed = true;
+        if unreported {
+            print_unreported();
+        }
         println!(
             "{}. Already passed at the same HEAD {} (not run)",
             verify::result_line(&task, d),
@@ -1328,7 +1336,11 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
         if let Some(sum) = verify::log_summary(&log) {
             println!("{sum}");
         }
-        println!("{NEXT_MARK}to run it again, {BIN} verify {arg} --again");
+        if unreported {
+            println!("{NEXT_MARK}{}", unreported_next());
+        } else {
+            println!("{NEXT_MARK}to run it again, {BIN} verify {arg} --again");
+        }
         return Ok(());
     }
     let plan = verify::Plan {
@@ -1389,13 +1401,27 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
             ))
         }
         Some(d) => {
+            if unreported {
+                print_unreported();
+            }
             println!("{}", verify::result_line(&task, &d));
             println!("Log: {} (last 10 lines)", log.display());
             println!("{}", verify::log_report(&log, 10));
             match verify::result_fail(&task, &d, &log) {
+                Some(f) if unreported => {
+                    println!("{NEXT_MARK}{}", unreported_next());
+                    Err(Fail {
+                        fix: unreported_next(),
+                        ..f
+                    })
+                }
                 Some(f) => {
                     println!("{NEXT_MARK}read the log and fix it");
                     Err(f)
+                }
+                None if unreported => {
+                    println!("{NEXT_MARK}{}", unreported_next());
+                    Ok(())
                 }
                 None => {
                     println!(
@@ -1411,6 +1437,22 @@ fn verify_go(l: &mut Ledger, env: &Env, role: &Role, g: GoPlan, handed: &mut boo
             }
         }
     }
+}
+
+/// The Next of a lead's verify whose worker owes its report ([`workers::report_due`]).
+fn unreported_next() -> String {
+    format!(
+        "wait for the worker's report ({}), then verify again",
+        wait::bg_step("")
+    )
+}
+
+/// The line of a lead's verify whose worker owes its report (printed first, so the summary at the end stays the same
+/// as the log's).
+fn print_unreported() {
+    println!(
+        "The worker has not reported yet: this run checked work in progress, not a finished report"
+    );
 }
 
 pub fn cmd_verify_run(rest: &[String], env: &Env) -> Res<()> {

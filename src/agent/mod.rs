@@ -72,6 +72,15 @@ pub enum AskAnswer {
     DenyInstead,
 }
 
+/// What the hook does for a tool call that is approved ([`crate::pretool`]'s approval gate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowAnswer {
+    /// the hook answers allow, so the agent asks nobody
+    Allow,
+    /// the agent does not support allow (it takes an unknown answer as a failed hook), so the hook gives no answer
+    NoAnswer,
+}
+
 /// Where the agent can be started (`[launch] surface`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surfaces {
@@ -104,6 +113,7 @@ pub enum McpJobs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
     pub ask: AskAnswer,
+    pub allow: AllowAnswer,
     pub surfaces: Surfaces,
     pub trust: HookTrust,
     pub mcp: McpJobs,
@@ -114,12 +124,14 @@ pub fn caps(kind: AgentKind) -> Caps {
     match kind {
         AgentKind::Claude => Caps {
             ask: AskAnswer::Ask,
+            allow: AllowAnswer::Allow,
             surfaces: Surfaces::TermAndSdk,
             trust: HookTrust::Always,
             mcp: McpJobs::Checked,
         },
         AgentKind::Codex => Caps {
             ask: AskAnswer::DenyInstead,
+            allow: AllowAnswer::NoAnswer,
             surfaces: Surfaces::TermOnly,
             trust: HookTrust::Reviewed,
             mcp: McpJobs::Refused,
@@ -748,6 +760,15 @@ pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
         .any(|p| tool.starts_with(p)),
         // an --artifact job does not run on codex
         AgentKind::Codex => false,
+    }
+}
+
+/// The approval gate's rules the agent brings, checked after the user's `[[guard]]` (the Artifact delete tools are
+/// data-delete).
+pub fn guard_rules(kind: AgentKind) -> Vec<crate::guard::Rule> {
+    match kind {
+        AgentKind::Claude => claude::tools::guard_rules(),
+        AgentKind::Codex => Vec::new(),
     }
 }
 
