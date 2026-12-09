@@ -1,6 +1,6 @@
 # Leads and the banto keep the prompt cache for 1 hour, set by bnt
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #138
 
 ## Context
 
