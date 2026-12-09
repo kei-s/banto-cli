@@ -1,6 +1,6 @@
 # Resume the saved session of a role whose agent died
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #133
 
 ## Context
 
