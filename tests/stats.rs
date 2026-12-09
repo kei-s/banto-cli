@@ -312,3 +312,105 @@ fn banto_session_overwritten_by_1_9_is_counted() {
     let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
     assert_eq!(v["cache"]["banto"]["misses"], json!(2), "{v}");
 }
+
+/// Writes the conversation logs of the seeded lead session (two turns; the first has two lines whose output grows) and
+/// of a worker session `sid-w` of the same job (one turn; a later line with a smaller output).
+/// Lead: 05:31 (10 + 100 + 0 + 50 = 160) and 05:40 (20 + 0 + 100 + 7 = 127). Worker: 05:32 (1 + 1000 + 2000 + 300).
+fn token_logs(s: &Sandbox) {
+    s.bind(JOB, "worker", Some("a"), "bind-w", Some("sid-w"));
+    let dir = s.dir.join(".claude/projects/-w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let user = |ts: &str| json!({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}});
+    let turn = |ts: &str, id: &str, u: [i64; 4]| {
+        json!({"type": "assistant", "timestamp": ts, "message": {"id": id, "content": [], "usage": {
+            "input_tokens": u[0], "cache_creation_input_tokens": u[1], "cache_read_input_tokens": u[2],
+            "output_tokens": u[3]}}})
+    };
+    let write = |sid: &str, lines: &[Value]| {
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(dir.join(format!("{sid}.jsonl")), text.join("\n") + "\n").unwrap();
+    };
+    write(
+        SID,
+        &[
+            user("2026-11-15T20:30:00.000Z"),
+            turn("2026-11-15T20:31:00.000Z", "l1", [10, 100, 0, 5]),
+            turn("2026-11-15T20:31:01.000Z", "l1", [10, 100, 0, 50]),
+            user("2026-11-15T20:39:00.000Z"),
+            turn("2026-11-15T20:40:00.000Z", "l2", [20, 0, 100, 7]),
+        ],
+    );
+    write(
+        "sid-w",
+        &[
+            user("2026-11-15T20:31:30.000Z"),
+            turn("2026-11-15T20:32:00.000Z", "w1", [1, 1000, 2000, 300]),
+            turn("2026-11-15T20:32:01.000Z", "w1", [1, 1000, 2000, 200]),
+        ],
+    );
+}
+
+fn tokens_json(s: &Sandbox, extra: &[&str]) -> Value {
+    let o = run(s.stats().args(["--tokens", "--json"]).args(extra), None);
+    o.ok();
+    let v: Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    v["tokens"].clone()
+}
+
+/// `--tokens`: per role and per job sums, with the output of a turn the largest among the lines of its message id
+#[test]
+fn tokens_per_role_and_job() {
+    let s = Sandbox::seeded();
+    token_logs(&s);
+    let t = tokens_json(&s, &[]);
+    assert_eq!(
+        t["lead"],
+        json!({"sessions": 1, "not_found": 0, "jobs": 1, "turns": 2, "input": 30, "cache_write": 100,
+               "cache_read": 100, "output": 57, "total": 287, "per_job": 287.0}),
+        "{t}"
+    );
+    assert_eq!(t["worker"]["turns"], json!(1), "{t}");
+    assert_eq!(t["worker"]["output"], json!(300), "{t}");
+    assert_eq!(t["worker"]["total"], json!(3301), "{t}");
+    assert_eq!(t["jobs"][0]["job"], json!(JOB), "{t}");
+    assert_eq!(t["jobs"][0]["lead"]["total"], json!(287), "{t}");
+    assert_eq!(t["jobs"][0]["worker"]["total"], json!(3301), "{t}");
+    assert_eq!(t["jobs"][0]["reviewer"]["total"], json!(0), "{t}");
+}
+
+/// `--split` at a local time between two lead turns puts the first before and the second after
+#[test]
+fn tokens_split_at_a_time() {
+    let s = Sandbox::seeded();
+    token_logs(&s);
+    let t = tokens_json(&s, &["--split", "2026-11-16T05:35"]);
+    assert_eq!(t["before"]["lead"]["total"], json!(160), "{t}");
+    assert_eq!(t["after"]["lead"]["total"], json!(127), "{t}");
+    assert_eq!(t["before"]["worker"]["total"], json!(3301), "{t}");
+    assert_eq!(t["after"]["worker"]["turns"], json!(0), "{t}");
+    assert_eq!(t["change"]["lead"], json!(-20.625), "{t}");
+    assert_eq!(t["change"]["worker"], Value::Null, "{t}");
+}
+
+/// `--split <version>` takes the time of the first install ok line of that version in the release history
+#[test]
+fn tokens_split_at_a_version() {
+    let s = Sandbox::seeded();
+    token_logs(&s);
+    let rel = s.dir.join(banto_cli::names::RELEASES_REL);
+    std::fs::create_dir_all(&rel).unwrap();
+    std::fs::write(
+        rel.join(banto_cli::names::RELEASES_HISTORY),
+        "# time\tkind\tversion\tprevious\tresult\tSHA\tnote\tjob\n\
+         2026-11-16T05:20:00+0900\tinstall\tabc1234\t-\tng-build\tabc1234\tx\tj\n\
+         2026-11-15T20:35:00+0000\tinstall\tabc1234\t-\tok\tabc1234\tx\tj\n\
+         2026-11-16T05:45:00+0900\tinstall\tabc1234\t-\tok\tabc1234\tx\tj\n",
+    )
+    .unwrap();
+    let t = tokens_json(&s, &["--split", "abc1234"]);
+    assert_eq!(t["split_at"], json!(BASE + 5 * 60_000), "{t}");
+    assert_eq!(t["before"]["lead"]["turns"], json!(1), "{t}");
+    assert_eq!(t["after"]["lead"]["turns"], json!(1), "{t}");
+    let o = run(s.stats().args(["--tokens", "--split", "zzz"]), None);
+    assert_eq!(o.code, 2, "{}", o.stderr);
+}
