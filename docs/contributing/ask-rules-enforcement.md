@@ -37,7 +37,8 @@ A list of the rules, saying whether bnt stops each one with a mechanism or only 
 | Merging into main and publishing without bnt (`gh pr merge`, push to main or base, force push, `gh repo edit`, `gh secret`, `gh release create` and so on) | lead, banto | Slip guard | `bnt hook pre-tool` denies for the lead and asks for the banto | — |
 | Do not use tools outside the set, or Edit and Write outside the roots you may write | banto | Slip guard | `bnt hook pre-tool` denies (it does not see what Bash writes) | — |
 | Do not put `BANTO_ROLE=` on Bash (do not make the screen's answer yourself) | banto, lead, worker, reviewer | Slip guard | `bnt hook pre-tool` denies | — |
-| Do not change paths outside SCOPE or in FORBIDDEN | worker | Request only | `bnt verify` only shows Out of scope and Forbidden at its end, and does not change the exit code | candidate |
+| Do not change paths in the Paths: of FORBIDDEN | worker | Enforced | `bnt verify <task>` fails (exit 5) when the diff touches one, and `bnt merge` and `bnt land` refuse the task as not verified. "Forbidden: cannot check" does not fail | — |
+| Do not change paths outside SCOPE | worker | Request only | `bnt verify` only shows Out of scope at its end, and does not change the exit code | kept: a judgment (formatters, Cargo.lock and generated files land outside SCOPE) |
 | FORBIDDEN text that cannot be written as paths (such as "do not fix the code") | worker | Request only | it only appears under Unchecked words at the end of `bnt verify` | kept: a judgment |
 | Do not touch the job's records (final, finish notices, ops.md) | worker | Request only | none (the hook does not see Edit and Write) | candidate |
 | scratch material is read-only | worker, reviewer | Slip guard | `bnt hook pre-tool` denies scratch Bash with the read-only allowlist (python3, awk, loops and commands that write are stopped. Only redirects to roots such as reports/ can write) | — |
