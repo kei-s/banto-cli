@@ -1,6 +1,6 @@
 # The lead of an --artifact job may use the claude-artifacts MCP tools
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #137
 
 ## Context
 
