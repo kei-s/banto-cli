@@ -341,10 +341,10 @@ fn read_after(mut rest: &str) -> (Option<AfterSpec>, &str) {
     (Some(AfterSpec { names, malformed }), rest)
 }
 
-/// Checks the reason of `queue hold` (inside its write transaction): an unreadable list of after: names or until:
-/// time is exit 2, and the after: names go through [`resolve_after`] (a title becomes its `q<ID>` in the stored
-/// reason). Returns the reason to store and the rewrites.
-fn hold_reason(conn: &Connection, reason: &str) -> Res<(String, Resolved)> {
+/// Checks the reason of `queue hold` and `backlog hold` (inside its write transaction): an unreadable list of after:
+/// names or until: time is exit 2, and the after: names go through [`resolve_after`] (a title becomes its `q<ID>` in
+/// the stored reason). Returns the reason to store and the rewrites.
+pub fn hold_reason(conn: &Connection, reason: &str) -> Res<(String, Resolved)> {
     let Some((h, span)) = read_hold(reason) else {
         return Ok((reason.to_string(), Vec::new()));
     };
@@ -447,7 +447,7 @@ fn name_state(conn: &Connection, name: &str) -> Res<NameState> {
 }
 
 /// How `--after` names were rewritten (name, `q<ID>`).
-type Resolved = Vec<(String, String)>;
+pub type Resolved = Vec<(String, String)>;
 
 /// The IDs of queued items whose title (the theme of start: the part after the date of the job name) matches `name`
 /// (cancelled ones left out).
@@ -623,6 +623,12 @@ pub fn hold_check(conn: &Connection, q: &QueueRow) -> Res<Option<HoldCheck>> {
     else {
         return Ok(None);
     };
+    check_spec(conn, spec).map(Some)
+}
+
+/// Checks the after: names and the until: time of `spec` now (the queue's holds and the backlog's,
+/// `crate::backlog`).
+pub fn check_spec(conn: &Connection, spec: HoldSpec) -> Res<HoldCheck> {
     let mut c = HoldCheck {
         spec,
         done: Vec::new(),
@@ -643,7 +649,7 @@ pub fn hold_check(conn: &Connection, q: &QueueRow) -> Res<Option<HoldCheck>> {
             NameState::Missing => c.missing.push(n.clone()),
         }
     }
-    Ok(Some(c))
+    Ok(c)
 }
 
 /// Whether the hold is in effect (held, and not removed by its after: and until: conditions).
