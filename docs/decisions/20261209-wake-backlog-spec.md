@@ -78,6 +78,11 @@ wake it for one hold (model review, 1-1), and a hold the user held again in betw
   again only the woken mark: it marks after the tick posted and before the tick marked, two wakes; so the surface
   read is needed too) and `WakeBacklogMarkAtSee` (the mark at the first read, before the settle: a lost wake with no
   death). The new consts are false in every other instance.
+- `.github/workflows/spec.yml`: the one `Wake` job of the verify matrix hit its 40-minute timeout on GitHub (cancelled
+  after `WakeBacklogMove`; every line it ran matched). On ubuntu-24.04 most Wake lines take about 45 s, the heavy ones
+  60-200 s (WakeBase, WakeAll, WakeAlarm, WakeBacklog, WakeHeld, WakeLimitedTick, WakeLimitedQueue, WakeBacklogMove).
+  It is now three jobs, 14-15 lines each with two or three heavy lines: about 15-20 minutes each. The first two name
+  their instances; the third is `Wake` without them, so a new Wake line goes there.
 
 ### The windows that stay
 
