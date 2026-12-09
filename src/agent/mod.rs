@@ -737,10 +737,15 @@ pub fn banto_may_use(kind: AgentKind, tool: &str) -> bool {
     }
 }
 
-/// Whether the tool is one of the docs tools the lead of an `--artifact` job may use.
+/// Whether the tool is one of the MCP tools the lead of an `--artifact` job may use (Claude Docs and the Artifact MCP).
 pub fn artifact_mcp_tool(kind: AgentKind, tool: &str) -> bool {
     match kind {
-        AgentKind::Claude => tool.starts_with(claude::tools::DOCS_TOOL_PREFIX),
+        AgentKind::Claude => [
+            claude::tools::DOCS_TOOL_PREFIX,
+            claude::tools::ARTIFACTS_TOOL_PREFIX,
+        ]
+        .iter()
+        .any(|p| tool.starts_with(p)),
         // an --artifact job does not run on codex
         AgentKind::Codex => false,
     }
