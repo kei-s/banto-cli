@@ -130,6 +130,7 @@ Approval ApprovalChildUngated invariant:NoOutsideOpWithoutApproval
 Approval ApprovalHeadByAnswerTime invariant:MergeIsWhatFinalShowed
 Approval ApprovalExtraKinds invariant:GrantsWereAsked
 Approval ApprovalInstallAnySha invariant:InstallIsMergedHead
+Approval ApprovalAllowSkipsChecks invariant:AllowKeepsOtherChecks
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
