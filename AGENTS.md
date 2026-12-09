@@ -34,7 +34,7 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 
 ## Branches, commits and pull requests
 
-- Work on a branch, never on `main`. Name it `<type>/<short-topic>` in kebab case (`fix/wait-timeout`). Branches that `bnt` itself makes for its jobs use the prefix `banto/` (a constant in `src/names.rs`).
+- Work on a branch, never on `main`. Name it `<type>/<short-topic>` in kebab case (`fix/wait-timeout`). Branches that `bnt` itself makes for its jobs have no prefix: the integration branch is `<theme>` (or `--branch`) and a task branch is `<theme>--<task>` (the separator is a constant in `src/names.rs`).
 - Commit messages follow Conventional Commits: `<type>: <summary>` in the imperative, at most 72 characters (`feat`, `fix`, `refactor`, `docs`, `test`, `ci`, `chore`; `!` or a `BREAKING CHANGE:` footer for breaking changes). The body says why.
 - Commit with your GitHub noreply address, not a personal email.
 - One topic per PR. The title is written like a commit summary. The body has: what and why, how you checked it (commands and their result), the decision record if you added one, and what is unverified.

@@ -1639,7 +1639,7 @@ mod flow {
         assert!(first_line(&o).starts_with("Phase: work"), "{}", o.stdout);
         assert!(
             o.stdout.contains(&format!(
-                "worktree: {} (commit to branch banto/demo-x--t1)",
+                "worktree: {} (commit to branch demo-x--t1)",
                 w.display()
             )),
             "{}",
