@@ -380,8 +380,8 @@ pub fn is_own_wake(input: &str) -> bool {
     true
 }
 
-/// Copies hc's state, asked for at `asked`, into terms.status with that time (only when it changed and the stored
-/// status was asked for or written before it).
+/// Copies hc's state, known at `asked` ([`context::AskedAt`]), into terms.status with that time (only when it changed
+/// and the stored status was known or written before it).
 pub fn store_status(
     conn: &Connection,
     term: &str,
@@ -595,11 +595,11 @@ fn deliver_inner(
         }
     };
     let agent = l.read(|tx| context::term_pid(tx, &term))?;
-    let asked = context::AskedAt::now();
-    let live = hc::get_peer(&path, &term, agent);
-    if let Some(p) = live {
-        l.write_quiet(|tx| store_status(tx, &term, p, asked))?;
+    let live = hc::get_state(&path, &term, agent);
+    if let Some((p, at)) = live {
+        l.write_quiet(|tx| store_status(tx, &term, p, at))?;
     }
+    let live = live.map(|(p, _)| p);
     let peer = live.or_else(|| stored.and_then(context::TermStatus::peer));
     let d = match peer {
         None => Delivery::Deferred("hc get did not answer and the ledger has no state".into()),

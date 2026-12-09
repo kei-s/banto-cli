@@ -518,14 +518,44 @@ pub fn get_peer(path: &Path, term: &str, agent: Option<u32>) -> Option<Peer> {
     get_peer_within(path, term, agent, GET_TIMEOUT)
 }
 
+/// [`get_peer`] with the time to store the answer with ([`crate::deliver::store_status`]): hc's own time of the state
+/// ([`known_at`]: `finished_ms` of an ended terminal, `status_ms` of a live one), else the time taken right before the
+/// call. Two reads whose calls overlap are ordered by when their states began, not by when they were asked: a read
+/// asked later may still answer with the older state. [`Peer::Dead`] gets the ask time, as on an events line
+/// ([`TermState::seen`]): hc's status word may be old, the agent pid is current.
+pub fn get_state(path: &Path, term: &str, agent: Option<u32>) -> Option<(Peer, AskedAt)> {
+    get_state_within(path, term, agent, GET_TIMEOUT)
+}
+
 /// [`get_peer`] with the wait passed in (unit tests use it; production uses [`GET_TIMEOUT`]).
 fn get_peer_within(path: &Path, term: &str, agent: Option<u32>, timeout: Duration) -> Option<Peer> {
+    get_state_within(path, term, agent, timeout).map(|(p, _)| p)
+}
+
+fn get_state_within(
+    path: &Path,
+    term: &str,
+    agent: Option<u32>,
+    timeout: Duration,
+) -> Option<(Peer, AskedAt)> {
+    let asked = AskedAt::now();
     let c = call(path, &["get", term, "--json"], timeout).ok()?;
     if c.code == Some(0) {
-        return c.json().map(|v| peer_of_terminal(&v, agent));
+        return c.json().map(|v| {
+            let p = peer_of_terminal(&v, agent);
+            match p {
+                Peer::Dead => (p, asked),
+                Peer::Idle
+                | Peer::Working
+                | Peer::Blocked
+                | Peer::Gone
+                | Peer::Done
+                | Peer::Other => (p, known_at(&v, p, asked)),
+            }
+        });
     }
     match c.error_kind().as_deref() {
-        Some("not_found" | "finished") => Some(Peer::Gone),
+        Some("not_found" | "finished") => Some((Peer::Gone, asked)),
         _ => None,
     }
 }
@@ -810,10 +840,10 @@ pub enum EventLine {
     Unreadable,
 }
 
-/// The time of the state in an hc Terminal of an events line: hc's own time of it (`finished_ms` for an ended one,
-/// `status_ms`, when its status word last changed, for a live one), else `read` (when the line was read). The state
-/// was hc's at its own time, so a store with it loses to a newer state asked for after that, however long the line
-/// waited before it was read.
+/// The time of the state in an hc Terminal (an events line or `hc get`): hc's own time of it (`finished_ms` for an
+/// ended one, `status_ms`, when its status word last changed, for a live one), else `read` (when the line was read, or
+/// the get was asked). The state was hc's at its own time, so a store with it loses to a newer state, however long the
+/// line waited before it was read or the get took.
 fn known_at(t: &serde_json::Value, peer: Peer, read: AskedAt) -> AskedAt {
     let key = match peer {
         Peer::Gone => "finished_ms",

@@ -112,10 +112,10 @@ impl From<crate::sdk::ConvState> for TermStatus {
     }
 }
 
-/// When a copy of hc's state was known (epoch ms): taken right before `hc get`, or, for a line of hc events, the time hc
-/// gives with the state ([`AskedAt::of_hc`]; else when the watcher read the line). It is never newer than the state it
-/// describes. A store of that read writes it as status_at, and loses to a status asked for or written at or after it
-/// ([`StatusWrite::Changed`]).
+/// When a copy of hc's state was known (epoch ms): the time hc gives with the state ([`AskedAt::of_hc`]), for `hc get`
+/// and a line of hc events alike ([`crate::hc::get_state`]); else when the get was asked (taken right before it) or the
+/// line was read. It is never newer than the state it describes. A store of that read writes it as status_at, and
+/// loses to a status known or written at or after it ([`StatusWrite::Changed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskedAt(i64);
 
@@ -136,9 +136,10 @@ impl AskedAt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusWrite<'a> {
     /// a copy of hc's state (the watcher, a delivery, a wait, next): only when the word changes, so status_at keeps
-    /// when the state last changed, and only when the stored status_at is older than the ask. status_at becomes the
-    /// ask time, so the row always holds the ask time of its value (or the time of a later Always or OfJob write), and
-    /// a read never overwrites one asked for after it, in whichever order they are stored (a tie keeps the stored one)
+    /// when the state last changed, and only when the stored status_at is older than the time of the read. status_at
+    /// becomes that time, so the row always holds the time of its value (or of a later Always or OfJob write), and a
+    /// read of an older state never overwrites a newer one, in whichever order they are stored (a tie keeps the stored
+    /// one)
     Changed(AskedAt),
     /// always, with status_at the given time of the write (an SDK conversation's state, written with the same time as
     /// convs.state_at)
