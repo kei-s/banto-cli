@@ -876,6 +876,16 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                         form,
                     ));
                 }
+                // HoldCheck::released is never true with another condition: such a hold would never wake the banto
+                (true, Some(r)) if queue::parse_hold(r).is_some_and(|h| h.other.is_some()) => {
+                    return Err(Fail::usage(
+                        format!(
+                            "a hold with another condition after {} is never released (not held)",
+                            names::QUEUE_AFTER_OTHER_SEP
+                        ),
+                        form,
+                    ));
+                }
                 _ => {}
             }
             let (mut l, ctx) = open_ctx(env)?;
