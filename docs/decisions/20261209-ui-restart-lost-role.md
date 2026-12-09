@@ -4,7 +4,7 @@ Date: 2026-12-09. PR: #<n>
 
 ## Context
 
-The owner wants a button on the screen (paddock, the `ui` role) that wakes again a lead or worker whose agent is lost.
+The owner wants a button on the screen (the `ui` role) that wakes again a lead or worker whose agent is lost.
 Until now the `ui` role could write only `post answer`, `ask answer`, `pause` and `resume`; only the banto could run
 `bnt reopen <job>`.
 
@@ -57,7 +57,7 @@ What was true before this change:
   `ReopenDown`) and refuses one more case before any write; the sdk liveness is the input `live` of `Reopen`, read
   from one more source.
 
-### Contract for paddock (job q93)
+### Contract for the screen job
 
 Command (run with `BANTO_ROLE=ui`, no stdin needed; stdin is not read):
 
@@ -115,4 +115,4 @@ Failure JSON: the shared failure form of `--json` (`jsonout::fail_json`):
 
 - Whether a real hc keeps the host's terminal after `bnt-sdk-host` exits in every setup (the tests use the fake hc).
   Either way the conversation state now decides.
-- The paddock side (q93) is not built yet; the contract above is what it will read.
+- The screen side (the screen job) is not built yet; the contract above is what it will read.
