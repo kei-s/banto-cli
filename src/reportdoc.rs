@@ -30,11 +30,12 @@ pub fn report_step(bin: &str, verify: &str, log: &Path) -> String {
 
 const HEAD_NONE: &str = "none";
 
-/// The template that `bnt worker` places: STATUS, BRANCH and HEAD filled in, a note that report writes VERIFY, and
-/// [`PLACEHOLDER`] in the fields to write.
+/// The template that `bnt worker` places: BRANCH and HEAD filled in, a note that report writes VERIFY, and
+/// [`PLACEHOLDER`] in STATUS and the fields to write. STATUS holds no word, so a placed file does not read as a report
+/// and `bnt report` refuses it until the worker writes one.
 pub fn template(branch: Option<&str>, head: Option<&str>, step: &str) -> String {
     let mut s = format!(
-        "STATUS: DONE\nBRANCH: {}\nHEAD: {}\n{} replace {PLACEHOLDER} (write none if nothing; do not delete sections). STATUS is DONE, BLOCKED or NEEDS_CONTEXT. {BIN} report writes BRANCH, HEAD and ## VERIFY -->\n\n## VERIFY\n\n({BIN} writes this with `{step}`)\n",
+        "STATUS: {PLACEHOLDER}\nBRANCH: {}\nHEAD: {}\n{} replace {PLACEHOLDER} (write none if nothing; do not delete sections). STATUS is DONE, BLOCKED or NEEDS_CONTEXT. {BIN} report writes BRANCH, HEAD and ## VERIFY -->\n\n## VERIFY\n\n({BIN} writes this with `{step}`)\n",
         branch.unwrap_or(HEAD_NONE),
         head.unwrap_or(HEAD_NONE),
         names::REPORT_TEMPLATE_MARK,
