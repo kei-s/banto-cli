@@ -1190,6 +1190,19 @@ fn report_refuses_status_format_violations_without_posting() {
     }
 }
 
+/// The template that `bnt worker` places does not pass as a report: a worker that fills only the sections and leaves
+/// STATUS as placed is refused
+#[test]
+fn report_refuses_placed_template_with_status_left_as_is() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let f = job_dir(&s).join("reports/t1.md");
+    let placed = fs::read_to_string(&f).unwrap();
+    fs::write(&f, placed.replace("(unfilled)\n", "none\n")).unwrap();
+    run(bound_worker(&s, T, WORKER_SID).args(["report"]), None).fails(5);
+    assert!(reports(&s).is_empty(), "no message");
+}
+
 /// `report --verify-log` writes the exit code and the tail of the VERIFY log (with the end line of `bnt slot`) into
 /// ## VERIFY of the report
 #[test]
@@ -2046,6 +2059,29 @@ fn verify_failure_is_exit_5_and_worker_can_verify_own_task() {
     .ok();
     let mut d = bound_worker(&s2, T, WORKER_SID);
     run(d.args(["verify"]), None).ok();
+}
+
+fn next_line(out: &str) -> String {
+    out.lines()
+        .find(|l| l.starts_with(names::NEXT_MARK))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A lead's verify of a task whose worker has not reported yet points to waiting for the report, not to fixing the
+/// result (the exit code stays); after the report it does not
+#[test]
+fn lead_verify_before_report_says_wait_for_the_report() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("test -s reports/out.md", "none", "no", None)).ok();
+    let wait = banto_cli::wait::bg_step("");
+    let o = run(herd(&s).args(["verify", T]), None);
+    o.fails(5);
+    assert!(next_line(&o.stdout).contains(&wait), "{}", o.stdout);
+    report_done(&s, T);
+    let o = run(herd(&s).args(["verify", T, "--again"]), None);
+    o.fails(5);
+    assert!(!next_line(&o.stdout).contains(&wait), "{}", o.stdout);
 }
 
 /// A scratch job has no worktree: the worker writes its output to the job's reports/, and a relative path in VERIFY
