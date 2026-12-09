@@ -1835,3 +1835,35 @@ fn codex_role_without_the_start_mark_is_denied_everything() {
     let push = bash_input("git push origin main", &f.wt);
     assert!(denied(&pre_tool_codex(&f.s, WORKER_PID, &bound, &push)).is_some());
 }
+
+/// A worker or reviewer may not override the commit identity bnt set in the worktree's git config (-c, git config with a
+/// value, --author, GIT_AUTHOR_* and GIT_COMMITTER_*); a plain commit and a read of the config pass, and the lead is not
+/// stopped
+#[test]
+fn commit_identity_override_is_denied_for_worker() {
+    let f = farm();
+    for cmd in [
+        "git -c user.email=someone@example.com commit -m x",
+        "git -C . -c user.Name=someone commit -m x",
+        "git config user.email someone@example.com",
+        "git config --worktree user.name someone",
+        "git commit --author 'someone <someone@example.com>' -m x",
+        "git commit -m x --author=someone",
+        "GIT_AUTHOR_EMAIL=someone@example.com git commit -m x",
+        "env GIT_COMMITTER_NAME=someone git commit -m x",
+        "export GIT_AUTHOR_NAME=someone && git commit -m x",
+    ] {
+        let r = bash(&f, WORKER_PID, cmd, &f.wt).unwrap_or_else(|| panic!("passed: {cmd}"));
+        assert!(r.starts_with("The worker cannot"), "{cmd}: {r}");
+    }
+    for cmd in [
+        "git commit -m x",
+        "git config user.email",
+        "git config --get user.name",
+        "git log --author=someone",
+    ] {
+        assert_eq!(bash(&f, WORKER_PID, cmd, &f.wt), None, "{cmd}");
+    }
+    let cmd = "git -c user.email=someone@example.com commit -m x";
+    assert_eq!(bash(&f, LEAD_PID, cmd, &f.main), None);
+}
