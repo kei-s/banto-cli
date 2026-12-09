@@ -21,10 +21,10 @@ Tools are pinned in `mise.toml`. Run `mise trust && mise install` once.
 | `mise run spec-changed [<base>]` | `scripts/spec-changed`: only the Quint models the change touches (`spec/map.txt`, changed `spec/` files): the steps of `spec` for each, then `spec-verify` of them; a change to the spec tooling runs `spec` for every model; skipped on GitHub (`spec.yml` checks every model); `--list` prints the choice |
 | `mise run spec-verify` | `scripts/spec-verify`: `quint verify` of every instance in `spec/expect.txt` (the inductive invariants, every reachable state, the broken variants); uses Java and downloads Apalache once |
 | `mise run sdk-test` | `scripts/sdk-deps` (node_modules), `node --test` and `tsc --noEmit` in `sdk-host/` (the TypeScript Agent SDK host) |
-| `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails |
+| `mise run scan` | `scripts/scan`: gitleaks, trufflehog, personal-data patterns, noreply emails (`--emails`: only the noreply emails) |
 | `mise run deny` | `cargo deny check` (licenses, advisories, sources; `deny.toml`) |
 | `mise run ci` | `lint`, `test`, `sdk-test`, `spec-changed`, `scan` and `deny`, then `test-e2e`; run it before every commit |
-| `mise run test-changed [<base>]` | `scripts/test-changed`: only the tests and checks that touch the change, from `scripts/test-changed.map` (`docs/contributing/testing.md`) |
+| `mise run test-changed [<base>]` | `scripts/test-changed`: only the tests and checks that touch the change, from `scripts/test-changed.map` (`docs/contributing/testing.md`), and `scripts/scan --emails` on every run |
 | `mise run release-check` | `dist build` (the release archive and shell installer, `dist-workspace.toml`), then `scripts/release-smoke`: the installer and `bnt self install` in a throwaway HOME (needs the network for npm) |
 | `mise run install` | `scripts/install.sh`: installs `bnt` into `$HOME` (`bnt help install`); not part of development |
 

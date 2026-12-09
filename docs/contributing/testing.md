@@ -140,6 +140,9 @@ after them (the map name `e2e`). A file the map does not know runs everything
 everything. When you add a file under `src/`, add its line to the map (`mise run lint-sh` runs
 `test-changed --check-map`).
 
+Before the tests, `test-changed` runs `scripts/scan --emails` (every author, committer and `user.email` is a GitHub
+noreply address), also when it chooses no tests, so a commit with a personal email stops on the task branch.
+
 After the tests and checks, `test-changed` runs `scripts/spec-changed` with the same base (`mise run ci` runs it too).
 It runs the steps of `mise run spec` (`quint typecheck`, `quint test`, `quint run`) for the Quint models a change
 touches (a changed file that a glob of `spec/map.txt` matches, a changed `spec/<model>.qnt`, or a changed line of
