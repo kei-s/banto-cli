@@ -1,6 +1,6 @@
 # The banto's next steps get a row in bnt
 
-Date: 2026-12-08. PR: #<n>
+Date: 2026-12-08. PR: #134
 
 ## Context
 
