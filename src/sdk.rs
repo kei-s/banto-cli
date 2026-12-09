@@ -1655,6 +1655,10 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
             (h.lines.join("\n"), ("held-pr", jobs.join("-")))
         }
         WakeReason::Alarm(a) => (a.lines.join("\n"), ("alarm", a.keys.len().to_string())),
+        WakeReason::Backlog(b) => {
+            let ids: Vec<i64> = b.items.iter().map(|(id, _)| *id).collect();
+            (b.lines.join("\n"), ("backlog", join_ids(&ids)))
+        }
         // `wake::due` gives none of these for the SDK tick (the unread messages come at the idle, the free slot from
         // queue_wake, and the kick is the terminal watcher's)
         WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => return Ok(None),

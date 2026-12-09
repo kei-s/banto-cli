@@ -66,6 +66,7 @@ Wake WakeFreeSlot pass
 Wake WakeLimited pass
 Wake WakeHeld pass
 Wake WakeAlarm pass
+Wake WakeBacklog pass
 Wake WakeLimitedFree pass
 Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
 Wake WakeRelayedRewake invariant:NoWakeForRelayed
@@ -91,6 +92,8 @@ Wake WakeHostPassWhileLimited invariant:NoHostPassWhileLimited
 Wake WakeHostHoldStays invariant:QueuedPassedAfterLimit
 Wake WakeNextNoCheck invariant:NextStepsBlocked
 Wake WakeNextEveryStop invariant:NextBlockOncePerTurn
+Wake WakeBacklogNoMark invariant:BacklogWakeOncePerHold
+Wake WakeBacklogEarly invariant:BacklogWakeOnlyReleased
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass
