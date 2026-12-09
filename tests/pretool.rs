@@ -392,6 +392,25 @@ fn docs_pass_only_for_lead_of_artifact_request() {
     assert_eq!(denied(&pre_tool(&f.s, Some(OTHER_PID), &other)), None);
 }
 
+/// The Artifact tools that Claude Code ships as the MCP server `claude-artifacts` pass for the lead of an --artifact job
+/// only, as the Claude Docs tools do
+#[test]
+fn artifact_mcp_passes_only_for_lead_of_artifact_request() {
+    let f = farm();
+    let publish = json!({
+        "session_id": "x",
+        "cwd": f.wt.to_string_lossy(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__claude-artifacts__publish_version",
+        "tool_input": {},
+    })
+    .to_string();
+    assert!(denied(&pre_tool(&f.s, Some(LEAD_PID), &publish)).is_some());
+    f.s.allow_artifact(JOB);
+    assert_eq!(denied(&pre_tool(&f.s, Some(LEAD_PID), &publish)), None);
+    assert!(denied(&pre_tool(&f.s, Some(WORKER_PID), &publish)).is_some());
+}
+
 #[test]
 fn mcp_passes_for_worker_and_reviewer_of_mcp_request() {
     let f = farm();
@@ -1295,6 +1314,12 @@ fn banto_tools_are_an_allowlist() {
         ),
         (
             BANTO_PID,
+            "mcp__claude-artifacts__publish_version",
+            json!({}),
+            true,
+        ),
+        (
+            BANTO_PID,
             "Write",
             path(&f.s.dir.join(".claude/settings.json")),
             true,
@@ -1333,6 +1358,12 @@ fn banto_tools_are_an_allowlist() {
         (
             BANTO_PID,
             "mcp__claude_ai_Claude_Docs__read",
+            json!({}),
+            false,
+        ),
+        (
+            BANTO_PID,
+            "mcp__claude-artifacts__read_artifact",
             json!({}),
             false,
         ),

@@ -947,7 +947,7 @@ fn banto_start_sdk_uses_cwd_from_config_and_always_auto() {
     // the banto's start arguments remove the tools that make artifacts
     assert!(
         args.iter().any(|a| a
-            == "--disallowedTools=Artifact,mcp__claude_ai_Claude_Docs__create,mcp__claude_ai_Claude_Docs__update,mcp__claude_ai_Claude_Docs__delete,mcp__claude_ai_Claude_Docs__batch"),
+            == "--disallowedTools=Artifact,mcp__claude_ai_Claude_Docs__create,mcp__claude_ai_Claude_Docs__update,mcp__claude_ai_Claude_Docs__delete,mcp__claude_ai_Claude_Docs__batch,mcp__claude-artifacts__create_from_type,mcp__claude-artifacts__edit_version,mcp__claude-artifacts__publish_version,mcp__claude-artifacts__publish_files,mcp__claude-artifacts__reply_comment,mcp__claude-artifacts__db_write,mcp__claude-artifacts__delete_artifact,mcp__claude-artifacts__upload_asset"),
         "{args:?}"
     );
     // the banto's built-in tools are an allow list
