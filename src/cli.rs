@@ -52,7 +52,7 @@ Commands:
   post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
   post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
   post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait] [--json]
-                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause and resume
+                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause, resume and reopen a lost lead
                                       An answer to a final needs --wait-ok (the lead may wait once) or --no-wait (it may not); without one, or with both, exit 5 (reason wait-choice. The screen needs neither)
                                       bnt decides the approval route by checking the ledger (you need not write --via). button: after the message was
                                       posted, the banto's session got a button answer, and the question text or the answer names the job
@@ -95,7 +95,10 @@ Commands:
                                       notes of next candidates and things to check later (add: banto and lead. Job text on stdin, optional.
                                       --check needs --when. keep, drop and close: banto. Doing it again on a closed or dropped item is exit 7.
                                       hold, unhold: banto and lead; after: and/or until:; when the wait is over the banto is woken once)
-  reopen <job>                        wake a failed or held lead again (banto. With stdin, it is posted as a request)
+  reopen <job> [--json]               wake a failed or held lead again (banto. With stdin, it is posted as a request). The {role}={ui} screen may
+                                      restart only the lead of an open job (not held, not done) whose agent does not run (a lost SDK
+                                      conversation, a gone terminal, only the shell left); stdin is not read. It resumes the saved session
+                                      when it can. Refusals: no-job (2), lead-alive (4), job-held / job-done (6), lead-unknown (13)
   close <job> --result abort --reason R
                                       close a held job without waking the lead (banto. The same ending as finish done --result abort.
                                       The reason is kept in events. Refused unless the job is held (use post stop for a running one).

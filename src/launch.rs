@@ -76,7 +76,7 @@ impl Started {
         match self {
             Started::Fresh => None,
             Started::Resumed(sid) => Some(format!(
-                "Resumed: session {sid} goes on in the new terminal (its agent had died)"
+                "Resumed: session {sid} goes on in the new terminal (its agent had stopped)"
             )),
             Started::FreshAfterResume { sid, why } => Some(format!(
                 "Could not resume session {sid} ({why}): started a new session"

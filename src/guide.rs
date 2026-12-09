@@ -568,7 +568,7 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
         return Err(Fail::context(
             "no next step for the UI (ui)",
             format!(
-                "the {} role can only write {BIN} post answer (without --approve and --wait-ok). For the whole picture, {BIN} status --json",
+                "the {} role can only write {BIN} post answer (without --approve and --wait-ok), ask answer, pause, resume and {BIN} reopen <job> of a lead that does not run. For the whole picture, {BIN} status --json",
                 context::UI
             ),
         ));
