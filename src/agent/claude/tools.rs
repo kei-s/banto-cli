@@ -65,6 +65,17 @@ pub const ARTIFACTS_READ_TOOLS: &[&str] = &[
     "get_artifact",
     "read_comments",
 ];
+/// The approval gate's built-in rules: an Artifact delete tool (`delete_*` of [`ARTIFACTS_TOOL_PREFIX`]) needs
+/// `--approve data-delete` whatever its input.
+pub fn guard_rules() -> Vec<crate::guard::Rule> {
+    vec![crate::guard::Rule {
+        category: crate::flow::ASK_DISCARD.to_string(),
+        tools: vec![format!("{ARTIFACTS_TOOL_PREFIX}delete_*")],
+        matches: vec!["*".to_string()],
+        why: Some("deleting an artifact cannot be undone".to_string()),
+    }]
+}
+
 /// The Artifact tools that write (removed from the banto's claude).
 pub const ARTIFACTS_WRITE_TOOLS: &[&str] = &[
     "create_from_type",
