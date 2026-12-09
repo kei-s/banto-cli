@@ -94,6 +94,7 @@ Wake WakeNextNoCheck invariant:NextStepsBlocked
 Wake WakeNextEveryStop invariant:NextBlockOncePerTurn
 Wake WakeBacklogNoMark invariant:BacklogWakeOncePerHold
 Wake WakeBacklogEarly invariant:BacklogWakeOnlyReleased
+Wake WakeBacklogSuccessOnly invariant:BacklogEndedWokenWithinK
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass

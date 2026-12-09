@@ -3365,6 +3365,59 @@ fn watch_wakes_for_a_backlog_hold_once_its_job_is_done() {
     assert_watch_stays_quiet(&s, &mut w, "the same hold woke the banto already");
 }
 
+/// A hold after a job that ends without success (failure, abort): one release and one wake that names the job and how
+/// it ended, so the banto decides
+#[test]
+fn watch_wakes_for_a_backlog_hold_whose_job_ended_without_success() {
+    for outcome in ["failure", "abort"] {
+        let s = Sandbox::seeded();
+        s.hc();
+        backlog_held(&s, "follow up", &format!("after:{JOB} wait for it"));
+        s.db()
+            .execute(
+                "UPDATE jobs SET state='done', result=?2 WHERE name=?1",
+                [JOB, outcome],
+            )
+            .unwrap();
+        let o = watch(&s)
+            .wait_for(Duration::from_secs(5))
+            .expect("wakes once the job ended");
+        assert_eq!(o.code, 2, "{}", o.stderr);
+        assert!(o.stderr.contains("backlog B1 follow up"), "{}", o.stderr);
+        assert!(
+            o.stderr.contains(&format!("{JOB} (done, {outcome})")),
+            "{}",
+            o.stderr
+        );
+        assert_eq!(backlog_events(&s, "backlog-hold-released"), 1);
+        let mut w = watch(&s);
+        assert_watch_stays_quiet(&s, &mut w, "the same hold woke the banto already");
+        assert_eq!(backlog_events(&s, "backlog-hold-released"), 1);
+    }
+}
+
+/// A hold after a queue item that was cancelled: the hold is released and the wake says it was cancelled
+#[test]
+fn watch_wakes_for_a_backlog_hold_after_a_cancelled_queue_item() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_add(&s, "qa");
+    backlog_held(&s, "follow up", "after:q1 wait for it");
+    run(
+        s.banto()
+            .args(["queue", "cancel", "1", "--reason", "not needed"]),
+        None,
+    )
+    .ok();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes once the queue item was cancelled");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("backlog B1 follow up"), "{}", o.stderr);
+    assert!(o.stderr.contains("q1 (cancelled)"), "{}", o.stderr);
+    assert_eq!(backlog_events(&s, "backlog-hold-released"), 1);
+}
+
 /// A hold with an after: name that matches nothing is exit 2 and writes no hold; so are an after: list that ends with
 /// `,` and a reason with neither after: nor until:
 #[test]
