@@ -3473,7 +3473,7 @@ fn backlog_unhold_before_release_does_not_wake() {
     assert_eq!(backlog_events(&s, "backlog-hold-released"), 0);
 }
 
-// ---- the ui role (the paddock screen) runs keep, drop, hold and unhold ------------------------------------------------
+// ---- the ui role runs keep, drop, hold and unhold ------------------------------------------------
 
 /// The UI terminal (only BANTO_ROLE=ui; no BANTO_JOB, no HC_TERMINAL_ID)
 fn ui(s: &Sandbox) -> std::process::Command {

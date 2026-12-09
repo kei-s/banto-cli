@@ -4,8 +4,8 @@ Date: 2026-12-10. PR: #?
 
 ## Context
 
-The paddock screen (the `ui` role) shows the backlog and wants buttons that keep, drop, hold and unhold an item. Job
-20261209-paddock-backlog-buttons decided (question 1055, decision 1, option A) to let `bnt` allow this first, so the
+The ui screen (the `ui` role) shows the backlog and wants buttons that keep, drop, hold and unhold an item. An
+earlier job decided (question 1055, decision 1, option A) to allow this in `bnt` first, so the
 buttons call `bnt` directly instead of asking the banto.
 
 Before this change, `bnt backlog keep`, `drop` and `close` were the banto's only, and `hold` and `unhold` were the
