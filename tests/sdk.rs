@@ -779,12 +779,14 @@ fn banto_start_runs_terminal_banto_with_silent_reminder() {
     let s = Sandbox::new();
     let fake = s.dir.join("claude-term");
     let seen = s.dir.join("claude-term.seen");
+    let (ttl_var, ttl_value) = claude::PROMPT_CACHE_TTL_1H.split_once('=').unwrap();
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"${{{var}-unset}}\" \"$@\" > '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"${{{var}-unset}}\" \"${{{ttl}-unset}}\" \"$@\" > '{}'\n",
             seen.display(),
-            var = claude::SILENT_TURN_REMINDER_VAR
+            var = claude::SILENT_TURN_REMINDER_VAR,
+            ttl = ttl_var
         ),
     )
     .unwrap();
@@ -804,8 +806,10 @@ fn banto_start_runs_terminal_banto_with_silent_reminder() {
     };
     let unset = start(None);
     assert_eq!(unset[0], "0", "{unset:?}");
+    // the banto's 1-hour cache
+    assert_eq!(unset[1], ttl_value, "{unset:?}");
     assert!(
-        has_pair(&unset[1..], "--permission-mode", "auto"),
+        has_pair(&unset[2..], "--permission-mode", "auto"),
         "{unset:?}"
     );
     let set = start(Some("1"));
@@ -887,6 +891,10 @@ fn banto_start_sdk_launches_host_with_session_id() {
                 claude::SILENT_TURN_REMINDER_VAR,
                 claude::SILENT_TURN_REMINDER_OFF
             )),
+        "{args:?}"
+    );
+    assert!(
+        args.iter().any(|a| a == claude::PROMPT_CACHE_TTL_1H),
         "{args:?}"
     );
     assert!(

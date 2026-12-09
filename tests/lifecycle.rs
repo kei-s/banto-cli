@@ -169,6 +169,7 @@ fn start_launches_lead_with_env_settings_and_labels() {
         // the kind of the agent in the terminal, for its hooks and Bash
         format!("{}=claude", names::env_var(names::AGENT)),
         claude::NO_PROMPT_SUGGESTION.to_string(),
+        claude::PROMPT_CACHE_TTL_1H.to_string(),
     ] {
         assert!(a.contains(&want), "no {want}: {a:?}");
     }

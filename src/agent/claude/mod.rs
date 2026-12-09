@@ -2,8 +2,8 @@
 //! puts in the environment of its hooks and Bash, the names of its files and tools, and how its screen is read. Only
 //! [`crate::agent`] calls into here; the rest of the crate goes through it.
 //!
-//! The start command gets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` (workers also `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`,
-//! reviewers `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`), `--plugin-dir <the root of bnt's plugin>` and the `--tools=…` of the
+//! The start command gets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` (the banto, leads and workers also
+//! `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, reviewers `CLAUDE_CODE_PROMPT_CACHE_TTL=5m`), `--plugin-dir <the root of bnt's plugin>` and the `--tools=…` of the
 //! role. claude is called by its absolute path.
 
 pub mod settings;
@@ -63,13 +63,14 @@ pub const RESUME_ARG: &str = "--resume";
 /// Claude Code reads it before the setting `promptSuggestionEnabled`.
 pub const NO_PROMPT_SUGGESTION: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false";
 
-/// The env (`K=V`) that makes the prompt cache writes of the worker's claude last 1 hour. A worker waits for VERIFY and
-/// for messages without API calls, often for 5 to 15 minutes; a 5-minute cache would be gone by then
-/// (`docs/decisions/20261201-worker-cache-ttl.md`).
+/// The env (`K=V`) that makes the prompt cache writes of the claude of the banto, a lead or a worker last 1 hour. They wait
+/// without API calls, often for 5 to 15 minutes (a worker for VERIFY and messages, a lead for `bnt land` and `bnt wait`,
+/// the banto for messages and the user); a 5-minute cache would be gone by then
+/// (`docs/decisions/20261201-worker-cache-ttl.md`, `docs/decisions/20261209-lead-banto-cache-ttl.md`).
 pub const PROMPT_CACHE_TTL_1H: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=1h";
 
 /// The env (`K=V`) that makes the prompt cache writes of the reviewer's claude last 5 minutes. A 1-hour write costs
-/// more, and a reviewer is taken to work without pauses (not measured yet).
+/// more, and a reviewer works without pauses of 5 minutes or more (`docs/decisions/20261209-lead-banto-cache-ttl.md`).
 pub const PROMPT_CACHE_TTL_5M: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL=5m";
 
 /// The env that turns off the Claude Code nudge after silent turns ("The user hasn't heard from you…"), and the value
@@ -171,12 +172,12 @@ pub fn bin(env: &Env) -> Res<PathBuf> {
     super::find_bin(env, BIN_VAR, EXE, BIN_REL)
 }
 
-/// The prompt cache TTL env (`K=V`) of the role, or none to keep Claude Code's default (a lead and a banto).
+/// The prompt cache TTL env (`K=V`) of the role, or none to keep Claude Code's default (the ui, which starts no claude).
 fn prompt_cache_ttl(role: &Role) -> Option<&'static str> {
     match role {
-        Role::Worker(_) => Some(PROMPT_CACHE_TTL_1H),
+        Role::Banto | Role::Lead | Role::Worker(_) => Some(PROMPT_CACHE_TTL_1H),
         Role::Reviewer(_) => Some(PROMPT_CACHE_TTL_5M),
-        Role::Banto | Role::Lead | Role::Ui => None,
+        Role::Ui => None,
     }
 }
 
@@ -199,6 +200,19 @@ pub fn role_env(env: &Env, role: &Role) -> Vec<String> {
     a.push(silent_turn_reminder_env(env));
     // keep the background `bnt wait` / `bnt land` alive under memory pressure
     a.push(bg_shell_pressure_reap_env(env));
+    if let Some(ttl) = prompt_cache_ttl(role) {
+        a.push(ttl.into());
+    }
+    a
+}
+
+/// The `K=V` items for the start environment of an SDK host whose claude has the role: the nudge, the reap and the
+/// prompt cache TTL of the role.
+pub fn host_env(env: &Env, role: &Role) -> Vec<String> {
+    let mut a = vec![
+        silent_turn_reminder_env(env),
+        bg_shell_pressure_reap_env(env),
+    ];
     if let Some(ttl) = prompt_cache_ttl(role) {
         a.push(ttl.into());
     }
@@ -423,7 +437,7 @@ mod tests {
     const SCREEN_EMPTY: &str = "\n ▐▛███▛█   Claude Code v2.1.325\n❯ <hc from=\"t1b9 x\">reply with just: ok1</hc>\n\n⏺ ok1\n\n✻ Churned for 2s · done 15:04\n\n────────────────────\n❯ \n────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";
 
     #[test]
-    fn role_env_gives_workers_a_1_hour_cache_and_reviewers_5_minutes() {
+    fn role_env_gives_reviewers_a_5_minute_cache_and_the_others_1_hour() {
         let env = Env::from_pairs([("HOME", "/home/user")]);
         let ttl = |role: Role| -> Vec<String> {
             role_env(&env, &role)
@@ -439,8 +453,8 @@ mod tests {
             ttl(Role::Reviewer("r1".into())),
             ["CLAUDE_CODE_PROMPT_CACHE_TTL=5m"]
         );
-        assert!(ttl(Role::Lead).is_empty());
-        assert!(ttl(Role::Banto).is_empty());
+        assert_eq!(ttl(Role::Lead), ["CLAUDE_CODE_PROMPT_CACHE_TTL=1h"]);
+        assert_eq!(ttl(Role::Banto), ["CLAUDE_CODE_PROMPT_CACHE_TTL=1h"]);
     }
 
     #[test]
