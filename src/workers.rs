@@ -193,9 +193,15 @@ pub fn check_worktree_space(env: &Env, at: &Path) -> Res<()> {
 }
 
 /// Prepares the task's worktree; an existing one is reused (SETUP does not run again). For kind repo or machine (a git
-/// repository) it is `git worktree add -b <theme>--<task> <wt> <integration branch>` and `.worktreeinclude`;
-/// otherwise only a folder.
-pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
+/// repository) it is `git worktree add -b <branch> <wt> <integration branch>` and `.worktreeinclude`, where `<branch>`
+/// is `stored` (tasks.branch, which may have a form older versions made) or else [`worker_branch`]; otherwise only a
+/// folder.
+pub fn ensure_worktree(
+    root: &Path,
+    r: &JobFull,
+    task: &str,
+    stored: Option<&str>,
+) -> Res<Worktree> {
     let path = wt_path(root, &r.name, task);
     let repo = r.repo.as_deref().map(PathBuf::from);
     let gitrepo = match r.kind {
@@ -242,7 +248,7 @@ pub fn ensure_worktree(root: &Path, r: &JobFull, task: &str) -> Res<Worktree> {
         fs::create_dir_all(d)?;
     }
     let int = flow::ensure_integration_branch(&repo, r)?;
-    let b = worker_branch(&r.theme, task);
+    let b = stored.map_or_else(|| worker_branch(&r.theme, task), str::to_string);
     let p = path.display().to_string();
     if branch_exists(&repo, &b) {
         // a restart after the worktree was removed (the branch is still there)

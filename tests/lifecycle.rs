@@ -385,6 +385,24 @@ fn start_refuses_a_branch_that_exists_in_the_repo() {
     assert_eq!(s.job_col::<String>(&name, "branch"), "gamma-z");
 }
 
+/// Without `--branch` the theme is the integration branch, so a theme that is a main branch is refused like such a
+/// `--branch` (even when the repo has no branch of that name).
+#[test]
+fn start_refuses_a_theme_that_is_a_main_branch() {
+    let s = lc();
+    let repo = s.dir.join("mrepo");
+    let path = path_with_git();
+    init_repo(&repo, &path, &repo, "main");
+    git_in(
+        &repo,
+        &path,
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", "c"],
+    );
+    start_repo(&s, &repo, &[], "mst", "master").fails(2);
+    assert_eq!(run_args_count(&s), 0);
+}
+
 #[test]
 fn start_same_short_is_exit_2() {
     let s = seeded_lc("none");

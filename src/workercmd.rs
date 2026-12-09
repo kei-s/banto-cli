@@ -317,7 +317,9 @@ fn run_worker(
         println!("{}", g.forced_line(*why));
     }
     launch::make_job_dir(&root, &r.name)?;
-    let wt = workers::ensure_worktree(&root, &r, task)?;
+    let stored = l.read(|tx| crate::records::get_task(tx, &r.name, task))?;
+    let stored = stored.as_ref().and_then(crate::flow::task_branch);
+    let wt = workers::ensure_worktree(&root, &r, task, stored)?;
     // the report template, not overwritten when it is there (a relaunch or a rework does not erase the worker's report)
     let report_file = workers::worker_report_path(&root, &r.name, task);
     if !report_file.exists() {

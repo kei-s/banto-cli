@@ -18,12 +18,14 @@ own naming rule (issue #141). The ledger already stores the full names (`jobs.br
   statement as `tasks.wt` (for a worktree that already exists, the branch it has checked out). So the fallbacks that
   rebuilt `banto/<theme>--<task>` when `tasks.branch` was empty (`task_branch` in `src/flow.rs`, the worker lookup in
   `src/pretool.rs`) are removed: a row without a branch has no branch yet. A job started before this change keeps its
-  stored `banto/...` names; a task whose worker starts after the upgrade gets the new form, and it is stored too.
+  stored `banto/...` names; a task whose worker starts after the upgrade gets the new form, and it is stored too. When
+  `bnt worker` makes a worktree again for a task row that has a branch, it uses that stored branch.
 - `--branch` no longer refuses names under `banto/`. That namespace was kept for the names bnt made; bnt no longer makes
   names there, so the rule protects nothing.
 - `bnt start` refuses (exit 2) an integration branch, from the theme or from `--branch`, that is already a local branch
   of the repo. Without the prefix a plain `<theme>` can be the name of a user's branch or of the branch of a job done
   before, and the job would take over its commits. The check that a job not done in the same repo holds the name stays.
+  The refusal of the base and the main branches, before only for `--branch`, now applies to the theme too.
 - `scripts/latency` keeps its demo names `banto/demo-x`: they are stored in the ledger like any old job, and the script
   measures waiting, not naming.
 

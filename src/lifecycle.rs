@@ -255,25 +255,26 @@ pub fn parallel_notice(p: &[Parallel]) -> Vec<String> {
 
 /// The integration branch of a new job of kind repo or machine: `--branch`, else `<theme>`. The ledger row (jobs.branch)
 /// is how bnt knows the branch is the job's own, so a name another job not done holds in the same repo is refused (exit 2),
-/// and so is a `--branch` equal to the base or a branch every job guards. A name that is already a local branch of the repo
-/// is refused too: the job would take over commits that are not its own (a branch of the user, or of a job done before).
+/// and so is a name (`--branch` or the theme) equal to the base or a branch every job guards. A name that is already a
+/// local branch of the repo is refused too: the job would take over commits that are not its own (a branch of the user,
+/// or of a job done before).
 fn integration_branch(conn: &Connection, spec: &StartSpec, base: &str) -> Res<String> {
     let branch = match &spec.branch {
-        Some(b) => {
-            let b = b.as_str();
-            if b == base || crate::pretool::MAIN_BRANCHES.contains(&b) {
-                return Err(Fail::usage(
-                    format!("--branch {b} is the base or a main branch, not an integration branch"),
-                    format!(
-                        "give another name to --branch, or leave it out for {}",
-                        spec.theme
-                    ),
-                ));
-            }
-            b.to_string()
-        }
+        Some(b) => b.as_str().to_string(),
         None => spec.theme.clone(),
     };
+    if branch == base || crate::pretool::MAIN_BRANCHES.contains(&branch.as_str()) {
+        return Err(Fail::usage(
+            format!("branch {branch} is the base or a main branch, not an integration branch"),
+            match &spec.branch {
+                Some(_) => format!(
+                    "give another name to --branch, or leave it out for {}",
+                    spec.theme
+                ),
+                None => "choose another theme, or give --branch <name>".to_string(),
+            },
+        ));
+    }
     let holder: Option<String> = conn
         .query_row(
             "SELECT name FROM jobs WHERE repo=?1 AND branch=?2 AND state<>'done'",
