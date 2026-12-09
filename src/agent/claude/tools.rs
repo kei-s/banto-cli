@@ -33,8 +33,8 @@ pub const MCP_TOOLS_GLOB: &str = "mcp__*";
 /// `--disallowedTools=Artifact,Workflow,…` (one argument). With `=`, claude (commander) does not start reading variadic
 /// values, so it does not take a following `--add-dir` or argument as a tool name. With `mcp` false (the job does not
 /// allow MCP), [`MCP_TOOLS_GLOB`] is added. With `artifact` (the lead of an `--artifact` job), [`LEAD_ARTIFACT_TOOLS`]
-/// are not removed and [`MCP_TOOLS_GLOB`] is not added either (deny wins over allow, so no hole for Claude Docs alone can
-/// be made in `mcp__*`; the pre-tool hook stops MCP other than Docs).
+/// are not removed and [`MCP_TOOLS_GLOB`] is not added either (deny wins over allow, so no hole for Claude Docs and the
+/// Artifact MCP alone can be made in `mcp__*`; the pre-tool hook stops the other MCP).
 pub fn disallowed_tools_arg(mcp: bool, artifact: bool) -> String {
     let mut t: Vec<&str> = DISALLOWED_TOOLS
         .iter()
@@ -52,23 +52,49 @@ pub const DOCS_TOOL_PREFIX: &str = "mcp__claude_ai_Claude_Docs__";
 /// The Claude Docs tools the banto may use (reading only: it reads Docs URLs the user pasted; export also reads). Docs
 /// tools not here (unknown ones too) are denied to the banto by the pre-tool hook.
 pub const DOCS_READ_TOOLS: &[&str] = &["read", "query", "guide", "search", "export"];
-/// The tools removed from the SDK host's claude so that the banto makes no artifacts (Artifact and the Claude Docs
-/// writes).
-pub const BANTO_DISALLOWED_TOOLS: &[&str] = &[
-    "Artifact",
-    "mcp__claude_ai_Claude_Docs__create",
-    "mcp__claude_ai_Claude_Docs__update",
-    "mcp__claude_ai_Claude_Docs__delete",
-    "mcp__claude_ai_Claude_Docs__batch",
+/// The Claude Docs tools that write (removed from the banto's claude).
+pub const DOCS_WRITE_TOOLS: &[&str] = &["create", "update", "delete", "batch"];
+/// The prefix of the tool names of the Artifact tools that Claude Code ships as the MCP server `claude-artifacts`.
+pub const ARTIFACTS_TOOL_PREFIX: &str = "mcp__claude-artifacts__";
+/// The Artifact tools the banto may use (reading only). Artifact tools not here (unknown ones too) are denied to the
+/// banto by the pre-tool hook.
+pub const ARTIFACTS_READ_TOOLS: &[&str] = &[
+    "guide",
+    "read_artifact",
+    "list_artifacts",
+    "get_artifact",
+    "read_comments",
 ];
+/// The Artifact tools that write (removed from the banto's claude).
+pub const ARTIFACTS_WRITE_TOOLS: &[&str] = &[
+    "create_from_type",
+    "edit_version",
+    "publish_version",
+    "publish_files",
+    "reply_comment",
+    "db_write",
+    "delete_artifact",
+    "upload_asset",
+];
+/// The built-in tools removed from the SDK host's claude so that the banto makes no artifacts (the MCP writes are added
+/// in [`banto_disallowed_tools_arg`]).
+pub const BANTO_DISALLOWED_TOOLS: &[&str] = &["Artifact"];
 
 /// The banto's `--disallowedTools=Artifact,mcp__claude_ai_Claude_Docs__create,…` (one argument; `=` for the same reason
-/// as [`disallowed_tools_arg`]).
+/// as [`disallowed_tools_arg`]): [`BANTO_DISALLOWED_TOOLS`] and the writes of Claude Docs and of the Artifact MCP.
 pub fn banto_disallowed_tools_arg() -> String {
-    format!(
-        "{DISALLOWED_TOOLS_OPT}={}",
-        BANTO_DISALLOWED_TOOLS.join(",")
-    )
+    let mcp = [
+        (DOCS_TOOL_PREFIX, DOCS_WRITE_TOOLS),
+        (ARTIFACTS_TOOL_PREFIX, ARTIFACTS_WRITE_TOOLS),
+    ]
+    .into_iter()
+    .flat_map(|(prefix, ops)| ops.iter().map(move |op| format!("{prefix}{op}")));
+    let t: Vec<String> = BANTO_DISALLOWED_TOOLS
+        .iter()
+        .map(|x| x.to_string())
+        .chain(mcp)
+        .collect();
+    format!("{DISALLOWED_TOOLS_OPT}={}", t.join(","))
 }
 
 /// The banto's built-in tools (an allowlist; an SDK banto also gets it as `--tools`). The pre-tool hook denies the banto
@@ -109,13 +135,16 @@ pub fn banto_tools_arg() -> String {
     format!("{TOOLS_OPT}={}", BANTO_TOOLS.join(","))
 }
 
-/// Whether the banto may use the tool ([`BANTO_TOOLS`], and for MCP only the reading tools of Claude Docs and AWS MCP, by
-/// the exact name).
+/// Whether the banto may use the tool ([`BANTO_TOOLS`], and for MCP only the reading tools of Claude Docs, the Artifact
+/// MCP and AWS MCP, by the exact name).
 pub fn banto_may_use(tool: &str) -> bool {
     BANTO_TOOLS.contains(&tool)
         || tool
             .strip_prefix(DOCS_TOOL_PREFIX)
             .is_some_and(|op| DOCS_READ_TOOLS.contains(&op))
+        || tool
+            .strip_prefix(ARTIFACTS_TOOL_PREFIX)
+            .is_some_and(|op| ARTIFACTS_READ_TOOLS.contains(&op))
         || tool
             .strip_prefix(AWS_MCP_TOOL_PREFIX)
             .is_some_and(|op| AWS_MCP_READ_TOOLS.contains(&op))
@@ -140,7 +169,9 @@ pub const LEAD_WEB_TOOLS: &[&str] = &["WebSearch", "WebFetch"];
 pub const WORKER_WEB_TOOLS: &[&str] = &["WebFetch"];
 
 /// The tools added to the lead of a job that makes things (`start --artifact`): Artifact and its family (reading the
-/// 2.1.330 release showed ArtifactComments, ArtifactData and ArtifactCheck split off from Artifact's operations).
+/// 2.1.330 release showed ArtifactComments, ArtifactData and ArtifactCheck split off from Artifact's operations). Kept
+/// for a claude that still has the built-in tools; a claude that ships them as the MCP server `claude-artifacts` gets
+/// them through [`ARTIFACTS_TOOL_PREFIX`] (docs/decisions/20261209-artifact-mcp-tools.md).
 pub const LEAD_ARTIFACT_TOOLS: &[&str] = &[
     "Artifact",
     "ArtifactComments",

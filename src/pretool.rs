@@ -18,7 +18,7 @@
 //! - pkill, killall and yes are stopped only in command position (inside `$(…)`, parentheses and `bash -c` too)
 //!   ([`check_procs`])
 //! - `mcp__*` is stopped, unless the job may use MCP (`start --mcp`, the events mark). The same for leads; in addition
-//!   the lead of a `start --artifact` job may use only the Claude Docs tools ([`lead_mcp`])
+//!   the lead of a `start --artifact` job may use only the Claude Docs and Artifact MCP tools ([`lead_mcp`])
 //! - A `git checkout` that writes files back (`-- <path>`, `--theirs`, `--ours`, a positional argument that is an
 //!   existing file) is stopped for workers and reviewers with the fix (`git show <rev>:<path> > <path>`)
 //!   ([`Checker::checkout_files`])
@@ -676,8 +676,9 @@ fn find_lead(env: &Env) -> Res<Option<(Ledger, String)>> {
     Ok(match_pid(env, &pids).map(|job| (l, job)))
 }
 
-/// The lead's MCP tools: a `start --mcp` job passes all of them, a `start --artifact` job only the Claude Docs tools, and
-/// the rest are denied (an `--artifact` lead starts without `mcp__*` removed, so tools other than Docs are stopped here).
+/// The lead's MCP tools: a `start --mcp` job passes all of them, a `start --artifact` job only the Claude Docs and Artifact
+/// MCP tools, and the rest are denied (an `--artifact` lead starts without `mcp__*` removed, so the other tools are
+/// stopped here).
 /// Anyone but a lead passes.
 fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
     let Some((mut l, job)) = find_lead(env)? else {
@@ -693,7 +694,7 @@ fn lead_mcp(env: &Env, tool: &str) -> Res<Option<Value>> {
     }
     let reason = if artifact {
         format!(
-            "The lead cannot use the MCP tool ({tool}) (an --artifact job may use only the Claude Docs tools). If it is needed, ask the banto with a question"
+            "The lead cannot use the MCP tool ({tool}) (an --artifact job may use only the Artifact and Claude Docs tools). If it is needed, ask the banto with a question"
         )
     } else {
         format!(
