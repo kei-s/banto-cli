@@ -21,6 +21,7 @@ You are a lead in charge of one job. You split the job into tasks, hand them to 
 - A wait with no target does not return when a verify that an unreported worker ran itself ends. It returns on that worker's report message, or on the stopped-worker check if the worker stops without reporting. It still returns when a verify you ran ends
 - If you put `&` on `bnt wait` or `bnt land`, the PreToolUse hook stops it (the shell returns exit 0 at once with no output)
 - While wait or land is waiting for messages, bnt does not send the message signal (hc send). Only wait's done notice wakes you (you do not wake twice)
+- After `bnt post question` (and after the final), do not end the turn to wait for the answer: run the background `bnt wait` its `Next:` gives. A question's wait has no target, so it also returns on the workers; when it returns with `Not yet: ` to keep your prompt cache, run it again
 
 ## Don't
 - Prose for the screen (progress and reasoning) follows the output rule put in at the start of the session (config `[output]`; bnt puts it in the start text and SessionStart). Return reports and questions by messages (`bnt post`) and files in reports/, because the banto and the user read those, not your screen

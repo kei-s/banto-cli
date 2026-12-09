@@ -13,8 +13,9 @@ of over 60 minutes (5.90M weighted tokens). What woke it: a message 32 (mostly t
 question, while the lead had ended the turn), `bnt wait` 6, `bnt land` 1, typed by hand 2. The median wait was 137
 minutes; 24 were under 3 hours and 7 over 8 hours.
 
-While the lead waited for the banto (awaiting-final, waiting), `bnt next`, the rerun of `bnt post final`,
-`bnt finish wait` and `bnt help finish` told it to end the turn, so the answer woke it after the cache had expired.
+While the lead waited for the banto (awaiting-final, waiting, or the answer to a question), `bnt next`,
+`bnt post final`, `bnt post question`, `bnt finish wait` and `bnt help finish` told it to end the turn, so the answer
+woke it after the cache had expired.
 
 ## Decision
 
@@ -31,7 +32,11 @@ While the lead waited for the banto (awaiting-final, waiting), `bnt next`, the r
 - While the lead waits for the banto (awaiting-final, waiting), the step is `wait::bg_step("--message")` instead of
   "end the turn": `bnt next`, `bnt post final` (new and rerun), `bnt finish wait` and `bnt help finish`. The wait
   returns on the banto's answer or request, and while it waits for messages delivery does not send the message signal,
-  so the lead is not woken twice. The lead's Stop hook (`hook::idle_without_wait`) reminds a lead whose wait was killed
+  so the lead is not woken twice.
+- After `bnt post question` the step is `wait::bg_step("")` instead of "end the turn": the lead waits for the answer, and
+  questions also come while workers run, so the wait without a target returns on the answer and on the workers. After
+  the other kinds (info and so on) the lead goes on, so the turn may still end. One function (`message::lead_post_step`)
+  decides the step by kind. The lead's Stop hook (`hook::idle_without_wait`) reminds a lead whose wait was killed
   to run this same step; it does not fight it.
 
 ### Guide changes
@@ -40,6 +45,8 @@ While the lead waited for the banto (awaiting-final, waiting), `bnt next`, the r
   the job had a message in the last day, and that the lead runs the `Next:` at once; only without messages for a day
   does it not return while nothing comes.
 - `share/docs/lead-finish.md`: one line under Waiting: while waiting for the banto, run the background `wait --message`
+  instead of ending the turn, and run it again after a cache return.
+- `share/docs/lead.md`: one line: after `bnt post question` (and the final), run the background wait its `Next:` gives
   instead of ending the turn, and run it again after a cache return.
 - Why not a command, a hook or a check: the outputs already give the step (`bnt next`, the `Not yet:` return). The guide
   lines only keep the guide from contradicting those outputs ("It does not return while nothing comes" was no longer

@@ -1060,7 +1060,7 @@ pub fn post_as_lead(
                             recipient: "banto".into(),
                             state: JobState::AwaitingFinal,
                             notes: vec![],
-                            next: final_wait_step(),
+                            next: lead_post_step(kind, JobState::AwaitingFinal),
                         });
                     }
                     return Err(transition_fail(
@@ -1129,20 +1129,32 @@ pub fn post_as_lead(
         recipient: "banto".into(),
         state,
         notes: vec![],
-        next: if state == JobState::AwaitingFinal {
-            final_wait_step()
-        } else {
-            "end the turn".into()
-        },
+        next: lead_post_step(kind, state),
     })
 }
 
-/// The lead's step after its final: wait in the background for the banto's answer or request.
-fn final_wait_step() -> String {
-    format!(
-        "{} (it returns on an answer or request from the banto)",
-        crate::wait::bg_step("--message")
-    )
+/// The lead's step after it posted a `kind` to the banto (the job now in `state`). A final (awaiting-final): wait in the
+/// background for the banto's answer or request. A question: wait in the background for the answer and the workers
+/// (questions also come while workers run). Any other kind: the lead goes on, so the turn may end.
+fn lead_post_step(kind: MessageKind, state: JobState) -> String {
+    let end = || "end the turn".to_string();
+    match kind {
+        MessageKind::Final if state == JobState::AwaitingFinal => format!(
+            "{} (it returns on an answer or request from the banto)",
+            crate::wait::bg_step("--message")
+        ),
+        MessageKind::Question => format!(
+            "{} (it returns on the banto's answer or on the workers)",
+            crate::wait::bg_step("")
+        ),
+        MessageKind::Final
+        | MessageKind::Info
+        | MessageKind::Answer
+        | MessageKind::Request
+        | MessageKind::Stop
+        | MessageKind::Report
+        | MessageKind::Rework => end(),
+    }
 }
 
 /// Reads `--choice 1=2,2=1`.

@@ -149,6 +149,26 @@ fn dedup_same_body_unread_within_60s() {
     assert_ne!(d.message_id(), c.message_id());
 }
 
+/// After a question, the lead's next step is the background wait (it returns on the answer); after an info it is not.
+#[test]
+fn post_question_gives_the_background_wait() {
+    let s = Sandbox::seeded();
+    let next = |o: &Out| {
+        o.stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("Next: "))
+            .unwrap_or_else(|| panic!("no Next line: {}", o.stdout))
+            .to_string()
+    };
+    let wait = format!("{BIN} wait --timeout 1800");
+    let o = post_lead(&s, "question", &decisions_body(1, false));
+    o.ok();
+    assert!(next(&o).contains(&wait), "{}", o.stdout);
+    let o = post_wake_info(&s, "a note");
+    o.ok();
+    assert!(!next(&o).contains(&format!("{BIN} wait")), "{}", o.stdout);
+}
+
 /// While awaiting final, reading the answer to a question (not to the final) moves nothing: the job stays awaiting final
 /// and no transition is written.
 #[test]
