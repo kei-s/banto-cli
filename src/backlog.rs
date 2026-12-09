@@ -811,11 +811,15 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             };
             let id = parse_id(id)?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(
-                &[crate::context::RoleKind::Banto],
+            let role = ctx.require_role(
+                &[
+                    crate::context::RoleKind::Banto,
+                    crate::context::RoleKind::Ui,
+                ],
                 &format!("{BIN} backlog keep"),
             )?;
-            let changed = l.write(|tx| keep(tx, "banto", id))?;
+            let actor = role.kind().as_str();
+            let changed = l.write(|tx| keep(tx, actor, id))?;
             if changed {
                 println!("Kept: backlog {}", fmt_id(id));
             } else {
@@ -840,16 +844,24 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 )
             })?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(
-                &[crate::context::RoleKind::Banto],
-                &format!("{BIN} backlog {sub}"),
-            )?;
             let state = if sub == "close" {
                 BacklogState::Closed
             } else {
                 BacklogState::Dropped
             };
-            let it = l.write(|tx| end(tx, "banto", id, state, &why))?;
+            // the ui (the paddock screen) may drop an item; closing one (the work is done) stays the banto's
+            let allowed: &[crate::context::RoleKind] = match state {
+                BacklogState::Dropped => &[
+                    crate::context::RoleKind::Banto,
+                    crate::context::RoleKind::Ui,
+                ],
+                BacklogState::Closed | BacklogState::New | BacklogState::Kept => {
+                    &[crate::context::RoleKind::Banto]
+                }
+            };
+            let role = ctx.require_role(allowed, &format!("{BIN} backlog {sub}"))?;
+            let actor = role.kind().as_str();
+            let it = l.write(|tx| end(tx, actor, id, state, &why))?;
             println!(
                 "Marked {}: backlog {} ({}) reason={why}",
                 state,
@@ -907,6 +919,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 &[
                     crate::context::RoleKind::Banto,
                     crate::context::RoleKind::Lead,
+                    crate::context::RoleKind::Ui,
                 ],
                 &format!("{BIN} backlog {sub}"),
             )?;
