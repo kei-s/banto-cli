@@ -3115,6 +3115,59 @@ fn start_from_queue_goes_through_after_the_job_it_waited_for() {
     s.job_name("qa-x");
 }
 
+/// The line of backlog item `b` in `backlog list`
+fn backlog_line(s: &Sandbox, b: &str) -> String {
+    let l = run(fore(s).args(["backlog", "list"]), None);
+    l.ok();
+    l.stdout
+        .lines()
+        .find(|x| x.starts_with(&format!("{b} ")))
+        .unwrap_or_else(|| panic!("{}", l.stdout))
+        .to_string()
+}
+
+/// A job whose request names B1 (not tied with --closes) ends with success: finish and the info to the banto give the
+/// close command for B1, backlog list marks it with the job, and B1 stays open
+#[test]
+fn finish_success_shows_backlog_items_the_job_names() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "a fix to make"]), None).ok();
+    post_request(&s, "make the fix of B1\n");
+    run(herd(&s).args(["inbox"]), None).ok();
+    let o = run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    );
+    o.ok();
+    let close = format!("bnt backlog close B1 --why 'done in {JOB}'");
+    assert!(o.stdout.contains(&close), "{}", o.stdout);
+    let i = run(fore(&s).args(["inbox"]), None);
+    i.ok();
+    assert!(i.stdout.contains(&close), "{}", i.stdout);
+    let line = backlog_line(&s, "B1");
+    assert!(line.contains(&format!("maybe-done={JOB}")), "{line}");
+    assert!(line.contains(" kept "), "{line}");
+}
+
+/// Of two items the job names, the one added before it ended is marked and the one added after it ended is not
+#[test]
+fn backlog_item_added_after_the_job_ended_is_not_maybe_done() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "first fix"]), None).ok();
+    post_request(&s, "make the fixes of B1 and B2\n");
+    run(herd(&s).args(["inbox"]), None).ok();
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    )
+    .ok();
+    run(fore(&s).args(["backlog", "add", "second fix"]), None).ok();
+    let b1 = backlog_line(&s, "B1");
+    assert!(b1.contains(&format!("maybe-done={JOB}")), "{b1}");
+    let b2 = backlog_line(&s, "B2");
+    assert!(!b2.contains("maybe-done="), "{b2}");
+}
+
 #[test]
 fn queue_add_external_file_is_wrapped_after_body_through_start_from_queue() {
     // pasted text is wrapped when queued and goes after the job text; the body of the request of start --from-queue has

@@ -89,7 +89,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                 }
             }
             // (3)
-            let (info, closed) =
+            let (info, closed, maybe) =
                 l.write(|tx| lifecycle::finish_close(tx, &ctx, end, result, &body))?;
             println!(
                 "Closed: {job} ({}, {}). Info {info} to the banto",
@@ -106,6 +106,9 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                         .collect::<Vec<_>>()
                         .join(",")
                 );
+            }
+            for line in maybe {
+                println!("{line}");
             }
         }
     }

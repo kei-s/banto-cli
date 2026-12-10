@@ -1011,6 +1011,10 @@ pub const DONE_SINCE_WEAK_MAX: usize = 3;
 /// The mark of a queue item with strong matches in `queue list` and `queue next` (the job names follow).
 pub const DONE_SINCE_MARK: &str = "done-since-queued=";
 
+/// The mark of an open backlog item in `backlog list` that jobs ended since it was added name as `B<n>` without closing
+/// it (`backlog::maybe_done`; the job names follow).
+pub const BACKLOG_MAYBE_DONE_MARK: &str = "maybe-done=";
+
 /// The text of the hold reason after `after:<names>` when `queue add --after` has no `--reason`.
 pub const QUEUE_AFTER_DEFAULT_NOTE: &str = "queued with queue add --after";
 

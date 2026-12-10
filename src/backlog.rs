@@ -348,6 +348,96 @@ pub fn close_for_finished(conn: &Connection, job: &str) -> Res<Vec<i64>> {
     Ok(out)
 }
 
+/// The project of an item: of its source job, of its `when` job, or of the queue item it closes (None when it has none,
+/// such as an item added by hand).
+fn project_of(conn: &Connection, it: &Item) -> Res<Option<String>> {
+    for j in [&it.source_job, &it.when_job].into_iter().flatten() {
+        let p: Option<String> = conn
+            .query_row("SELECT project FROM jobs WHERE name=?1", params![j], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if p.is_some() {
+            return Ok(p);
+        }
+    }
+    let Some(q) = it
+        .closes_q
+        .map(|q| queue::get(conn, q))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    Ok(crate::startargs::parse_start(&q.args)
+        .ok()
+        .map(|sa| sa.project))
+}
+
+/// What an open item is checked against ([`queue::done_since`]): jobs of its project (every project when it has none)
+/// that ended with success since it was added. Its text is not read, so only a job that names it as `B<n>` matches.
+fn target(conn: &Connection, it: &Item) -> Res<queue::DoneTarget> {
+    Ok(queue::DoneTarget {
+        project: project_of(conn, it)?,
+        since: it.at,
+        qid: None,
+        backlog: vec![it.id],
+        text: String::new(),
+        skip: Vec::new(),
+    })
+}
+
+/// Whether the reasons say the job names item `id` without closing it (the closed ones are closed by
+/// [`close_for_finished`]).
+fn names_item(why: &[queue::DoneWhy], id: i64) -> bool {
+    why.contains(&queue::DoneWhy::NamesBacklog(id))
+}
+
+/// The jobs that may have done an open item: they ended with success since it was added and name it (newest first;
+/// empty for an item that is not open).
+pub fn maybe_done(conn: &Connection, it: &Item) -> Res<Vec<String>> {
+    if !it.is_open() {
+        return Ok(Vec::new());
+    }
+    Ok(queue::done_since(conn, &target(conn, it)?)?
+        .strong
+        .into_iter()
+        .filter(|d| names_item(&d.why, it.id))
+        .map(|d| d.job)
+        .collect())
+}
+
+/// On finish done with success (before the job is closed): the open items that `job` names without closing them. They
+/// stay open; the banto closes them.
+pub fn maybe_done_by(conn: &Connection, job: &str) -> Res<Vec<Item>> {
+    let mut out = Vec::new();
+    for it in list(conn, false)? {
+        if names_item(&queue::done_by(conn, &target(conn, &it)?, job)?, it.id) {
+            out.push(it);
+        }
+    }
+    Ok(out)
+}
+
+/// The lines that show the banto the items `job` may have done, each with a ready close command (none when empty).
+pub fn maybe_done_lines(job: &str, items: &[Item]) -> Vec<String> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "Open backlog items this job names (maybe done; still open): {}",
+        items.len()
+    )];
+    for it in items {
+        let b = fmt_id(it.id);
+        out.push(format!(
+            "{b} {}: if it did it, {BIN} backlog close {b} --why 'done in {job}'",
+            first_line(&it.title, 60)
+        ));
+    }
+    out
+}
+
 /// The hold of an open item: the last op hold of events when no op unhold came after it.
 #[derive(Debug, Clone)]
 pub struct Hold {
@@ -636,7 +726,7 @@ pub fn counts(conn: &Connection) -> Res<Counts> {
     )?)
 }
 
-fn row_line(it: &Item, hold: Option<&Hold>) -> String {
+fn row_line(it: &Item, hold: Option<&Hold>, maybe: &[String]) -> String {
     let mut s = format!(
         "{} {} {} {}",
         fmt_id(it.id),
@@ -659,6 +749,13 @@ fn row_line(it: &Item, hold: Option<&Hold>) -> String {
     if let Some(h) = hold.filter(|h| h.effective()) {
         s.push_str(&format!(" hold={} ({})", h.reason, h.check.note()));
     }
+    if !maybe.is_empty() {
+        s.push_str(&format!(
+            " {}{}",
+            names::BACKLOG_MAYBE_DONE_MARK,
+            maybe.join(",")
+        ));
+    }
     if !it.is_open() {
         s.push_str(&format!(
             " {}={}",
@@ -669,7 +766,7 @@ fn row_line(it: &Item, hold: Option<&Hold>) -> String {
     s
 }
 
-fn item_json(it: &Item, hold: Option<&Hold>) -> Value {
+fn item_json(it: &Item, hold: Option<&Hold>, maybe: &[String]) -> Value {
     json!({
         "id": it.id,
         "label": fmt_id(it.id),
@@ -688,20 +785,29 @@ fn item_json(it: &Item, hold: Option<&Hold>) -> Value {
         "hold_reason": hold.map(|h| &h.reason),
         "hold_effective": hold.is_some_and(Hold::effective),
         "hold_note": hold.filter(|h| h.effective()).map(|h| h.check.note()),
+        "maybe_done_by": maybe,
     })
 }
 
-/// The items of list with the hold of each open one.
-fn list_holds(conn: &Connection, all: bool) -> Res<Vec<(Item, Option<Hold>)>> {
+/// An item of list with the hold and the maybe-done jobs ([`maybe_done`]) of an open one.
+struct ListRow {
+    it: Item,
+    hold: Option<Hold>,
+    maybe: Vec<String>,
+}
+
+/// The items of list with the hold and the maybe-done jobs of each open one.
+fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
     list(conn, all)?
         .into_iter()
         .map(|it| {
-            let h = if it.is_open() {
+            let hold = if it.is_open() {
                 hold_of(conn, it.id)?
             } else {
                 None
             };
-            Ok((it, h))
+            let maybe = maybe_done(conn, &it)?;
+            Ok(ListRow { it, hold, maybe })
         })
         .collect()
 }
@@ -805,7 +911,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                         json!(
                             list_holds(tx, all)?
                                 .iter()
-                                .map(|(it, h)| item_json(it, h.as_ref()))
+                                .map(|r| item_json(&r.it, r.hold.as_ref(), &r.maybe))
                                 .collect::<Vec<_>>()
                         ),
                     );
@@ -815,11 +921,16 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 return Ok(());
             }
             let rows = l.read(|tx| list_holds(tx, all))?;
-            for (it, h) in &rows {
-                println!("{}", row_line(it, h.as_ref()));
+            for r in &rows {
+                println!("{}", row_line(&r.it, r.hold.as_ref(), &r.maybe));
             }
             println!("Backlog: {}", rows.len());
-            if rows.iter().any(|(it, _)| it.state == BacklogState::New) {
+            if rows.iter().any(|r| !r.maybe.is_empty()) {
+                println!(
+                    "{NEXT}read the jobs after {}; if they did it: {BIN} backlog close <B> --why 'done in <job>'",
+                    names::BACKLOG_MAYBE_DONE_MARK
+                );
+            } else if rows.iter().any(|r| r.it.state == BacklogState::New) {
                 println!(
                     "{NEXT}keep the new ones with {BIN} backlog keep <B> or drop them with {BIN} backlog drop <B> --why '<reason>'"
                 );

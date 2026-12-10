@@ -256,8 +256,11 @@ pub fn help_phase(name: &str) -> String {
    it wakes again for the same item when the gate opens). When woken, check next and start.
 8. Backlog: {BIN} backlog add [--check --when <job>] [--reason '<why>'] '<title>' (next candidates and things to check later; see them with list.
    keep to keep, drop <B> --why to drop, close <B> --why to close). Link with --closes B1,B2 when queueing; they close when the started job finishes with success
+   An open item that a job ended with success since it was added names as B<n> (in its title, a request or its queue item) without closing it stays open:
+   the job's finish info gives {BIN} backlog close B<n> --why 'done in <job>', and list shows {maybe}<jobs>. Read the job, then close it or leave it
 ",
             mark = names::DONE_SINCE_MARK,
+            maybe = names::BACKLOG_MAYBE_DONE_MARK,
             checked = names::QUEUE_CHECKED_FLAG
         ),
         "worker" => format!(
