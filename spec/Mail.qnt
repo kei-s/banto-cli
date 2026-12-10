@@ -3467,3 +3467,62 @@ module MailBgWaitLost {
     READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 }
+
+// The setup that tests/spec_mail.rs replays against the code (quint run --mbt through quint-connect;
+// docs/decisions/20261210-mail-trace-replay.md): one lead and one worker on terminals, three messages (two to the
+// worker, one to the lead), no deaths, stalls, parties, land, reads or stream drops. Each step is one named action
+// (quint-connect reads mbt::actionTaken), a step of Mail through `by`. Not an instance in spec/expect.txt
+module MailTrace {
+  import Mail(R = Set("lead", "worker"), M = 1.to(3), DEATHS = 0, MISS = 2, WAITS = 3, K_MAIL = -1, K_WAIT = -1,
+    K_STOP = -1, P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 2,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+
+  action traceInit = initWith(Map(1 -> "worker", 2 -> "worker", 3 -> "lead"), Map("lead" -> "term", "worker" -> "term"))
+  action post(m: int): bool = by(rcpt.get(m), Post(m))
+  action deliverPost(m: int): bool = by(rcpt.get(m), DeliverPost(m))
+  action redeliver(r: str): bool = by(r, Redeliver(r))
+  action deliverEnd(r: str): bool = by(r, DeliverEnd(r))
+  action waitStart(r: str): bool = by(r, WaitStart(r))
+  action waitTake(r: str): bool = by(r, WaitTake(r))
+  action waitTimeout(r: str): bool = by(r, WaitTimeout(r))
+  action waitPrint(r: str): bool = by(r, WaitPrint(r))
+  action waitMark(r: str): bool = by(r, WaitMark(r))
+  action inbox(r: str): bool = by(r, Inbox(r))
+  action agentStop(r: str): bool = by(r, AgentStop(r))
+  action agentTurn(r: str): bool = by(r, AgentTurn(r))
+  action traceStep = {
+    nondet r = R.oneOf()
+    nondet m = M.oneOf()
+    any {
+      post(m), deliverPost(m), redeliver(r), deliverEnd(r), waitStart(r), waitTake(r), waitTimeout(r), waitPrint(r),
+      waitMark(r), inbox(r), agentStop(r), agentTurn(r),
+    }
+  }
+}

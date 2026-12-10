@@ -169,6 +169,12 @@ names the step and the steps of the trace before it, and the two states. To samp
 (quint-connect reads `QUINT_SEED` and `QUINT_VERBOSE` when it is compiled, not when it runs, and the fixed seed wins
 over `QUINT_SEED`) (docs/decisions/20261209-slots-trace-replay.md).
 
+`tests/spec_mail.rs` does the same for the module `MailTrace` of `spec/Mail.qnt` against `src/deliver.rs`,
+`src/wait.rs` and the inbox of `src/message.rs`: one lead and one worker on fake hc terminals get three messages, which
+are posted, delivered, redelivered, taken by a wait (`wait::wait`, whose lock `wait::begin_wait` takes at the wait's
+start), printed and read. After every step it compares each message (not posted, not sent, sent, read) and each wait
+(waiting, what it returned) with the model (docs/decisions/20261210-mail-trace-replay.md).
+
 ## Guide reads
 
 `scripts/guide-reads [--since YYYY-MM-DD] [--projects <dir>] [--guides <dir>]` measures how much of each installed
