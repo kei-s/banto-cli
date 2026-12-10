@@ -1784,6 +1784,66 @@ fn is_watch_pid(pid: u32) -> bool {
     exe_is_banto && args.contains(" hook watch")
 }
 
+/// Whether the terminal banto's watcher runs (`status`, `status --json` as `banto_watcher`, and `doctor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "why", rename_all = "kebab-case")]
+pub enum WatcherState {
+    /// no banto is registered, or it is the SDK banto (its wakes come from `bnt sdk tick`)
+    NotApplicable,
+    Running,
+    Down(WatcherDown),
+}
+
+/// Why no live watcher holds `locks/watch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WatcherDown {
+    NoLock,
+    NoPid,
+    DeadPid,
+    NotWatcher,
+}
+
+impl WatcherDown {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NoLock => "no lock file",
+            Self::NoPid => "the lock has no pid",
+            Self::DeadPid => "the pid in the lock is dead",
+            Self::NotWatcher => "the pid in the lock is not a watcher",
+        }
+    }
+
+    /// The line of `status` and the text of the `doctor` warning (it ends with the fix).
+    pub fn line(self) -> String {
+        format!(
+            "Watcher down: no live {BIN} hook watch for the terminal banto ({}), so the banto is not woken while idle (messages wait for its next turn). Fix: end one banto turn (the Stop hook starts the watcher again)",
+            self.label()
+        )
+    }
+}
+
+/// Reads the state of the terminal banto's watcher from the ledger (registered, SDK) and the lock `locks/watch`.
+pub fn watcher_state(conn: &Connection, root: &Path) -> Res<WatcherState> {
+    if context::banto_term(conn)?.is_none() || crate::ask::banto_is_sdk(conn)? {
+        return Ok(WatcherState::NotApplicable);
+    }
+    let path = lock_path(root);
+    if !path.exists() {
+        return Ok(WatcherState::Down(WatcherDown::NoLock));
+    }
+    let Some(pid) = lock_pid(&path) else {
+        return Ok(WatcherState::Down(WatcherDown::NoPid));
+    };
+    Ok(if !crate::sys::pid_alive(i64::from(pid)) {
+        WatcherState::Down(WatcherDown::DeadPid)
+    } else if !is_watch_pid(pid) {
+        WatcherState::Down(WatcherDown::NotWatcher)
+    } else {
+        WatcherState::Running
+    })
+}
+
 /// Takes the lock (an old watcher is stopped). None when it cannot.
 fn take_watch_lock(root: &Path) -> Res<Option<File>> {
     let path = lock_path(root);

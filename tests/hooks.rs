@@ -1288,6 +1288,39 @@ fn child_claude_resume_or_clear_cannot_steal_banto_session() {
     }
 }
 
+/// The stable mark of the status line for a terminal banto with no live watcher
+const WATCHER_DOWN: &str = "Watcher down";
+
+/// A pid no process has (above every pid limit)
+const DEAD_PID: &str = "2147483646";
+
+fn put_watch_lock(s: &Sandbox, line: &str) {
+    let dir = s.root().join(names::LOCKS_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("watch"), format!("{line}\n")).unwrap();
+}
+
+/// A terminal banto whose watch lock holds a dead pid shows the down line in status; a live watcher clears it
+#[test]
+fn status_shows_dead_banto_watcher() {
+    let s = Sandbox::seeded();
+    s.hc();
+    put_watch_lock(&s, DEAD_PID);
+    assert!(status_text(&s).contains(WATCHER_DOWN));
+    let w = watch(&s);
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(w.pid())));
+    assert!(!status_text(&s).contains(WATCHER_DOWN));
+}
+
+/// With no banto registered there is no watcher to miss
+#[test]
+fn status_shows_no_watcher_line_without_banto() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(!status_text(&s).contains(WATCHER_DOWN));
+}
+
 /// A watcher that ended silently because its session_id differs from the banto's stays in events and shows in status.
 /// It goes away after register again
 #[test]
