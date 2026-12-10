@@ -498,6 +498,10 @@ pub const QUEUE_AFTER_PREFIX: &str = "after:";
 /// The head that names a queue item ID in `after:` (`q3` is the job that queue item 3 started).
 pub const QUEUE_AFTER_QID_PREFIX: &str = "q";
 
+/// The head that names a PR number in `after:` and `--after` (`#127`). It is resolved when written to the job whose PR
+/// has that number, so the stored list holds the job name. A job name cannot start with it.
+pub const QUEUE_AFTER_PR_PREFIX: &str = "#";
+
 /// The character that separates the list of names in `after:` from another condition (a full-width slash). With it,
 /// the hold is never released by itself.
 pub const QUEUE_AFTER_OTHER_SEP: char = '／';
