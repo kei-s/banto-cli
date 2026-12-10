@@ -6,7 +6,7 @@
 //! - `bnt queue add --closes B1,B2` ties items to the queue item (`closes_q`). When the job started from that queue item
 //!   closes with `finish done --result success`, they become closed in the same transaction ([`close_for_finished`])
 //! - Every write puts one line in events (ev=[`names::BACKLOG_EVENT`])
-//! - hold, unhold: an open item waits for jobs or a time (`after:<job|q<ID>>[,…]` and/or `until:<YYYY-MM-DD[THH:MM]>`,
+//! - hold, unhold: an open item waits for jobs or a time (`after:<job|q<ID>|#<PR>>[,…]` and/or `until:<YYYY-MM-DD[THH:MM]>`,
 //!   read by the queue's parser, [`queue::hold_reason`]). Like the queue's hold it is written only in events (op
 //!   hold|unhold; the last one decides), and the state stays new or kept. When every after: job has ended, with any
 //!   outcome ([`queue::AfterRule::Ended`]), and the until: time came, the release is written once per hold
@@ -562,7 +562,16 @@ pub fn set_hold(
             ));
         }
         (Some(r), None) => {
-            let (r, resolved) = queue::hold_reason(conn, r)?;
+            // the project of the job that added the item (if any) decides a #<PR> found in two repos
+            let project: Option<String> = match &it.source_job {
+                Some(j) => conn
+                    .query_row("SELECT project FROM jobs WHERE name=?1", params![j], |r| {
+                        r.get(0)
+                    })
+                    .optional()?,
+                None => None,
+            };
+            let (r, resolved) = queue::hold_reason(conn, r, project.as_deref())?;
             (
                 json!({"op": names::OP_BACKLOG_HOLD, "id": id, "reason": r}),
                 resolved,
@@ -699,9 +708,10 @@ fn list_holds(conn: &Connection, all: bool) -> Res<Vec<(Item, Option<Hold>)>> {
 
 fn usage() -> String {
     format!(
-        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W | {BIN} backlog hold <B> --reason '{a}<job|{q}<ID>|queued title>[,…] {u}<YYYY-MM-DD[THH:MM]> <text>' (after: and/or until: (local time); when every named job finishes (done, success) and the time has come, the watcher wakes the banto once for it) | {BIN} backlog unhold <B>",
+        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W | {BIN} backlog hold <B> --reason '{a}<job|{q}<ID>|{p}<PR>|queued title>[,…] {u}<YYYY-MM-DD[THH:MM]> <text>' (after: and/or until: (local time); when every named job finishes (done, success) and the time has come, the watcher wakes the banto once for it) | {BIN} backlog unhold <B>",
         a = names::QUEUE_AFTER_PREFIX,
         q = names::QUEUE_AFTER_QID_PREFIX,
+        p = names::QUEUE_AFTER_PR_PREFIX,
         u = names::QUEUE_UNTIL_PREFIX
     )
 }
@@ -894,10 +904,11 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             let id = parse_id(id)?;
             let reason = nonempty(a.val("reason"));
             let form = format!(
-                "{BIN} backlog hold {} --reason '{}<job|{}<ID>> {}<YYYY-MM-DD[THH:MM]> <text>' (after:, until: or both)",
+                "{BIN} backlog hold {} --reason '{}<job|{}<ID>|{}<PR>> {}<YYYY-MM-DD[THH:MM]> <text>' (after:, until: or both)",
                 fmt_id(id),
                 names::QUEUE_AFTER_PREFIX,
                 names::QUEUE_AFTER_QID_PREFIX,
+                names::QUEUE_AFTER_PR_PREFIX,
                 names::QUEUE_UNTIL_PREFIX
             );
             match (on, reason.as_deref()) {
@@ -942,11 +953,8 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             let title = first_line(&it.title, 60);
             if on {
                 println!("On hold: backlog {} ({title})", fmt_id(id));
-                for (n, q) in &resolved {
-                    println!(
-                        "Resolved: {n} in {} is a queued title, so {q}",
-                        names::QUEUE_AFTER_PREFIX
-                    );
+                for r in &resolved {
+                    println!("{}", r.line(names::QUEUE_AFTER_PREFIX));
                 }
                 println!(
                     "{NEXT}nothing to do (the watcher wakes the banto once when the hold is over; to undo: {BIN} backlog unhold {})",
