@@ -3621,3 +3621,98 @@ fn watch_does_not_wake_again_for_a_backlog_hold_the_tick_woke_for() {
     assert!(!o.stderr.contains("backlog B1"), "{}", o.stderr);
     assert_eq!(backlog_events(&s, "backlog-hold-woken"), 1);
 }
+
+// ---- the queue hold whose after: job ended without success: stays held, wakes the banto once ----------------------
+
+/// Queues q1 and holds it until JOB finishes
+fn queue_held_after_job(s: &Sandbox) {
+    queue_add(s, "qa");
+    run(
+        s.banto().args([
+            "queue",
+            "hold",
+            "1",
+            "--reason",
+            &format!("after:{JOB} then go"),
+        ]),
+        None,
+    )
+    .ok();
+}
+
+/// Whether q1 is still in effect held (`queue list --json`)
+fn q1_hold_effective(s: &Sandbox) -> Value {
+    let o = run(s.banto().args(["queue", "list", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    v["queue"][0]["hold_effective"].clone()
+}
+
+/// A queue hold whose after: job was aborted: the watcher wakes the banto once with the item and how the job ended,
+/// the item stays held and not started, and the next watcher stays quiet
+#[test]
+fn watch_wakes_once_for_a_queue_hold_whose_job_was_aborted() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_held_after_job(&s);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='abort' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes once the job ended");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("queue q1 "), "{}", o.stderr);
+    assert!(
+        o.stderr.contains(&format!("{JOB} (done, abort)")),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(q1_hold_effective(&s), json!(true));
+    assert_eq!(backlog_events(&s, "queue-hold-ended-woken"), 1);
+    assert_eq!(backlog_events(&s, "queue-after-released"), 0);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the same hold woke the banto already");
+    assert_eq!(backlog_events(&s, "queue-hold-ended-woken"), 1);
+    assert_eq!(q1_hold_effective(&s), json!(true));
+}
+
+/// Holding the item again with a new reason re-arms the wake: when the new hold's after: job also ended without
+/// success, the banto is woken again
+#[test]
+fn queue_hold_again_rearms_the_ended_wake() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_held_after_job(&s);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='failure' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes for the first hold");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    run(s.banto().args(["queue", "unhold", "1"]), None).ok();
+    run(
+        s.banto().args([
+            "queue",
+            "hold",
+            "1",
+            "--reason",
+            &format!("after:{JOB} try again"),
+        ]),
+        None,
+    )
+    .ok();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes for the new hold");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("try again"), "{}", o.stderr);
+    assert_eq!(backlog_events(&s, "queue-hold-ended-woken"), 2);
+}

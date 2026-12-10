@@ -3204,3 +3204,53 @@ fn sdk_tick_wakes_once_for_a_backlog_hold_that_is_over() {
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert!(texts[0].contains("backlog B1 read the notes"), "{texts:?}");
 }
+
+/// A queue hold whose after: job ended with failure wakes the idle SDK banto once from the tick, naming the item and
+/// how the job ended; later ticks do not wake again
+#[test]
+fn sdk_tick_wakes_once_for_a_queue_hold_whose_job_failed() {
+    let s = Sandbox::seeded();
+    run(
+        s.banto().args([
+            "queue",
+            "add",
+            "--project",
+            "p",
+            "--kind",
+            "scratch",
+            "x",
+            "title",
+        ]),
+        Some("queued job"),
+    )
+    .ok();
+    run(
+        s.banto().args([
+            "queue",
+            "hold",
+            "1",
+            "--reason",
+            &format!("after:{JOB} then go"),
+        ]),
+        None,
+    )
+    .ok();
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='failure' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains("queue q1 "), "{texts:?}");
+    assert!(
+        texts[0].contains(&format!("{JOB} (done, failure)")),
+        "{texts:?}"
+    );
+}
