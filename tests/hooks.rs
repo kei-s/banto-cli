@@ -3473,6 +3473,81 @@ fn backlog_unhold_before_release_does_not_wake() {
     assert_eq!(backlog_events(&s, "backlog-hold-released"), 0);
 }
 
+// ---- the ui role runs keep, drop, hold and unhold ------------------------------------------------
+
+/// The UI terminal (only BANTO_ROLE=ui; no BANTO_JOB, no HC_TERMINAL_ID)
+fn ui(s: &Sandbox) -> std::process::Command {
+    let mut c = s.cmd();
+    c.env(names::env_var("ROLE"), "ui");
+    c
+}
+
+/// The state of backlog item `id` read back from backlog list --all --json
+fn backlog_item(s: &Sandbox, id: i64) -> Value {
+    let o = run(s.banto().args(["backlog", "list", "--all", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    v["backlog"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("B{id} not in {v}"))
+}
+
+/// The actors of the backlog events with op `op`
+fn backlog_actors(s: &Sandbox, op: &str) -> Vec<String> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT actor FROM events WHERE ev='backlog' AND json_extract(data, '$.op')=?1 ORDER BY rowid")
+        .unwrap();
+    st.query_map([op], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// From the ui terminal, keep and drop write the item (the actor is ui), and hold with an after: reason then unhold
+/// both exit 0
+#[test]
+fn ui_keeps_drops_holds_and_unholds_backlog_items() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "one"]), None).ok();
+    run(s.banto().args(["backlog", "add", "two"]), None).ok();
+    // an unseen item (as a final's next candidate leaves it) for keep to change
+    s.db()
+        .execute("UPDATE backlog SET state='new' WHERE id=1", [])
+        .unwrap();
+
+    run(ui(&s).args(["backlog", "keep", "B1"]), None).ok();
+    assert_eq!(backlog_item(&s, 1)["state"], "kept");
+    assert_eq!(backlog_actors(&s, "backlog-keep"), ["ui"]);
+
+    let reason = format!("after:{JOB} wait");
+    run(
+        ui(&s).args(["backlog", "hold", "B1", "--reason", &reason]),
+        None,
+    )
+    .ok();
+    assert_eq!(backlog_item(&s, 1)["hold_reason"], reason.as_str());
+    run(ui(&s).args(["backlog", "unhold", "B1"]), None).ok();
+    assert_eq!(backlog_item(&s, 1)["hold_reason"], Value::Null);
+
+    run(ui(&s).args(["backlog", "drop", "B2", "--why", "x"]), None).ok();
+    assert_eq!(backlog_item(&s, 2)["state"], "dropped");
+    assert_eq!(backlog_actors(&s, "backlog-drop"), ["ui"]);
+}
+
+/// close stays the banto's: from the ui terminal it is a context refusal and the item stays open
+#[test]
+fn ui_cannot_close_a_backlog_item() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "one"]), None).ok();
+    run(ui(&s).args(["backlog", "close", "B1", "--why", "x"]), None).fails(3);
+    assert_eq!(backlog_item(&s, 1)["state"], "kept");
+}
+
 /// The SDK tick wakes the banto for a released hold while the watcher of the terminal banto is between its read of the
 /// reasons and its marks, and the banto is a terminal one again by the time the watcher marks: the watcher reads the
 /// hold again inside its write, finds it woken for, and gives no second wake
