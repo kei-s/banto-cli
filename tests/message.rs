@@ -406,6 +406,31 @@ fn second_answer_same_is_rerun_different_is_exit_7() {
     );
 }
 
+/// After compaction a lead reads the answer alone: the inbox shows the title and the option text of each choice.
+#[test]
+fn inbox_shows_chosen_titles_and_options() {
+    let s = Sandbox::seeded();
+    let body = "Background\n\n\
+## Decision 1: Which cache to keep\n- Decide: what\n- Options: Drop the cache / Keep the warm cache\n- Recommend: Drop the cache\n- Why: fast\n- If not chosen: go with Drop the cache\n\n\
+## Decision 2: How to name the flag\n- Decide: what\n- Options: Use rewait / Use again\n- Recommend: Use again\n- Why: clear\n- If not chosen: go with Use again\n";
+    let q = post_lead(&s, "question", body).message_id();
+    run(
+        s.banto()
+            .args(["post", "answer", &q.to_string(), "--choice", "1=2,2=1"]),
+        Some("ok"),
+    )
+    .ok();
+    let o = lead_inbox(&s);
+    for want in [
+        "Which cache to keep",
+        "Keep the warm cache",
+        "How to name the flag",
+        "Use rewait",
+    ] {
+        assert!(o.stdout.contains(want), "{want}: {}", o.stdout);
+    }
+}
+
 #[test]
 fn answer_choice_must_match_decisions() {
     let s = Sandbox::seeded();
@@ -1054,7 +1079,7 @@ fn ui_is_refused_for_other_writes_and_inbox() {
         o.fails(3);
         assert!(
             o.stderr.contains(
-                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, pause, resume and bnt reopen <job> (a lead that does not run)"
+                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, pause, resume, bnt reopen <job> (a lead that does not run) and bnt backlog keep, drop, hold and unhold"
             ),
             "{args:?}: {}",
             o.stderr

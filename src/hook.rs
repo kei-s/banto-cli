@@ -1567,6 +1567,19 @@ impl Watch {
                         count("backlog-hold", m.items.len());
                     }
                 }
+                // the same for the queue holds whose after: jobs ended without success
+                WakeReason::QueueEnded(q) => {
+                    let marked = self.l.write_quiet(|tx| {
+                        if crate::ask::banto_is_sdk(tx)? {
+                            return Ok(None);
+                        }
+                        queue::mark_end_woken(tx, q, WATCH_ACTOR)
+                    })?;
+                    if let Some(m) = marked {
+                        lines.extend(m.lines);
+                        count("queue-hold-ended", m.items.len());
+                    }
+                }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)
                 WakeReason::Kick { memo, .. } => {

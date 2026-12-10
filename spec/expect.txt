@@ -39,6 +39,7 @@ Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailOldReadWins invariant:NoReturnForOldStop
 Mail MailWriteTimeCompare invariant:NoReturnForOldStop
+Mail MailAskTimeCompare invariant:NoReturnForOldStop
 Mail MailOldLineWins invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
@@ -102,6 +103,10 @@ Wake WakeBacklogMove pass:Safety
 Wake WakeBacklogNoReread invariant:BacklogWakeOncePerHold
 Wake WakeBacklogRereadWokenOnly invariant:BacklogWakeOncePerHold
 Wake WakeBacklogMarkAtSee invariant:BacklogWakeNotLost
+Wake WakeQueueEnd pass:Safety
+Wake WakeQueueEndNoWake invariant:QueueEndWokenWithinK
+Wake WakeQueueEndNoMark invariant:QueueEndWakeOncePerHold
+Wake WakeQueueEndStartAny invariant:QueueEndNeverStarts
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass

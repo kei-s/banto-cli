@@ -2173,13 +2173,47 @@ pub fn render_header(m: &MessageRow) -> String {
     h
 }
 
-fn render_for_inbox(m: &MessageRow) -> String {
+/// The stored `decisions` of an answer with `--choice` (`{"choice":{"1":2}}`, written by [`post_answer`]).
+#[derive(serde::Deserialize)]
+struct StoredChoice {
+    choice: BTreeMap<u32, u32>,
+}
+
+/// One line per chosen decision of an answer (`Chosen 1: <title> -> 2. <option>`), from the decisions of the question
+/// it answers, so a lead whose conversation was compacted can read the answer alone. A decision or option number that
+/// the question does not have gives no line (`post answer` checks them; this is display only).
+fn chosen_lines(conn: &Connection, m: &MessageRow) -> Res<Vec<String>> {
+    let (MessageKind::Answer, Some(stored), Some(orig)) = (m.kind, &m.decisions, m.ref_) else {
+        return Ok(Vec::new());
+    };
+    let choice = serde_json::from_str::<StoredChoice>(stored)?.choice;
+    let pts: Vec<decisions::Decision> = get_message(conn, orig)?
+        .and_then(|q| q.decisions)
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(choice
+        .iter()
+        .filter_map(|(n, k)| {
+            let p = pts.iter().find(|p| p.n == *n)?;
+            let opt = p.options.get((*k as usize).checked_sub(1)?)?;
+            Some(format!("Chosen {n}: {} -> {k}. {opt}", p.title))
+        })
+        .collect())
+}
+
+fn render_for_inbox(m: &MessageRow, chosen: &[String]) -> String {
     let mut s = render_header(m);
     s.push('\n');
     if let Some(p) = &m.decisions
         && m.kind == crate::message::MessageKind::Answer
     {
         s.push_str(&format!("Chosen: {p}\n"));
+        for l in chosen {
+            s.push_str(l);
+            s.push('\n');
+        }
     }
     let body = cut_at(&m.body, INBOX_ONE_MAX);
     s.push_str(body);
@@ -2220,7 +2254,7 @@ fn fit(conn: &Connection, role: &Role, unread: Vec<MessageRow>) -> Res<(Vec<Show
             let n = bundle_line(&m).len();
             (String::new(), n)
         } else {
-            let t = render_for_inbox(&m);
+            let t = render_for_inbox(&m, &chosen_lines(conn, &m)?);
             let n = t.len();
             (t, n)
         };
