@@ -4757,3 +4757,109 @@ fn every_state_and_command_gives_its_exit() {
     });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Sets the PR URL of a job (as pr create stores it).
+fn set_pr(s: &Sandbox, job: &str, url: &str) {
+    s.db()
+        .execute(
+            "UPDATE jobs SET pr_url=?1 WHERE name=?2",
+            rusqlite::params![url, job],
+        )
+        .unwrap();
+}
+
+/// The after: hold reason that queue add or queue hold stored for a queue ID (the last one).
+fn hold_reason_of(s: &Sandbox, id: i64) -> String {
+    s.db()
+        .query_row(
+            "SELECT json_extract(data, '$.reason') FROM events WHERE ev='queue' AND json_extract(data, '$.op')='hold' AND json_extract(data, '$.id')=?1 ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn queue_add_after_pr_number_resolves_to_the_job_of_that_pr() {
+    let s = seeded_lc("none");
+    set_pr(&s, JOB, "https://github.com/o/a/pull/127");
+    qadd_after(&s, "#127", "qb").ok();
+    let why = hold_reason_of(&s, 1);
+    assert!(why.starts_with(&format!("after:{JOB} ")), "{why}");
+    run(qfore(&s).args(["queue", "next"]), None).fails(12);
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("closing\n"),
+    )
+    .ok();
+    let o = run(qfore(&s).args(["queue", "next"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Can start: 1 "), "{}", o.stdout);
+}
+
+#[test]
+fn queue_add_after_unknown_pr_number_is_refused_and_not_queued() {
+    let s = seeded_lc("none");
+    set_pr(&s, JOB, "https://github.com/o/a/pull/127");
+    qadd_after(&s, "#128", "qb").fails(2);
+    qadd_after(&s, "#12x", "qc").fails(2);
+    assert_eq!(queue_rows(&s), 0);
+}
+
+/// queue add --after with a project of its own.
+fn qadd_after_in(s: &Sandbox, project: &str, after: &str, short: &str) -> Out {
+    let theme = format!("{short}-theme");
+    run(
+        qfore(s).args([
+            "queue",
+            "add",
+            "--after",
+            after,
+            "--project",
+            project,
+            "--kind",
+            "scratch",
+            short,
+            &theme,
+        ]),
+        Some("a job to queue\n"),
+    )
+}
+
+#[test]
+fn queue_after_pr_number_in_two_repos_takes_the_item_project_repo() {
+    let s = seeded_lc("none");
+    let other = "20261116-other-q";
+    run(
+        s.dev().args([
+            "dev",
+            "seed-job",
+            other,
+            "--short",
+            "othq",
+            "--project",
+            "other",
+        ]),
+        None,
+    )
+    .ok();
+    set_pr(&s, JOB, "https://github.com/o/a/pull/127");
+    set_pr(&s, other, "https://github.com/o/b/pull/127");
+    qadd_after_in(&s, "other", "#127", "qb").ok();
+    let why = hold_reason_of(&s, 1);
+    assert!(why.starts_with(&format!("after:{other} ")), "{why}");
+    // a project with no job of its own does not decide it: refused, nothing queued
+    let o = qadd_after_in(&s, "third", "#127", "qc");
+    o.fails(2);
+    assert!(
+        o.stderr.contains(JOB) && o.stderr.contains(other),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(queue_rows(&s), 1);
+    // queue hold reads the project of the held item
+    qadd(&s, "qd");
+    qhold(&s, "2", "after:#127 wait");
+    let why = hold_reason_of(&s, 2);
+    assert!(why.starts_with(&format!("after:{JOB} ")), "{why}");
+}
