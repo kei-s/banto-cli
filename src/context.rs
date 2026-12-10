@@ -5,8 +5,8 @@
 //! - Banto: has no env. Both `HC_TERMINAL_ID` and the agent pid that `bnt banto register` wrote in the ledger must
 //!   match (an SDK banto registers with its terminal name, and the host's claim remembers the hc address of
 //!   `HC_TERMINAL_ID`)
-//! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the four things listed
-//!   in [`Role::Ui`]
+//! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the things listed in
+//!   [`Role::Ui`]
 //! - None of these (a person): read only
 //!
 //! The binding is done by `bnt hook session-start` (`src/hook.rs`) with [`bind_session`].
@@ -187,7 +187,7 @@ pub const UI: &str = RoleKind::Ui.as_str();
 /// What the ui role may run (for the refusal text).
 fn ui_only() -> String {
     format!(
-        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, pause, resume and {BIN} reopen <job> (a lead that does not run)"
+        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, pause, resume, {BIN} reopen <job> (a lead that does not run) and {BIN} backlog keep, drop, hold and unhold"
     )
 }
 
@@ -197,12 +197,13 @@ pub enum Role {
     Lead,
     Worker(String),
     Reviewer(String),
-    /// The UI. Decided by `BANTO_ROLE=ui` alone and tied to no job. It may write only these four (the source for what ui
-    /// may write; the ui line of `bnt help` and the top of CLAUDE.md say the same in short):
+    /// The UI. Decided by `BANTO_ROLE=ui` alone and tied to no job. It may write only these (the source for what ui may
+    /// write; the ui lines of `bnt help`, `bnt next` and `bnt whoami` say the same in short):
     /// - `post answer` (without `--approve` or `--wait-ok`)
     /// - `ask answer` (the answer to a ledger ask; only ui may run it; `src/ask.rs`)
     /// - `pause`, `resume` (pausing new starts)
     /// - `reopen <job>` of an open job whose lead does not run, without a request (`lifecycle::ui_may_reopen`)
+    /// - `backlog keep`, `drop`, `hold`, `unhold` (not `close` or `add`; `src/backlog.rs`)
     Ui,
 }
 

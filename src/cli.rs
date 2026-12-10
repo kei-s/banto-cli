@@ -52,7 +52,8 @@ Commands:
   post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
   post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
   post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait] [--json]
-                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause, resume and reopen a lost lead
+                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause, resume, reopen a lost lead
+                                      and backlog keep, drop, hold and unhold
                                       An answer to a final needs --wait-ok (the lead may wait once) or --no-wait (it may not); without one, or with both, exit 5 (reason wait-choice. The screen needs neither)
                                       bnt decides the approval route by checking the ledger (you need not write --via). button: after the message was
                                       posted, the banto's session got a button answer, and the question text or the answer names the job
