@@ -237,6 +237,8 @@ const STATUS_TOP: &[&str] = &[
     "banto",
     "banto_unread",
     "banto_watch",
+    // the terminal banto's watcher (running, down, not-applicable)
+    "banto_watcher",
     "jobs",
     "stray_workers",
     // VERIFY slot queue

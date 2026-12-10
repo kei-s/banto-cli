@@ -1288,6 +1288,57 @@ fn child_claude_resume_or_clear_cannot_steal_banto_session() {
     }
 }
 
+/// The stable mark of the status line for a terminal banto with no live watcher
+const WATCHER_DOWN: &str = "Watcher down";
+
+/// A pid no process has (above every pid limit)
+const DEAD_PID: &str = "2147483646";
+
+fn put_watch_lock(s: &Sandbox, line: &str) {
+    let dir = s.root().join(names::LOCKS_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("watch"), format!("{line}\n")).unwrap();
+}
+
+/// `bnt status` of the banto with the fake hc
+fn status_text_hc(s: &Sandbox) -> String {
+    let o = run(s.with_hc(&mut s.banto()).arg("status"), None);
+    o.ok();
+    o.stdout
+}
+
+/// An idle terminal banto whose watch lock holds a dead pid shows the down line in status; a live watcher clears it
+#[test]
+fn status_shows_dead_banto_watcher() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(BANTO_TERM, "idle");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(status_text_hc(&s).contains(WATCHER_DOWN));
+    let w = watch(&s);
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(w.pid())));
+    assert!(!status_text_hc(&s).contains(WATCHER_DOWN));
+}
+
+/// A banto in a turn has no watcher on purpose (the watcher ended when it woke the banto): no down line
+#[test]
+fn status_shows_no_watcher_line_while_banto_works() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(BANTO_TERM, "working");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(!status_text_hc(&s).contains(WATCHER_DOWN));
+}
+
+/// With no banto registered there is no watcher to miss
+#[test]
+fn status_shows_no_watcher_line_without_banto() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(!status_text(&s).contains(WATCHER_DOWN));
+}
+
 /// A watcher that ended silently because its session_id differs from the banto's stays in events and shows in status.
 /// It goes away after register again
 #[test]
@@ -3560,7 +3611,7 @@ fn watch_does_not_wake_again_for_a_backlog_hold_the_tick_woke_for() {
     std::fs::write(&hold, "").unwrap();
     let mut c = watch_cmd(&s, BANTO_TERM);
     c.env(names::env_var(names::DEV), "1")
-        .env(names::env_var(banto_cli::hook::DEV_WATCH_MARK_HOLD), &hold);
+        .env(names::env_var(names::DEV_WATCH_MARK_HOLD), &hold);
     let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
     let ready = hold.with_extension("ready");
     assert!(

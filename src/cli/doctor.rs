@@ -118,16 +118,21 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
                         |r| r.get(0),
                     )
                     .optional()?;
+                // a registration problem (banto_watch) is not a watcher that died, and its fix is another
+                let watcher = match context::banto_watch_problem(tx)? {
+                    Some(_) => None,
+                    None => Some(hook::watcher_state(tx, &root, hc::hc_path(env).ok().as_deref())?),
+                };
                 Ok((
                     report::schema_line(tx)?,
                     mode,
                     check,
                     missing.join(","),
-                    (banto, conv_cwd),
+                    (banto, conv_cwd, watcher),
                 ))
             });
             match r {
-                Ok((schema, mode, check, missing, (banto, conv_cwd))) => {
+                Ok((schema, mode, check, missing, (banto, conv_cwd, watcher))) => {
                     println!("{schema}");
                     println!("journal_mode: {mode}");
                     println!("quick_check: {check}");
@@ -146,6 +151,10 @@ pub(super) fn cmd_doctor(rest: &[String], env: &Env) -> Res<()> {
                     }
                     for w in banto_home_warnings(env, &root, conv_cwd.as_deref()) {
                         println!("{w}");
+                    }
+                    // a warning, not NG: an idle banto with no watcher still gets its messages at its next turn
+                    if let Some(hook::WatcherState::Down(why)) = watcher {
+                        println!("Warning: {}", why.line());
                     }
                 }
                 Err(f) => ng.push(format!("cannot read the ledger: {}", f.msg)),
