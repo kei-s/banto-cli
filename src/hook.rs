@@ -1106,12 +1106,6 @@ fn held_pr(env: &Env) -> Res<HookOut> {
 
 // ---- watch --------------------------------------------------------------------------------
 
-/// The env suffix of a hold file for the watcher (test only; only with `BANTO_DEV=1`): while the file exists, the
-/// watcher stops after its read of the reasons that follows the settle and before it writes their marks, writes
-/// `<file>.ready` and waits until the test removes the file, so a test can let the other path mark a reason in between.
-/// It belongs in `names.rs` with the other doors; it is here because this change could not touch that file.
-pub const DEV_WATCH_MARK_HOLD: &str = "DEV_WATCH_MARK_HOLD";
-
 fn env_ms(env: &Env, suffix: &str, default: u64) -> u64 {
     env.banto(suffix)
         .and_then(|v| v.parse().ok())
@@ -1481,7 +1475,7 @@ impl Watch {
         }
         if let Some(hold) = self
             .env
-            .banto(DEV_WATCH_MARK_HOLD)
+            .banto(names::DEV_WATCH_MARK_HOLD)
             .filter(|_| self.env.dev_enabled())
         {
             crate::sys::dev_hold(Path::new(&hold));
