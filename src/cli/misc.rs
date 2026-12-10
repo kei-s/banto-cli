@@ -31,7 +31,7 @@ fn whoami_line(l: &mut Ledger, ctx: &Ctx) -> Res<String> {
             ctx.term.as_deref().unwrap_or("-")
         ),
         Some(Role::Ui) => format!(
-            "role={} (can write only post answer, ask answer, pause, resume and reopen of a lead that does not run)",
+            "role={} (can write only post answer, ask answer, pause, resume, reopen of a lead that does not run and backlog keep, drop, hold and unhold)",
             context::UI
         ),
         Some(role) => {
