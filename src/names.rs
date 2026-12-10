@@ -498,6 +498,10 @@ pub const QUEUE_AFTER_PREFIX: &str = "after:";
 /// The head that names a queue item ID in `after:` (`q3` is the job that queue item 3 started).
 pub const QUEUE_AFTER_QID_PREFIX: &str = "q";
 
+/// The head that names a PR number in `after:` and `--after` (`#127`). It is resolved when written to the job whose PR
+/// has that number, so the stored list holds the job name. A job name cannot start with it.
+pub const QUEUE_AFTER_PR_PREFIX: &str = "#";
+
 /// The character that separates the list of names in `after:` from another condition (a full-width slash). With it,
 /// the hold is never released by itself.
 pub const QUEUE_AFTER_OTHER_SEP: char = '／';
@@ -618,6 +622,11 @@ pub const DEV_WAIT_VERIFY_HOLD: &str = "DEV_WAIT_VERIFY_HOLD";
 /// `<file>.ready` and waits until the test removes the file, so the lines behind it wait in the pipe while a test stores
 /// a newer state of a terminal.
 pub const DEV_WATCH_LINE_HOLD: &str = "DEV_WATCH_LINE_HOLD";
+
+/// The env suffix of a hold file for the watcher (test only; only with `BANTO_DEV=1`): while the file exists, the
+/// watcher stops after its read of the reasons that follows the settle and before it writes their marks, writes
+/// `<file>.ready` and waits until the test removes the file, so a test can let the other path mark a reason in between.
+pub const DEV_WATCH_MARK_HOLD: &str = "DEV_WATCH_MARK_HOLD";
 
 /// The base the VERIFY command compares with (`BANTO_VERIFY_BASE`: the integration branch for a task,
 /// `origin/<base>` for the integration). A project's "tests for the change" entry point reads it with
