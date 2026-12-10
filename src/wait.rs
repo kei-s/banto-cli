@@ -877,15 +877,14 @@ fn peer_now(
     if let Some(h) = doors.ask {
         crate::sys::dev_hold(h);
     }
-    let asked = crate::context::AskedAt::now();
     if let Some(p) = hc_path
-        && let Some(peer) = hc::get_peer(p, term, agent)
+        && let Some((peer, at)) = hc::get_state(p, term, agent)
     {
         let held = doors.read.filter(|h| h.exists());
         if let Some(h) = held {
             crate::sys::dev_hold(h);
         }
-        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer, asked));
+        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer, at));
         if let Some(h) = held {
             let _ = fs::write(h.with_extension("stored"), "");
         }

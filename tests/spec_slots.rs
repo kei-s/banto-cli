@@ -11,6 +11,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::process::Command;
 
 use anyhow::{Context as _, anyhow, bail, ensure};
 use banto_cli::error::Res;
@@ -18,7 +19,7 @@ use banto_cli::names;
 use banto_cli::slot::{self, Held};
 use banto_cli::slotq::{self, Kind, Seat, Times};
 use common::Sandbox;
-use quint_connect::{Driver, Result, State, Step, quint_run, switch};
+use quint_connect::{Driver, Result, State, Step, runner, switch};
 use serde::Deserialize;
 
 /// The slots of the model (N of SlotsTrace in spec/Slots.qnt).
@@ -300,15 +301,76 @@ impl Replay {
     }
 }
 
-#[quint_run(
-    spec = "spec/Slots.qnt",
-    main = "SlotsTrace",
-    init = "traceInit",
-    step = "traceStep",
-    max_samples = 30,
-    max_steps = 30,
-    seed = "0x5107"
-)]
-fn slots_traces_match_slotq() -> impl Driver {
-    Replay::new()
+/// The run of `quint run --mbt` that gives the traces (the arguments of `#[quint_run]`).
+const SPEC: &str = "spec/Slots.qnt";
+const MAIN: &str = "SlotsTrace";
+const INIT: &str = "traceInit";
+const STEP: &str = "traceStep";
+const MAX_SAMPLES: usize = 30;
+const MAX_STEPS: usize = 30;
+const SEED: &str = "0x5107";
+
+/// What `#[quint_run]` expands to, except the panic: quint-connect's error says only "Quint returned non-zero code."
+/// when printed with `{}`, and it drops quint's stdout. On a failure the panic prints the whole error chain (quint's
+/// stderr) and the result of the same `quint run` again (exit code, stdout and stderr), so the reason of a failure in
+/// CI is in its log.
+#[test]
+fn slots_traces_match_slotq() {
+    let config = runner::Config {
+        test_name: "slots_traces_match_slotq".to_string(),
+        gen_config: runner::RunConfig {
+            spec: SPEC.to_string(),
+            main: Some(MAIN.to_string()),
+            init: Some(INIT.to_string()),
+            step: Some(STEP.to_string()),
+            max_samples: Some(MAX_SAMPLES),
+            max_steps: Some(MAX_STEPS),
+            seed: SEED.to_string(),
+        },
+    };
+    if let Err(e) = runner::run_test(Replay::new(), config) {
+        panic!("{e:#}\n\n{}", quint_again());
+    }
+}
+
+/// The same `quint run` as quint-connect's (its RunConfig::to_command), with the environment of the test process as
+/// quint-connect gives it, into a throwaway folder: its exit code, stdout and stderr.
+fn quint_again() -> String {
+    let out = Sandbox::new();
+    let samples = MAX_SAMPLES.to_string();
+    let r = Command::new("quint")
+        .arg("run")
+        .arg(SPEC)
+        .args([
+            "--seed",
+            SEED,
+            "--max-samples",
+            &samples,
+            "--n-traces",
+            &samples,
+        ])
+        .arg("--out-itf")
+        .arg(out.dir.join("run_{seq}.itf.json"))
+        .args([
+            "--mbt",
+            "--verbosity",
+            "0",
+            "--main",
+            MAIN,
+            "--init",
+            INIT,
+            "--step",
+            STEP,
+        ])
+        .args(["--max-steps", &MAX_STEPS.to_string()])
+        .output();
+    match r {
+        Ok(o) => format!(
+            "quint run again: {}\n--- stdout\n{}--- stderr\n{}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => format!("quint run again did not start: {e}"),
+    }
 }

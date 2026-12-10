@@ -39,6 +39,7 @@ Mail MailSdkIgnoresWait invariant:NoPushWhileWaiting
 Mail MailStaleGone invariant:NoReturnForOldStop
 Mail MailOldReadWins invariant:NoReturnForOldStop
 Mail MailWriteTimeCompare invariant:NoReturnForOldStop
+Mail MailAskTimeCompare invariant:NoReturnForOldStop
 Mail MailOldLineWins invariant:NoReturnForOldStop
 Mail MailBgWaitFound pass
 Mail MailStalls pass
