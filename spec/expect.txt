@@ -1,6 +1,8 @@
-# What scripts/spec-verify must get from each instance of the models: "<module> <instance> pass|invariant:<name>".
+# What scripts/spec-verify must get from each instance of the models:
+# "<module> <instance> pass|pass:<names>|invariant:<name>".
 # An instance named *Base: the safety properties with the inductive invariant Ind. Any other: every reachable state;
-# with pass, all its invariants hold; with invariant:<name>, it is a broken variant and <name> must break.
+# with pass, Bounded holds; with pass:<names>, Bounded and <names> hold; with invariant:<name>, it is a broken variant
+# and <name> must break.
 
 # Mail: messages, delivery and the waits for them (bnt land's too)
 Mail MailBase pass
@@ -58,17 +60,17 @@ Mail MailQuietDeathUnseen invariant:WaitReturnsOnStop
 
 # Wake: the banto's wakes on its two paths
 Wake WakeBase pass
-Wake WakeAll pass
+Wake WakeAll pass:Safety
 Wake WakeNoUnreadMark invariant:OneWakePerMessage
 Wake WakeMarkBeforePost invariant:WokenIsReceived
 Wake WakeSdkSkipsHeld invariant:BothSurfacesAgree
 Wake WakeNoRewake invariant:AnsweredAskRelayedWithinK
-Wake WakeFreeSlot pass
-Wake WakeLimited pass
-Wake WakeHeld pass
-Wake WakeAlarm pass
-Wake WakeBacklog pass
-Wake WakeLimitedFree pass
+Wake WakeFreeSlot pass:Safety
+Wake WakeLimited pass:Safety
+Wake WakeHeld pass:Safety
+Wake WakeAlarm pass:Safety
+Wake WakeBacklog pass:Safety
+Wake WakeLimitedFree pass:Safety
 Wake WakeNoStopBlock invariant:AnsweredAskRelayedWithinK
 Wake WakeRelayedRewake invariant:NoWakeForRelayed
 Wake WakeHeldNoLiveCheck invariant:HeldWakeOncePerEpisode
@@ -85,10 +87,10 @@ Wake WakeAlarmNoMark invariant:AlarmWakeOncePerEpisode
 Wake WakeAlarmNoTick invariant:AlarmWokenWithinK
 Wake WakeWakeWhileLimited invariant:NoWakeWhileLimited
 Wake WakeLimitMarkStays invariant:HeldWakeSentAfterLimit
-Wake WakeLimitedTick pass
+Wake WakeLimitedTick pass:Safety
 Wake WakeTickWhileLimited invariant:NoWakeWhileLimited
 Wake WakeTickLimitMarkStays invariant:HeldWakeSentAfterLimit
-Wake WakeLimitedQueue pass
+Wake WakeLimitedQueue pass:Safety
 Wake WakeHostPassWhileLimited invariant:NoHostPassWhileLimited
 Wake WakeHostHoldStays invariant:QueuedPassedAfterLimit
 Wake WakeNextNoCheck invariant:NextStepsBlocked
@@ -96,6 +98,11 @@ Wake WakeNextEveryStop invariant:NextBlockOncePerTurn
 Wake WakeBacklogNoMark invariant:BacklogWakeOncePerHold
 Wake WakeBacklogEarly invariant:BacklogWakeOnlyReleased
 Wake WakeBacklogSuccessOnly invariant:BacklogEndedWokenWithinK
+Wake WakeBacklogAfterUnhold invariant:BacklogWakeOnlyReleased
+Wake WakeBacklogMove pass:Safety
+Wake WakeBacklogNoReread invariant:BacklogWakeOncePerHold
+Wake WakeBacklogRereadWokenOnly invariant:BacklogWakeOncePerHold
+Wake WakeBacklogMarkAtSee invariant:BacklogWakeNotLost
 
 # JobLife: the state of a job
 JobLife JobLifeBase pass

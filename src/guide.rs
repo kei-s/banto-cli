@@ -436,7 +436,7 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
    Next candidates go in a \"{cands}\" section after the decisions and before \"{history}\" (optional, up to {cmax}. If none, \"- {cand_none}\"):
    under \"- <title>\", indented \"  - Why: …\" and \"  - Job: …\". Missing, too many or unknown lines: exit 2. When it passes, they go into the backlog as new
    (the same title of the same job is one item even if posted again). final-ready's next shows checks (B<n>) triggered by this job. Write the results in a decision or the history
-2. While waiting for final, do nothing (end the turn; the answer wakes you)
+2. While waiting for final, wait for the answer with {wait_msg} (when it returns with nothing to keep your prompt cache, run it again)
 3. Close as the answer says: cat notice.md | {BIN} finish done|hold --result success|failure|abort (success and failure warn on records not written)
    If it goes on (wait for the banto's next request), {BIN} finish wait. Waiting is allowed only after a start, request or answer
    with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission.
@@ -459,7 +459,8 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
             cmax = names::NEXT_CANDS_MAX,
             projects = names::PROJECTS_DIR,
             pitfalls = names::PROJECT_PITFALLS,
-            memory = names::PROJECT_MEMORY
+            memory = names::PROJECT_MEMORY,
+            wait_msg = wait::bg_form("wait --message")
         ),
         "stuck" => format!(
             "\
@@ -2782,7 +2783,10 @@ fn lead_step(
             return Ok(Next::new(
                 "awaiting-final",
                 "waiting for the final answer",
-                "end the turn (the banto's answer wakes you)",
+                format!(
+                    "{} (it returns on the banto's answer or request)",
+                    wait::bg_step("--message")
+                ),
             )
             .help("finish"));
         }
@@ -2790,7 +2794,7 @@ fn lead_step(
             return Ok(Next::new(
                 "waiting",
                 "waiting",
-                "end the turn (the banto's request or answer makes it active again)",
+                format!("{} (it returns on the banto's request or answer, which makes the job active again)", wait::bg_step("--message")),
             )
             .help("finish"));
         }
