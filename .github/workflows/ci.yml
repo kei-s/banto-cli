@@ -61,6 +61,12 @@ jobs:
         with:
           version: 2026.12.0
           cache: true
+      # the Rust evaluator of quint, downloaded with the token of the job (scripts/quint-evaluator): tests/spec_slots.rs
+      # runs quint, which without it fetches the evaluator from GitHub with no token and can hit the rate limit (QNT516)
+      - name: the evaluator of quint
+        run: sh scripts/quint-evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
       # lint, test, sdk-test, spec-changed, scan and deny, then test-e2e (mise.toml [tasks.ci]). spec-changed is skipped on
       # GitHub Actions (spec.yml checks every model)
       - run: mise run ci
