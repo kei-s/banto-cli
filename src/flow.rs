@@ -1942,6 +1942,16 @@ pub fn pr_number(url: &str) -> Option<u64> {
         .and_then(|(_, n)| n.parse().ok())
 }
 
+/// The `<owner>/<repo>` of a PR URL (`https://github.com/o/r/pull/12` → `o/r`); None when it has no `/pull/`.
+pub fn pr_repo(url: &str) -> Option<&str> {
+    let (head, _) = url.rsplit_once("/pull/")?;
+    let mut parts = head.rsplitn(3, '/');
+    let repo = parts.next()?;
+    let owner = parts.next()?;
+    parts.next()?;
+    Some(&head[head.len() - repo.len() - owner.len() - 1..])
+}
+
 #[derive(Debug, Clone)]
 pub struct PrOut {
     pub url: String,
@@ -3183,5 +3193,7 @@ mod tests {
         assert_eq!(pr_number("https://github.com/o/r/pull/12"), Some(12));
         assert_eq!(pr_number("https://github.com/o/r/pull/12/"), Some(12));
         assert_eq!(pr_number("https://github.com/o/r"), None);
+        assert_eq!(pr_repo("https://github.com/o/r/pull/12"), Some("o/r"));
+        assert_eq!(pr_repo("https://github.com/o/r"), None);
     }
 }
