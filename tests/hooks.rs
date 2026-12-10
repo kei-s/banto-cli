@@ -3485,7 +3485,7 @@ fn watch_does_not_wake_again_for_a_backlog_hold_the_tick_woke_for() {
     std::fs::write(&hold, "").unwrap();
     let mut c = watch_cmd(&s, BANTO_TERM);
     c.env(names::env_var(names::DEV), "1")
-        .env(names::env_var(banto_cli::hook::DEV_WATCH_MARK_HOLD), &hold);
+        .env(names::env_var(names::DEV_WATCH_MARK_HOLD), &hold);
     let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
     let ready = hold.with_extension("ready");
     assert!(
