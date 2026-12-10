@@ -1,6 +1,6 @@
 //! The model against the code: traces of the module SlotsTrace of spec/Slots.qnt (`quint run --mbt`, through
 //! quint-connect) are replayed against src/slotq.rs in a throwaway state root, and after every step the slots and the
-//! queue that the code left on disk equal those of the model (docs/decisions/20261209-slots-trace-replay.md). It runs
+//! queue that the code left on disk equal those of the model (docs/decisions/20261210-slots-trace-kinds.md). It runs
 //! `quint` from PATH (mise provides it). The seed is fixed, so a failure comes back on every run; change `seed` to
 //! sample other traces.
 
@@ -23,7 +23,7 @@ use quint_connect::{Driver, Result, State, Step, runner, switch};
 use serde::Deserialize;
 
 /// The slots of the model (N of SlotsTrace in spec/Slots.qnt).
-const SLOTS: u32 = 1;
+const SLOTS: u32 = 2;
 /// Long enough that no reservation or kept seat runs out by itself during a run: only `expire` ends one.
 const TIMES: Times = Times {
     reserve_ms: 3_600_000,
@@ -33,14 +33,33 @@ const TIMES: Times = Times {
 /// A party of the model (P = 1..3).
 type Party = i64;
 
-/// The name a party uses in the queue and as the holder of a slot.
-fn key(x: Party) -> String {
-    format!("party-{x} (slot)")
+/// The kind of a party (KINDS of SlotsTrace).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PartyKind {
+    /// `bnt slot --`
+    Slot,
+    /// a lead's `bnt verify` and `bnt wait --verify`
+    Verify,
+    /// a lead's `bnt land`, which runs verify itself
+    Land,
+}
+
+/// The name a party uses in the queue and as the holder of a slot: a bnt slot's own, or a verify's (bnt land joins the
+/// queue under the name of its verify, as src/cli/land.rs does).
+fn key(x: Party, k: PartyKind) -> String {
+    match k {
+        PartyKind::Slot => format!("party-{x} (slot)"),
+        PartyKind::Verify | PartyKind::Land => slotq::verify_key(&format!("party-{x}"), "t"),
+    }
 }
 
 fn party_of(key: &str) -> Result<Party> {
     key.strip_prefix("party-")
-        .and_then(|k| k.strip_suffix(" (slot)"))
+        .and_then(|k| {
+            k.strip_suffix(" (slot)")
+                .or_else(|| k.strip_suffix("/t (verify)"))
+        })
         .and_then(|k| k.parse().ok())
         .ok_or_else(|| anyhow!("not a party: {key}"))
 }
@@ -63,7 +82,7 @@ enum Place {
 struct View {
     holding: BTreeSet<Party>,
     queue: Vec<(Party, Place)>,
-    /// the steps of the trace that led here (only the code side has them; not compared)
+    /// the kinds and the steps of the trace that led here (only the code side has them; not compared)
     #[serde(skip)]
     trail: Vec<String>,
 }
@@ -80,7 +99,7 @@ impl PartialEq for View {
             };
             eprintln!(
                 "after step {} of the trace ({}):\n  model: holding {:?}, queue {:?}\n  code:  holding {:?}, queue {:?}",
-                code.trail.len(),
+                code.trail.len() - 1,
                 code.trail.join(", "),
                 model.holding,
                 model.queue,
@@ -147,7 +166,11 @@ impl From<Model> for View {
 
 /// The parties as processes of the code: a waiter's `Seat` and a holder's `Held`, over one throwaway state root.
 struct Replay {
+    kinds: BTreeMap<Party, PartyKind>,
+    /// the seat of a bnt slot or bnt wait --verify, and of bnt land until it runs verify
     seats: BTreeMap<Party, Seat>,
+    /// the seat a bnt land keeps while its verify runs (it leaves it when the verify ends)
+    lands: BTreeMap<Party, Seat>,
     held: BTreeMap<Party, Held>,
     sandbox: Sandbox,
     trail: Vec<String>,
@@ -184,10 +207,16 @@ impl Driver for Replay {
 
     fn step(&mut self, step: &Step) -> Result {
         switch!(step {
-            traceInit => self.init(),
+            traceInit(kinds: BTreeMap<Party, PartyKind>) => self.init(kinds),
             join(x: Party) => self.run("join", x, Replay::join)?,
             take(x: Party) => self.run("take", x, Replay::take)?,
             refused(x: Party) => self.run("refused", x, Replay::refused)?,
+            unreserved(x: Party) => self.run("unreserved", x, Replay::unreserved)?,
+            reserved(x: Party) => self.run("reserved", x, Replay::reserved)?,
+            landRun(x: Party) => self.run("landRun", x, Replay::land_run)?,
+            verifyStart(x: Party) => self.run("verifyStart", x, |d, x| d.verify_start(x, true))?,
+            verifyRefused(x: Party) => self.run("verifyRefused", x, |d, x| d.verify_start(x, false))?,
+            childBusy(x: Party) => self.run("childBusy", x, Replay::child_busy)?,
             waitLimit(x: Party) => self.run("waitLimit", x, Replay::wait_limit)?,
             finish(x: Party) => self.run("finish", x, Replay::finish)?,
             expire(x: Party) => self.run("expire", x, Replay::expire)?,
@@ -198,7 +227,9 @@ impl Driver for Replay {
 impl Replay {
     fn new() -> Replay {
         Replay {
+            kinds: BTreeMap::new(),
             seats: BTreeMap::new(),
+            lands: BTreeMap::new(),
             held: BTreeMap::new(),
             sandbox: Sandbox::new(),
             trail: Vec::new(),
@@ -211,29 +242,57 @@ impl Replay {
         f(self, x).map_err(|e| {
             anyhow!(
                 "{e:#}\n  at step {} of the trace ({})",
-                self.trail.len(),
+                self.trail.len() - 1,
                 self.trail.join(", ")
             )
         })
     }
 
     /// A new trace: the seats and slots go first (a seat's drop writes into its state root), then a fresh root.
-    fn init(&mut self) {
+    fn init(&mut self, kinds: BTreeMap<Party, PartyKind>) {
         self.seats.clear();
+        self.lands.clear();
         self.held.clear();
-        self.trail.clear();
+        self.trail = vec![format!("traceInit({kinds:?})")];
+        self.kinds = kinds;
         self.sandbox = Sandbox::new();
     }
 
-    /// Seat::join (bnt slot waits in the queue).
+    fn kind(&self, x: Party) -> Result<PartyKind> {
+        self.kinds
+            .get(&x)
+            .copied()
+            .with_context(|| format!("party {x} has no kind"))
+    }
+
+    fn key(&self, x: Party) -> Result<String> {
+        Ok(key(x, self.kind(x)?))
+    }
+
+    /// Seat::join: bnt slot waits in the queue (Kind::Slot); bnt wait --verify and bnt land wait for a reservation
+    /// (Kind::Verify). A land whose verify child found no slot still has its seat and waits with it again.
     fn join(&mut self, x: Party) -> Result {
-        let seat = ok(Seat::join(
-            &self.sandbox.root(),
-            SLOTS,
-            TIMES,
-            &key(x),
-            Kind::Slot,
-        ))?;
+        let k = self.kind(x)?;
+        let seat = match (k, self.lands.remove(&x)) {
+            (PartyKind::Land, Some(mut s)) => {
+                ok(s.reserved())?;
+                s
+            }
+            (_, None) => {
+                let kind = match k {
+                    PartyKind::Slot => Kind::Slot,
+                    PartyKind::Verify | PartyKind::Land => Kind::Verify,
+                };
+                ok(Seat::join(
+                    &self.sandbox.root(),
+                    SLOTS,
+                    TIMES,
+                    &key(x, k),
+                    kind,
+                ))?
+            }
+            (_, Some(_)) => bail!("party {x} of kind {k:?} has a land's seat"),
+        };
         ensure!(
             self.seats.insert(x, seat).is_none(),
             "party {x} joined twice"
@@ -241,14 +300,31 @@ impl Replay {
         Ok(())
     }
 
-    /// Seat::take in the loop of bnt slot; the model takes it only when the queue admits it, so it must succeed.
+    /// The model takes a slot only when the queue admits it, so it must succeed: Seat::take in the loop of bnt slot,
+    /// or slotq::take in the verify child (src/verify.rs) of a verify or a land.
     fn take(&mut self, x: Party) -> Result {
-        let mut seat = self.seats.remove(&x).context("take without a seat")?;
-        let Some(h) = ok(seat.take())? else {
-            bail!("party {x}: Seat::take gave no slot where the model took one");
+        let h = match self.kind(x)? {
+            PartyKind::Slot => {
+                let mut seat = self.seats.remove(&x).context("take without a seat")?;
+                ok(seat.take())?
+            }
+            PartyKind::Verify | PartyKind::Land => self.child_take(x)?,
+        };
+        let Some(h) = h else {
+            bail!("party {x}: no slot was taken where the model took one");
         };
         self.held.insert(x, h);
         Ok(())
+    }
+
+    /// slotq::take with the name of the verify, as the verify child does.
+    fn child_take(&self, x: Party) -> Result<Option<Held>> {
+        ok(slotq::take(
+            &self.sandbox.root(),
+            SLOTS,
+            &TIMES,
+            &self.key(x)?,
+        ))
     }
 
     /// Seat::take in the loop of bnt slot when the model's queue does not admit the party or no slot is free: it gets
@@ -261,15 +337,75 @@ impl Replay {
         Ok(())
     }
 
+    /// Seat::reserved in the loop of bnt wait --verify or bnt land: no reservation yet.
+    fn unreserved(&mut self, x: Party) -> Result {
+        let seat = self.seats.get_mut(&x).context("a wait without a seat")?;
+        if let Some(ms) = ok(seat.reserved())? {
+            bail!(
+                "party {x}: Seat::reserved gave a reservation ({ms} ms) where the model has none"
+            );
+        }
+        Ok(())
+    }
+
+    /// Seat::reserved gives the reservation, which the model gave.
+    fn got_reservation(&mut self, x: Party) -> Result<Seat> {
+        let mut seat = self.seats.remove(&x).context("a wait without a seat")?;
+        if ok(seat.reserved())?.is_none() {
+            bail!("party {x}: Seat::reserved gave no reservation where the model has one");
+        }
+        Ok(seat)
+    }
+
+    /// bnt wait --verify returns with the reservation: its seats go (a reserved seat is not kept; the file stays).
+    fn reserved(&mut self, x: Party) -> Result {
+        drop(self.got_reservation(x)?);
+        Ok(())
+    }
+
+    /// bnt land gets its reservation and runs verify at once; it keeps the seat while the verify runs, and the child
+    /// takes the slot through the reservation (the step `take`).
+    fn land_run(&mut self, x: Party) -> Result {
+        let seat = self.got_reservation(x)?;
+        self.lands.insert(x, seat);
+        Ok(())
+    }
+
+    /// bnt verify asks the queue (verify::refuse_if_busy: slotq::may_take); the model says whether it admits it.
+    fn verify_start(&mut self, x: Party, admitted: bool) -> Result {
+        let may = ok(slotq::may_take(
+            &self.sandbox.root(),
+            SLOTS,
+            &TIMES,
+            &self.key(x)?,
+        ))?;
+        ensure!(
+            may == admitted,
+            "party {x}: slotq::may_take gave {may} where the model gives {admitted}"
+        );
+        Ok(())
+    }
+
+    /// The verify child finds no slot (slotq::take gives none). A land keeps its seat and waits again (`join`).
+    fn child_busy(&mut self, x: Party) -> Result {
+        if self.child_take(x)?.is_some() {
+            bail!("party {x}: the verify child took a slot where the model refuses one");
+        }
+        Ok(())
+    }
+
     /// The wait reaches its limit: the Seat is dropped, which keeps the seat unless it is reserved.
     fn wait_limit(&mut self, x: Party) -> Result {
         self.seats.remove(&x).context("wait limit without a seat")?;
         Ok(())
     }
 
-    /// The command ends: the slot's flock goes.
+    /// The command ends: the slot's flock goes. A land leaves its seat once its verify ended.
     fn finish(&mut self, x: Party) -> Result {
         self.held.remove(&x).context("finish without a slot")?;
+        if let Some(s) = self.lands.remove(&x) {
+            s.leave();
+        }
         Ok(())
     }
 
@@ -284,7 +420,7 @@ impl Replay {
         for f in fs::read_dir(&dir)? {
             let p = f?.path();
             let mut e: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p)?)?;
-            if e["key"] != key(x) {
+            if e["key"] != self.key(x)? {
                 continue;
             }
             let end = ["reserved_until", "keep_until"]
@@ -306,7 +442,7 @@ const SPEC: &str = "spec/Slots.qnt";
 const MAIN: &str = "SlotsTrace";
 const INIT: &str = "traceInit";
 const STEP: &str = "traceStep";
-const MAX_SAMPLES: usize = 30;
+const MAX_SAMPLES: usize = 60;
 const MAX_STEPS: usize = 30;
 const SEED: &str = "0x5107";
 
