@@ -6,7 +6,7 @@
 #   args). Together they run every line, each once: scripts/check-spec-jobs.sh (mise run lint) checks it
 # - spec: one result for the protection of main; it fails when models or any verify job did not pass
 # The split and its times: docs/decisions/20261204-spec-split-heavy-instances.md and
-# docs/decisions/20261204-split-mail-land-wait.md
+# docs/decisions/20261204-split-mail-land-wait.md, and the three Wake jobs: docs/decisions/20261209-wake-backlog-spec.md
 name: spec
 
 on:
@@ -93,7 +93,9 @@ jobs:
           - args: MailLeadWait ApprovalAllPrPr ApprovalAllPrNone
           - args: MailWorkerWait MailLeadStop MailLandBlocksOnSync MailBase
           - args: Approval -ApprovalAllNoPr -ApprovalAllPrNone -ApprovalAllPrPr -ApprovalAllPrMerge -ApprovalQuestions -ApprovalBase -ApprovalLandSkipsGate
-          - args: Wake
+          - args: WakeBase WakeAll WakeAlarm WakeFreeSlot WakeNoUnreadMark WakeMarkBeforePost WakeSdkSkipsHeld WakeNoRewake WakeNoStopBlock WakeRelayedRewake WakeHeldNoLiveCheck WakeHeldNoMark WakeHeldMarkDeferred WakeNoUnrelayedAlarm WakeNoUnrelayedAlarmUntimed
+          - args: WakeBacklog WakeHeld WakeLimitedTick WakeLimited WakeRewakeNamesDue WakeAskWakeEachConversation WakeMergeWakesOnly WakeAnswerBeforeRelay WakeStopEveryTurn WakeAlarmNoMark WakeAlarmNoTick WakeWakeWhileLimited WakeLimitMarkStays WakeTickWhileLimited WakeTickLimitMarkStays
+          - args: Wake -WakeBase -WakeAll -WakeAlarm -WakeFreeSlot -WakeNoUnreadMark -WakeMarkBeforePost -WakeSdkSkipsHeld -WakeNoRewake -WakeNoStopBlock -WakeRelayedRewake -WakeHeldNoLiveCheck -WakeHeldNoMark -WakeHeldMarkDeferred -WakeNoUnrelayedAlarm -WakeNoUnrelayedAlarmUntimed -WakeBacklog -WakeHeld -WakeLimitedTick -WakeLimited -WakeRewakeNamesDue -WakeAskWakeEachConversation -WakeMergeWakesOnly -WakeAnswerBeforeRelay -WakeStopEveryTurn -WakeAlarmNoMark -WakeAlarmNoTick -WakeWakeWhileLimited -WakeLimitMarkStays -WakeTickWhileLimited -WakeTickLimitMarkStays
           - args: Handoff ApprovalBase
           - args: Slots -SlotsTwoBase -SlotsBase MailBgWaitFound MailStalls
           - args: MailBgWaitDies MailDeliverNoReread MailKeptDeferred MailNoHandBack MailLateSend MailWaitSkipsSent MailIdleInCall MailLandMarksEarly MailWaitWorkerOnly MailWaitOnSend

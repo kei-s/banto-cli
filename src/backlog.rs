@@ -466,10 +466,18 @@ pub struct BacklogWake {
 
 /// The wake for the open items whose hold was released and not woken for (None when none).
 pub fn wake(conn: &Connection) -> Res<Option<BacklogWake>> {
+    wake_of(conn, |_| true)
+}
+
+/// [`wake`] of the holds (item ID, seq) that `keep` accepts.
+fn wake_of(conn: &Connection, keep: impl Fn((i64, i64)) -> bool) -> Res<Option<BacklogWake>> {
     let mut items = Vec::new();
     let mut lines = Vec::new();
     for (it, h) in holds(conn)? {
-        if !h.released || hold_event(conn, names::BACKLOG_HOLD_WOKEN_EVENT, it.id, h.seq)? {
+        if !h.released
+            || !keep((it.id, h.seq))
+            || hold_event(conn, names::BACKLOG_HOLD_WOKEN_EVENT, it.id, h.seq)?
+        {
             continue;
         }
         items.push((it.id, h.seq));
@@ -504,9 +512,15 @@ pub fn wake(conn: &Connection) -> Res<Option<BacklogWake>> {
     Ok(Some(BacklogWake { items, lines }))
 }
 
-/// Writes that the banto was woken for `w`'s holds, so they do not wake it again. Only after the wake was given.
-pub fn mark_woken(conn: &Connection, w: &BacklogWake, actor: &str) -> Res<()> {
-    for (id, seq) in &w.items {
+/// Writes that the banto was woken for `w`'s holds, so they do not wake it again. It reads them again first (call it
+/// inside a write transaction): only a hold that is still the item's hold, released and not woken for gets the mark, so
+/// a hold the other path (the watcher or the SDK tick) marked after `w` was read is not marked twice. Returns the wake
+/// of the holds it marked (None when none): the watcher gives only that one.
+pub fn mark_woken(conn: &Connection, w: &BacklogWake, actor: &str) -> Res<Option<BacklogWake>> {
+    let Some(now) = wake_of(conn, |item| w.items.contains(&item))? else {
+        return Ok(None);
+    };
+    for (id, seq) in &now.items {
         message::event(
             conn,
             None,
@@ -515,7 +529,7 @@ pub fn mark_woken(conn: &Connection, w: &BacklogWake, actor: &str) -> Res<()> {
             &json!({"id": id, "hold": seq}),
         )?;
     }
-    Ok(())
+    Ok(Some(now))
 }
 
 /// `backlog hold` (`reason` set) and `backlog unhold` (None) of an open item. A hold whose release is not written yet
