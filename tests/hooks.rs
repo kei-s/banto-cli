@@ -3547,3 +3547,77 @@ fn ui_cannot_close_a_backlog_item() {
     run(ui(&s).args(["backlog", "close", "B1", "--why", "x"]), None).fails(3);
     assert_eq!(backlog_item(&s, 1)["state"], "kept");
 }
+
+/// The SDK tick wakes the banto for a released hold while the watcher of the terminal banto is between its read of the
+/// reasons and its marks, and the banto is a terminal one again by the time the watcher marks: the watcher reads the
+/// hold again inside its write, finds it woken for, and gives no second wake
+#[test]
+fn watch_does_not_wake_again_for_a_backlog_hold_the_tick_woke_for() {
+    let s = Sandbox::seeded();
+    s.hc();
+    backlog_held(&s, "read the notes", "until:2000-01-01 later");
+    let hold = s.dir.join("watch-mark-hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(banto_cli::hook::DEV_WATCH_MARK_HOLD), &hold);
+    let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the watcher read the hold as due"
+    );
+    // the banto runs on the Agent SDK for a while: its tick wakes it for the hold and marks it
+    let h = common::fakehost::FakeHost::start(true);
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', ?3)",
+            rusqlite::params![SDK_SID, SDK_TERM, h.path.to_string_lossy()],
+        )
+        .unwrap();
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            SDK_TERM,
+            "--epoch",
+            "1",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    let before = h.inputs().len();
+    run(
+        s.cmd().args(["sdk", "tick", SDK_TERM, "--epoch", "1"]),
+        None,
+    )
+    .ok();
+    let texts: Vec<String> = h.inputs()[before..]
+        .iter()
+        .map(|i| i["text"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        texts.len() == 1 && texts[0].contains("backlog B1 read the notes"),
+        "{texts:?}"
+    );
+    // its conversation ends: the banto is not an SDK one any more when the watcher goes on
+    s.db()
+        .execute(
+            "UPDATE convs SET state='closed' WHERE session_id=?1",
+            [SDK_SID],
+        )
+        .unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    // the claim moved the banto's registration to the SDK terminal, so the watcher ends quietly after its check
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .expect("the watcher ends");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(!o.stderr.contains("backlog B1"), "{}", o.stderr);
+    assert_eq!(backlog_events(&s, "backlog-hold-woken"), 1);
+}
