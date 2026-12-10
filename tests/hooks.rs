@@ -1300,16 +1300,34 @@ fn put_watch_lock(s: &Sandbox, line: &str) {
     std::fs::write(dir.join("watch"), format!("{line}\n")).unwrap();
 }
 
-/// A terminal banto whose watch lock holds a dead pid shows the down line in status; a live watcher clears it
+/// `bnt status` of the banto with the fake hc
+fn status_text_hc(s: &Sandbox) -> String {
+    let o = run(s.with_hc(&mut s.banto()).arg("status"), None);
+    o.ok();
+    o.stdout
+}
+
+/// An idle terminal banto whose watch lock holds a dead pid shows the down line in status; a live watcher clears it
 #[test]
 fn status_shows_dead_banto_watcher() {
     let s = Sandbox::seeded();
     s.hc();
+    s.set_status(BANTO_TERM, "idle");
     put_watch_lock(&s, DEAD_PID);
-    assert!(status_text(&s).contains(WATCHER_DOWN));
+    assert!(status_text_hc(&s).contains(WATCHER_DOWN));
     let w = watch(&s);
     assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(w.pid())));
-    assert!(!status_text(&s).contains(WATCHER_DOWN));
+    assert!(!status_text_hc(&s).contains(WATCHER_DOWN));
+}
+
+/// A banto in a turn has no watcher on purpose (the watcher ended when it woke the banto): no down line
+#[test]
+fn status_shows_no_watcher_line_while_banto_works() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(BANTO_TERM, "working");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(!status_text_hc(&s).contains(WATCHER_DOWN));
 }
 
 /// With no banto registered there is no watcher to miss

@@ -330,9 +330,15 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     };
     lap(&mut timing, "hc");
     let done_limit = if all { crate::jsonout::DONE_LIMIT } else { 0 };
+    // the banto's turn state when no watcher runs (one hc get, only then; none with --no-hc)
+    let watcher_hc = if no_hc {
+        None
+    } else {
+        crate::hc::hc_path(env).ok()
+    };
     let (s, paused, mut v, backlog, gate_waits, watcher) = l.read(|tx| {
         let paused = crate::pause::get(tx)?;
-        let watcher = crate::hook::watcher_state(tx, &root)?;
+        let watcher = crate::hook::watcher_state(tx, &root, watcher_hc.as_deref())?;
         // moves refused at a gate and not run again yet
         let gate_waits = crate::loadgate::pending_refusals(tx, only.as_deref())?;
         let backlog = crate::backlog::counts(tx)?;
@@ -359,7 +365,7 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     if let Some(v) = v.as_mut() {
         crate::jsonout::mark_gone(v, &gone);
         v["hc_skipped"] = serde_json::json!(no_hc);
-        // the terminal banto's watcher: {"state": "running" | "not-applicable"} or {"state": "down", "why": ...}
+        // the terminal banto's watcher: {"state": "running" | "in-turn" | "not-applicable"} or {"state": "down", "why": ...}
         v["banto_watcher"] = serde_json::to_value(watcher)?;
         // the number of open backlog items
         v["backlog"] = backlog.json();

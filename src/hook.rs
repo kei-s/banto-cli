@@ -1791,6 +1791,9 @@ pub enum WatcherState {
     /// no banto is registered, or it is the SDK banto (its wakes come from `bnt sdk tick`)
     NotApplicable,
     Running,
+    /// no live watcher, but hc says the banto is in a turn (working, blocked): the watcher ends when it wakes the banto,
+    /// and the Stop of that turn starts it again, so this is not a fault
+    InTurn,
     Down(WatcherDown),
 }
 
@@ -1823,24 +1826,31 @@ impl WatcherDown {
     }
 }
 
-/// Reads the state of the terminal banto's watcher from the ledger (registered, SDK) and the lock `locks/watch`.
-pub fn watcher_state(conn: &Connection, root: &Path) -> Res<WatcherState> {
-    if context::banto_term(conn)?.is_none() || crate::ask::banto_is_sdk(conn)? {
+/// Reads the state of the terminal banto's watcher from the ledger (registered, SDK), the lock `locks/watch` and, when
+/// no live watcher holds it, the banto terminal's state from hc (`hc`: None when hc is not to be called, as with
+/// `status --no-hc`; then an unknown state counts as idle).
+pub fn watcher_state(conn: &Connection, root: &Path, hc: Option<&Path>) -> Res<WatcherState> {
+    let Some(term) = context::banto_term(conn)? else {
+        return Ok(WatcherState::NotApplicable);
+    };
+    if crate::ask::banto_is_sdk(conn)? {
         return Ok(WatcherState::NotApplicable);
     }
     let path = lock_path(root);
-    if !path.exists() {
-        return Ok(WatcherState::Down(WatcherDown::NoLock));
-    }
-    let Some(pid) = lock_pid(&path) else {
-        return Ok(WatcherState::Down(WatcherDown::NoPid));
+    let down = match lock_pid(&path) {
+        _ if !path.exists() => WatcherDown::NoLock,
+        None => WatcherDown::NoPid,
+        Some(pid) if !crate::sys::pid_alive(i64::from(pid)) => WatcherDown::DeadPid,
+        Some(pid) if !is_watch_pid(pid) => WatcherDown::NotWatcher,
+        Some(_) => return Ok(WatcherState::Running),
     };
-    Ok(if !crate::sys::pid_alive(i64::from(pid)) {
-        WatcherState::Down(WatcherDown::DeadPid)
-    } else if !is_watch_pid(pid) {
-        WatcherState::Down(WatcherDown::NotWatcher)
-    } else {
-        WatcherState::Running
+    let agent = context::banto_pid(conn)?;
+    let peer = hc.and_then(|p| hc::get_peer(p, &term, agent));
+    Ok(match peer {
+        Some(Peer::Working | Peer::Blocked) => WatcherState::InTurn,
+        Some(Peer::Idle | Peer::Done | Peer::Other | Peer::Gone | Peer::Dead) | None => {
+            WatcherState::Down(down)
+        }
     })
 }
 
