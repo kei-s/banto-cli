@@ -3025,6 +3025,96 @@ fn queue_add_and_start_from_queue_keep_mcp() {
     assert!(!mcp_marked(&s, &s.job_name("qb-x")));
 }
 
+/// Queues a scratch item of project proj with the given extra arguments (before the start arguments)
+fn queue_proj(s: &Sandbox, extra: &[&str], short: &str, body: &str) {
+    run(
+        fore(s).args(["queue", "add"]).args(extra).args([
+            "--project",
+            "proj",
+            "--kind",
+            "scratch",
+            short,
+            &format!("{short}-x"),
+        ]),
+        Some(body),
+    )
+    .ok();
+}
+
+/// An item queued to close B1 is stale once another job that closed B1 ended with success: start --from-queue refuses
+/// (exit 12, no launch) and names that job, queue list marks it, and --checked starts it anyway and records that
+#[test]
+fn start_from_queue_stops_when_a_job_closed_its_backlog_since_queued() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "a fix to make"]), None).ok();
+    queue_proj(&s, &["--closes", "B1"], "qa", "make the fix\n");
+    // the same fix queued again; the job started from it closes B1
+    queue_proj(&s, &["--closes", "B1"], "qb", "make the fix again\n");
+    s.db()
+        .execute("UPDATE queue SET started=?1 WHERE id=2", [JOB])
+        .unwrap();
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    )
+    .ok();
+
+    let l = run(fore(&s).args(["queue", "list"]), None);
+    l.ok();
+    let line = l
+        .stdout
+        .lines()
+        .find(|x| x.starts_with("1 "))
+        .unwrap_or_else(|| panic!("{}", l.stdout));
+    assert!(line.contains(JOB), "{line}");
+
+    let o = run(fore(&s).args(["start", "--from-queue", "1"]), None);
+    o.fails(12);
+    assert!(o.stdout.contains(JOB), "{}", o.stdout);
+    assert!(no_launch(&s));
+    let started: Option<String> = s
+        .db()
+        .query_row("SELECT started FROM queue WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(started, None);
+
+    run(
+        fore(&s).args(["start", "--from-queue", "1", "--checked"]),
+        None,
+    )
+    .ok();
+    let job = s.job_name("qa-x");
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE job=?1 AND ev='queue' AND json_extract(data, '$.op')='checked'",
+            [&job],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// A job named in the item's after: is waited for on purpose: once it ends with success the item starts, even though its
+/// text names that job
+#[test]
+fn start_from_queue_goes_through_after_the_job_it_waited_for() {
+    let s = seeded_lc("proj");
+    queue_proj(
+        &s,
+        &["--after", JOB],
+        "qa",
+        &format!("follow up on {JOB}\n"),
+    );
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("done\n"),
+    )
+    .ok();
+    run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
+    s.job_name("qa-x");
+}
+
 #[test]
 fn queue_add_external_file_is_wrapped_after_body_through_start_from_queue() {
     // pasted text is wrapped when queued and goes after the job text; the body of the request of start --from-queue has
