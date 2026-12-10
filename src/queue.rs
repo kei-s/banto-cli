@@ -593,6 +593,15 @@ impl HoldCheck {
         self.after_met() && self.until_met() && self.spec.other.is_none()
     }
 
+    /// Whether every after: name ended and at least one without success, and none is still pending or missing: with
+    /// [`AfterRule::Success`] such a hold is never released by itself ([`end_wake`]).
+    pub fn after_failed(&self) -> bool {
+        self.spec.after.as_ref().is_some_and(|a| !a.malformed)
+            && self.pending.is_empty()
+            && self.missing.is_empty()
+            && !self.ended.is_empty()
+    }
+
     /// The state shown in list and next.
     pub fn note(&self) -> String {
         let mut v = Vec::new();
@@ -751,6 +760,102 @@ pub fn note_released(l: &mut Ledger) {
     {
         let _ = l.write_quiet(|tx| record_released(tx));
     }
+}
+
+/// The seq of the hold event of a held item (the last op=hold of events; one wake per hold).
+fn hold_seq(conn: &Connection, id: i64) -> Res<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT max(seq) FROM events WHERE ev='queue' AND json_extract(data, '$.op')='hold'
+         AND json_extract(data, '$.id')=?1",
+        params![id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether the banto was woken for hold `seq` of item `id` ([`names::QUEUE_HOLD_ENDED_WOKEN_EVENT`]).
+fn end_woken(conn: &Connection, id: i64, seq: i64) -> Res<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM events WHERE ev=?1 AND json_extract(data, '$.id')=?2
+         AND json_extract(data, '$.hold')=?3",
+        params![names::QUEUE_HOLD_ENDED_WOKEN_EVENT, id, seq],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// The queued items held after jobs that ended without success ([`HoldCheck::after_failed`]) that the banto was not
+/// woken for, and the wake text. They stay held.
+#[derive(Debug, Clone)]
+pub struct EndWake {
+    /// (queue ID, seq of its hold)
+    pub items: Vec<(i64, i64)>,
+    pub lines: Vec<String>,
+}
+
+/// The wake for the held items whose after: names ended without success and that were not woken for (None when none).
+pub fn end_wake(conn: &Connection) -> Res<Option<EndWake>> {
+    end_wake_of(conn, |_| true)
+}
+
+/// [`end_wake`] of the holds (queue ID, seq) that `keep` accepts.
+fn end_wake_of(conn: &Connection, keep: impl Fn((i64, i64)) -> bool) -> Res<Option<EndWake>> {
+    let mut items = Vec::new();
+    let mut lines = Vec::new();
+    for q in list(conn, false)? {
+        let Some(c) = hold_check(conn, &q)?.filter(HoldCheck::after_failed) else {
+            continue;
+        };
+        let Some(seq) = hold_seq(conn, q.id)? else {
+            continue;
+        };
+        if !keep((q.id, seq)) || end_woken(conn, q.id, seq)? {
+            continue;
+        }
+        items.push((q.id, seq));
+        let theme = parse_start(&q.args).map(|sa| sa.theme).unwrap_or_default();
+        // how each after: job ended, so the banto decides with the outcome
+        let ended: Vec<String> = c
+            .done
+            .iter()
+            .map(|j| format!("{j} (done, {})", lifecycle::Outcome::Success.label()))
+            .chain(c.ended.iter().cloned())
+            .collect();
+        lines.push(format!(
+            "queue {}{} {theme}: stays held, its after: jobs ended without success ({}); after: jobs ended: {}",
+            names::QUEUE_AFTER_QID_PREFIX,
+            q.id,
+            q.hold_reason.as_deref().unwrap_or_default(),
+            ended.join(", ")
+        ));
+    }
+    if items.is_empty() {
+        return Ok(None);
+    }
+    lines.push(format!(
+        "{NEXT}see {BIN} queue list, then release it with {BIN} queue unhold <ID>, hold it again with {BIN} queue unhold <ID> and {BIN} queue hold <ID> --reason '<reason>', or cancel it with {BIN} queue cancel <ID> --reason '<reason>'"
+    ));
+    // one wake text, marked like every text bnt passes to the banto
+    let lines = vec![crate::deliver::marked(&lines.join("\n"))];
+    Ok(Some(EndWake { items, lines }))
+}
+
+/// Writes that the banto was woken for `w`'s holds, so they do not wake it again. It reads them again first (call it
+/// inside a write transaction): only a hold that is still the item's hold, ended without success and not woken for
+/// gets the mark. Returns the wake of the holds it marked (None when none): the watcher gives only that one.
+pub fn mark_end_woken(conn: &Connection, w: &EndWake, actor: &str) -> Res<Option<EndWake>> {
+    let Some(now) = end_wake_of(conn, |item| w.items.contains(&item))? else {
+        return Ok(None);
+    };
+    for (id, seq) in &now.items {
+        message::event(
+            conn,
+            None,
+            actor,
+            names::QUEUE_HOLD_ENDED_WOKEN_EVENT,
+            &json!({"id": id, "hold": seq}),
+        )?;
+    }
+    Ok(Some(now))
 }
 
 /// Records the started job (called in the same transaction as start; when someone started or cancelled it first, exit 7

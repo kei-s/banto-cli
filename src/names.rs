@@ -509,6 +509,10 @@ pub const QUEUE_UNTIL_PREFIX: &str = "until:";
 /// The events `ev` that marks an `after:` or `until:` hold treated as gone (once per item; data
 /// `{"id", "after", "jobs", "until"}`, `until` in epoch ms or null).
 pub const QUEUE_AFTER_RELEASED_EVENT: &str = "queue-after-released";
+/// The events `ev` written when the banto was woken for a queue hold whose after: names all ended and at least one
+/// without success (data `{"id", "hold"}`; hold is the seq of the hold event), so the same hold does not wake it again.
+/// The item stays held.
+pub const QUEUE_HOLD_ENDED_WOKEN_EVENT: &str = "queue-hold-ended-woken";
 
 /// The events note `op` when report finds a process left in another process group under the reporter's agent (one
 /// row per process; data `{"op", "task", "pid", "pgid", "cmd", "etime"}`).
