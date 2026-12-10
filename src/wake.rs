@@ -247,8 +247,9 @@ pub fn queue(l: &mut Ledger, env: &Env) -> Option<WakeCand> {
 /// Writes the mark of `r`, so the same reason does not wake the banto again: a `sent` delivery for each waker, the
 /// stale notice's message, one rewake of each ask at `now`, the woken queue pair, the held PR reason of this hold
 /// (events by `actor`), the alarms' kind and subject, the backlog holds (events by `actor`), or the removal of the kick mark. Only after the wake was given
-/// (the watcher: just before exit 2; the SDK tick: after Posted). False only for the kick when its mark was already
-/// gone (another watcher used it): then the kick does not wake.
+/// (the watcher: just before exit 2; the SDK tick: after Posted). False for the kick when its mark was already
+/// gone (another watcher used it): then the kick does not wake; and for the backlog holds when none is still released
+/// and not woken for ([`backlog::mark_woken`] reads them again).
 pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<bool> {
     match r {
         WakeReason::Unread(u) => {
@@ -260,7 +261,7 @@ pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<boo
         WakeReason::Queue(c) => queue::mark_woken(conn, c)?,
         WakeReason::HeldPr(h) => heldpr::mark_woken(conn, &h.items, actor)?,
         WakeReason::Alarm(a) => alarm::mark_woken(conn, a)?,
-        WakeReason::Backlog(b) => backlog::mark_woken(conn, b, actor)?,
+        WakeReason::Backlog(b) => return Ok(backlog::mark_woken(conn, b, actor)?.is_some()),
         WakeReason::Kick { session, .. } => return del_kick(conn, session),
     }
     Ok(true)

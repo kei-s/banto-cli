@@ -9,13 +9,15 @@
 # a part this way; scripts/check-spec-jobs.sh checks that the parts together are every line, each once.
 # --list prints the chosen lines of spec/expect.txt and checks nothing (it needs no quint and no Java).
 #
-# Each line of spec/expect.txt is "<module> <instance> <result>", <result> pass or invariant:<name>. How a line is
-# checked follows from its instance name and its result (docs/decisions/20261126-quint-spec.md):
+# Each line of spec/expect.txt is "<module> <instance> <result>", <result> pass, pass:<names> or invariant:<name>. How
+# a line is checked follows from its instance name and its result (docs/decisions/20261126-quint-spec.md,
+# docs/decisions/20261209-wake-backlog-spec.md):
 # - an instance named *Base: the safety properties with the inductive invariant Ind (Apalache: Ind holds at init, and
 #   one step from any state in Ind stays in Ind), so they hold in every reachable state, with no bound on the steps
 # - any other instance: every reachable state, explored by the explicit search of quint verify --backend tlc. With
-#   pass, the bounded properties (Bounded; the safety properties are the inductive check's); with invariant:<name>,
-#   only <name> (a broken variant that must break it)
+#   pass, the bounded properties (Bounded); with pass:<names> (names separated by commas, such as pass:Safety),
+#   Bounded and <names> together, for an instance whose part of the model the *Base instance holds small; with
+#   invariant:<name>, only <name> (a broken variant that must break it)
 # A line prints as "<module> <instance> <result> <seconds>s (<what was checked>)": the checks of the inductive invariant
 # that ran (3: the initial states, one step, the properties), or the states and the depth (the diameter) the search
 # reached. Any result that differs from spec/expect.txt fails.
@@ -84,13 +86,18 @@ while read -r module instance result; do
     *) case "${result}" in
       invariant:*) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" \
         --server-endpoint="localhost:${port}" --verbosity=3 --invariant="${result#invariant:}" ;;
+      pass:*) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" \
+        --server-endpoint="localhost:${port}" --verbosity=3 --invariant="Bounded,${result#pass:}" ;;
       *) set -- --main="${instance}" --backend=tlc --tlc-config="${work}/tlc.json" \
         --server-endpoint="localhost:${port}" --verbosity=3 --invariant=Bounded ;;
     esac ;;
   esac
   start=$(date +%s)
   if (cd "${work}" && TMPDIR="${work}" quint verify "$@" "${file}") </dev/null >"${out}" 2>&1; then
-    res=pass
+    case "${result}" in
+      pass:*) res="${result}" ;;
+      *) res=pass ;;
+    esac
   elif grep -q -e 'found a counterexample' -e '\[violation\]' "${out}"; then
     case "${result}" in
       invariant:*) res="${result}" ;;

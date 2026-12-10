@@ -1106,6 +1106,12 @@ fn held_pr(env: &Env) -> Res<HookOut> {
 
 // ---- watch --------------------------------------------------------------------------------
 
+/// The env suffix of a hold file for the watcher (test only; only with `BANTO_DEV=1`): while the file exists, the
+/// watcher stops after its read of the reasons that follows the settle and before it writes their marks, writes
+/// `<file>.ready` and waits until the test removes the file, so a test can let the other path mark a reason in between.
+/// It belongs in `names.rs` with the other doors; it is here because this change could not touch that file.
+pub const DEV_WATCH_MARK_HOLD: &str = "DEV_WATCH_MARK_HOLD";
+
 fn env_ms(env: &Env, suffix: &str, default: u64) -> u64 {
     env.banto(suffix)
         .and_then(|v| v.parse().ok())
@@ -1473,6 +1479,13 @@ impl Watch {
         if due.is_empty() {
             return Ok(None);
         }
+        if let Some(hold) = self
+            .env
+            .banto(DEV_WATCH_MARK_HOLD)
+            .filter(|_| self.env.dev_enabled())
+        {
+            crate::sys::dev_hold(Path::new(&hold));
+        }
         let now = timefmt::now_ms();
         let mut lines = Vec::new();
         // the count per wake reason (events op=wake, for measuring)
@@ -1545,11 +1558,20 @@ impl Watch {
                     lines.extend(a.lines.iter().cloned());
                     count("alarm", a.keys.len());
                 }
+                // Read again inside the write: the banto is still a terminal one, and each hold is still released
+                // and not woken for (the SDK tick may have woken for it since the read above). Only the holds marked
+                // here are given.
                 WakeReason::Backlog(b) => {
-                    self.l
-                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
-                    lines.extend(b.lines.iter().cloned());
-                    count("backlog-hold", b.items.len());
+                    let marked = self.l.write_quiet(|tx| {
+                        if crate::ask::banto_is_sdk(tx)? {
+                            return Ok(None);
+                        }
+                        crate::backlog::mark_woken(tx, b, WATCH_ACTOR)
+                    })?;
+                    if let Some(m) = marked {
+                        lines.extend(m.lines);
+                        count("backlog-hold", m.items.len());
+                    }
                 }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)
