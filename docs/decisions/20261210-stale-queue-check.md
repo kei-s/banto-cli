@@ -35,6 +35,23 @@ a stale job ran again.
 - Spec-unchanged: the check reads the ledger at start, list and next; it changes no wake, delivery, wait or job state,
   so `spec/Wake.qnt` (mapped to `src/queue.rs` and `src/backlog.rs`) still describes the code.
 
+### Backlog side
+
+- An open backlog item is maybe done by a job when the job is of the item's project (the project of its source job, its
+  `when` job or the queue item it closes; an item added by hand has none and is checked against every project), ended
+  with done, success at or after the item was added, and its theme, a request text or the text of a queue item it
+  started names the item as `B<n>` without closing it (`backlog.closed_by`, or the `--closes` link of its queue item).
+  The match is the same `queue::done_since` and `queue::done_by` (the per-job part, `job_why`, is shared): a new reason
+  `DoneWhy::NamesBacklog` ("the job names B<n>"). A backlog item's target has no queue ID and no text, so only that
+  reason marks it. Queue items gain the same reason: a job that names a `B<n>` the queue item closes or names is now a
+  strong match too.
+- `bnt finish done --result success` adds to the info for the banto (and prints) the open items the job names, each
+  with `bnt backlog close B<n> --why 'done in <job>'`. It does not close them: naming an item is weaker than `--closes`.
+- `bnt backlog list` adds `maybe-done=<jobs>` to such items, and its `Next:` line says to read those jobs and close the
+  item. `backlog list --json` items gain `maybe_done_by` (a list of job names; `JSON_VERSION` does not change).
+- No ledger schema change, no new wake, timer or message kind. Spec-unchanged: finish only adds lines to the info it
+  already posts, and list only reads; no wake, delivery, wait or job state changes.
+
 ## Options not chosen
 
 - Skip stale items in `queue next` and the watcher: that changes wakes (the model) and hides an item the banto should
@@ -49,3 +66,5 @@ a stale job ran again.
 - Whether the three weak matches are enough for the banto to notice a job that did the work without naming it.
 - Items queued before this change have no `q<ID>` in the jobs that did them; only backlog links and names in the item's
   text find those.
+- Whether jobs name backlog items as `B<n>` in their requests often enough for the backlog marker to catch most done
+  items.

@@ -1108,8 +1108,8 @@ fn overlap(conn: &Connection, sa: &StartArgs) -> Res<Result<Vec<records::Overlap
 /// Kept apart from [`QueueRow`] so other rows (the backlog) can be checked the same way.
 #[derive(Debug, Clone)]
 pub struct DoneTarget {
-    /// the project of the jobs to look at
-    pub project: String,
+    /// the project of the jobs to look at (None: every project; a backlog item added by hand has none)
+    pub project: Option<String>,
     /// epoch ms: only jobs closed at or after it count
     pub since: i64,
     /// the queue ID (a job that names it as `q<ID>` matches)
@@ -1127,6 +1127,9 @@ pub struct DoneTarget {
 pub enum DoneWhy {
     /// the job closed (or the queue item it started was linked to) this backlog item, which the item closes or names
     Backlog(i64),
+    /// the job's title, a request text or the text of the queue item it started names this backlog item as `B<n>`
+    /// (without closing it), which the item closes or names
+    NamesBacklog(i64),
     /// the job's title or request text names the item as `q<ID>`
     NamesItem(i64),
     /// the item's text names the job (its name or its PR `#<n>`, as written)
@@ -1137,6 +1140,7 @@ impl DoneWhy {
     pub fn label(&self) -> String {
         match self {
             DoneWhy::Backlog(b) => format!("both close {}", crate::backlog::fmt_id(*b)),
+            DoneWhy::NamesBacklog(b) => format!("the job names {}", crate::backlog::fmt_id(*b)),
             DoneWhy::NamesItem(q) => format!("the job names {}{q}", names::QUEUE_AFTER_QID_PREFIX),
             DoneWhy::NamedByItem(w) => format!("the item names {w}"),
         }
@@ -1243,7 +1247,7 @@ pub fn queue_target(conn: &Connection, q: &QueueRow) -> Res<Option<DoneTarget>> 
         }
     }
     Ok(Some(DoneTarget {
-        project: sa.project,
+        project: Some(sa.project),
         since,
         qid: Some(q.id),
         backlog,
@@ -1252,77 +1256,51 @@ pub fn queue_target(conn: &Connection, q: &QueueRow) -> Res<Option<DoneTarget>> 
     }))
 }
 
+/// A job of the project that ended (or is ending) with success, as [`job_why`] reads it.
+struct EndedJob {
+    name: String,
+    theme: String,
+    pr_url: Option<String>,
+}
+
 /// The jobs of `t.project` that ended with success (done, success) at or after `t.since`, except `t.skip`, split into
 /// strong matches ([`DoneWhy`]) and weak ones. Reads the ledger only.
 pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
     let mut st = conn.prepare(
         "SELECT name, theme, result, pr_url FROM jobs
-          WHERE project=?1 AND state=?2 AND closed_at >= ?3 ORDER BY closed_at DESC, name",
+          WHERE (?1 IS NULL OR project=?1) AND state=?2 AND closed_at >= ?3 ORDER BY closed_at DESC, name",
     )?;
     let jobs = st
         .query_map(params![t.project, JobState::Done, t.since], |r| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
+                EndedJob {
+                    name: r.get(0)?,
+                    theme: r.get(1)?,
+                    pr_url: r.get(3)?,
+                },
                 r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<String>>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let item_names: Vec<&str> = words(&t.text, &['-', '#']).collect();
     let mut out = DoneSince::default();
-    for (job, theme, result, pr_url) in jobs {
-        if t.skip.contains(&job)
+    for (j, result) in jobs {
+        if t.skip.contains(&j.name)
             || lifecycle::stored_outcome(result.as_deref()) != Some(lifecycle::Outcome::Success)
         {
             continue;
         }
-        let requests: Vec<String> = conn
-            .prepare("SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id")?
-            .query_map(params![job], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut why = Vec::new();
-        let mut closed: Vec<i64> = conn
-            .prepare("SELECT id FROM backlog WHERE closed_by=?1")?
-            .query_map(params![job], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let started: Vec<i64> = conn
-            .prepare("SELECT id FROM queue WHERE started=?1")?
-            .query_map(params![job], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for q in started {
-            closed.extend(linked_backlog(conn, q)?);
-        }
-        closed.sort_unstable();
-        closed.dedup();
-        why.extend(
-            closed
-                .into_iter()
-                .filter(|b| t.backlog.contains(b))
-                .map(DoneWhy::Backlog),
-        );
-        if let Some(id) = t.qid
-            && std::iter::once(theme.as_str())
-                .chain(requests.iter().map(String::as_str))
-                .any(|x| words(x, &[]).any(|w| qref(w) == Some(id)))
-        {
-            why.push(DoneWhy::NamesItem(id));
-        }
-        if item_names.contains(&job.as_str()) {
-            why.push(DoneWhy::NamedByItem(job.clone()));
-        }
-        if let Some(n) = pr_url.as_deref().and_then(crate::flow::pr_number) {
-            let pr = format!("{}{n}", names::QUEUE_AFTER_PR_PREFIX);
-            if item_names.contains(&pr.as_str()) {
-                why.push(DoneWhy::NamedByItem(pr));
-            }
-        }
+        let requests = requests_of(conn, &j.name)?;
+        let why = job_why(conn, t, &j, &requests)?;
         let title = requests
             .first()
             .map(|b| first_line(b, 60))
             .filter(|x| !x.is_empty())
-            .unwrap_or(theme);
-        let d = DoneJob { job, title, why };
+            .unwrap_or(j.theme);
+        let d = DoneJob {
+            job: j.name,
+            title,
+            why,
+        };
         if !d.why.is_empty() {
             out.strong.push(d);
         } else if out.weak.len() < names::DONE_SINCE_WEAK_MAX {
@@ -1330,6 +1308,109 @@ pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
         }
     }
     Ok(out)
+}
+
+/// The reasons why job `job`, which is ending with success now, may have done target `t` (empty when it is of another
+/// project or in `t.skip`). The caller makes sure the job ends after `t.since` (`finish` of a job that started before the
+/// item was added still ends after it).
+pub fn done_by(conn: &Connection, t: &DoneTarget, job: &str) -> Res<Vec<DoneWhy>> {
+    let Some((j, project)) = conn
+        .query_row(
+            "SELECT name, theme, pr_url, project FROM jobs WHERE name=?1",
+            params![job],
+            |r| {
+                Ok((
+                    EndedJob {
+                        name: r.get(0)?,
+                        theme: r.get(1)?,
+                        pr_url: r.get(2)?,
+                    },
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(Vec::new());
+    };
+    if t.skip.contains(&j.name) || t.project.as_ref().is_some_and(|p| *p != project) {
+        return Ok(Vec::new());
+    }
+    job_why(conn, t, &j, &requests_of(conn, job)?)
+}
+
+/// The request texts of a job, oldest first.
+fn requests_of(conn: &Connection, job: &str) -> Res<Vec<String>> {
+    Ok(conn
+        .prepare("SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id")?
+        .query_map(params![job], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The strong reasons why job `j` (with its request texts) may have done target `t`.
+fn job_why(
+    conn: &Connection,
+    t: &DoneTarget,
+    j: &EndedJob,
+    requests: &[String],
+) -> Res<Vec<DoneWhy>> {
+    let job = j.name.as_str();
+    let mut why = Vec::new();
+    let mut closed: Vec<i64> = conn
+        .prepare("SELECT id FROM backlog WHERE closed_by=?1")?
+        .query_map(params![job], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let started: Vec<(i64, String)> = conn
+        .prepare("SELECT id, body FROM queue WHERE started=?1")?
+        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (q, _) in &started {
+        closed.extend(linked_backlog(conn, *q)?);
+    }
+    closed.sort_unstable();
+    closed.dedup();
+    let texts: Vec<&str> = std::iter::once(j.theme.as_str())
+        .chain(requests.iter().map(String::as_str))
+        .collect();
+    let mut named: Vec<i64> = texts
+        .iter()
+        .copied()
+        .chain(started.iter().map(|(_, b)| b.as_str()))
+        .flat_map(|x| words(x, &[]).filter_map(crate::backlog::bref))
+        .filter(|b| !closed.contains(b))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    why.extend(
+        closed
+            .into_iter()
+            .filter(|b| t.backlog.contains(b))
+            .map(DoneWhy::Backlog),
+    );
+    why.extend(
+        named
+            .into_iter()
+            .filter(|b| t.backlog.contains(b))
+            .map(DoneWhy::NamesBacklog),
+    );
+    if let Some(id) = t.qid
+        && texts
+            .iter()
+            .any(|x| words(x, &[]).any(|w| qref(w) == Some(id)))
+    {
+        why.push(DoneWhy::NamesItem(id));
+    }
+    let item_names: Vec<&str> = words(&t.text, &['-', '#']).collect();
+    if item_names.contains(&job) {
+        why.push(DoneWhy::NamedByItem(job.to_string()));
+    }
+    if let Some(n) = j.pr_url.as_deref().and_then(crate::flow::pr_number) {
+        let pr = format!("{}{n}", names::QUEUE_AFTER_PR_PREFIX);
+        if item_names.contains(&pr.as_str()) {
+            why.push(DoneWhy::NamedByItem(pr));
+        }
+    }
+    Ok(why)
 }
 
 /// The two ways on for an item with strong matches: cancel it, or start it anyway (recorded in events).
