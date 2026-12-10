@@ -244,6 +244,8 @@ pub fn help_phase(name: &str) -> String {
    No free slot: exit 12; wait for a running job to finish. Declaration overlaps between kind repo jobs are shown, not skipped
    (order with queue add --after)
 4. Start: {BIN} start --from-queue <ID> (starts with the queued args and job text, writes the started job name to the queue. Second time: exit 7)
+   If jobs of the project that ended with success since it was queued may have done it (list and next show {mark}<jobs>), it does not start (exit 12)
+   and names them: read them, then {BIN} queue cancel <ID> --reason '<why>', or start it anyway with --{checked} (recorded in events)
 5. Cancel: {BIN} queue cancel <ID> --reason '<why>' (only ones not started yet; the reason is required. Leaves list, next and start --from-queue,
    stays in list --all with the reason, recorded in events. Started or already cancelled: exit 7. To start again, queue it again with queue add)
 6. Hold: {BIN} queue hold <ID> [--reason '<why>'] (only jobs whose content depends on a decision. next skips it and the watcher does not wake for it;
@@ -254,7 +256,9 @@ pub fn help_phase(name: &str) -> String {
    it wakes again for the same item when the gate opens). When woken, check next and start.
 8. Backlog: {BIN} backlog add [--check --when <job>] [--reason '<why>'] '<title>' (next candidates and things to check later; see them with list.
    keep to keep, drop <B> --why to drop, close <B> --why to close). Link with --closes B1,B2 when queueing; they close when the started job finishes with success
-"
+",
+            mark = names::DONE_SINCE_MARK,
+            checked = names::QUEUE_CHECKED_FLAG
         ),
         "worker" => format!(
             "\

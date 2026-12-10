@@ -1021,6 +1021,8 @@ pub struct NextPick {
     pub pick_hold: Option<HoldCheck>,
     /// the overlaps told and let through for the first item that can start
     pub overlaps: Vec<records::Overlap>,
+    /// the marker of the jobs that may have done the first item that can start ([`DoneSince::mark`])
+    pub pick_done: Option<String>,
     /// the skipped items (ID and reason)
     pub skipped: Vec<(i64, String)>,
     /// how many are still queued (not started)
@@ -1037,6 +1039,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
     let mut pick = None;
     let mut pick_hold = None;
     let mut overlaps = Vec::new();
+    let mut pick_done = None;
     if running < limit {
         for q in rows {
             let after = hold_check(conn, &q)?;
@@ -1065,6 +1068,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
             match overlap(conn, &sa)? {
                 Err(why) => skipped.push((q.id, why)),
                 Ok(o) => {
+                    pick_done = done_since_queued(conn, &q)?.mark();
                     pick = Some(q);
                     pick_hold = after;
                     overlaps = o;
@@ -1079,6 +1083,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
         pick,
         pick_hold,
         overlaps,
+        pick_done,
         skipped,
         waiting,
     })
@@ -1096,6 +1101,250 @@ fn overlap(conn: &Connection, sa: &StartArgs) -> Res<Result<Vec<records::Overlap
         Ok(o) => Ok(Ok(o)),
         Err(f) if f.code == Code::Gate => Ok(Err(f.msg)),
         Err(f) => Err(f),
+    }
+}
+
+/// What an item is checked against: the jobs that ended since it was queued may already have done it ([`done_since`]).
+/// Kept apart from [`QueueRow`] so other rows (the backlog) can be checked the same way.
+#[derive(Debug, Clone)]
+pub struct DoneTarget {
+    /// the project of the jobs to look at
+    pub project: String,
+    /// epoch ms: only jobs closed at or after it count
+    pub since: i64,
+    /// the queue ID (a job that names it as `q<ID>` matches)
+    pub qid: Option<i64>,
+    /// the backlog IDs it closes or names (a job that closed one of them matches)
+    pub backlog: Vec<i64>,
+    /// its text (a job whose name or PR `#<n>` it names matches)
+    pub text: String,
+    /// the jobs waited for on purpose (its `after:` names); never a match
+    pub skip: Vec<String>,
+}
+
+/// Why a job may have done the item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoneWhy {
+    /// the job closed (or the queue item it started was linked to) this backlog item, which the item closes or names
+    Backlog(i64),
+    /// the job's title or request text names the item as `q<ID>`
+    NamesItem(i64),
+    /// the item's text names the job (its name or its PR `#<n>`, as written)
+    NamedByItem(String),
+}
+
+impl DoneWhy {
+    pub fn label(&self) -> String {
+        match self {
+            DoneWhy::Backlog(b) => format!("both close {}", crate::backlog::fmt_id(*b)),
+            DoneWhy::NamesItem(q) => format!("the job names {}{q}", names::QUEUE_AFTER_QID_PREFIX),
+            DoneWhy::NamedByItem(w) => format!("the item names {w}"),
+        }
+    }
+}
+
+/// A job of the same project that ended with success since the item was queued.
+#[derive(Debug, Clone)]
+pub struct DoneJob {
+    pub job: String,
+    /// the first line of its first request (its theme when it has none)
+    pub title: String,
+    /// empty for a weak match
+    pub why: Vec<DoneWhy>,
+}
+
+impl DoneJob {
+    pub fn line(&self) -> String {
+        let why = self
+            .why
+            .iter()
+            .map(DoneWhy::label)
+            .collect::<Vec<_>>()
+            .join("; ");
+        if why.is_empty() {
+            format!("{} ({})", self.job, self.title)
+        } else {
+            format!("{} ({}): {why}", self.job, self.title)
+        }
+    }
+}
+
+/// The jobs that may have done an item: strong ones (with a reason) and weak ones (other jobs of the project ended with
+/// success since; at most [`names::DONE_SINCE_WEAK_MAX`]). Both newest first.
+#[derive(Debug, Clone, Default)]
+pub struct DoneSince {
+    pub strong: Vec<DoneJob>,
+    pub weak: Vec<DoneJob>,
+}
+
+impl DoneSince {
+    /// The marker of list and next (None without strong matches).
+    pub fn mark(&self) -> Option<String> {
+        (!self.strong.is_empty()).then(|| {
+            format!(
+                "{}{}",
+                names::DONE_SINCE_MARK,
+                self.strong
+                    .iter()
+                    .map(|j| j.job.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+    }
+}
+
+/// The words of `text` cut at every character that is not ASCII alphanumeric and not in `keep`.
+fn words<'a>(text: &'a str, keep: &'a [char]) -> impl Iterator<Item = &'a str> + 'a {
+    text.split(move |c: char| !c.is_ascii_alphanumeric() && !keep.contains(&c))
+        .filter(|w| !w.is_empty())
+}
+
+/// The backlog items a queue item is or was linked to (`queue add --closes`, events op=backlog-link) and the ones it
+/// names.
+fn linked_backlog(conn: &Connection, qid: i64) -> Res<Vec<i64>> {
+    let mut st = conn.prepare(
+        "SELECT id FROM backlog WHERE closes_q=?1
+         UNION SELECT json_extract(data, '$.id') FROM events
+          WHERE ev=?2 AND json_extract(data, '$.op')=?3 AND json_extract(data, '$.queue')=?1",
+    )?;
+    let v = st
+        .query_map(
+            params![qid, names::BACKLOG_EVENT, names::OP_BACKLOG_LINK],
+            |r| r.get::<_, i64>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(v)
+}
+
+/// The target of an unstarted queue item (None when it is started or cancelled, has no queued time or its arguments do
+/// not parse now).
+pub fn queue_target(conn: &Connection, q: &QueueRow) -> Res<Option<DoneTarget>> {
+    let (None, None, Some(since)) = (&q.started, &q.cancelled, q.at) else {
+        return Ok(None);
+    };
+    let Ok(sa) = parse_start(&q.args) else {
+        return Ok(None);
+    };
+    let mut backlog = linked_backlog(conn, q.id)?;
+    backlog.extend(words(&q.body, &[]).filter_map(crate::backlog::bref));
+    let mut skip = Vec::new();
+    let after = q
+        .hold_reason
+        .as_deref()
+        .and_then(parse_hold)
+        .and_then(|h| h.after)
+        .map(|a| a.names)
+        .unwrap_or_default();
+    for n in after {
+        match qref(&n) {
+            Some(id) => skip.extend(get(conn, id)?.and_then(|r| r.started)),
+            None => skip.push(n),
+        }
+    }
+    Ok(Some(DoneTarget {
+        project: sa.project,
+        since,
+        qid: Some(q.id),
+        backlog,
+        text: q.body.clone(),
+        skip,
+    }))
+}
+
+/// The jobs of `t.project` that ended with success (done, success) at or after `t.since`, except `t.skip`, split into
+/// strong matches ([`DoneWhy`]) and weak ones. Reads the ledger only.
+pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
+    let mut st = conn.prepare(
+        "SELECT name, theme, result, pr_url FROM jobs
+          WHERE project=?1 AND state=?2 AND closed_at >= ?3 ORDER BY closed_at DESC, name",
+    )?;
+    let jobs = st
+        .query_map(params![t.project, JobState::Done, t.since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let item_names: Vec<&str> = words(&t.text, &['-', '#']).collect();
+    let mut out = DoneSince::default();
+    for (job, theme, result, pr_url) in jobs {
+        if t.skip.contains(&job)
+            || lifecycle::stored_outcome(result.as_deref()) != Some(lifecycle::Outcome::Success)
+        {
+            continue;
+        }
+        let requests: Vec<String> = conn
+            .prepare("SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id")?
+            .query_map(params![job], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut why = Vec::new();
+        let mut closed: Vec<i64> = conn
+            .prepare("SELECT id FROM backlog WHERE closed_by=?1")?
+            .query_map(params![job], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let started: Vec<i64> = conn
+            .prepare("SELECT id FROM queue WHERE started=?1")?
+            .query_map(params![job], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for q in started {
+            closed.extend(linked_backlog(conn, q)?);
+        }
+        closed.sort_unstable();
+        closed.dedup();
+        why.extend(
+            closed
+                .into_iter()
+                .filter(|b| t.backlog.contains(b))
+                .map(DoneWhy::Backlog),
+        );
+        if let Some(id) = t.qid
+            && std::iter::once(theme.as_str())
+                .chain(requests.iter().map(String::as_str))
+                .any(|x| words(x, &[]).any(|w| qref(w) == Some(id)))
+        {
+            why.push(DoneWhy::NamesItem(id));
+        }
+        if item_names.contains(&job.as_str()) {
+            why.push(DoneWhy::NamedByItem(job.clone()));
+        }
+        if let Some(n) = pr_url.as_deref().and_then(crate::flow::pr_number) {
+            let pr = format!("{}{n}", names::QUEUE_AFTER_PR_PREFIX);
+            if item_names.contains(&pr.as_str()) {
+                why.push(DoneWhy::NamedByItem(pr));
+            }
+        }
+        let title = requests
+            .first()
+            .map(|b| first_line(b, 60))
+            .filter(|x| !x.is_empty())
+            .unwrap_or(theme);
+        let d = DoneJob { job, title, why };
+        if !d.why.is_empty() {
+            out.strong.push(d);
+        } else if out.weak.len() < names::DONE_SINCE_WEAK_MAX {
+            out.weak.push(d);
+        }
+    }
+    Ok(out)
+}
+
+/// The two ways on for an item with strong matches: cancel it, or start it anyway (recorded in events).
+pub fn done_since_next(id: i64) -> String {
+    format!(
+        "read those jobs; if they did it: {BIN} queue cancel {id} --reason 'done in <job>'; if not: {BIN} start --from-queue {id} --{}",
+        names::QUEUE_CHECKED_FLAG
+    )
+}
+
+/// [`done_since`] of an unstarted queue item (empty for any other).
+pub fn done_since_queued(conn: &Connection, q: &QueueRow) -> Res<DoneSince> {
+    match queue_target(conn, q)? {
+        Some(t) => done_since(conn, &t),
+        None => Ok(DoneSince::default()),
     }
 }
 
@@ -1284,7 +1533,8 @@ pub fn wake_line(running: u32, c: &WakeCand) -> String {
     )
 }
 
-fn row_line(q: &QueueRow, after: Option<&HoldCheck>) -> String {
+/// `done`: the marker of strong matches ([`DoneSince::mark`]).
+fn row_line(q: &QueueRow, after: Option<&HoldCheck>, done: Option<&str>) -> String {
     let mut s = format!(
         "{} {} {}",
         q.id,
@@ -1318,6 +1568,9 @@ fn row_line(q: &QueueRow, after: Option<&HoldCheck>) -> String {
         if let Some(a) = after {
             s.push_str(&format!(" {}", a.note()));
         }
+    }
+    if let Some(d) = done {
+        s.push_str(&format!(" {d}"));
     }
     s.push_str(&format!(" — {}", first_line(&q.body, 60)));
     s
@@ -1604,16 +1857,16 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             let rows = l.read(|tx| {
                 list(tx, a.has("all"))?
                     .into_iter()
-                    .map(|q| Ok((hold_check(tx, &q)?, q)))
+                    .map(|q| Ok((hold_check(tx, &q)?, done_since_queued(tx, &q)?.mark(), q)))
                     .collect::<Res<Vec<_>>>()
             })?;
-            for (after, q) in &rows {
-                println!("{}", row_line(q, after.as_ref()));
+            for (after, done, q) in &rows {
+                println!("{}", row_line(q, after.as_ref(), done.as_deref()));
             }
             println!("Queue: {}", rows.len());
             if rows
                 .iter()
-                .any(|(_, q)| q.started.is_none() && q.cancelled.is_none())
+                .any(|(_, _, q)| q.started.is_none() && q.cancelled.is_none())
             {
                 println!("{NEXT}check for a free slot with {BIN} queue next");
             } else {
@@ -1708,12 +1961,18 @@ fn print_next(p: &NextPick, paused: Option<&str>) -> Res<()> {
     }
     match &p.pick {
         Some(q) => {
-            println!("{CAN_START_MARK}{}", row_line(q, p.pick_hold.as_ref()));
+            println!(
+                "{CAN_START_MARK}{}",
+                row_line(q, p.pick_hold.as_ref(), p.pick_done.as_deref())
+            );
             for x in records::overlap_notice(&p.overlaps) {
                 println!("{x}");
             }
             println!("{gate}");
-            println!("{NEXT}{BIN} start --from-queue {}", q.id);
+            match &p.pick_done {
+                Some(_) => println!("{NEXT}{}", done_since_next(q.id)),
+                None => println!("{NEXT}{BIN} start --from-queue {}", q.id),
+            }
             Ok(())
         }
         None => {

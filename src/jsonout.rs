@@ -538,6 +538,12 @@ pub fn queue(conn: &Connection, rows: &[QueueRow], all: bool) -> Res<Value> {
             // whether next and the watcher skip it (false once its after: and until: conditions are met)
             let effective =
                 crate::queue::hold_effective(q, crate::queue::hold_check(conn, q)?.as_ref());
+            // the jobs that may have done it since it was queued (strong matches; empty for started and cancelled ones)
+            let done: Vec<String> = crate::queue::done_since_queued(conn, q)?
+                .strong
+                .into_iter()
+                .map(|j| j.job)
+                .collect();
             Ok(json!({
                 "id": q.id,
                 "label": q.id.to_string(),
@@ -550,6 +556,7 @@ pub fn queue(conn: &Connection, rows: &[QueueRow], all: bool) -> Res<Value> {
                 "held": q.held,
                 "hold_reason": q.hold_reason,
                 "hold_effective": effective,
+                "done_since_queued": done,
             }))
         })
         .collect::<Res<_>>()?;
