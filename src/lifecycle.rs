@@ -820,14 +820,16 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, end: End, result: Outcome) -> 
 
 /// Step (3): closing → done | held. Counts the unread again (more than before: stays closing with exit 5) and posts the
 /// info (one transaction). For done with success, also closes the open backlog items tied to the queue item this job
-/// started from. Returns the ID of the posted info and the IDs of the closed backlog items.
+/// started from, and adds to the info the open items the job names without closing them
+/// ([`crate::backlog::maybe_done_by`]; they stay open). Returns the ID of the posted info, the IDs of the closed backlog
+/// items and the maybe-done lines.
 pub fn finish_close(
     conn: &Connection,
     ctx: &Ctx,
     end: End,
     result: Outcome,
     body: &str,
-) -> Res<(i64, Vec<i64>)> {
+) -> Res<(i64, Vec<i64>, Vec<String>)> {
     let job = lead_job(ctx, &format!("{BIN} finish"))?;
     let r = records::must_job_full(conn, job)?;
     let ids = unread_ids(conn, job)?;
@@ -860,11 +862,19 @@ pub fn finish_close(
     } else {
         body
     };
-    let info = format!("{}\n\n{body}", close_head(end, result));
+    let maybe = if closes_with_success(&t) {
+        crate::backlog::maybe_done_lines(job, &crate::backlog::maybe_done_by(conn, job)?)
+    } else {
+        Vec::new()
+    };
+    let mut info = format!("{}\n\n{body}", close_head(end, result));
+    if !maybe.is_empty() {
+        info.push_str(&format!("\n\n{}", maybe.join("\n")));
+    }
     let posted = post_info(conn, job, &info)?;
     let line = records::first_line(body, message::NOTE_CHARS);
     let closed = close_state(conn, job, "lead", &t, &line)?;
-    Ok((posted.id(), closed))
+    Ok((posted.id(), closed, maybe))
 }
 
 /// Writes a closing transition (T8, T13: done | held with the result and the closing time). For done with success,
@@ -878,11 +888,16 @@ fn close_state(
     line: &str,
 ) -> Res<Vec<i64>> {
     message::transition_note(conn, job, actor, t, Some(line))?;
-    if t.to == JobState::Done && t.columns == Columns::Close(Outcome::Success) {
+    if closes_with_success(t) {
         crate::backlog::close_for_finished(conn, job)
     } else {
         Ok(Vec::new())
     }
+}
+
+/// Whether the transition closes the job with done, success.
+fn closes_with_success(t: &Transition) -> bool {
+    t.to == JobState::Done && t.columns == Columns::Close(Outcome::Success)
 }
 
 /// The result close may give (only abort: a held job is one its lead left without results).

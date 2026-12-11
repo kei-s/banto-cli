@@ -824,6 +824,7 @@ fn queue_list_json() {
         "held",
         "hold_reason",
         "hold_effective",
+        "done_since_queued",
     ]);
     assert_eq!(keys(&q[0]), k);
     assert_eq!(

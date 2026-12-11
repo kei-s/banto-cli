@@ -1003,6 +1003,23 @@ pub const QUEUE_CLOSES_FLAG: &str = "closes";
 /// `QUEUE_AFTER_PREFIX` hold mark when it queues.
 pub const QUEUE_AFTER_FLAG: &str = "after";
 
+/// The `bnt start --from-queue <ID>` argument that starts an item even though jobs that ended since it was queued may
+/// have done it (strong matches of `queue::done_since`). It is recorded in events (ev=queue, op=`QUEUE_OP_CHECKED`).
+pub const QUEUE_CHECKED_FLAG: &str = "checked";
+
+/// The events op (ev=queue) of a start that went past strong matches with `--checked` (data `{"op", "id", "jobs"}`).
+pub const QUEUE_OP_CHECKED: &str = "checked";
+
+/// The most jobs listed as weak matches (other jobs of the project that ended with success since an item was queued).
+pub const DONE_SINCE_WEAK_MAX: usize = 3;
+
+/// The mark of a queue item with strong matches in `queue list` and `queue next` (the job names follow).
+pub const DONE_SINCE_MARK: &str = "done-since-queued=";
+
+/// The mark of an open backlog item in `backlog list` that jobs ended since it was added name as `B<n>` without closing
+/// it (`backlog::maybe_done`; the job names follow).
+pub const BACKLOG_MAYBE_DONE_MARK: &str = "maybe-done=";
+
 /// The text of the hold reason after `after:<names>` when `queue add --after` has no `--reason`.
 pub const QUEUE_AFTER_DEFAULT_NOTE: &str = "queued with queue add --after";
 
