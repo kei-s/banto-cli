@@ -29,7 +29,7 @@ use crate::heldpr::{self, HeldWake};
 use crate::ledger::{self, Ledger};
 use crate::message::{self, MarkKind, MessageKind};
 use crate::names;
-use crate::queue::{self, WakeCand};
+use crate::queue::{self, EndWake, WakeCand};
 
 /// Why the banto is woken, with what its text and its mark need.
 #[derive(Debug, Clone)]
@@ -51,6 +51,9 @@ pub enum WakeReason {
     Alarm(AlarmWake),
     /// Backlog holds whose after: jobs finished and whose until: time came, not woken for yet ([`backlog::wake`])
     Backlog(BacklogWake),
+    /// Queue holds whose after: jobs all ended and some without success, not woken for yet ([`queue::end_wake`]); the
+    /// items stay held
+    QueueEnded(EndWake),
     /// The mark for waking up again after /clear ([`names::BANTO_KICK_META`]) holds this conversation's session_id
     Kick { session: String, memo: KickMemo },
 }
@@ -104,16 +107,16 @@ pub enum Surface<'a> {
     /// Stop check has just named the same asks)
     Terminal { session: &'a str, timed: bool },
     /// An SDK banto's `bnt sdk tick`: at most one, the first due of the rewake, the stale notice, the held PR, the
-    /// alarm and the backlog hold, in that order, after the turn of `after` (the reason the tick tried last, which was no longer due inside
+    /// alarm, the backlog hold and the queue hold whose after: jobs ended without success, in that order, after the turn of `after` (the reason the tick tried last, which was no longer due inside
     /// the banto's delivery lock; None to start). The tick gives the free slot only when none of them is due, judging
     /// it inside the lock ([`queue`]), as the end of a turn does
     Sdk { after: Option<&'a WakeReason> },
 }
 
 /// The reasons due at `now`, in the order of the wake text (unread, stale, rewake, queue, held PR, alarm, backlog,
-/// kick).
+/// queue hold ended, kick).
 ///
-/// For [`Surface::Terminal`] the stale notice, the rewake, the held PR, the alarm and the backlog hold are due only while
+/// For [`Surface::Terminal`] the stale notice, the rewake, the held PR, the alarm and the holds are due only while
 /// the registered banto is not an SDK conversation (then `bnt sdk tick` gives them, so the two paths never both act for
 /// one ledger); it also writes the queue items that `after` released ([`queue::note_released`]). Both write the backlog
 /// holds that are over ([`backlog::note_released`]) before they judge them. For [`Surface::Sdk`] the judgments
@@ -151,6 +154,11 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
             } else {
                 l.read(|tx| backlog::wake(tx))?
             };
+            let ended = if sdk {
+                None
+            } else {
+                l.read(|tx| queue::end_wake(tx))?
+            };
             Ok([
                 unread.map(WakeReason::Unread),
                 stale.map(WakeReason::Stale),
@@ -159,6 +167,7 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
                 held.map(WakeReason::HeldPr),
                 alarm.map(WakeReason::Alarm),
                 held_back.map(WakeReason::Backlog),
+                ended.map(WakeReason::QueueEnded),
                 kick,
             ]
             .into_iter()
@@ -188,19 +197,25 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
             {
                 return Ok(vec![WakeReason::Alarm(a)]);
             }
-            if turn > 4 {
+            if turn <= 4 {
+                backlog::note_released(l);
+                if let Some(b) = l.read(|tx| backlog::wake(tx))? {
+                    return Ok(vec![WakeReason::Backlog(b)]);
+                }
+            }
+            if turn > 5 {
                 return Ok(Vec::new());
             }
-            backlog::note_released(l);
-            Ok(l.read(|tx| backlog::wake(tx))?
-                .map(WakeReason::Backlog)
+            Ok(l.read(|tx| queue::end_wake(tx))?
+                .map(WakeReason::QueueEnded)
                 .into_iter()
                 .collect())
         }
     }
 }
 
-/// The turn of `r` in the SDK tick's order (the rewake, the stale notice, the held PR, the alarm, the backlog hold); the
+/// The turn of `r` in the SDK tick's order (the rewake, the stale notice, the held PR, the alarm, the backlog hold, the
+/// queue hold ended); the
 /// reasons the tick does not give come after them.
 fn tick_turn(r: &WakeReason) -> u8 {
     match r {
@@ -209,7 +224,8 @@ fn tick_turn(r: &WakeReason) -> u8 {
         WakeReason::HeldPr(_) => 2,
         WakeReason::Alarm(_) => 3,
         WakeReason::Backlog(_) => 4,
-        WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => 5,
+        WakeReason::QueueEnded(_) => 5,
+        WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => 6,
     }
 }
 
@@ -232,6 +248,9 @@ pub fn again(l: &mut Ledger, env: &Env, now: i64, r: &WakeReason) -> Res<Option<
             .map(WakeReason::HeldPr),
         WakeReason::Alarm(_) => alarm::wake(l, env)?.map(WakeReason::Alarm),
         WakeReason::Backlog(_) => l.read(|tx| backlog::wake(tx))?.map(WakeReason::Backlog),
+        WakeReason::QueueEnded(_) => l
+            .read(|tx| queue::end_wake(tx))?
+            .map(WakeReason::QueueEnded),
         WakeReason::Kick { session, .. } => l.read(|tx| kick(tx, session))?,
     })
 }
@@ -246,9 +265,11 @@ pub fn queue(l: &mut Ledger, env: &Env) -> Option<WakeCand> {
 
 /// Writes the mark of `r`, so the same reason does not wake the banto again: a `sent` delivery for each waker, the
 /// stale notice's message, one rewake of each ask at `now`, the woken queue pair, the held PR reason of this hold
-/// (events by `actor`), the alarms' kind and subject, the backlog holds (events by `actor`), or the removal of the kick mark. Only after the wake was given
-/// (the watcher: just before exit 2; the SDK tick: after Posted). False only for the kick when its mark was already
-/// gone (another watcher used it): then the kick does not wake.
+/// (events by `actor`), the alarms' kind and subject, the backlog holds and the ended queue holds (events by `actor`), or the removal of the kick mark. Only after the wake was given
+/// (the watcher: just before exit 2; the SDK tick: after Posted). False for the kick when its mark was already
+/// gone (another watcher used it): then the kick does not wake; and for the backlog holds when none is still released
+/// and not woken for ([`backlog::mark_woken`] reads them again), and the same for the ended queue holds
+/// ([`queue::mark_end_woken`]).
 pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<bool> {
     match r {
         WakeReason::Unread(u) => {
@@ -260,7 +281,8 @@ pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<boo
         WakeReason::Queue(c) => queue::mark_woken(conn, c)?,
         WakeReason::HeldPr(h) => heldpr::mark_woken(conn, &h.items, actor)?,
         WakeReason::Alarm(a) => alarm::mark_woken(conn, a)?,
-        WakeReason::Backlog(b) => backlog::mark_woken(conn, b, actor)?,
+        WakeReason::Backlog(b) => return Ok(backlog::mark_woken(conn, b, actor)?.is_some()),
+        WakeReason::QueueEnded(q) => return Ok(queue::mark_end_woken(conn, q, actor)?.is_some()),
         WakeReason::Kick { session, .. } => return del_kick(conn, session),
     }
     Ok(true)

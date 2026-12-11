@@ -1473,6 +1473,13 @@ impl Watch {
         if due.is_empty() {
             return Ok(None);
         }
+        if let Some(hold) = self
+            .env
+            .banto(names::DEV_WATCH_MARK_HOLD)
+            .filter(|_| self.env.dev_enabled())
+        {
+            crate::sys::dev_hold(Path::new(&hold));
+        }
         let now = timefmt::now_ms();
         let mut lines = Vec::new();
         // the count per wake reason (events op=wake, for measuring)
@@ -1545,11 +1552,33 @@ impl Watch {
                     lines.extend(a.lines.iter().cloned());
                     count("alarm", a.keys.len());
                 }
+                // Read again inside the write: the banto is still a terminal one, and each hold is still released
+                // and not woken for (the SDK tick may have woken for it since the read above). Only the holds marked
+                // here are given.
                 WakeReason::Backlog(b) => {
-                    self.l
-                        .write_quiet(|tx| wake::mark(tx, r, now, WATCH_ACTOR))?;
-                    lines.extend(b.lines.iter().cloned());
-                    count("backlog-hold", b.items.len());
+                    let marked = self.l.write_quiet(|tx| {
+                        if crate::ask::banto_is_sdk(tx)? {
+                            return Ok(None);
+                        }
+                        crate::backlog::mark_woken(tx, b, WATCH_ACTOR)
+                    })?;
+                    if let Some(m) = marked {
+                        lines.extend(m.lines);
+                        count("backlog-hold", m.items.len());
+                    }
+                }
+                // the same for the queue holds whose after: jobs ended without success
+                WakeReason::QueueEnded(q) => {
+                    let marked = self.l.write_quiet(|tx| {
+                        if crate::ask::banto_is_sdk(tx)? {
+                            return Ok(None);
+                        }
+                        queue::mark_end_woken(tx, q, WATCH_ACTOR)
+                    })?;
+                    if let Some(m) = marked {
+                        lines.extend(m.lines);
+                        count("queue-hold-ended", m.items.len());
+                    }
                 }
                 // the wake-up mark is used just before exit 2 (only the one that removed it wakes; with 0 rows, kick does
                 // not wake)
@@ -1747,6 +1776,76 @@ fn is_watch_pid(pid: u32) -> bool {
         .and_then(|e| Path::new(e).file_name())
         .is_some_and(|n| n == BIN);
     exe_is_banto && args.contains(" hook watch")
+}
+
+/// Whether the terminal banto's watcher runs (`status`, `status --json` as `banto_watcher`, and `doctor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "why", rename_all = "kebab-case")]
+pub enum WatcherState {
+    /// no banto is registered, or it is the SDK banto (its wakes come from `bnt sdk tick`)
+    NotApplicable,
+    Running,
+    /// no live watcher, but hc says the banto is in a turn (working, blocked): the watcher ends when it wakes the banto,
+    /// and the Stop of that turn starts it again, so this is not a fault
+    InTurn,
+    Down(WatcherDown),
+}
+
+/// Why no live watcher holds `locks/watch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WatcherDown {
+    NoLock,
+    NoPid,
+    DeadPid,
+    NotWatcher,
+}
+
+impl WatcherDown {
+    fn label(self) -> &'static str {
+        match self {
+            Self::NoLock => "no lock file",
+            Self::NoPid => "the lock has no pid",
+            Self::DeadPid => "the pid in the lock is dead",
+            Self::NotWatcher => "the pid in the lock is not a watcher",
+        }
+    }
+
+    /// The line of `status` and the text of the `doctor` warning (it ends with the fix).
+    pub fn line(self) -> String {
+        format!(
+            "Watcher down: no live {BIN} hook watch for the terminal banto ({}), so the banto is not woken while idle (messages wait for its next turn). Fix: end one banto turn (the Stop hook starts the watcher again)",
+            self.label()
+        )
+    }
+}
+
+/// Reads the state of the terminal banto's watcher from the ledger (registered, SDK), the lock `locks/watch` and, when
+/// no live watcher holds it, the banto terminal's state from hc (`hc`: None when hc is not to be called, as with
+/// `status --no-hc`; then an unknown state counts as idle).
+pub fn watcher_state(conn: &Connection, root: &Path, hc: Option<&Path>) -> Res<WatcherState> {
+    let Some(term) = context::banto_term(conn)? else {
+        return Ok(WatcherState::NotApplicable);
+    };
+    if crate::ask::banto_is_sdk(conn)? {
+        return Ok(WatcherState::NotApplicable);
+    }
+    let path = lock_path(root);
+    let down = match lock_pid(&path) {
+        _ if !path.exists() => WatcherDown::NoLock,
+        None => WatcherDown::NoPid,
+        Some(pid) if !crate::sys::pid_alive(i64::from(pid)) => WatcherDown::DeadPid,
+        Some(pid) if !is_watch_pid(pid) => WatcherDown::NotWatcher,
+        Some(_) => return Ok(WatcherState::Running),
+    };
+    let agent = context::banto_pid(conn)?;
+    let peer = hc.and_then(|p| hc::get_peer(p, &term, agent));
+    Ok(match peer {
+        Some(Peer::Working | Peer::Blocked) => WatcherState::InTurn,
+        Some(Peer::Idle | Peer::Done | Peer::Other | Peer::Gone | Peer::Dead) | None => {
+            WatcherState::Down(down)
+        }
+    })
 }
 
 /// Takes the lock (an old watcher is stopped). None when it cannot.

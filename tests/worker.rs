@@ -5175,6 +5175,76 @@ fn old_hc_read_does_not_overwrite_newer_gone() {
     assert_eq!(stop_told_notes(&s), 1);
 }
 
+/// Two hc reads whose calls overlap: wait A asks hc after wait B, but hc answers A with the state from before the
+/// worker went away (A's get read it before the end, B's after it). The ask times do not order such reads; the time of
+/// the state does. Here A asks only after B stored gone and told it, and hc gives A the old working with its old time
+/// (the status file from before the end, put back). A's old answer does not overwrite the newer gone (the status and
+/// its time stay), so A does not tell the same stop again: it returns on a later message, and the ledger has one
+/// stop-told note.
+#[test]
+fn later_ask_answered_with_older_state_does_not_overwrite_gone() {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", "working");
+    let ask_hold = s.dir.join("ask-hold");
+    let read_hold = s.dir.join("read-hold");
+    let (mut a, tell_hold, ready) = held_lead_wait_with(&s, "late", "60", |c| {
+        c.env(names::env_var(names::DEV_WAIT_ASK_HOLD), &ask_hold)
+            .env(names::env_var(names::DEV_WAIT_READ_HOLD), &read_hold);
+    });
+    fs::remove_file(&tell_hold).unwrap();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the wait began its rereads"
+    );
+    let held = |h: &PathBuf, what: &str| {
+        fs::write(h, "").unwrap();
+        let r = h.with_extension("ready");
+        assert!(
+            s.wait_until(Duration::from_secs(10), || r.exists()),
+            "{what}"
+        );
+    };
+    held(&ask_hold, "A stopped before its ask");
+    // the worker goes away; B reads it, stores gone and tells it
+    let status = s.dir.join("hc-status/bnt-demox-t1");
+    let working = s.dir.join("old-working");
+    let finished = s.dir.join("old-finished");
+    fs::rename(&status, &working).unwrap();
+    s.set_status("bnt-demox-t1", "finished");
+    let out = bare_wait(&s, None).expect("B tells the stop");
+    assert!(is_gone_notice(&out), "{out}");
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    let gone_at = status_at(&s);
+    // A asks now, and hc answers with the state from before the end (a rename keeps the file's time)
+    fs::rename(&status, &finished).unwrap();
+    fs::rename(&working, &status).unwrap();
+    fs::write(&read_hold, "").unwrap();
+    fs::remove_file(&ask_hold).unwrap();
+    let r = read_hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || r.exists()),
+        "A asked and got working"
+    );
+    fs::rename(&finished, &status).unwrap();
+    fs::remove_file(&read_hold).unwrap();
+    let stored = read_hold.with_extension("stored");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || stored.exists()),
+        "A stored its old answer"
+    );
+    assert_eq!(s.term_status("bnt-demox-t1").as_deref(), Some("gone"));
+    assert_eq!(status_at(&s), gone_at);
+    let mut c = s.banto();
+    s.wire(&mut c);
+    run(c.args(["post", "request", JOB]), Some("a note")).ok();
+    let o = a.wait_for(Duration::from_secs(30)).expect("A ends");
+    o.ok();
+    assert!(o.stdout.starts_with("Got: 1 unread"), "{}", o.stdout);
+    assert!(!tells_gone(&o.stdout), "{}", o.stdout);
+    assert_eq!(stop_told_notes(&s), 1);
+}
+
 /// The reverse order: wait A asks hc and gets working, the worker goes away, wait B asks and gets gone, then A stores
 /// its older answer before B stores its newer one. B's gone still lands (the stored time is the ask time of the value,
 /// so the newer ask wins in either order), B tells the end once, and A does not tell it again: A stops before its next

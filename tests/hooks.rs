@@ -1288,6 +1288,57 @@ fn child_claude_resume_or_clear_cannot_steal_banto_session() {
     }
 }
 
+/// The stable mark of the status line for a terminal banto with no live watcher
+const WATCHER_DOWN: &str = "Watcher down";
+
+/// A pid no process has (above every pid limit)
+const DEAD_PID: &str = "2147483646";
+
+fn put_watch_lock(s: &Sandbox, line: &str) {
+    let dir = s.root().join(names::LOCKS_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("watch"), format!("{line}\n")).unwrap();
+}
+
+/// `bnt status` of the banto with the fake hc
+fn status_text_hc(s: &Sandbox) -> String {
+    let o = run(s.with_hc(&mut s.banto()).arg("status"), None);
+    o.ok();
+    o.stdout
+}
+
+/// An idle terminal banto whose watch lock holds a dead pid shows the down line in status; a live watcher clears it
+#[test]
+fn status_shows_dead_banto_watcher() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(BANTO_TERM, "idle");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(status_text_hc(&s).contains(WATCHER_DOWN));
+    let w = watch(&s);
+    assert!(s.wait_until(Duration::from_secs(3), || lock_pid(&s) == Some(w.pid())));
+    assert!(!status_text_hc(&s).contains(WATCHER_DOWN));
+}
+
+/// A banto in a turn has no watcher on purpose (the watcher ended when it woke the banto): no down line
+#[test]
+fn status_shows_no_watcher_line_while_banto_works() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(BANTO_TERM, "working");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(!status_text_hc(&s).contains(WATCHER_DOWN));
+}
+
+/// With no banto registered there is no watcher to miss
+#[test]
+fn status_shows_no_watcher_line_without_banto() {
+    let s = Sandbox::new();
+    s.seed_job(JOB, "active");
+    put_watch_lock(&s, DEAD_PID);
+    assert!(!status_text(&s).contains(WATCHER_DOWN));
+}
+
 /// A watcher that ended silently because its session_id differs from the banto's stays in events and shows in status.
 /// It goes away after register again
 #[test]
@@ -3471,4 +3522,248 @@ fn backlog_unhold_before_release_does_not_wake() {
     let mut w = watch(&s);
     assert_watch_stays_quiet(&s, &mut w, "the hold was removed");
     assert_eq!(backlog_events(&s, "backlog-hold-released"), 0);
+}
+
+// ---- the ui role runs keep, drop, hold and unhold ------------------------------------------------
+
+/// The UI terminal (only BANTO_ROLE=ui; no BANTO_JOB, no HC_TERMINAL_ID)
+fn ui(s: &Sandbox) -> std::process::Command {
+    let mut c = s.cmd();
+    c.env(names::env_var("ROLE"), "ui");
+    c
+}
+
+/// The state of backlog item `id` read back from backlog list --all --json
+fn backlog_item(s: &Sandbox, id: i64) -> Value {
+    let o = run(s.banto().args(["backlog", "list", "--all", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    v["backlog"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("B{id} not in {v}"))
+}
+
+/// The actors of the backlog events with op `op`
+fn backlog_actors(s: &Sandbox, op: &str) -> Vec<String> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT actor FROM events WHERE ev='backlog' AND json_extract(data, '$.op')=?1 ORDER BY rowid")
+        .unwrap();
+    st.query_map([op], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// From the ui terminal, keep and drop write the item (the actor is ui), and hold with an after: reason then unhold
+/// both exit 0
+#[test]
+fn ui_keeps_drops_holds_and_unholds_backlog_items() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "one"]), None).ok();
+    run(s.banto().args(["backlog", "add", "two"]), None).ok();
+    // an unseen item (as a final's next candidate leaves it) for keep to change
+    s.db()
+        .execute("UPDATE backlog SET state='new' WHERE id=1", [])
+        .unwrap();
+
+    run(ui(&s).args(["backlog", "keep", "B1"]), None).ok();
+    assert_eq!(backlog_item(&s, 1)["state"], "kept");
+    assert_eq!(backlog_actors(&s, "backlog-keep"), ["ui"]);
+
+    let reason = format!("after:{JOB} wait");
+    run(
+        ui(&s).args(["backlog", "hold", "B1", "--reason", &reason]),
+        None,
+    )
+    .ok();
+    assert_eq!(backlog_item(&s, 1)["hold_reason"], reason.as_str());
+    run(ui(&s).args(["backlog", "unhold", "B1"]), None).ok();
+    assert_eq!(backlog_item(&s, 1)["hold_reason"], Value::Null);
+
+    run(ui(&s).args(["backlog", "drop", "B2", "--why", "x"]), None).ok();
+    assert_eq!(backlog_item(&s, 2)["state"], "dropped");
+    assert_eq!(backlog_actors(&s, "backlog-drop"), ["ui"]);
+}
+
+/// close stays the banto's: from the ui terminal it is a context refusal and the item stays open
+#[test]
+fn ui_cannot_close_a_backlog_item() {
+    let s = Sandbox::seeded();
+    run(s.banto().args(["backlog", "add", "one"]), None).ok();
+    run(ui(&s).args(["backlog", "close", "B1", "--why", "x"]), None).fails(3);
+    assert_eq!(backlog_item(&s, 1)["state"], "kept");
+}
+
+/// The SDK tick wakes the banto for a released hold while the watcher of the terminal banto is between its read of the
+/// reasons and its marks, and the banto is a terminal one again by the time the watcher marks: the watcher reads the
+/// hold again inside its write, finds it woken for, and gives no second wake
+#[test]
+fn watch_does_not_wake_again_for_a_backlog_hold_the_tick_woke_for() {
+    let s = Sandbox::seeded();
+    s.hc();
+    backlog_held(&s, "read the notes", "until:2000-01-01 later");
+    let hold = s.dir.join("watch-mark-hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = watch_cmd(&s, BANTO_TERM);
+    c.env(names::env_var(names::DEV), "1")
+        .env(names::env_var(names::DEV_WATCH_MARK_HOLD), &hold);
+    let mut w = Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None));
+    let ready = hold.with_extension("ready");
+    assert!(
+        s.wait_until(Duration::from_secs(10), || ready.exists()),
+        "the watcher read the hold as due"
+    );
+    // the banto runs on the Agent SDK for a while: its tick wakes it for the hold and marks it
+    let h = common::fakehost::FakeHost::start(true);
+    s.db()
+        .execute(
+            "INSERT INTO convs(session_id, term, job, role, surface, epoch, cwd, sock)
+             VALUES (?1, ?2, NULL, 'banto', 'sdk', 1, '/work', ?3)",
+            rusqlite::params![SDK_SID, SDK_TERM, h.path.to_string_lossy()],
+        )
+        .unwrap();
+    run(
+        s.cmd().args([
+            "sdk",
+            "claim",
+            SDK_TERM,
+            "--epoch",
+            "1",
+            "--pid",
+            &std::process::id().to_string(),
+            "--cc-version",
+            "9.9.9",
+        ]),
+        None,
+    )
+    .ok();
+    let before = h.inputs().len();
+    run(
+        s.cmd().args(["sdk", "tick", SDK_TERM, "--epoch", "1"]),
+        None,
+    )
+    .ok();
+    let texts: Vec<String> = h.inputs()[before..]
+        .iter()
+        .map(|i| i["text"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        texts.len() == 1 && texts[0].contains("backlog B1 read the notes"),
+        "{texts:?}"
+    );
+    // its conversation ends: the banto is not an SDK one any more when the watcher goes on
+    s.db()
+        .execute(
+            "UPDATE convs SET state='closed' WHERE session_id=?1",
+            [SDK_SID],
+        )
+        .unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    // the claim moved the banto's registration to the SDK terminal, so the watcher ends quietly after its check
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .expect("the watcher ends");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(!o.stderr.contains("backlog B1"), "{}", o.stderr);
+    assert_eq!(backlog_events(&s, "backlog-hold-woken"), 1);
+}
+
+// ---- the queue hold whose after: job ended without success: stays held, wakes the banto once ----------------------
+
+/// Queues q1 and holds it until JOB finishes
+fn queue_held_after_job(s: &Sandbox) {
+    queue_add(s, "qa");
+    run(
+        s.banto().args([
+            "queue",
+            "hold",
+            "1",
+            "--reason",
+            &format!("after:{JOB} then go"),
+        ]),
+        None,
+    )
+    .ok();
+}
+
+/// Whether q1 is still in effect held (`queue list --json`)
+fn q1_hold_effective(s: &Sandbox) -> Value {
+    let o = run(s.banto().args(["queue", "list", "--json"]), None);
+    o.ok();
+    let v: Value = serde_json::from_str(&o.stdout).unwrap();
+    v["queue"][0]["hold_effective"].clone()
+}
+
+/// A queue hold whose after: job was aborted: the watcher wakes the banto once with the item and how the job ended,
+/// the item stays held and not started, and the next watcher stays quiet
+#[test]
+fn watch_wakes_once_for_a_queue_hold_whose_job_was_aborted() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_held_after_job(&s);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='abort' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes once the job ended");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("queue q1 "), "{}", o.stderr);
+    assert!(
+        o.stderr.contains(&format!("{JOB} (done, abort)")),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(q1_hold_effective(&s), json!(true));
+    assert_eq!(backlog_events(&s, "queue-hold-ended-woken"), 1);
+    assert_eq!(backlog_events(&s, "queue-after-released"), 0);
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the same hold woke the banto already");
+    assert_eq!(backlog_events(&s, "queue-hold-ended-woken"), 1);
+    assert_eq!(q1_hold_effective(&s), json!(true));
+}
+
+/// Holding the item again with a new reason re-arms the wake: when the new hold's after: job also ended without
+/// success, the banto is woken again
+#[test]
+fn queue_hold_again_rearms_the_ended_wake() {
+    let s = Sandbox::seeded();
+    s.hc();
+    queue_held_after_job(&s);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='failure' WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes for the first hold");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    run(s.banto().args(["queue", "unhold", "1"]), None).ok();
+    run(
+        s.banto().args([
+            "queue",
+            "hold",
+            "1",
+            "--reason",
+            &format!("after:{JOB} try again"),
+        ]),
+        None,
+    )
+    .ok();
+    let o = watch(&s)
+        .wait_for(Duration::from_secs(5))
+        .expect("wakes for the new hold");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("try again"), "{}", o.stderr);
+    assert_eq!(backlog_events(&s, "queue-hold-ended-woken"), 2);
 }

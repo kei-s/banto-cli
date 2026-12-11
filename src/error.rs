@@ -192,6 +192,12 @@ pub enum Reason {
     WaitChoice,
     /// `post rework`: the limit of answers to questions and instructions before the report is reached. exit 5
     AnswerLimit,
+    /// A job name or short name that matches no job (`reopen`, and every command that resolves a job). exit 2
+    NoJob,
+    /// `reopen`: the agent of the lead runs (its terminal is live and its SDK conversation has not ended). exit 4
+    LeadAlive,
+    /// `reopen`: hc does not answer, so bnt cannot tell whether the lead runs. exit 13
+    LeadUnknown,
     // The words of failures that carry no reason, from the exit code (`Fail::reason`).
     Usage,
     Context,
@@ -239,6 +245,9 @@ impl Reason {
             Reason::UiGrant => "ui-grant",
             Reason::WaitChoice => "wait-choice",
             Reason::AnswerLimit => "answer-limit",
+            Reason::NoJob => "no-job",
+            Reason::LeadAlive => "lead-alive",
+            Reason::LeadUnknown => "lead-unknown",
             Reason::Usage => "usage",
             Reason::Context => "context",
             Reason::Guard => "guard",

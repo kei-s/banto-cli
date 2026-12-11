@@ -3025,6 +3025,149 @@ fn queue_add_and_start_from_queue_keep_mcp() {
     assert!(!mcp_marked(&s, &s.job_name("qb-x")));
 }
 
+/// Queues a scratch item of project proj with the given extra arguments (before the start arguments)
+fn queue_proj(s: &Sandbox, extra: &[&str], short: &str, body: &str) {
+    run(
+        fore(s).args(["queue", "add"]).args(extra).args([
+            "--project",
+            "proj",
+            "--kind",
+            "scratch",
+            short,
+            &format!("{short}-x"),
+        ]),
+        Some(body),
+    )
+    .ok();
+}
+
+/// An item queued to close B1 is stale once another job that closed B1 ended with success: start --from-queue refuses
+/// (exit 12, no launch) and names that job, queue list marks it, and --checked starts it anyway and records that
+#[test]
+fn start_from_queue_stops_when_a_job_closed_its_backlog_since_queued() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "a fix to make"]), None).ok();
+    queue_proj(&s, &["--closes", "B1"], "qa", "make the fix\n");
+    // the same fix queued again; the job started from it closes B1
+    queue_proj(&s, &["--closes", "B1"], "qb", "make the fix again\n");
+    s.db()
+        .execute("UPDATE queue SET started=?1 WHERE id=2", [JOB])
+        .unwrap();
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    )
+    .ok();
+
+    let l = run(fore(&s).args(["queue", "list"]), None);
+    l.ok();
+    let line = l
+        .stdout
+        .lines()
+        .find(|x| x.starts_with("1 "))
+        .unwrap_or_else(|| panic!("{}", l.stdout));
+    assert!(line.contains(JOB), "{line}");
+
+    let o = run(fore(&s).args(["start", "--from-queue", "1"]), None);
+    o.fails(12);
+    assert!(o.stdout.contains(JOB), "{}", o.stdout);
+    assert!(no_launch(&s));
+    let started: Option<String> = s
+        .db()
+        .query_row("SELECT started FROM queue WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(started, None);
+
+    run(
+        fore(&s).args(["start", "--from-queue", "1", "--checked"]),
+        None,
+    )
+    .ok();
+    let job = s.job_name("qa-x");
+    let n: i64 = s
+        .db()
+        .query_row(
+            "SELECT count(*) FROM events WHERE job=?1 AND ev='queue' AND json_extract(data, '$.op')='checked'",
+            [&job],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// A job named in the item's after: is waited for on purpose: once it ends with success the item starts, even though its
+/// text names that job
+#[test]
+fn start_from_queue_goes_through_after_the_job_it_waited_for() {
+    let s = seeded_lc("proj");
+    queue_proj(
+        &s,
+        &["--after", JOB],
+        "qa",
+        &format!("follow up on {JOB}\n"),
+    );
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("done\n"),
+    )
+    .ok();
+    run(fore(&s).args(["start", "--from-queue", "1"]), None).ok();
+    s.job_name("qa-x");
+}
+
+/// The line of backlog item `b` in `backlog list`
+fn backlog_line(s: &Sandbox, b: &str) -> String {
+    let l = run(fore(s).args(["backlog", "list"]), None);
+    l.ok();
+    l.stdout
+        .lines()
+        .find(|x| x.starts_with(&format!("{b} ")))
+        .unwrap_or_else(|| panic!("{}", l.stdout))
+        .to_string()
+}
+
+/// A job whose request names B1 (not tied with --closes) ends with success: finish and the info to the banto give the
+/// close command for B1, backlog list marks it with the job, and B1 stays open
+#[test]
+fn finish_success_shows_backlog_items_the_job_names() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "a fix to make"]), None).ok();
+    post_request(&s, "make the fix of B1\n");
+    run(herd(&s).args(["inbox"]), None).ok();
+    let o = run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    );
+    o.ok();
+    let close = format!("bnt backlog close B1 --why 'done in {JOB}'");
+    assert!(o.stdout.contains(&close), "{}", o.stdout);
+    let i = run(fore(&s).args(["inbox"]), None);
+    i.ok();
+    assert!(i.stdout.contains(&close), "{}", i.stdout);
+    let line = backlog_line(&s, "B1");
+    assert!(line.contains(&format!("maybe-done={JOB}")), "{line}");
+    assert!(line.contains(" kept "), "{line}");
+}
+
+/// Of two items the job names, the one added before it ended is marked and the one added after it ended is not
+#[test]
+fn backlog_item_added_after_the_job_ended_is_not_maybe_done() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "first fix"]), None).ok();
+    post_request(&s, "make the fixes of B1 and B2\n");
+    run(herd(&s).args(["inbox"]), None).ok();
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    )
+    .ok();
+    run(fore(&s).args(["backlog", "add", "second fix"]), None).ok();
+    let b1 = backlog_line(&s, "B1");
+    assert!(b1.contains(&format!("maybe-done={JOB}")), "{b1}");
+    let b2 = backlog_line(&s, "B2");
+    assert!(!b2.contains("maybe-done="), "{b2}");
+}
+
 #[test]
 fn queue_add_external_file_is_wrapped_after_body_through_start_from_queue() {
     // pasted text is wrapped when queued and goes after the job text; the body of the request of start --from-queue has
@@ -4756,4 +4899,110 @@ fn every_state_and_command_gives_its_exit() {
         rows.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Sets the PR URL of a job (as pr create stores it).
+fn set_pr(s: &Sandbox, job: &str, url: &str) {
+    s.db()
+        .execute(
+            "UPDATE jobs SET pr_url=?1 WHERE name=?2",
+            rusqlite::params![url, job],
+        )
+        .unwrap();
+}
+
+/// The after: hold reason that queue add or queue hold stored for a queue ID (the last one).
+fn hold_reason_of(s: &Sandbox, id: i64) -> String {
+    s.db()
+        .query_row(
+            "SELECT json_extract(data, '$.reason') FROM events WHERE ev='queue' AND json_extract(data, '$.op')='hold' AND json_extract(data, '$.id')=?1 ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn queue_add_after_pr_number_resolves_to_the_job_of_that_pr() {
+    let s = seeded_lc("none");
+    set_pr(&s, JOB, "https://github.com/o/a/pull/127");
+    qadd_after(&s, "#127", "qb").ok();
+    let why = hold_reason_of(&s, 1);
+    assert!(why.starts_with(&format!("after:{JOB} ")), "{why}");
+    run(qfore(&s).args(["queue", "next"]), None).fails(12);
+    run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("closing\n"),
+    )
+    .ok();
+    let o = run(qfore(&s).args(["queue", "next"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Can start: 1 "), "{}", o.stdout);
+}
+
+#[test]
+fn queue_add_after_unknown_pr_number_is_refused_and_not_queued() {
+    let s = seeded_lc("none");
+    set_pr(&s, JOB, "https://github.com/o/a/pull/127");
+    qadd_after(&s, "#128", "qb").fails(2);
+    qadd_after(&s, "#12x", "qc").fails(2);
+    assert_eq!(queue_rows(&s), 0);
+}
+
+/// queue add --after with a project of its own.
+fn qadd_after_in(s: &Sandbox, project: &str, after: &str, short: &str) -> Out {
+    let theme = format!("{short}-theme");
+    run(
+        qfore(s).args([
+            "queue",
+            "add",
+            "--after",
+            after,
+            "--project",
+            project,
+            "--kind",
+            "scratch",
+            short,
+            &theme,
+        ]),
+        Some("a job to queue\n"),
+    )
+}
+
+#[test]
+fn queue_after_pr_number_in_two_repos_takes_the_item_project_repo() {
+    let s = seeded_lc("none");
+    let other = "20261116-other-q";
+    run(
+        s.dev().args([
+            "dev",
+            "seed-job",
+            other,
+            "--short",
+            "othq",
+            "--project",
+            "other",
+        ]),
+        None,
+    )
+    .ok();
+    set_pr(&s, JOB, "https://github.com/o/a/pull/127");
+    set_pr(&s, other, "https://github.com/o/b/pull/127");
+    qadd_after_in(&s, "other", "#127", "qb").ok();
+    let why = hold_reason_of(&s, 1);
+    assert!(why.starts_with(&format!("after:{other} ")), "{why}");
+    // a project with no job of its own does not decide it: refused, nothing queued
+    let o = qadd_after_in(&s, "third", "#127", "qc");
+    o.fails(2);
+    assert!(
+        o.stderr.contains(JOB) && o.stderr.contains(other),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(queue_rows(&s), 1);
+    // queue hold reads the project of the held item
+    qadd(&s, "qd");
+    qhold(&s, "2", "after:#127 wait");
+    let why = hold_reason_of(&s, 2);
+    assert!(why.starts_with(&format!("after:{JOB} ")), "{why}");
 }

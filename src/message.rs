@@ -673,14 +673,24 @@ pub fn resolve_job(conn: &Connection, arg: &str) -> Res<JobRow> {
                     ))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
-            Err(Fail::usage(
-                format!("job {arg} is not unique"),
+            let f = Fail::usage(
+                if found.is_empty() {
+                    format!("no job {arg}")
+                } else {
+                    format!("job {arg} is not unique")
+                },
                 if cands.is_empty() {
                     format!("no running job (check with {BIN} status)")
                 } else {
                     format!("candidates: {}", cands.join(", "))
                 },
-            ))
+            );
+            // no job at all has that name (more than one open job with that short name is a plain usage error)
+            Err(if found.is_empty() {
+                f.with_reason(crate::error::Reason::NoJob)
+            } else {
+                f
+            })
         }
     }
 }
@@ -1050,8 +1060,7 @@ pub fn post_as_lead(
                             recipient: "banto".into(),
                             state: JobState::AwaitingFinal,
                             notes: vec![],
-                            next: "end the turn (wait for an answer or request from the banto)"
-                                .into(),
+                            next: lead_post_step(kind, JobState::AwaitingFinal),
                         });
                     }
                     return Err(transition_fail(
@@ -1120,8 +1129,32 @@ pub fn post_as_lead(
         recipient: "banto".into(),
         state,
         notes: vec![],
-        next: "end the turn".into(),
+        next: lead_post_step(kind, state),
     })
+}
+
+/// The lead's step after it posted a `kind` to the banto (the job now in `state`). A final (awaiting-final): wait in the
+/// background for the banto's answer or request. A question: wait in the background for the answer and the workers
+/// (questions also come while workers run). Any other kind: the lead goes on, so the turn may end.
+fn lead_post_step(kind: MessageKind, state: JobState) -> String {
+    let end = || "end the turn".to_string();
+    match kind {
+        MessageKind::Final if state == JobState::AwaitingFinal => format!(
+            "{} (it returns on an answer or request from the banto)",
+            crate::wait::bg_step("--message")
+        ),
+        MessageKind::Question => format!(
+            "{} (it returns on the banto's answer or on the workers)",
+            crate::wait::bg_step("")
+        ),
+        MessageKind::Final
+        | MessageKind::Info
+        | MessageKind::Answer
+        | MessageKind::Request
+        | MessageKind::Stop
+        | MessageKind::Report
+        | MessageKind::Rework => end(),
+    }
 }
 
 /// Reads `--choice 1=2,2=1`.
@@ -2140,13 +2173,47 @@ pub fn render_header(m: &MessageRow) -> String {
     h
 }
 
-fn render_for_inbox(m: &MessageRow) -> String {
+/// The stored `decisions` of an answer with `--choice` (`{"choice":{"1":2}}`, written by [`post_answer`]).
+#[derive(serde::Deserialize)]
+struct StoredChoice {
+    choice: BTreeMap<u32, u32>,
+}
+
+/// One line per chosen decision of an answer (`Chosen 1: <title> -> 2. <option>`), from the decisions of the question
+/// it answers, so a lead whose conversation was compacted can read the answer alone. A decision or option number that
+/// the question does not have gives no line (`post answer` checks them; this is display only).
+fn chosen_lines(conn: &Connection, m: &MessageRow) -> Res<Vec<String>> {
+    let (MessageKind::Answer, Some(stored), Some(orig)) = (m.kind, &m.decisions, m.ref_) else {
+        return Ok(Vec::new());
+    };
+    let choice = serde_json::from_str::<StoredChoice>(stored)?.choice;
+    let pts: Vec<decisions::Decision> = get_message(conn, orig)?
+        .and_then(|q| q.decisions)
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(choice
+        .iter()
+        .filter_map(|(n, k)| {
+            let p = pts.iter().find(|p| p.n == *n)?;
+            let opt = p.options.get((*k as usize).checked_sub(1)?)?;
+            Some(format!("Chosen {n}: {} -> {k}. {opt}", p.title))
+        })
+        .collect())
+}
+
+fn render_for_inbox(m: &MessageRow, chosen: &[String]) -> String {
     let mut s = render_header(m);
     s.push('\n');
     if let Some(p) = &m.decisions
         && m.kind == crate::message::MessageKind::Answer
     {
         s.push_str(&format!("Chosen: {p}\n"));
+        for l in chosen {
+            s.push_str(l);
+            s.push('\n');
+        }
     }
     let body = cut_at(&m.body, INBOX_ONE_MAX);
     s.push_str(body);
@@ -2187,7 +2254,7 @@ fn fit(conn: &Connection, role: &Role, unread: Vec<MessageRow>) -> Res<(Vec<Show
             let n = bundle_line(&m).len();
             (String::new(), n)
         } else {
-            let t = render_for_inbox(&m);
+            let t = render_for_inbox(&m, &chosen_lines(conn, &m)?);
             let n = t.len();
             (t, n)
         };

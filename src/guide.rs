@@ -244,6 +244,8 @@ pub fn help_phase(name: &str) -> String {
    No free slot: exit 12; wait for a running job to finish. Declaration overlaps between kind repo jobs are shown, not skipped
    (order with queue add --after)
 4. Start: {BIN} start --from-queue <ID> (starts with the queued args and job text, writes the started job name to the queue. Second time: exit 7)
+   If jobs of the project that ended with success since it was queued may have done it (list and next show {mark}<jobs>), it does not start (exit 12)
+   and names them: read them, then {BIN} queue cancel <ID> --reason '<why>', or start it anyway with --{checked} (recorded in events)
 5. Cancel: {BIN} queue cancel <ID> --reason '<why>' (only ones not started yet; the reason is required. Leaves list, next and start --from-queue,
    stays in list --all with the reason, recorded in events. Started or already cancelled: exit 7. To start again, queue it again with queue add)
 6. Hold: {BIN} queue hold <ID> [--reason '<why>'] (only jobs whose content depends on a decision. next skips it and the watcher does not wake for it;
@@ -254,7 +256,12 @@ pub fn help_phase(name: &str) -> String {
    it wakes again for the same item when the gate opens). When woken, check next and start.
 8. Backlog: {BIN} backlog add [--check --when <job>] [--reason '<why>'] '<title>' (next candidates and things to check later; see them with list.
    keep to keep, drop <B> --why to drop, close <B> --why to close). Link with --closes B1,B2 when queueing; they close when the started job finishes with success
-"
+   An open item that a job ended with success since it was added names as B<n> (in its title, a request or its queue item) without closing it stays open:
+   the job's finish info gives {BIN} backlog close B<n> --why 'done in <job>', and list shows {maybe}<jobs>. Read the job, then close it or leave it
+",
+            mark = names::DONE_SINCE_MARK,
+            maybe = names::BACKLOG_MAYBE_DONE_MARK,
+            checked = names::QUEUE_CHECKED_FLAG
         ),
         "worker" => format!(
             "\
@@ -436,7 +443,7 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
    Next candidates go in a \"{cands}\" section after the decisions and before \"{history}\" (optional, up to {cmax}. If none, \"- {cand_none}\"):
    under \"- <title>\", indented \"  - Why: …\" and \"  - Job: …\". Missing, too many or unknown lines: exit 2. When it passes, they go into the backlog as new
    (the same title of the same job is one item even if posted again). final-ready's next shows checks (B<n>) triggered by this job. Write the results in a decision or the history
-2. While waiting for final, do nothing (end the turn; the answer wakes you)
+2. While waiting for final, wait for the answer with {wait_msg} (when it returns with nothing to keep your prompt cache, run it again)
 3. Close as the answer says: cat notice.md | {BIN} finish done|hold --result success|failure|abort (success and failure warn on records not written)
    If it goes on (wait for the banto's next request), {BIN} finish wait. Waiting is allowed only after a start, request or answer
    with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission.
@@ -459,7 +466,8 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
             cmax = names::NEXT_CANDS_MAX,
             projects = names::PROJECTS_DIR,
             pitfalls = names::PROJECT_PITFALLS,
-            memory = names::PROJECT_MEMORY
+            memory = names::PROJECT_MEMORY,
+            wait_msg = wait::bg_form("wait --message")
         ),
         "stuck" => format!(
             "\
@@ -569,7 +577,7 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
         return Err(Fail::context(
             "no next step for the UI (ui)",
             format!(
-                "the {} role can only write {BIN} post answer (without --approve and --wait-ok). For the whole picture, {BIN} status --json",
+                "the {} role can only write {BIN} post answer (without --approve and --wait-ok), ask answer, pause, resume, {BIN} reopen <job> of a lead that does not run and {BIN} backlog keep, drop, hold and unhold. For the whole picture, {BIN} status --json",
                 context::UI
             ),
         ));
@@ -1366,12 +1374,15 @@ fn worker_peers(
         // for a conversation of an Agent SDK host, the state from convs (the host writes terms.status)
         let sdk_peer = l.read(|tx| crate::sdk::conv_peer(tx, &term))?;
         let agent = l.read(|tx| crate::context::term_pid(tx, &term))?;
-        let asked = crate::context::AskedAt::now();
-        let peer = sdk_peer.or_else(|| hc::get_peer(path, &term, agent));
+        let read = match sdk_peer {
+            Some(_) => None,
+            None => hc::get_state(path, &term, agent),
+        };
         // copy every state read, working included (the same as wait::peer_now; status_at keeps when it went back to idle)
-        if let Some(p) = peer.filter(|_| sdk_peer.is_none()) {
-            let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p, asked));
+        if let Some((p, at)) = read {
+            let _ = l.write_quiet(|tx| crate::deliver::store_status(tx, &term, p, at));
         }
+        let peer = sdk_peer.or(read.map(|(p, _)| p));
         match peer {
             Some(Peer::Gone) if awaited.is_some() => {
                 stopped.insert(key, WorkerStop::Gone);
@@ -2779,7 +2790,10 @@ fn lead_step(
             return Ok(Next::new(
                 "awaiting-final",
                 "waiting for the final answer",
-                "end the turn (the banto's answer wakes you)",
+                format!(
+                    "{} (it returns on the banto's answer or request)",
+                    wait::bg_step("--message")
+                ),
             )
             .help("finish"));
         }
@@ -2787,7 +2801,7 @@ fn lead_step(
             return Ok(Next::new(
                 "waiting",
                 "waiting",
-                "end the turn (the banto's request or answer makes it active again)",
+                format!("{} (it returns on the banto's request or answer, which makes the job active again)", wait::bg_step("--message")),
             )
             .help("finish"));
         }

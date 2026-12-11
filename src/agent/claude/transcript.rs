@@ -234,6 +234,8 @@ struct LogUsage {
     cache_creation_input_tokens: i64,
     #[serde(default)]
     cache_read_input_tokens: i64,
+    #[serde(default)]
+    output_tokens: i64,
     cache_creation: Option<LogCacheCreation>,
 }
 
@@ -298,7 +300,8 @@ fn last_tool(content: &Value) -> Option<String> {
 }
 
 /// The assistant turns of the main conversation (not subagents) in file order, one per message id (Claude Code writes
-/// one line per content block, each with the same usage). A turn's request is the last user line before it.
+/// one line per content block). The input and cache counts are those of the first line of the id; the output is the
+/// largest among its lines (it grows as the answer is written). A turn's request is the last user line before it.
 pub fn usage_turns(text: &str) -> Vec<UsageTurn> {
     let mut out: Vec<UsageTurn> = Vec::new();
     let mut last_id: Option<String> = None;
@@ -323,8 +326,13 @@ pub fn usage_turns(text: &str) -> Vec<UsageTurn> {
             continue;
         };
         if m.id.is_some() && m.id == last_id {
-            if let (Some(t), Some(tool)) = (out.last_mut(), last_tool(&m.content)) {
-                t.last_tool = Some(tool);
+            if let Some(t) = out.last_mut() {
+                if let Some(tool) = last_tool(&m.content) {
+                    t.last_tool = Some(tool);
+                }
+                if let Some(u) = &m.usage {
+                    t.output = t.output.max(u.output_tokens);
+                }
             }
             continue;
         }
@@ -346,6 +354,7 @@ pub fn usage_turns(text: &str) -> Vec<UsageTurn> {
             input: u.input_tokens,
             cache_write: u.cache_creation_input_tokens,
             cache_read: u.cache_read_input_tokens,
+            output: u.output_tokens,
             write_ttl: ttl,
             last_tool: last_tool(&m.content),
         });

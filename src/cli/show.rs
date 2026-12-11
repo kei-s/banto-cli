@@ -330,8 +330,15 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     };
     lap(&mut timing, "hc");
     let done_limit = if all { crate::jsonout::DONE_LIMIT } else { 0 };
-    let (s, paused, mut v, backlog, gate_waits) = l.read(|tx| {
+    // the banto's turn state when no watcher runs (one hc get, only then; none with --no-hc)
+    let watcher_hc = if no_hc {
+        None
+    } else {
+        crate::hc::hc_path(env).ok()
+    };
+    let (s, paused, mut v, backlog, gate_waits, watcher) = l.read(|tx| {
         let paused = crate::pause::get(tx)?;
+        let watcher = crate::hook::watcher_state(tx, &root, watcher_hc.as_deref())?;
         // moves refused at a gate and not run again yet
         let gate_waits = crate::loadgate::pending_refusals(tx, only.as_deref())?;
         let backlog = crate::backlog::counts(tx)?;
@@ -344,7 +351,7 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
         } else {
             None
         };
-        Ok((s, paused, v, backlog, gate_waits))
+        Ok((s, paused, v, backlog, gate_waits, watcher))
     })?;
     lap(&mut timing, "summary");
     // workers and reviewers left behind (banto only; None without a warning when hc does not answer; with --no-hc hc is
@@ -358,6 +365,8 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     if let Some(v) = v.as_mut() {
         crate::jsonout::mark_gone(v, &gone);
         v["hc_skipped"] = serde_json::json!(no_hc);
+        // the terminal banto's watcher: {"state": "running" | "in-turn" | "not-applicable"} or {"state": "down", "why": ...}
+        v["banto_watcher"] = serde_json::to_value(watcher)?;
         // the number of open backlog items
         v["backlog"] = backlog.json();
         v["stray_workers"] = serde_json::to_value(&strays)?;
@@ -377,6 +386,12 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
         return Ok(());
     }
     print!("{}", report::render_status(&s, a.has("brief")));
+    // a registration problem (banto_watch) has its own line and fix
+    if let crate::hook::WatcherState::Down(why) = watcher
+        && s.banto_watch.is_none()
+    {
+        println!("{}", why.line());
+    }
     println!(
         "{}",
         crate::slot::usage_line(&root, crate::slot::slots_of(env))?

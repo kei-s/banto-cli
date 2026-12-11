@@ -742,3 +742,55 @@ module SlotsChildOutlives {
     PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = true,
     LAND_HANDS_BACK = false).*
 }
+
+// The traces that tests/spec_slots.rs replays against src/slotq.rs with quint-connect (`quint run --mbt`;
+// docs/decisions/20261210-slots-trace-kinds.md). Not an instance of spec/expect.txt: it only takes some actions of
+// Slots, under names of its own (the replay reads mbt::actionTaken, so each step must be one named action):
+// three parties of the kinds slot, verify and land (picked at init), two slots; no deaths, load, pause or starts;
+// MISS = 3 so that a reservation can run out.
+module SlotsTrace {
+  import Slots(P = 1.to(3), KINDS = Set("slot", "verify", "land"), N = 2, DEATHS = 0, MISS = 3,
+    LOADS = 0, PAUSES = 0, STARTS = 0, K_STEP = -1,
+    NO_FLOCK = false, NO_QUEUE_CHECK = false, NO_EXPIRY = false, DEAD_STEP = false, PAUSE_IGNORED = false,
+    PAUSE_BLOCKS_WORKER = false, NO_GATE_WAKE = false, CHILD_OUTLIVES = false,
+    LAND_HANDS_BACK = false).*
+
+  // the replay reads the kinds from this pick
+  action traceInit = {
+    nondet kinds = setOfMaps(P, KINDS).oneOf()
+    initWith(kinds)
+  }
+  action join(x: int): bool = all { Join(x), age' = age }
+  // bnt slot's loop takes a slot, or the verify child takes one (of a verify or a land)
+  action take(x: int): bool = all { Take(x), age' = age }
+  // a round of the queue that changes no process: it moves the queue on (advance) and keeps x as it is (Slots leaves
+  // these rounds out, as they change nothing that Slots checks)
+  action round(x: int): bool = all {
+    advance(x, qAdv(x), alive.get(x), keep.get(x) and qAdv(x) != "res", false),
+    want' = want, kind' = kind, proc' = proc, slot' = slot, row' = row, owner' = owner, tried' = tried, gated' = gated,
+    badOrder' = badOrder, age' = age, keepCounts, keepEnv, keepHeld,
+  }
+  // Seat::take in the loop of bnt slot when the queue does not admit x or no slot is free: it takes none
+  action refused(x: int): bool = all { proc.get(x) == "queue", kind.get(x) == "slot", not(canTake(x)), round(x) }
+  // Seat::reserved in the loop of bnt wait --verify or of bnt land, when x has no reservation
+  action unreserved(x: int): bool = all {
+    proc.get(x) == "queue", kind.get(x) == "verify" or kind.get(x) == "land", qAdv(x) != "res", round(x),
+  }
+  action reserved(x: int): bool = all { Reserved(x), age' = age }
+  action landRun(x: int): bool = all { LandRun(x), age' = age }
+  // bnt verify: the queue admits it (slotq::may_take), and its child starts
+  action verifyStart(x: int): bool = all { admits(x), VerifyStart(x), age' = age }
+  // bnt verify: the queue does not admit it, and the step goes back to todo
+  action verifyRefused(x: int): bool = all { not(admits(x)), VerifyStart(x), age' = age }
+  action childBusy(x: int): bool = all { ChildBusy(x), age' = age }
+  action waitLimit(x: int): bool = all { WaitLimit(x), age' = age }
+  action finish(x: int): bool = all { Finish(x), age' = age }
+  action expire(x: int): bool = all { Expire(x), age' = age }
+  action traceStep = {
+    nondet x = P.oneOf()
+    any {
+      join(x), take(x), refused(x), unreserved(x), reserved(x), landRun(x), verifyStart(x), verifyRefused(x),
+      childBusy(x), waitLimit(x), finish(x), expire(x),
+    }
+  }
+}

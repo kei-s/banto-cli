@@ -149,6 +149,26 @@ fn dedup_same_body_unread_within_60s() {
     assert_ne!(d.message_id(), c.message_id());
 }
 
+/// After a question, the lead's next step is the background wait (it returns on the answer); after an info it is not.
+#[test]
+fn post_question_gives_the_background_wait() {
+    let s = Sandbox::seeded();
+    let next = |o: &Out| {
+        o.stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("Next: "))
+            .unwrap_or_else(|| panic!("no Next line: {}", o.stdout))
+            .to_string()
+    };
+    let wait = format!("{BIN} wait --timeout 1800");
+    let o = post_lead(&s, "question", &decisions_body(1, false));
+    o.ok();
+    assert!(next(&o).contains(&wait), "{}", o.stdout);
+    let o = post_wake_info(&s, "a note");
+    o.ok();
+    assert!(!next(&o).contains(&format!("{BIN} wait")), "{}", o.stdout);
+}
+
 /// While awaiting final, reading the answer to a question (not to the final) moves nothing: the job stays awaiting final
 /// and no transition is written.
 #[test]
@@ -384,6 +404,31 @@ fn second_answer_same_is_rerun_different_is_exit_7() {
         "{}",
         c.stderr
     );
+}
+
+/// After compaction a lead reads the answer alone: the inbox shows the title and the option text of each choice.
+#[test]
+fn inbox_shows_chosen_titles_and_options() {
+    let s = Sandbox::seeded();
+    let body = "Background\n\n\
+## Decision 1: Which cache to keep\n- Decide: what\n- Options: Drop the cache / Keep the warm cache\n- Recommend: Drop the cache\n- Why: fast\n- If not chosen: go with Drop the cache\n\n\
+## Decision 2: How to name the flag\n- Decide: what\n- Options: Use rewait / Use again\n- Recommend: Use again\n- Why: clear\n- If not chosen: go with Use again\n";
+    let q = post_lead(&s, "question", body).message_id();
+    run(
+        s.banto()
+            .args(["post", "answer", &q.to_string(), "--choice", "1=2,2=1"]),
+        Some("ok"),
+    )
+    .ok();
+    let o = lead_inbox(&s);
+    for want in [
+        "Which cache to keep",
+        "Keep the warm cache",
+        "How to name the flag",
+        "Use rewait",
+    ] {
+        assert!(o.stdout.contains(want), "{want}: {}", o.stdout);
+    }
 }
 
 #[test]
@@ -1034,7 +1079,7 @@ fn ui_is_refused_for_other_writes_and_inbox() {
         o.fails(3);
         assert!(
             o.stderr.contains(
-                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, pause and resume"
+                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, pause, resume, bnt reopen <job> (a lead that does not run) and bnt backlog keep, drop, hold and unhold"
             ),
             "{args:?}: {}",
             o.stderr

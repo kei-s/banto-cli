@@ -54,7 +54,18 @@ pub(super) fn cmd_start(rest: &[String], env: &Env) -> Res<()> {
     // not take it)
     let force_arg = format!("--{}", names::FORCE_FLAG);
     let force = rest.contains(&force_arg);
-    let rest: Vec<String> = rest.iter().filter(|x| **x != force_arg).cloned().collect();
+    // --checked (start --from-queue only: start past the jobs that may have done the item) is taken out the same way
+    let checked_arg = format!("--{}", names::QUEUE_CHECKED_FLAG);
+    let checked = if rest.contains(&checked_arg) {
+        DoneCheck::Checked
+    } else {
+        DoneCheck::Stop
+    };
+    let rest: Vec<String> = rest
+        .iter()
+        .filter(|x| **x != force_arg && **x != checked_arg)
+        .cloned()
+        .collect();
     // --external-file (pasted text) is taken out before start parses its arguments, and read and wrapped before the ledger
     // is opened
     let (external, rest) = split_external_file(&rest, &usage)?;
@@ -86,7 +97,13 @@ pub(super) fn cmd_start(rest: &[String], env: &Env) -> Res<()> {
         ));
     }
     let from = match from_queue {
-        Some(id) => StartFrom::Queue(id),
+        Some(id) => StartFrom::Queue(id, checked),
+        None if checked == DoneCheck::Checked => {
+            return Err(Fail::usage(
+                format!("{checked_arg} is only for start --from-queue <ID>"),
+                usage,
+            ));
+        }
         None => {
             let mut sa = parse_start(rest)?;
             sa.external = external.map(|p| load_external_file(&p)).transpose()?;
@@ -109,7 +126,16 @@ pub(super) fn cmd_start(rest: &[String], env: &Env) -> Res<()> {
 /// How start begins: from arguments and the job text on stdin, or from a queue item.
 enum StartFrom {
     Args(Box<StartArgs>),
-    Queue(i64),
+    Queue(i64, DoneCheck),
+}
+
+/// What start --from-queue does when jobs that ended since the item was queued may have done it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DoneCheck {
+    /// refuse (exit 12) and show them
+    Stop,
+    /// `--checked`: the banto read them; start and record it in events
+    Checked,
 }
 
 /// The started job (the lines start prints, without the `Next:` line).
@@ -125,7 +151,7 @@ pub(crate) struct Started {
 fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) -> Res<Started> {
     let cfg = Config::load(env);
     let from_queue = match &from {
-        StartFrom::Queue(id) => Some(*id),
+        StartFrom::Queue(id, _) => Some(*id),
         StartFrom::Args(_) => None,
     };
     // while new starts are paused, refuse before any terminal or worktree is made (exit 12)
@@ -147,15 +173,46 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         ),
         force,
     )?;
+    // the lines about the jobs that may have done the queued item, and the jobs started past with --checked
+    let mut done_lines = Vec::new();
+    let mut checked_jobs = Vec::new();
     let (sa, body) = match from {
         StartFrom::Args(sa) => {
             let body = read_body()?;
             let body = append_external(&body, sa.external.as_deref());
             (*sa, body)
         }
-        StartFrom::Queue(id) => {
-            let q = l.read(|tx| crate::queue::get(tx, id))?;
-            let q = crate::queue::must_unstarted(q, id)?;
+        StartFrom::Queue(id, check) => {
+            let (q, done) = l.read(|tx| {
+                let q = crate::queue::must_unstarted(crate::queue::get(tx, id)?, id)?;
+                let done = crate::queue::done_since_queued(tx, &q)?;
+                Ok((q, done))
+            })?;
+            for j in &done.strong {
+                done_lines.push(format!("Done since queued: {}", j.line()));
+            }
+            for j in &done.weak {
+                done_lines.push(format!("Also ended since queued (info): {}", j.line()));
+            }
+            if !done.strong.is_empty() {
+                match check {
+                    DoneCheck::Stop => {
+                        for x in &done_lines {
+                            println!("{x}");
+                        }
+                        return Err(Fail::new(
+                            Code::Gate,
+                            format!(
+                                "queue {id} may already be done by jobs that ended since it was queued (not started)"
+                            ),
+                            crate::queue::done_since_next(id),
+                        ));
+                    }
+                    DoneCheck::Checked => {
+                        checked_jobs = done.strong.iter().map(|j| j.job.clone()).collect();
+                    }
+                }
+            }
             (parse_start(&q.args)?, q.body)
         }
     };
@@ -270,6 +327,15 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         let out = lifecycle::start_tx(tx, ctx, &spec, &name, &bind, &final_live, gate)?;
         if let Some(id) = from_queue {
             crate::queue::mark_started(tx, id, &name)?;
+            if !checked_jobs.is_empty() {
+                message::event(
+                    tx,
+                    Some(&name),
+                    "banto",
+                    "queue",
+                    &serde_json::json!({"op": names::QUEUE_OP_CHECKED, "id": id, "jobs": checked_jobs}),
+                )?;
+            }
         }
         if let Some((g, why)) = &forced {
             message::event(
@@ -333,6 +399,14 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
             "Recorded {name} as the job started from queue {id}"
         ));
     }
+    lines.extend(done_lines);
+    if !checked_jobs.is_empty() {
+        lines.push(format!(
+            "Started past {} with --{} (recorded in events)",
+            checked_jobs.join(", "),
+            names::QUEUE_CHECKED_FLAG
+        ));
+    }
     if let Some((g, why)) = &forced {
         lines.push(g.forced_line(*why));
     }
@@ -346,22 +420,57 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
 }
 
 pub(super) fn cmd_reopen(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} reopen <job> (stdin, if any, is passed as a request)");
-    let a = Args::parse(rest, &[], &[], &usage)?;
+    let usage = format!(
+        "{BIN} reopen <job> [--json] (banto: stdin, if any, is passed as a request. {}: only an open job whose lead does not run; stdin is not read)",
+        context::UI
+    );
+    let a = Args::parse(rest, &[], &["json"], &usage)?;
     let [target] = a.pos.as_slice() else {
         return Err(Fail::usage("one job", usage));
     };
     // do not start with a broken config, so the child does not run with a config other than the parent's (as in start)
     Config::load(env).require_sound("reopen")?;
     let (mut l, ctx) = open_ctx(env)?;
-    ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
-    let body = read_body_opt()?;
+    let role = ctx.require_role(
+        &[context::RoleKind::Banto, context::RoleKind::Ui],
+        &format!("{BIN} reopen"),
+    )?;
+    // the ui restarts the lead only: it passes no request (lifecycle::ui_may_reopen)
+    let body = if *role == Role::Ui {
+        None
+    } else {
+        read_body_opt()?
+    };
     let lifecycle::Reopened {
         out,
         term,
         answered,
         started,
     } = lifecycle::reopen_launch(env, &mut l, &ctx, target, body.as_deref())?;
+    if a.has("json") {
+        let surface = l.read(|tx| records::surface_of(tx, &out.job.name))?;
+        let sid = match &started {
+            launch::Started::Resumed(sid) => Some(sid.clone()),
+            launch::Started::Fresh | launch::Started::FreshAfterResume { .. } => None,
+        };
+        crate::jsonout::print_with_head(
+            Some(&mut l),
+            [
+                ("ok", serde_json::json!(true)),
+                ("job", serde_json::json!(out.job.name)),
+                ("role", serde_json::json!(Role::Lead.kind().as_str())),
+                ("term", serde_json::json!(term)),
+                ("surface", serde_json::json!(surface)),
+                ("rule", serde_json::json!(out.rule.to_string())),
+                ("state", serde_json::json!(out.job.state)),
+                ("resumed", serde_json::json!(sid.is_some())),
+                ("session_id", serde_json::json!(sid)),
+                ("posted", serde_json::json!(out.posted)),
+                ("unread", serde_json::json!(out.unread.len())),
+            ],
+        );
+        return Ok(());
+    }
     let rule = match out.rule {
         Rule::T9 => "held → active",
         Rule::T10 => "down → active",

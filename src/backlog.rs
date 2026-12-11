@@ -6,7 +6,7 @@
 //! - `bnt queue add --closes B1,B2` ties items to the queue item (`closes_q`). When the job started from that queue item
 //!   closes with `finish done --result success`, they become closed in the same transaction ([`close_for_finished`])
 //! - Every write puts one line in events (ev=[`names::BACKLOG_EVENT`])
-//! - hold, unhold: an open item waits for jobs or a time (`after:<job|q<ID>>[,…]` and/or `until:<YYYY-MM-DD[THH:MM]>`,
+//! - hold, unhold: an open item waits for jobs or a time (`after:<job|q<ID>|#<PR>>[,…]` and/or `until:<YYYY-MM-DD[THH:MM]>`,
 //!   read by the queue's parser, [`queue::hold_reason`]). Like the queue's hold it is written only in events (op
 //!   hold|unhold; the last one decides), and the state stays new or kept. When every after: job has ended, with any
 //!   outcome ([`queue::AfterRule::Ended`]), and the until: time came, the release is written once per hold
@@ -348,6 +348,96 @@ pub fn close_for_finished(conn: &Connection, job: &str) -> Res<Vec<i64>> {
     Ok(out)
 }
 
+/// The project of an item: of its source job, of its `when` job, or of the queue item it closes (None when it has none,
+/// such as an item added by hand).
+fn project_of(conn: &Connection, it: &Item) -> Res<Option<String>> {
+    for j in [&it.source_job, &it.when_job].into_iter().flatten() {
+        let p: Option<String> = conn
+            .query_row("SELECT project FROM jobs WHERE name=?1", params![j], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if p.is_some() {
+            return Ok(p);
+        }
+    }
+    let Some(q) = it
+        .closes_q
+        .map(|q| queue::get(conn, q))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    Ok(crate::startargs::parse_start(&q.args)
+        .ok()
+        .map(|sa| sa.project))
+}
+
+/// What an open item is checked against ([`queue::done_since`]): jobs of its project (every project when it has none)
+/// that ended with success since it was added. Its text is not read, so only a job that names it as `B<n>` matches.
+fn target(conn: &Connection, it: &Item) -> Res<queue::DoneTarget> {
+    Ok(queue::DoneTarget {
+        project: project_of(conn, it)?,
+        since: it.at,
+        qid: None,
+        backlog: vec![it.id],
+        text: String::new(),
+        skip: Vec::new(),
+    })
+}
+
+/// Whether the reasons say the job names item `id` without closing it (the closed ones are closed by
+/// [`close_for_finished`]).
+fn names_item(why: &[queue::DoneWhy], id: i64) -> bool {
+    why.contains(&queue::DoneWhy::NamesBacklog(id))
+}
+
+/// The jobs that may have done an open item: they ended with success since it was added and name it (newest first;
+/// empty for an item that is not open).
+pub fn maybe_done(conn: &Connection, it: &Item) -> Res<Vec<String>> {
+    if !it.is_open() {
+        return Ok(Vec::new());
+    }
+    Ok(queue::done_since(conn, &target(conn, it)?)?
+        .strong
+        .into_iter()
+        .filter(|d| names_item(&d.why, it.id))
+        .map(|d| d.job)
+        .collect())
+}
+
+/// On finish done with success (before the job is closed): the open items that `job` names without closing them. They
+/// stay open; the banto closes them.
+pub fn maybe_done_by(conn: &Connection, job: &str) -> Res<Vec<Item>> {
+    let mut out = Vec::new();
+    for it in list(conn, false)? {
+        if names_item(&queue::done_by(conn, &target(conn, &it)?, job)?, it.id) {
+            out.push(it);
+        }
+    }
+    Ok(out)
+}
+
+/// The lines that show the banto the items `job` may have done, each with a ready close command (none when empty).
+pub fn maybe_done_lines(job: &str, items: &[Item]) -> Vec<String> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!(
+        "Open backlog items this job names (maybe done; still open): {}",
+        items.len()
+    )];
+    for it in items {
+        let b = fmt_id(it.id);
+        out.push(format!(
+            "{b} {}: if it did it, {BIN} backlog close {b} --why 'done in {job}'",
+            first_line(&it.title, 60)
+        ));
+    }
+    out
+}
+
 /// The hold of an open item: the last op hold of events when no op unhold came after it.
 #[derive(Debug, Clone)]
 pub struct Hold {
@@ -466,10 +556,18 @@ pub struct BacklogWake {
 
 /// The wake for the open items whose hold was released and not woken for (None when none).
 pub fn wake(conn: &Connection) -> Res<Option<BacklogWake>> {
+    wake_of(conn, |_| true)
+}
+
+/// [`wake`] of the holds (item ID, seq) that `keep` accepts.
+fn wake_of(conn: &Connection, keep: impl Fn((i64, i64)) -> bool) -> Res<Option<BacklogWake>> {
     let mut items = Vec::new();
     let mut lines = Vec::new();
     for (it, h) in holds(conn)? {
-        if !h.released || hold_event(conn, names::BACKLOG_HOLD_WOKEN_EVENT, it.id, h.seq)? {
+        if !h.released
+            || !keep((it.id, h.seq))
+            || hold_event(conn, names::BACKLOG_HOLD_WOKEN_EVENT, it.id, h.seq)?
+        {
             continue;
         }
         items.push((it.id, h.seq));
@@ -504,9 +602,15 @@ pub fn wake(conn: &Connection) -> Res<Option<BacklogWake>> {
     Ok(Some(BacklogWake { items, lines }))
 }
 
-/// Writes that the banto was woken for `w`'s holds, so they do not wake it again. Only after the wake was given.
-pub fn mark_woken(conn: &Connection, w: &BacklogWake, actor: &str) -> Res<()> {
-    for (id, seq) in &w.items {
+/// Writes that the banto was woken for `w`'s holds, so they do not wake it again. It reads them again first (call it
+/// inside a write transaction): only a hold that is still the item's hold, released and not woken for gets the mark, so
+/// a hold the other path (the watcher or the SDK tick) marked after `w` was read is not marked twice. Returns the wake
+/// of the holds it marked (None when none): the watcher gives only that one.
+pub fn mark_woken(conn: &Connection, w: &BacklogWake, actor: &str) -> Res<Option<BacklogWake>> {
+    let Some(now) = wake_of(conn, |item| w.items.contains(&item))? else {
+        return Ok(None);
+    };
+    for (id, seq) in &now.items {
         message::event(
             conn,
             None,
@@ -515,7 +619,7 @@ pub fn mark_woken(conn: &Connection, w: &BacklogWake, actor: &str) -> Res<()> {
             &json!({"id": id, "hold": seq}),
         )?;
     }
-    Ok(())
+    Ok(Some(now))
 }
 
 /// `backlog hold` (`reason` set) and `backlog unhold` (None) of an open item. A hold whose release is not written yet
@@ -548,7 +652,16 @@ pub fn set_hold(
             ));
         }
         (Some(r), None) => {
-            let (r, resolved) = queue::hold_reason(conn, r)?;
+            // the project of the job that added the item (if any) decides a #<PR> found in two repos
+            let project: Option<String> = match &it.source_job {
+                Some(j) => conn
+                    .query_row("SELECT project FROM jobs WHERE name=?1", params![j], |r| {
+                        r.get(0)
+                    })
+                    .optional()?,
+                None => None,
+            };
+            let (r, resolved) = queue::hold_reason(conn, r, project.as_deref())?;
             (
                 json!({"op": names::OP_BACKLOG_HOLD, "id": id, "reason": r}),
                 resolved,
@@ -613,7 +726,7 @@ pub fn counts(conn: &Connection) -> Res<Counts> {
     )?)
 }
 
-fn row_line(it: &Item, hold: Option<&Hold>) -> String {
+fn row_line(it: &Item, hold: Option<&Hold>, maybe: &[String]) -> String {
     let mut s = format!(
         "{} {} {} {}",
         fmt_id(it.id),
@@ -636,6 +749,13 @@ fn row_line(it: &Item, hold: Option<&Hold>) -> String {
     if let Some(h) = hold.filter(|h| h.effective()) {
         s.push_str(&format!(" hold={} ({})", h.reason, h.check.note()));
     }
+    if !maybe.is_empty() {
+        s.push_str(&format!(
+            " {}{}",
+            names::BACKLOG_MAYBE_DONE_MARK,
+            maybe.join(",")
+        ));
+    }
     if !it.is_open() {
         s.push_str(&format!(
             " {}={}",
@@ -646,7 +766,7 @@ fn row_line(it: &Item, hold: Option<&Hold>) -> String {
     s
 }
 
-fn item_json(it: &Item, hold: Option<&Hold>) -> Value {
+fn item_json(it: &Item, hold: Option<&Hold>, maybe: &[String]) -> Value {
     json!({
         "id": it.id,
         "label": fmt_id(it.id),
@@ -665,29 +785,39 @@ fn item_json(it: &Item, hold: Option<&Hold>) -> Value {
         "hold_reason": hold.map(|h| &h.reason),
         "hold_effective": hold.is_some_and(Hold::effective),
         "hold_note": hold.filter(|h| h.effective()).map(|h| h.check.note()),
+        "maybe_done_by": maybe,
     })
 }
 
-/// The items of list with the hold of each open one.
-fn list_holds(conn: &Connection, all: bool) -> Res<Vec<(Item, Option<Hold>)>> {
+/// An item of list with the hold and the maybe-done jobs ([`maybe_done`]) of an open one.
+struct ListRow {
+    it: Item,
+    hold: Option<Hold>,
+    maybe: Vec<String>,
+}
+
+/// The items of list with the hold and the maybe-done jobs of each open one.
+fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
     list(conn, all)?
         .into_iter()
         .map(|it| {
-            let h = if it.is_open() {
+            let hold = if it.is_open() {
                 hold_of(conn, it.id)?
             } else {
                 None
             };
-            Ok((it, h))
+            let maybe = maybe_done(conn, &it)?;
+            Ok(ListRow { it, hold, maybe })
         })
         .collect()
 }
 
 fn usage() -> String {
     format!(
-        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W | {BIN} backlog hold <B> --reason '{a}<job|{q}<ID>|queued title>[,…] {u}<YYYY-MM-DD[THH:MM]> <text>' (after: and/or until: (local time); when every named job finishes (done, success) and the time has come, the watcher wakes the banto once for it) | {BIN} backlog unhold <B>",
+        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W | {BIN} backlog hold <B> --reason '{a}<job|{q}<ID>|{p}<PR>|queued title>[,…] {u}<YYYY-MM-DD[THH:MM]> <text>' (after: and/or until: (local time); when every named job finishes (done, success) and the time has come, the watcher wakes the banto once for it) | {BIN} backlog unhold <B>",
         a = names::QUEUE_AFTER_PREFIX,
         q = names::QUEUE_AFTER_QID_PREFIX,
+        p = names::QUEUE_AFTER_PR_PREFIX,
         u = names::QUEUE_UNTIL_PREFIX
     )
 }
@@ -781,7 +911,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                         json!(
                             list_holds(tx, all)?
                                 .iter()
-                                .map(|(it, h)| item_json(it, h.as_ref()))
+                                .map(|r| item_json(&r.it, r.hold.as_ref(), &r.maybe))
                                 .collect::<Vec<_>>()
                         ),
                     );
@@ -791,11 +921,16 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 return Ok(());
             }
             let rows = l.read(|tx| list_holds(tx, all))?;
-            for (it, h) in &rows {
-                println!("{}", row_line(it, h.as_ref()));
+            for r in &rows {
+                println!("{}", row_line(&r.it, r.hold.as_ref(), &r.maybe));
             }
             println!("Backlog: {}", rows.len());
-            if rows.iter().any(|(it, _)| it.state == BacklogState::New) {
+            if rows.iter().any(|r| !r.maybe.is_empty()) {
+                println!(
+                    "{NEXT}read the jobs after {}; if they did it: {BIN} backlog close <B> --why 'done in <job>'",
+                    names::BACKLOG_MAYBE_DONE_MARK
+                );
+            } else if rows.iter().any(|r| r.it.state == BacklogState::New) {
                 println!(
                     "{NEXT}keep the new ones with {BIN} backlog keep <B> or drop them with {BIN} backlog drop <B> --why '<reason>'"
                 );
@@ -811,11 +946,15 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             };
             let id = parse_id(id)?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(
-                &[crate::context::RoleKind::Banto],
+            let role = ctx.require_role(
+                &[
+                    crate::context::RoleKind::Banto,
+                    crate::context::RoleKind::Ui,
+                ],
                 &format!("{BIN} backlog keep"),
             )?;
-            let changed = l.write(|tx| keep(tx, "banto", id))?;
+            let actor = role.kind().as_str();
+            let changed = l.write(|tx| keep(tx, actor, id))?;
             if changed {
                 println!("Kept: backlog {}", fmt_id(id));
             } else {
@@ -840,16 +979,24 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 )
             })?;
             let (mut l, ctx) = open_ctx(env)?;
-            ctx.require_role(
-                &[crate::context::RoleKind::Banto],
-                &format!("{BIN} backlog {sub}"),
-            )?;
             let state = if sub == "close" {
                 BacklogState::Closed
             } else {
                 BacklogState::Dropped
             };
-            let it = l.write(|tx| end(tx, "banto", id, state, &why))?;
+            // the ui role may drop an item; closing one (the work is done) stays the banto's
+            let allowed: &[crate::context::RoleKind] = match state {
+                BacklogState::Dropped => &[
+                    crate::context::RoleKind::Banto,
+                    crate::context::RoleKind::Ui,
+                ],
+                BacklogState::Closed | BacklogState::New | BacklogState::Kept => {
+                    &[crate::context::RoleKind::Banto]
+                }
+            };
+            let role = ctx.require_role(allowed, &format!("{BIN} backlog {sub}"))?;
+            let actor = role.kind().as_str();
+            let it = l.write(|tx| end(tx, actor, id, state, &why))?;
             println!(
                 "Marked {}: backlog {} ({}) reason={why}",
                 state,
@@ -868,10 +1015,11 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             let id = parse_id(id)?;
             let reason = nonempty(a.val("reason"));
             let form = format!(
-                "{BIN} backlog hold {} --reason '{}<job|{}<ID>> {}<YYYY-MM-DD[THH:MM]> <text>' (after:, until: or both)",
+                "{BIN} backlog hold {} --reason '{}<job|{}<ID>|{}<PR>> {}<YYYY-MM-DD[THH:MM]> <text>' (after:, until: or both)",
                 fmt_id(id),
                 names::QUEUE_AFTER_PREFIX,
                 names::QUEUE_AFTER_QID_PREFIX,
+                names::QUEUE_AFTER_PR_PREFIX,
                 names::QUEUE_UNTIL_PREFIX
             );
             match (on, reason.as_deref()) {
@@ -907,6 +1055,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 &[
                     crate::context::RoleKind::Banto,
                     crate::context::RoleKind::Lead,
+                    crate::context::RoleKind::Ui,
                 ],
                 &format!("{BIN} backlog {sub}"),
             )?;
@@ -915,11 +1064,8 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             let title = first_line(&it.title, 60);
             if on {
                 println!("On hold: backlog {} ({title})", fmt_id(id));
-                for (n, q) in &resolved {
-                    println!(
-                        "Resolved: {n} in {} is a queued title, so {q}",
-                        names::QUEUE_AFTER_PREFIX
-                    );
+                for r in &resolved {
+                    println!("{}", r.line(names::QUEUE_AFTER_PREFIX));
                 }
                 println!(
                     "{NEXT}nothing to do (the watcher wakes the banto once when the hold is over; to undo: {BIN} backlog unhold {})",

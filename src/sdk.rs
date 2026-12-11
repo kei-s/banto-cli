@@ -1659,6 +1659,10 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
             let ids: Vec<i64> = b.items.iter().map(|(id, _)| *id).collect();
             (b.lines.join("\n"), ("backlog", join_ids(&ids)))
         }
+        WakeReason::QueueEnded(q) => {
+            let ids: Vec<i64> = q.items.iter().map(|(id, _)| *id).collect();
+            (q.lines.join("\n"), ("queue-hold-ended", join_ids(&ids)))
+        }
         // `wake::due` gives none of these for the SDK tick (the unread messages come at the idle, the free slot from
         // queue_wake, and the kick is the terminal watcher's)
         WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => return Ok(None),
@@ -2474,21 +2478,29 @@ fn lead_conv(conn: &Connection, term: &str, job: &str) -> Res<Option<Conv>> {
         .optional()?)
 }
 
+/// Whether the newest lead conversation of the job on that terminal name has ended (lost or closed; false without one).
+/// `bnt reopen` reads it: a host terminal can stay live after its host ended, and that lead does not run.
+pub fn lead_ended(conn: &Connection, term: &str, job: &str) -> Res<bool> {
+    Ok(lead_conv(conn, term, job)?
+        .and_then(|c| c.state)
+        .is_some_and(ConvState::ended))
+}
+
 /// Restarts the lead of a surface sdk job on `bnt reopen`. With an earlier conversation, it continues the same session_id
 /// with `--resume`, raises the generation by 1 and goes back to before the claim (other sdk conversations of the same
 /// terminal name are closed). The restart takes the same way as replacing the banto ([`restart_host`]). The start text
 /// in meta is `la.prompt` (the first text and the reopen notice) when the first text was not passed yet, else only the
 /// reopen notice (`extra`): the resumed conversation has the first text, so it is not passed twice. Without an earlier
-/// conversation it starts a new one ([`launch_lead_host`]).
+/// conversation it starts a new one ([`launch_lead_host`]). Returns which of the two it did.
 pub fn reopen_lead_host(
     l: &mut Ledger,
     env: &Env,
     hc_path: &Path,
     la: &launch::Launch,
     extra: &str,
-) -> Res<()> {
+) -> Res<launch::Started> {
     let Some(prev) = l.read(|tx| lead_conv(tx, &la.term, &la.job))? else {
-        return launch_lead_host(l, env, hc_path, la);
+        return launch_lead_host(l, env, hc_path, la).map(|()| launch::Started::Fresh);
     };
     crate::agent::sdk_bin(la.agent, env)?;
     host_bin(env)?;
@@ -2549,7 +2561,7 @@ pub fn reopen_lead_host(
     if let Some(h) = &la.herdr {
         launch::rename_herdr_tab(env, h);
     }
-    Ok(())
+    Ok(launch::Started::Resumed(conv.session_id))
 }
 
 /// `bnt banto start`: starts the terminal banto, replacing this process with its agent in the banto's folder

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::context::{self, Ctx, JobTerm, Role};
 use crate::env::Env;
-use crate::error::{Code, Fail, Res};
+use crate::error::{Code, Fail, Reason, Res};
 use crate::hc;
 use crate::jobstate::{self, Columns, End, JobEvent, Refusal, Rule, Transition};
 use crate::launch::{self, Launch};
@@ -820,14 +820,16 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, end: End, result: Outcome) -> 
 
 /// Step (3): closing → done | held. Counts the unread again (more than before: stays closing with exit 5) and posts the
 /// info (one transaction). For done with success, also closes the open backlog items tied to the queue item this job
-/// started from. Returns the ID of the posted info and the IDs of the closed backlog items.
+/// started from, and adds to the info the open items the job names without closing them
+/// ([`crate::backlog::maybe_done_by`]; they stay open). Returns the ID of the posted info, the IDs of the closed backlog
+/// items and the maybe-done lines.
 pub fn finish_close(
     conn: &Connection,
     ctx: &Ctx,
     end: End,
     result: Outcome,
     body: &str,
-) -> Res<(i64, Vec<i64>)> {
+) -> Res<(i64, Vec<i64>, Vec<String>)> {
     let job = lead_job(ctx, &format!("{BIN} finish"))?;
     let r = records::must_job_full(conn, job)?;
     let ids = unread_ids(conn, job)?;
@@ -860,11 +862,19 @@ pub fn finish_close(
     } else {
         body
     };
-    let info = format!("{}\n\n{body}", close_head(end, result));
+    let maybe = if closes_with_success(&t) {
+        crate::backlog::maybe_done_lines(job, &crate::backlog::maybe_done_by(conn, job)?)
+    } else {
+        Vec::new()
+    };
+    let mut info = format!("{}\n\n{body}", close_head(end, result));
+    if !maybe.is_empty() {
+        info.push_str(&format!("\n\n{}", maybe.join("\n")));
+    }
     let posted = post_info(conn, job, &info)?;
     let line = records::first_line(body, message::NOTE_CHARS);
     let closed = close_state(conn, job, "lead", &t, &line)?;
-    Ok((posted.id(), closed))
+    Ok((posted.id(), closed, maybe))
 }
 
 /// Writes a closing transition (T8, T13: done | held with the result and the closing time). For done with success,
@@ -878,11 +888,16 @@ fn close_state(
     line: &str,
 ) -> Res<Vec<i64>> {
     message::transition_note(conn, job, actor, t, Some(line))?;
-    if t.to == JobState::Done && t.columns == Columns::Close(Outcome::Success) {
+    if closes_with_success(t) {
         crate::backlog::close_for_finished(conn, job)
     } else {
         Ok(Vec::new())
     }
+}
+
+/// Whether the transition closes the job with done, success.
+fn closes_with_success(t: &Transition) -> bool {
+    t.to == JobState::Done && t.columns == Columns::Close(Outcome::Success)
 }
 
 /// The result close may give (only abort: a held job is one its lead left without results).
@@ -964,10 +979,19 @@ pub fn reopen_tx(
     body: Option<&str>,
     bind: &str,
 ) -> Res<ReopenOut> {
-    let role = ctx.require_role(&[crate::context::RoleKind::Banto], &format!("{BIN} reopen"))?;
+    let role = ctx.require_role(
+        &[
+            crate::context::RoleKind::Banto,
+            crate::context::RoleKind::Ui,
+        ],
+        &format!("{BIN} reopen"),
+    )?;
     let actor = role.addr();
     let r = message::resolve_job(conn, target)?;
     let job = records::must_job_full(conn, &r.name)?;
+    if *role == Role::Ui {
+        ui_may_reopen(&job.name, job.state)?;
+    }
     let term = || crate::context::job_term(conn, &job.name, &job.short, JobTerm::Lead);
     let t = match jobstate::next(Some(job.state), JobEvent::Reopen { live }) {
         Ok(t) => t,
@@ -976,7 +1000,8 @@ pub fn reopen_tx(
                 Code::Closed,
                 format!("job {} is done", job.name),
                 format!("start a new lead ({BIN} start)"),
-            ));
+            )
+            .with_reason(Reason::JobDone));
         }
         Err(Refusal::Live) => {
             let term = term()?;
@@ -990,7 +1015,8 @@ pub fn reopen_tx(
                     "no need to reopen. If it is waiting or awaiting final, send with {BIN} post request {}. If it is stuck, close it with hc kill {term}, then run {BIN} reopen {} again",
                     job.name, job.name
                 ),
-            ));
+            )
+            .with_reason(Reason::LeadAlive));
         }
         Err(Refusal::LiveUnknown) => {
             return Err(Fail::new(
@@ -1000,7 +1026,8 @@ pub fn reopen_tx(
                     term()?
                 ),
                 format!("{}, then run {BIN} reopen again", crate::hc::FIX_RUNNING),
-            ));
+            )
+            .with_reason(Reason::LeadUnknown));
         }
         Err(
             r @ (Refusal::NoRule(_)
@@ -1060,6 +1087,35 @@ pub fn reopen_tx(
     })
 }
 
+/// Whether the ui role (the banto's screen) may reopen a job in this state. It may only restart the lead of an open job
+/// whose lead does not run (T10, T11; the liveness is checked after this by [`jobstate::next`]). A held job is the
+/// banto's to reopen (T9 is its decision: overlaps, a request), and a done job cannot be reopened at all. The ui reopen
+/// never takes a request body (the caller reads no stdin for it).
+pub fn ui_may_reopen(job: &str, state: JobState) -> Res<()> {
+    match state {
+        JobState::Starting
+        | JobState::Active
+        | JobState::AwaitingFinal
+        | JobState::Waiting
+        | JobState::Closing => Ok(()),
+        JobState::Held => Err(Fail::new(
+            Code::Closed,
+            format!(
+                "job {job} is held; the {} cannot reopen it",
+                Role::Ui.kind()
+            ),
+            format!("the banto reopens a held job with {BIN} reopen {job}"),
+        )
+        .with_reason(Reason::JobHeld)),
+        JobState::Done => Err(Fail::new(
+            Code::Closed,
+            format!("job {job} is done"),
+            format!("start a new lead ({BIN} start)"),
+        )
+        .with_reason(Reason::JobDone)),
+    }
+}
+
 /// What [`reopen_launch`] did: the ledger's side ([`ReopenOut`]), the lead's terminal and what was answered while the
 /// lead started.
 #[derive(Debug)]
@@ -1093,10 +1149,13 @@ pub fn reopen_launch(
         })
     })?;
     // live means the agent runs: a terminal with only the shell left is rebuilt. An Agent SDK host has no input box on
-    // its screen, so for it a live terminal is live
+    // its screen, so for it a live terminal is live unless its conversation ended (a host that went down is marked lost
+    // first; its terminal can stay after the host ended, and reopen_lead_host stops it)
     let seen = if job_use.sdk {
+        crate::sdk::mark_lost_hosts(l, env)?;
+        let ended = l.read(|tx| crate::sdk::lead_ended(tx, &term, &r.name))?;
         hc::is_live(&hc_path, &term).map(|up| {
-            if up {
+            if up && !ended {
                 hc::Presence::Agent
             } else {
                 hc::Presence::Gone
@@ -1178,8 +1237,8 @@ pub fn reopen_launch(
     // a job on surface sdk restarts its Agent SDK host by resuming the same conversation (no trust prompt to wait for)
     let sdk = l.read(|tx| records::surface_of(tx, &out.job.name))? == crate::limits::SURFACE_SDK;
     let (answered, started) = if sdk {
-        crate::sdk::reopen_lead_host(l, env, &hc_path, &la, &reopen_extra(&out))?;
-        (crate::workers::Answered::default(), launch::Started::Fresh)
+        let started = crate::sdk::reopen_lead_host(l, env, &hc_path, &la, &reopen_extra(&out))?;
+        (crate::workers::Answered::default(), started)
     } else {
         let allow =
             crate::workers::trust_allowed(&l.root, &la.cwd, out.job.repo.as_deref().map(Path::new));

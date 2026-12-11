@@ -5,8 +5,8 @@
 //! - Banto: has no env. Both `HC_TERMINAL_ID` and the agent pid that `bnt banto register` wrote in the ledger must
 //!   match (an SDK banto registers with its terminal name, and the host's claim remembers the hc address of
 //!   `HC_TERMINAL_ID`)
-//! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the three things listed
-//!   in [`Role::Ui`]
+//! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the things listed in
+//!   [`Role::Ui`]
 //! - None of these (a person): read only
 //!
 //! The binding is done by `bnt hook session-start` (`src/hook.rs`) with [`bind_session`].
@@ -112,10 +112,10 @@ impl From<crate::sdk::ConvState> for TermStatus {
     }
 }
 
-/// When a copy of hc's state was known (epoch ms): taken right before `hc get`, or, for a line of hc events, the time hc
-/// gives with the state ([`AskedAt::of_hc`]; else when the watcher read the line). It is never newer than the state it
-/// describes. A store of that read writes it as status_at, and loses to a status asked for or written at or after it
-/// ([`StatusWrite::Changed`]).
+/// When a copy of hc's state was known (epoch ms): the time hc gives with the state ([`AskedAt::of_hc`]), for `hc get`
+/// and a line of hc events alike ([`crate::hc::get_state`]); else when the get was asked (taken right before it) or the
+/// line was read. It is never newer than the state it describes. A store of that read writes it as status_at, and
+/// loses to a status known or written at or after it ([`StatusWrite::Changed`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskedAt(i64);
 
@@ -136,9 +136,10 @@ impl AskedAt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusWrite<'a> {
     /// a copy of hc's state (the watcher, a delivery, a wait, next): only when the word changes, so status_at keeps
-    /// when the state last changed, and only when the stored status_at is older than the ask. status_at becomes the
-    /// ask time, so the row always holds the ask time of its value (or the time of a later Always or OfJob write), and
-    /// a read never overwrites one asked for after it, in whichever order they are stored (a tie keeps the stored one)
+    /// when the state last changed, and only when the stored status_at is older than the time of the read. status_at
+    /// becomes that time, so the row always holds the time of its value (or of a later Always or OfJob write), and a
+    /// read of an older state never overwrites a newer one, in whichever order they are stored (a tie keeps the stored
+    /// one)
     Changed(AskedAt),
     /// always, with status_at the given time of the write (an SDK conversation's state, written with the same time as
     /// convs.state_at)
@@ -186,7 +187,7 @@ pub const UI: &str = RoleKind::Ui.as_str();
 /// What the ui role may run (for the refusal text).
 fn ui_only() -> String {
     format!(
-        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, pause and resume"
+        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, pause, resume, {BIN} reopen <job> (a lead that does not run) and {BIN} backlog keep, drop, hold and unhold"
     )
 }
 
@@ -196,11 +197,13 @@ pub enum Role {
     Lead,
     Worker(String),
     Reviewer(String),
-    /// The UI. Decided by `BANTO_ROLE=ui` alone and tied to no job. It may write only these three (the source for what ui
-    /// may write; the ui line of `bnt help` and the top of CLAUDE.md say the same in short):
+    /// The UI. Decided by `BANTO_ROLE=ui` alone and tied to no job. It may write only these (the source for what ui may
+    /// write; the ui lines of `bnt help`, `bnt next` and `bnt whoami` say the same in short):
     /// - `post answer` (without `--approve` or `--wait-ok`)
     /// - `ask answer` (the answer to a ledger ask; only ui may run it; `src/ask.rs`)
     /// - `pause`, `resume` (pausing new starts)
+    /// - `reopen <job>` of an open job whose lead does not run, without a request (`lifecycle::ui_may_reopen`)
+    /// - `backlog keep`, `drop`, `hold`, `unhold` (not `close` or `add`; `src/backlog.rs`)
     Ui,
 }
 

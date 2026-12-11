@@ -237,6 +237,8 @@ const STATUS_TOP: &[&str] = &[
     "banto",
     "banto_unread",
     "banto_watch",
+    // the terminal banto's watcher (running, down, not-applicable)
+    "banto_watcher",
     "jobs",
     "stray_workers",
     // VERIFY slot queue
@@ -822,6 +824,7 @@ fn queue_list_json() {
         "held",
         "hold_reason",
         "hold_effective",
+        "done_since_queued",
     ]);
     assert_eq!(keys(&q[0]), k);
     assert_eq!(

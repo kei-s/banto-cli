@@ -57,8 +57,9 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
         let p = l.write(|tx| lifecycle::finish_wait(tx, &ctx, &body))?;
         println!("Waiting: {job}. Info {} to the banto", p.id());
         println!(
-            "{}end the turn (a request or answer from the banto makes it active again)",
-            names::NEXT_MARK
+            "{}{} (it returns on a request or answer from the banto, which makes the job active again)",
+            names::NEXT_MARK,
+            crate::wait::bg_step("--message")
         );
         return Ok(());
     };
@@ -88,7 +89,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                 }
             }
             // (3)
-            let (info, closed) =
+            let (info, closed, maybe) =
                 l.write(|tx| lifecycle::finish_close(tx, &ctx, end, result, &body))?;
             println!(
                 "Closed: {job} ({}, {}). Info {info} to the banto",
@@ -105,6 +106,9 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                         .collect::<Vec<_>>()
                         .join(",")
                 );
+            }
+            for line in maybe {
+                println!("{line}");
             }
         }
     }

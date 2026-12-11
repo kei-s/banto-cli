@@ -18,11 +18,21 @@
 // |   | nothing while the banto has the usage-limit mark, alarm::is_limited) |
 // | Minute(a) | time passes: askrelay::rewake_due (3 min after the answer, then every 10 min) |
 // | WatchSee | hook.rs Watch::check: wake::due with Surface::Terminal, then the settle |
-// | WatchWake | hook.rs Watch::check after the settle: wake::due again, wake::mark of each reason, exit 2 |
+// | WatchWake | hook.rs Watch::check after the settle: wake::due again, wake::mark of each reason, exit 2; a backlog |
+// |   | hold in that read is only read here (bw "read"): its mark and its exit 2 are the steps below |
+// | WatchBMark | hook.rs Watch::check: the backlog hold's write: inside it, ask::banto_is_sdk and |
+// |   | backlog::mark_woken read again (still a terminal banto; the hold still released and not woken for) and mark it |
+// | WatchBExit | hook.rs Watch::check: exit 2 with the backlog lines of the holds it marked |
+// | WatchBDie | the watcher dies between its mark of the hold and its exit 2 (a new watcher's take_watch_lock |
+// |   | stops it); the new watcher reads (a death before the mark is left out: the new watcher reads the hold again) |
 // | SdkIdle | sdk::after_idle: message::banto_wakers, deliver::redeliver -> sdk::deliver; the mark is the sent delivery |
 // | SdkAskWake(a) | sdk::after_idle: deliver::wake_asks (ask::to_wake: once per conversation, woke_session, and at |
 // |   | most limits::ASK_WAKES_MAX times over all, asks.wakes; nothing while the banto has the usage-limit mark) |
-// | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted |
+// | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted; |
+// |   | for the backlog hold the mark is the step TickBMark (bt "posted": the tick still holds the lock) |
+// | TickBMark | sdk::tick_wake after Posted: wake::mark -> backlog::mark_woken (reads the hold again in the write) |
+// | TickBDie | the tick ends after Posted and before its mark (killed, or the write busy: write_quiet(...)? fails) |
+// | BMove | the banto moves from the terminal to the Agent SDK (its SDK conversation is registered; MOVE_TO_SDK) |
 // |   | (sdk::tick_wake: nothing and no mark while the banto has the usage-limit mark, alarm::is_limited); the free |
 // |   | slot last (sdk::queue_wake: the same hold) |
 // | BantoRead | the banto's bnt inbox (its messages read) and its post answer of an answered ask (ask::Relayed); its |
@@ -60,10 +70,27 @@
 // |   | wake::due writes the release once (backlog::note_released, record_released) and gives the reason "backlog" |
 // |   | (backlog::wake, whose text says how each after: job ended; the tick after the alarm); its mark is |
 // |   | backlog::mark_woken |
+// | QHold, QUnhold | bnt queue hold (or queue add --after) / unhold of a queued item with an after: name (queue::set_hold; |
+// |   | a new hold after the wake for the last one is bnt queue unhold, then bnt queue hold: one step) |
+// | QJobEnd(o) | the hold's after: job ends with outcome o: queue::check_spec with queue::AfterRule::Success puts it in |
+// |   | done or ended |
+// | QStart | the banto starts the item (bnt start --from-queue after the free-slot wake): only when the hold counts as |
+// |   | none (HoldCheck::released: every after: job done with success) |
+// |   | The reason "qend" (queue::end_wake, HoldCheck::after_failed): a held item whose after: job ended without |
+// |   | success and the hold not woken for; the watcher and the tick (after the backlog hold) give it, and its mark |
+// |   | is queue::mark_end_woken (events queue-hold-ended-woken, keyed by the hold's seq) |
 //
 // What the model leaves out (also in the decision record):
 // - The watcher's exit 2 reaches the banto: the watcher ends only with its banto's conversation. The watcher marks
-//   before its exit, so a watcher killed alone between them would leave a mark with no wake (stage 20b3, 6).
+//   before its exit, so a watcher killed alone between them would leave a mark with no wake (stage 20b3, 6). The
+//   backlog hold has that death (WatchBDie, and a new watcher at BantoStop): its read, its mark and its exit 2 are
+//   steps of their own (bw), and so are the tick's post and mark (bt; docs/decisions/20261209-wake-backlog-spec.md).
+//   With the hold among the reasons, the others are marked and counted at the read (WatchWake) and woken at the one
+//   exit 2 after the backlog's write; a watcher death there is modeled only for the backlog hold.
+// - The banto moves between its surfaces only in the instances with MOVE_TO_SDK, only from the terminal to the SDK,
+//   once (BMove). The move back (a tick that posted and has not marked while a watcher reads) is left out: like
+//   TickBDie it can wake the banto twice for one hold. A new hold (BHold) waits until no path is in flight for the
+//   last one (the code's re-read compares the hold's seq, so a path in flight never marks the new hold).
 // - A reason's payload (which messages) is one flag per reason; the order of the wake text is not modeled. The
 //   watcher's rule that the free slot waits for the next read after a rewake is left out.
 // - The kick (after /clear) is a reason only the watcher gives; it is raised once.
@@ -93,6 +120,10 @@
 // - The backlog hold (BHOLDS > 0) is one item; a new hold replaces the last one (its own release and wake). The jobs
 //   it waits for are one job, whose end is one step (BJobEnd); a hold with only until: is a job that ends with
 //   success. The time is in BRelease, which the wake check owes once the job ended (it is a read of wake::due).
+// - The queue hold whose after: job ended without success (QHOLDS > 0) is one item and one job, like the backlog hold.
+//   Its mark is written at the watcher's read (WatchWake) and after the tick's Posted, as the alarm's: the watcher's
+//   death between its mark and its exit 2 is modeled only for the backlog hold (queue::mark_end_woken reads the hold
+//   again inside the write, as backlog::mark_woken does).
 // - The next-steps check (nextcheck::stop) is one flag, unrec: the reply has an item with no live row. Any Stop block
 //   of the turn (askrelay's too) makes the next Stop a continuation (stopActive, Claude Code's stop_hook_active), and
 //   the check does not block there. A turn that ends on the usage limit or with the conversation is not a Stop.
@@ -204,6 +235,30 @@ module Wake {
   // broken: a backlog hold is released only when its after: job ended with success (the code before
   // docs/decisions/20261209-backlog-wake-after-failed-job.md: a failed job kept the hold forever)
   const BACKLOG_SUCCESS_ONLY: bool
+  // broken: a backlog hold wakes the banto after bnt backlog unhold (an unheld hold that is still due)
+  const BACKLOG_AFTER_UNHOLD: bool
+  // the banto may move once from the terminal to the Agent SDK (BMove), so the watcher and the tick both work on a hold
+  const MOVE_TO_SDK: bool
+  // broken: the watcher's backlog write marks what its read found, with no read again inside the write
+  const BACKLOG_NO_REREAD: bool
+  // broken: the watcher's backlog write reads again only whether the hold is woken for, not whether the banto is
+  // still a terminal one
+  const BACKLOG_REREAD_WOKEN_ONLY: bool
+  // broken: the watcher writes the backlog mark at its first read, before the settle (then its second read finds the
+  // hold not due and gives no wake)
+  const BACKLOG_MARK_AT_SEE: bool
+  // how many times the queued item may be held with an after: name in a run (0: no queue hold in this instance)
+  const QHOLDS: int
+  // the bound of QueueEndWokenWithinK (steps); -1 turns the clock off
+  const K_QEND: int
+  // broken: nothing wakes the banto for a queue hold whose after: job ended without success (the code before
+  // docs/decisions/20261210-queue-hold-wake-after-failed-job.md: the item waited forever and nobody was told)
+  const QEND_NO_WAKE: bool
+  // broken: the wake for such a hold writes no mark (each read wakes again)
+  const QEND_NO_MARK: bool
+  // broken: a queue hold counts as none once its after: job ended with any outcome (queue::AfterRule::Ended), so the
+  // item starts after a failed job
+  const QEND_START_ANY: bool
 
   // "term" or "sdk", chosen at init
   var surf: str
@@ -219,6 +274,25 @@ module Wake {
   // the hold has been owed a wake (its job ended, not woken for) while the banto can work
   var bjob: str
   var bAge: int
+  // the watcher's backlog wake in flight: "none", "read" (its read after the settle found the hold due), "readw" (the
+  // same, with other reasons to give in the same exit 2), "marked" (it wrote the mark; its exit 2 is still to come)
+  var bw: str
+  // the tick's backlog wake in flight: "none" or "posted" (the host took the input; the mark is still to come)
+  var bt: str
+  // a death fell in a window of this hold: "none", "dup" (a tick ended after its post and before its mark; the next
+  // tick wakes again) or "lost" (the watcher or its conversation ended after the mark and before the exit 2)
+  var bwin: str
+  // the queued item's after: hold: "none", "held", "off" (unheld) or "started"; its after: job ("none", "running",
+  // "success", "failure"); the woken mark of the current hold; the holds so far; the wakes given for the current hold
+  // (up to 2); history: the item started while its after: job had not ended with success; the steps the hold has been
+  // owed a wake while the banto can work
+  var qstate: str
+  var qjob: str
+  var qmark: bool
+  var qholds: int
+  var qgiven: int
+  var qbad: bool
+  var qAge: int
   // the banto: "idle", "working", "limited" (at its usage limit) or "gone"
   var banto: str
   // a wake given to the banto that it has not acted on (exit 2 or a Posted input)
@@ -303,6 +377,7 @@ module Wake {
   val Flags: Set[str] = TIMED.union(Set("kick"))
   val Reasons: Set[str] = Set("unread", "rewake", "kick").union(TIMED).union(if (ALARMS > 0) Set("alarm") else Set())
     .union(if (BHOLDS > 0) Set("backlog") else Set())
+    .union(if (QHOLDS > 0) Set("qend") else Set())
 
   def alive: bool = banto != "gone"
   def able: bool = alive and banto != "limited"
@@ -336,7 +411,13 @@ module Wake {
   // the alarm is up and its mark is not in the ledger (wake::due: alarm::wakers less the alarm woken meta)
   def alarmDue: bool = alm and not(amark)
   // the backlog hold is released and not woken for (backlog::wake)
-  def backlogDue: bool = (bstate == "released" or (BACKLOG_EARLY and bstate == "held")) and not(bmark)
+  def backlogDue: bool =
+    (bstate == "released" or (BACKLOG_EARLY and bstate == "held") or (BACKLOG_AFTER_UNHOLD and bstate == "off"))
+    and not(bmark)
+  // the queue hold's after: job ended without success and it was not woken for (queue::end_wake)
+  def qendDue: bool = qstate == "held" and qjob == "failure" and not(qmark) and not(QEND_NO_WAKE)
+  // the queue hold is owed a wake: its after: job ended without success and the banto was not woken for it
+  def qendOwed: bool = qstate == "held" and qjob == "failure" and qgiven == 0
   // the alarm is gone but its mark is still there: the next read of the wake check drops it (wake::due), when one
   // runs (the watcher of an idle terminal banto, the tick of an idle SDK host: wake::due reads before the mark)
   def alarmDropDue: bool = not(alm) and amark and
@@ -352,6 +433,7 @@ module Wake {
     else if (x == "rewake") rewakeDue != Set()
     else if (x == "alarm") alarmDue
     else if (x == "backlog") backlogDue
+    else if (x == "qend") qendDue
     else timedDue(x))
 
   // what the watcher gives (Surface::Terminal: every due reason; it runs only for a terminal banto)
@@ -368,6 +450,7 @@ module Wake {
       else if (timedDue("held") and not(SDK_SKIPS_HELD)) Set("held")
       else if (alarmDue and not(SDK_SKIPS_ALARM)) Set("alarm")
       else if (backlogDue) Set("backlog")
+      else if (qendDue) Set("qend")
       else if (timedDue("free") and not(limitHolds)) Set("free")
       else Set()
     order
@@ -393,8 +476,14 @@ module Wake {
   action keepHist = all { lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain, keepNext }
   action keepPr = all { hold' = hold, holds' = holds, prTrouble' = prTrouble, prMerged' = prMerged }
   action keepHeld = all { keepPr, hwoken' = hwoken, hwakes' = hwakes, hgiven' = hgiven, hcleared' = hcleared, hdead' = hdead }
-  action keepBack = all { bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob }
-  action keepAlarmOnly = all { alm' = alm, amark' = amark, agiven' = agiven, aups' = aups }
+  action keepBack = all {
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob,
+    bw' = bw, bt' = bt, bwin' = bwin,
+  }
+  action keepQend = all { qstate' = qstate, qjob' = qjob, qmark' = qmark, qholds' = qholds, qgiven' = qgiven, qbad' = qbad }
+  action keepAlarmNoQ = all { alm' = alm, amark' = amark, agiven' = agiven, aups' = aups }
+  // the alarm and the queue hold (the queue hold's wake is marked where the alarm's is)
+  action keepAlarmOnly = all { keepAlarmNoQ, keepQend }
   // the alarm and the backlog hold
   action keepAlarm = all { keepAlarmOnly, keepBack }
   action keepNew = all { keepLife, keepConv, keepHist, keepHeld, keepAlarm }
@@ -465,19 +554,25 @@ module Wake {
     not(releaseDue),
     TermGives != Set(),
     watcher' = "settle",
-    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepRest, keepNew,
+    bmark' = (bmark or (BACKLOG_MARK_AT_SEE and backlogDue)),
+    bstate' = bstate, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bt' = bt, bwin' = bwin,
+    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld,
+    keepAlarmOnly,
   }
 
-  // wake: every reason still due is marked, then exit 2 wakes the banto and the watcher ends
+  // wake: every reason still due is marked, then exit 2 wakes the banto and the watcher ends; a backlog hold due here
+  // is only read (bw "read"), and its mark and its wake are WatchBMark and WatchBExit
   action WatchWake: bool = all {
     surf == "term",
     watcher == "settle",
     not(releaseDue),
     val give = TermGives
+    val others = give.exclude(Set("backlog"))
     all {
       watcher' = if (give == Set()) "poll" else "off",
-      banto' = if (give == Set()) banto else "working",
-      woke' = (woke or give != Set()),
+      // with the backlog hold among them the one exit 2 comes after its mark (WatchBMark, WatchBExit)
+      banto' = if (others == Set() or give.contains("backlog")) banto else "working",
+      woke' = (woke or (others != Set() and not(give.contains("backlog")))),
       marked' = if (give.contains("unread") and not(NO_UNREAD_MARK)) M.mapBy(m => marked.get(m) or wakers.contains(m)) else marked,
       wakes' = if (give.contains("unread")) M.mapBy(m => if (wakers.contains(m)) wakes.get(m) + 1 else wakes.get(m)) else wakes,
       rmark' = Flags.mapBy(x => rmark.get(x) or (give.contains(x) and isFlag(x))),
@@ -489,11 +584,13 @@ module Wake {
       heldMark(give.contains("held") and HOLDS > 0, give.contains("held") and HOLDS > 0),
       amark' = (amark or (give.contains("alarm") and not(NO_ALARM_MARK))),
       agiven' = if (give.contains("alarm")) min(agiven + 1, 2) else agiven,
-      bmark' = (bmark or (give.contains("backlog") and not(BACKLOG_NO_MARK))),
-      bgiven' = if (give.contains("backlog")) min(bgiven + 1, 2) else bgiven,
-      bbad' = (bbad or (give.contains("backlog") and bstate != "released")),
+      bw' = if (not(give.contains("backlog"))) bw else if (others == Set()) "read" else "readw",
+      qmark' = (qmark or (give.contains("qend") and not(QEND_NO_MARK))),
+      qgiven' = if (give.contains("qend")) min(qgiven + 1, 2) else qgiven,
     },
+    qstate' = qstate, qjob' = qjob, qholds' = qholds, qbad' = qbad,
     alm' = alm, aups' = aups, bstate' = bstate, bholds' = bholds, bjob' = bjob,
+    bmark' = bmark, bgiven' = bgiven, bbad' = bbad, bt' = bt, bwin' = bwin,
     msg' = msg, raised' = raised, ask' = ask, stopNamed' = stopNamed, keepRest, keepLife, keepConv,
     lostAnswer' = lostAnswer, stopAgain' = stopAgain, keepNext,
   }
@@ -534,10 +631,12 @@ module Wake {
     watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepHist, keepHeld, keepAlarm,
   }
 
-  // one tick: the first due reason in the tick's order, read again inside the lock, given as one input
+  // one tick: the first due reason in the tick's order, read again inside the lock, given as one input. A tick that
+  // posted the backlog hold holds the lock until its mark (TickBMark), so no tick runs meanwhile
   action SdkTick: bool = all {
     tickOn,
     not(releaseDue),
+    bt == "none",
     tickPick != Set(),
     nondet x = tickPick.oneOf()
     nondet posted = Set(false, true).oneOf()
@@ -550,9 +649,11 @@ module Wake {
       rgiven' = if (Flags.contains(x) and isFlag(x) and posted) rgiven.set(x, rgiven.get(x) + 1) else rgiven,
       amark' = (amark or (x == "alarm" and markIt and not(NO_ALARM_MARK))),
       agiven' = if (x == "alarm" and posted) min(agiven + 1, 2) else agiven,
-      bmark' = (bmark or (x == "backlog" and markIt and not(BACKLOG_NO_MARK))),
+      bt' = if (x == "backlog" and posted) "posted" else bt,
       bgiven' = if (x == "backlog" and posted) min(bgiven + 1, 2) else bgiven,
       bbad' = (bbad or (x == "backlog" and posted and bstate != "released")),
+      qmark' = (qmark or (x == "qend" and markIt and not(QEND_NO_MARK))),
+      qgiven' = if (x == "qend" and posted) min(qgiven + 1, 2) else qgiven,
       rw' = if (x == "rewake" and markIt) A.mapBy(a => if (rewakeDue.contains(a)) rw.get(a) + 1 else rw.get(a)) else rw,
       rwGiven' = if (x == "rewake" and posted) A.mapBy(a => if (rewakeDue.contains(a)) rwGiven.get(a) + 1 else rwGiven.get(a)) else rwGiven,
       rwDue' = if (x == "rewake" and markIt) A.mapBy(a => if (rewakeDue.contains(a)) false else rwDue.get(a)) else rwDue,
@@ -565,7 +666,96 @@ module Wake {
     limits' = limits, gen' = gen, lmark' = lmark, keepHost,
     raised' = raised, ask' = ask, stopNamed' = stopNamed, watcher' = watcher, keepMsg, keepConv,
     lostAnswer' = lostAnswer, stopAgain' = stopAgain, alm' = alm, aups' = aups, bstate' = bstate, bholds' = bholds, bjob' = bjob,
-    keepNext,
+    bmark' = bmark, bw' = bw, bwin' = bwin, keepNext,
+    qstate' = qstate, qjob' = qjob, qholds' = qholds, qbad' = qbad,
+  }
+
+  // the watcher's write of the backlog mark: inside it, it reads again that the banto is still a terminal one and the
+  // hold is still released and not woken for, and marks it; else it marks nothing and gives its exit 2 for the other
+  // reasons, or, with nothing else to give, goes on reading (an idle terminal banto)
+  action WatchBMark: bool = {
+    val ok = if (BACKLOG_NO_REREAD) true
+      else if (BACKLOG_REREAD_WOKEN_ONLY) backlogDue
+      else backlogDue and surf == "term"
+    val exitOthers = not(ok) and bw == "readw"
+    all {
+      bw.in(Set("read", "readw")),
+      bw' = if (ok) "marked" else "none",
+      bmark' = (bmark or (ok and not(BACKLOG_NO_MARK))),
+      watcher' = if (not(ok) and bw == "read" and surf == "term" and banto == "idle") "poll" else watcher,
+      banto' = if (exitOthers) "working" else banto,
+      woke' = (woke or exitOthers),
+      bstate' = bstate, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt, bwin' = bwin,
+      keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
+    }
+  }
+
+  // the watcher's exit 2 with the backlog hold it marked: the banto works
+  action WatchBExit: bool = all {
+    bw == "marked",
+    bw' = "none",
+    bgiven' = min(bgiven + 1, 2),
+    bbad' = (bbad or bstate != "released"),
+    banto' = "working",
+    woke' = true,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bjob' = bjob, bt' = bt, bwin' = bwin,
+    watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
+  }
+
+  // the watcher dies between its backlog mark and its exit 2 (a new watcher's take_watch_lock stopped it): the wake
+  // is lost, and the new watcher reads. A death before the mark is left out: the new watcher reads the hold again
+  action WatchBDie: bool = all {
+    bw == "marked",
+    deaths < DEATHS,
+    deaths' = deaths + 1,
+    bw' = "none",
+    bwin' = "lost",
+    watcher' = if (surf == "term") "poll" else "off",
+    misses' = misses,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
+    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
+  }
+
+  // the tick's mark after Posted (backlog::mark_woken reads the hold again in the write: it is still released and not
+  // woken for, since no other path marks it while the tick holds the lock)
+  action TickBMark: bool = all {
+    bt == "posted",
+    bt' = "none",
+    bmark' = (bmark or not(BACKLOG_NO_MARK)),
+    bstate' = bstate, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bwin' = bwin,
+    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepHist, keepHeld, keepAlarmOnly,
+  }
+
+  // the tick ends after Posted and before its mark: the next tick wakes the banto again for the same hold
+  action TickBDie: bool = all {
+    bt == "posted",
+    deaths < DEATHS,
+    deaths' = deaths + 1,
+    bt' = "none",
+    bwin' = "dup",
+    misses' = misses,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw,
+    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepLife, keepConv, keepHist,
+    keepHeld, keepAlarmOnly,
+  }
+
+  // the banto moves from the terminal to the Agent SDK (MOVE_TO_SDK, once): its watcher stops reading. A watcher that
+  // read the backlog hold goes on to its write; one that marked it gives its exit 2 to the conversation that ended
+  action BMove: bool = all {
+    MOVE_TO_SDK,
+    surf == "term",
+    banto.in(Set("idle", "working")),
+    not(lmark),
+    not(raised.get("kick")) or rmark.get("kick"),
+    surf' = "sdk",
+    watcher' = "off",
+    bw' = if (bw == "marked") "none" else bw,
+    bwin' = if (bw == "marked") "lost" else bwin,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
+    alarmShown' = alarmShown,
+    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld,
+    keepAlarmOnly,
   }
 
   // the banto works: it reads its messages, relays the answered asks and reopens the held job it was woken for, or, up
@@ -614,6 +804,9 @@ module Wake {
     val fresh = unrelayed.exists(a => not(stopNamed.get(a)))
     val askBlock = (fresh or (STOP_EVERY_TURN and unrelayed != Set())) and not(NO_STOP_BLOCK)
     val nextBlock = unrec and not(NEXT_NO_CHECK) and (not(stopActive) or NEXT_EVERY_STOP)
+    // the turn ends and a new watcher starts: its take_watch_lock stops a watcher that marked the backlog hold and
+    // has not given its exit 2
+    val restart = not(askBlock or nextBlock) and surf == "term" and bw == "marked"
     all {
       banto == "working",
       not(woke),
@@ -626,7 +819,9 @@ module Wake {
       }
       else all {
         banto' = "idle", stopNamed' = stopNamed, woke' = woke, stopAgain' = stopAgain,
-        watcher' = if (surf == "term") "poll" else watcher,
+        // a watcher between its read of the backlog hold and its write goes on first (the model leaves out that the
+        // new one stops it then: that loses nothing, the new one reads again)
+        watcher' = if (surf == "term" and not(bw.in(Set("read", "readw")))) "poll" else watcher,
         endedUnrec' = (endedUnrec or (unrec and not(stopActive))),
         unrec' = false, stopActive' = false, nextBlocked' = false, nextAgain' = nextAgain,
       },
@@ -634,7 +829,10 @@ module Wake {
       // a normal turn: hook::limited::clear removes the usage-limit mark
       lmark' = (lmark and LIMIT_MARK_STAYS), wokeLimited' = wokeLimited, limits' = limits, gen' = gen, keepHost,
       ask' = ask, rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, keepMsg, keepReason, keepRest, keepConv,
-      keepHeld, keepAlarm, lostAnswer' = lostAnswer, unnamed' = unnamed,
+      keepHeld, keepAlarmOnly, lostAnswer' = lostAnswer, unnamed' = unnamed,
+      bw' = if (restart) "none" else bw,
+      bwin' = if (restart) "lost" else bwin,
+      bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
     }
   }
 
@@ -684,7 +882,10 @@ module Wake {
     // the host ends with its conversation: its queue goes back as unprocessed (Handoff), and a new host has no hold
     hq' = false, hlim' = false, queues' = queues, passedLimited' = passedLimited,
     lmark' = lmark, wokeLimited' = wokeLimited, limits' = limits, gen' = gen,
-    misses' = misses, keepMsg, keepAsk, keepReason, keepConv, keepHeld, keepAlarm,
+    misses' = misses, keepMsg, keepAsk, keepReason, keepConv, keepHeld, keepAlarmOnly,
+    // the watcher ends with the conversation: a backlog wake it marked is lost
+    bw' = "none", bwin' = if (bw == "marked") "lost" else bwin,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
     lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain, endNext,
   }
 
@@ -699,7 +900,10 @@ module Wake {
     lmark' = true, wokeLimited' = wokeLimited,
     // the SDK host reads the limit from its own stream and holds its queue (host.ts limitHold)
     hlim' = (surf == "sdk"), hq' = hq, queues' = queues, passedLimited' = passedLimited,
-    gen' = gen, keepMsg, keepAsk, keepReason, keepRest, keepConv, keepHeld, keepAlarm,
+    gen' = gen, keepMsg, keepAsk, keepReason, keepRest, keepConv, keepHeld, keepAlarmOnly,
+    // its watcher ends: a backlog wake it marked is lost
+    bw' = "none", bwin' = if (bw == "marked") "lost" else bwin,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
     lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain, endNext,
   }
 
@@ -818,7 +1022,7 @@ module Wake {
     aups' = aups + 1,
     amark' = amark, agiven' = agiven,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
-    keepHist, keepHeld, keepBack,
+    keepHist, keepHeld, keepBack, keepQend,
   }
 
   // the alarm goes away (its cause is gone); its mark stays until a read of the wake check
@@ -827,7 +1031,7 @@ module Wake {
     alm' = false,
     amark' = amark, agiven' = agiven, aups' = aups,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
-    keepHist, keepHeld, keepBack,
+    keepHist, keepHeld, keepBack, keepQend,
   }
 
   // a read of the wake check drops the mark of an alarm that is gone (wake::due), so its next appearance wakes again
@@ -837,18 +1041,21 @@ module Wake {
     agiven' = 0,
     alm' = alm, aups' = aups,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
-    keepHist, keepHeld, keepBack,
+    keepHist, keepHeld, keepBack, keepQend,
   }
   // bnt backlog hold: a new hold of the open item (none, unheld, or a released one replaced), not woken for
   action BHold: bool = all {
     bstate != "held",
     bholds < BHOLDS,
+    bw == "none",
+    bt == "none",
     bstate' = "held",
     bholds' = bholds + 1,
     bmark' = false,
     bgiven' = 0,
     bbad' = bbad,
     bjob' = "running",
+    bw' = bw, bt' = bt, bwin' = "none",
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
@@ -857,7 +1064,7 @@ module Wake {
   action BUnhold: bool = all {
     bstate == "held",
     bstate' = "off",
-    bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob,
+    bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bt' = bt, bwin' = bwin,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
@@ -867,7 +1074,7 @@ module Wake {
     bstate == "held",
     bjob == "running",
     bjob' = o,
-    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad,
+    bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bw' = bw, bt' = bt, bwin' = bwin,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
@@ -876,19 +1083,67 @@ module Wake {
   def releaseDue: bool = bstate == "held" and bjob != "running"
     and (not(BACKLOG_SUCCESS_ONLY) or bjob == "success")
   // the hold is owed a wake: its job ended and the banto was not woken for it
-  def backlogOwed: bool = bstate.in(Set("held", "released")) and bjob != "running" and bgiven == 0
+  def backlogOwed: bool = bstate.in(Set("held", "released")) and bjob != "running" and bgiven == 0 and bwin != "lost"
 
   // a read of the wake check wrote the release once
   action BRelease: bool = all {
     releaseDue,
     bstate' = "released",
-    bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob,
+    bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bt' = bt, bwin' = bwin,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
 
+  action keepForQ = all {
+    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepHist, keepHeld, keepBack, keepAlarmNoQ,
+  }
 
-  val Finished = not(hold == "held" and prMerged) and A.forall(a => not(alarmOwed(a))) and not(releaseDue) and (not(able) or
+  // bnt queue hold with an after: name (or queue add --after) of a queued item not started; a hold whose after: job
+  // ended is replaced by unhold and hold (a new hold: its own wake)
+  action QHold: bool = all {
+    qstate != "started",
+    qjob != "running",
+    qholds < QHOLDS,
+    qstate' = "held",
+    qjob' = "running",
+    qmark' = false,
+    qgiven' = 0,
+    qholds' = qholds + 1,
+    qbad' = qbad,
+    keepForQ,
+  }
+
+  // bnt queue unhold: the hold is gone (no wake for it)
+  action QUnhold: bool = all {
+    qstate == "held",
+    qstate' = "off",
+    qjob' = qjob, qmark' = qmark, qgiven' = qgiven, qholds' = qholds, qbad' = qbad,
+    keepForQ,
+  }
+
+  // the hold's after: job ends with success or failure (done with failure or abort, or a cancelled q<ID>)
+  action QJobEnd(o: str): bool = all {
+    qstate == "held",
+    qjob == "running",
+    qjob' = o,
+    qstate' = qstate, qmark' = qmark, qgiven' = qgiven, qholds' = qholds, qbad' = qbad,
+    keepForQ,
+  }
+
+  // the banto starts the item: only once its hold counts as none (every after: job done with success; QEND_START_ANY:
+  // ended with any outcome)
+  action QStart: bool = all {
+    qstate == "held",
+    qjob == "success" or (QEND_START_ANY and qjob == "failure"),
+    qstate' = "started",
+    qbad' = (qbad or qjob != "success"),
+    qjob' = qjob, qmark' = qmark, qgiven' = qgiven, qholds' = qholds,
+    keepForQ,
+  }
+
+  val Finished = not(hold == "held" and prMerged) and A.forall(a => not(alarmOwed(a))) and not(releaseDue)
+    and bw == "none" and bt == "none" and (not(able) or
     (M.forall(m => msg.get(m) != "unread") and unrelayed == Set() and Due == Set() and not(woke) and not(hq)))
   action Quiet: bool = all {
     Finished,
@@ -913,6 +1168,8 @@ module Wake {
     or alarmDropDue
     or A.exists(a => alarmOwed(a))
     or releaseDue
+    or bw != "none"
+    or bt != "none"
     or Finished
   val Stuck = not(CanStep)
 
@@ -944,6 +1201,16 @@ module Wake {
     bbad' = false,
     bjob' = "none",
     bAge' = 0,
+    bw' = "none",
+    bt' = "none",
+    bwin' = "none",
+    qstate' = "none",
+    qjob' = "none",
+    qmark' = false,
+    qholds' = 0,
+    qgiven' = 0,
+    qbad' = false,
+    qAge' = 0,
     limits' = 0,
     gen' = 0,
     askWoke' = A.mapBy(a => false),
@@ -991,6 +1258,7 @@ module Wake {
     alarmAge' = A.mapBy(a => if (K_ALARM >= 0 and alarmCause(a) and not(alarmShown.get(a))) min(alarmAge.get(a) + 1, K_ALARM + 1) else 0),
     aAge' = if (K_AWAKE >= 0 and alarmDue and able) min(aAge + 1, K_AWAKE + 1) else 0,
     bAge' = if (K_BACK >= 0 and backlogOwed and able) min(bAge + 1, K_BACK + 1) else 0,
+    qAge' = if (K_QEND >= 0 and qendOwed and able) min(qAge + 1, K_QEND + 1) else 0,
   }
 
   // the status read shows the alarm of an answered ask that has a cause for it (no step of the banto)
@@ -1016,6 +1284,8 @@ module Wake {
           Hold, PrChange, PrMerge, CloseMerged,
           AlarmUp, AlarmClear, AlarmDrop,
           BHold, BUnhold, BJobEnd(o), BRelease,
+          QHold, QUnhold, QJobEnd(o), QStart,
+          WatchBMark, WatchBExit, WatchBDie, TickBMark, TickBDie,
           Quiet,
         },
         alarmShown' = alarmShown,
@@ -1028,18 +1298,19 @@ module Wake {
   action by(a: bool): bool = all { a, alarmShown' = alarmShown, tick, surf' = surf }
   action byAlarm(a: int): bool = all { Alarm(a), tick, surf' = surf }
 
-  action step = all { system, tick, surf' = surf }
+  action step = all { any { all { system, surf' = surf }, BMove }, tick }
 
   // ---- properties (stage 20a, 5.2: 7 to 10) ----
   // 7. one message wakes the banto at most once, whichever path
   val OneWakePerMessage = M.forall(m => wakes.get(m) <= 1)
-  // 8. a mark is written only for a wake the banto got (also the held PR's marks of a hold)
+  // 8. a mark is written only for a wake the banto got (also the held PR's marks of a hold; the backlog hold's is
+  // BacklogWakeNotLost, since the watcher writes it before its exit 2)
   val WokenIsReceived = M.forall(m => marked.get(m) implies wakes.get(m) >= 1)
     and Flags.forall(x => rmark.get(x) implies rgiven.get(x) >= 1)
     and A.forall(a => rw.get(a) == rwGiven.get(a))
     and HR.forall(r => hwoken.get(r) implies hgiven.get(r) >= 1)
     and (amark implies agiven >= 1)
-    and (bmark implies bgiven >= 1)
+    and (qmark implies qgiven >= 1)
   // 9. the path the banto is on gives the same reasons as the one judgment (the kick only on the terminal)
   val BothSurfacesAgree = if (surf == "term") TermGives == Due else SdkGives == Due.filter(x => x != "kick")
   // 10. an answered ask is relayed within K_ASK steps while the banto can work (and the run does not stop before)
@@ -1070,13 +1341,23 @@ module Wake {
     and HR.forall(r => hgiven.get(r) <= 1 + hcleared.get(r))
   // a held job whose PR merged is reopened (the run does not stop while it is held)
   val MergedHeldCloses = not(hold == "held" and prMerged and Stuck)
-  // a backlog hold wakes the banto at most once
-  val BacklogWakeOncePerHold = bgiven <= 1
+  // a backlog hold wakes the banto at most once, unless a tick ended after its post and before its mark
+  val BacklogWakeOncePerHold = bgiven <= 1 or bwin == "dup"
+  // a backlog hold marked woken for has woken the banto, unless the watcher is between its mark and its exit 2, or the
+  // watcher or its conversation ended there
+  val BacklogWakeNotLost = (bmark and bgiven == 0) implies (bw == "marked" or bwin == "lost")
   // a backlog hold wakes the banto only once it is released: never before, never after an unhold
   val BacklogWakeOnlyReleased = not(bbad)
   // a backlog hold whose after: job ended, with any outcome, is woken for within K_BACK steps while the banto can work
   // (and the run does not stop before)
   val BacklogEndedWokenWithinK = K_BACK < 0 or (bAge <= K_BACK and not(backlogOwed and able and Stuck))
+  // a queue hold whose after: job ended without success wakes the banto at most once
+  val QueueEndWakeOncePerHold = qgiven <= 1
+  // a queued item never starts after its after: job ended without success
+  val QueueEndNeverStarts = not(qbad)
+  // a queue hold whose after: job ended without success is woken for within K_QEND steps while the banto can work (and
+  // the run does not stop before)
+  val QueueEndWokenWithinK = K_QEND < 0 or (qAge <= K_QEND and not(qendOwed and able and Stuck))
   // an alarm wakes the banto at most once while it stays (until its mark is dropped after it went away)
   val AlarmWakeOncePerEpisode = agiven <= 1
   // an alarm is woken for within K_AWAKE steps while the banto can work (and the run does not stop before)
@@ -1104,8 +1385,10 @@ module Wake {
     and EveryAnsweredAskNamed and NoLostAskAnswer and AskWakesBounded and HeldWakeOncePerEpisode and StopBlocksOncePerAsk
     and AlarmWakeOncePerEpisode and NoWakeWhileLimited and NoHostPassWhileLimited
     and NextStepsBlocked and NextBlockOncePerTurn and BacklogWakeOncePerHold and BacklogWakeOnlyReleased
+    and BacklogWakeNotLost and QueueEndWakeOncePerHold and QueueEndNeverStarts
   val Bounded = AnsweredAskRelayedWithinK and UnrelayedIsAlarmed and UnrelayedIsAlarmedWithinK and MergedHeldCloses
     and AlarmWokenWithinK and HeldWakeSentAfterLimit and QueuedPassedAfterLimit and BacklogEndedWokenWithinK
+    and QueueEndWokenWithinK
 
   val TypeOK = all {
     surf.in(Set("term", "sdk")),
@@ -1168,6 +1451,16 @@ module Wake {
     bbad.in(Set(false, true)),
     bjob.in(Set("none", "running", "success", "failure")),
     bAge.in(0.to(if (K_BACK < 0) 0 else K_BACK + 1)),
+    bw.in(Set("none", "read", "readw", "marked")),
+    bt.in(Set("none", "posted")),
+    bwin.in(Set("none", "dup", "lost")),
+    qstate.in(Set("none", "held", "off", "started")),
+    qjob.in(Set("none", "running", "success", "failure")),
+    qmark.in(Set(false, true)),
+    qholds.in(0.to(QHOLDS)),
+    qgiven.in(0.to(2)),
+    qbad.in(Set(false, true)),
+    qAge.in(0.to(if (K_QEND < 0) 0 else K_QEND + 1)),
   }
 
   val Lemmas = all {
@@ -1198,12 +1491,29 @@ module Wake {
     // the next steps belong to a turn: none outside one; the check's block is a block of the turn
     banto != "working" implies not(unrec or stopActive or nextBlocked),
     nextBlocked implies stopActive,
-    // the backlog hold's mark is there exactly when it was woken for; no hold, no wake
-    bmark iff bgiven >= 1,
-    bstate == "none" implies (bholds == 0 and bgiven == 0 and bjob == "none"),
+    // the backlog hold's wake in flight: the watcher read a released hold not woken for, or marked it and owes its
+    // exit 2; the tick posted and owes its mark. Else the mark is there exactly when it was woken for, but for a death
+    // in a window
+    bw != "none" implies (surf == "term" and able and watcher == "off" and bstate == "released" and bt == "none"),
+    bw.in(Set("read", "readw")) implies (not(bmark) and bgiven == 0 and bwin == "none"),
+    bw == "marked" implies (bmark and bgiven == 0 and bwin == "none"),
+    bt == "posted" implies (surf == "sdk" and bstate == "released" and not(bmark) and bgiven >= 1),
+    bmark implies (bgiven >= 1 or bw == "marked" or bwin == "lost"),
+    (bgiven >= 1 and not(bmark)) implies (bt == "posted" or bwin == "dup"),
+    bwin == "dup" implies surf == "sdk",
+    bwin == "lost" implies (bmark and bgiven == 0),
+    bstate == "none" implies (bholds == 0 and bgiven == 0 and bjob == "none" and bw == "none" and bt == "none"
+      and bwin == "none"),
     bstate != "none" implies bjob != "none",
     // a hold is released only after its job ended
     bstate == "released" implies bjob != "running",
+    // the queue hold's mark is there exactly when it was woken for; a wake only for a hold whose job failed; a start
+    // only after success
+    qmark iff qgiven >= 1,
+    qgiven >= 1 implies (qjob == "failure" and qstate != "none"),
+    qstate == "none" implies (qholds == 0 and qjob == "none" and qgiven == 0),
+    qstate != "none" implies (qholds >= 1 and qjob != "none"),
+    qstate == "started" implies qjob == "success",
   }
 
   val Ind = TypeOK and Lemmas and Safety
@@ -1227,7 +1537,10 @@ module WakeBase {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 1, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 2, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 2, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 2, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 
   // a terminal banto: the watcher settles, marks the message and wakes the banto once; a later read does not wake again
   run watcherWakesOnceTest =
@@ -1342,6 +1655,10 @@ module WakeBase {
       .then(by(BRelease))
       .then(by(WatchSee))
       .then(by(WatchWake))
+      .expect(bw == "read" and banto == "idle" and not(bmark))
+      .then(by(WatchBMark))
+      .expect(bw == "marked" and bmark and bgiven == 0 and Due == Set() and Safety)
+      .then(by(WatchBExit))
       .expect(bgiven == 1 and bmark and banto == "working" and Due == Set())
       .then(by(BHold))
       .then(by(BUnhold))
@@ -1357,7 +1674,53 @@ module WakeBase {
       .expect(Due == Set("backlog"))
       .then(by(WatchSee))
       .then(by(WatchWake))
+      .then(by(WatchBMark))
+      .then(by(WatchBExit))
       .expect(bgiven == 1 and bmark and Due == Set() and Safety)
+
+  // a queue hold whose after: job failed stays held and wakes an idle terminal banto once; a new hold wakes again
+  run queueEndWakesOnceTest =
+    initWith("term")
+      .then(by(QHold))
+      .then(by(QJobEnd("failure")))
+      .expect(Due == Set("qend"))
+      .then(by(WatchSee))
+      .then(by(WatchWake))
+      .expect(qgiven == 1 and qmark and qstate == "held" and banto == "working" and Due == Set() and Safety)
+      .then(by(QHold))
+      .then(by(QJobEnd("failure")))
+      .expect(Due == Set("qend") and qgiven == 0)
+
+  // a queue hold whose after: job succeeded wakes nobody for it and the item starts
+  run queueEndSuccessStartsTest =
+    initWith("sdk")
+      .then(by(QHold))
+      .then(by(QJobEnd("success")))
+      .expect(Due == Set() and tickPick == Set())
+      .then(by(QStart))
+      .expect(qstate == "started" and qgiven == 0 and Safety)
+
+  // a watcher that dies after its backlog mark and before its exit 2 loses the wake: the property names the death
+  run backlogWatcherDeathLosesTest =
+    initWith("term")
+      .then(by(BHold))
+      .then(by(BJobEnd("success")))
+      .then(by(BRelease))
+      .then(by(WatchSee))
+      .then(by(WatchWake))
+      .then(by(WatchBMark))
+      .then(by(WatchBDie))
+      .expect(bmark and bgiven == 0 and bwin == "lost" and Due == Set() and watcher == "poll" and Safety)
+
+  // the tick posts the backlog wake and only then marks it (a tick that ends between them leaves the hold due: the
+  // searches of WakeBacklog reach it)
+  run backlogTickMarksAfterPostTest =
+    initWith("sdk")
+      .then(by(BHold))
+      .then(by(BJobEnd("success")))
+      .then(by(BRelease))
+      .then(by(SdkTick))
+      .expect(not(bmark) and ((bt == "posted") iff (bgiven == 1 and banto == "working")) and Safety)
 }
 
 // every state with one message, the bounded properties (two messages took three minutes; the inductive check has them)
@@ -1372,7 +1735,10 @@ module WakeAll {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with the free slot as the only time-based reason (beside the stale notice and the held PR it made the
@@ -1388,7 +1754,10 @@ module WakeFreeSlot {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with one message, one ask, a limit and a new conversation (no time-based reason)
@@ -1403,7 +1772,10 @@ module WakeLimited {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with one message, one ask, a limit and an alarm that appears twice (no time-based reason)
@@ -1418,7 +1790,10 @@ module WakeAlarm {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with one message, one ask and the held job held twice
@@ -1433,7 +1808,10 @@ module WakeHeld {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with one message, one ask and the backlog item held twice; the clock of BacklogEndedWokenWithinK on
@@ -1448,7 +1826,28 @@ module WakeBacklog {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 2, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = 24, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 2, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = 24, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// every state with one message, one ask and the queued item held twice; the clock of QueueEndWokenWithinK on
+module WakeQueueEnd {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 2, K_QEND = 24, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // broken variants: each must break its property
@@ -1463,7 +1862,10 @@ module WakeNoUnreadMark {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 module WakeMarkBeforePost {
@@ -1477,7 +1879,10 @@ module WakeMarkBeforePost {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 module WakeSdkSkipsHeld {
@@ -1491,7 +1896,10 @@ module WakeSdkSkipsHeld {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeAll with no rewake
@@ -1506,7 +1914,10 @@ module WakeNoRewake {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // one rewake and one turn the banto ends without relaying: then only the block at Stop makes it relay (the same
@@ -1522,7 +1933,10 @@ module WakeNoStopBlock {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 module WakeRelayedRewake {
@@ -1536,7 +1950,10 @@ module WakeRelayedRewake {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeHeld with no look at the hold
@@ -1551,7 +1968,10 @@ module WakeHeldNoLiveCheck {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeHeld with the held mark of a deferred input
@@ -1566,7 +1986,10 @@ module WakeHeldMarkDeferred {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeHeld with no held mark: a trouble that stays wakes the banto at every read
@@ -1581,7 +2004,10 @@ module WakeHeldNoMark {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm on
@@ -1596,7 +2022,10 @@ module WakeNoUnrelayedAlarm {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm off
@@ -1611,7 +2040,10 @@ module WakeNoUnrelayedAlarmUntimed {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // the Stop blocks at every Stop while an unrelayed ask is left (the code before this rule): a turn that does not relay
@@ -1627,7 +2059,10 @@ module WakeStopEveryTurn {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // broken: the Stop has no next-steps check, so a turn ends with a next step that has no row in bnt
@@ -1642,7 +2077,10 @@ module WakeNextNoCheck {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 1, NEXT_NO_CHECK = true, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // broken: the next-steps check does not read stop_hook_active, so a turn that does not record the step meets a second
@@ -1658,7 +2096,10 @@ module WakeNextEveryStop {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 1, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = true,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // two asks, one rewake each
@@ -1673,7 +2114,10 @@ module WakeRewakeNamesDue {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // one ask and a new conversation
@@ -1688,7 +2132,10 @@ module WakeAskWakeEachConversation {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // a merged PR that only wakes the banto: one wake per hold (the first goes to a change before the merge) and one
@@ -1704,7 +2151,10 @@ module WakeMergeWakesOnly {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // the banto relays an answer to a question without reading the answered ask on it first
@@ -1719,7 +2169,10 @@ module WakeAnswerBeforeRelay {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeAlarm with no alarm mark: an alarm that stays wakes the banto at every read
@@ -1734,7 +2187,10 @@ module WakeAlarmNoMark {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeAlarm where only the terminal watcher gives the alarm: an idle SDK banto is never woken for it
@@ -1749,7 +2205,10 @@ module WakeAlarmNoTick {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with one message, one ask, a limit, a new conversation and the free slot: the ask wake and the free
@@ -1765,7 +2224,10 @@ module WakeLimitedFree {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeLimitedFree with the code before the hold: the idle SDK host of a limited banto takes the ask wake and the free
@@ -1781,7 +2243,10 @@ module WakeWakeWhileLimited {
     WAKE_WHILE_LIMITED = true, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeLimitedFree where a normal turn does not remove the mark: the held free slot never goes out
@@ -1796,7 +2261,10 @@ module WakeLimitMarkStays {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with one message, one ask, a limit and an alarm, the stale notice and the rewake (no new conversation):
@@ -1812,7 +2280,10 @@ module WakeLimitedTick {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeLimitedTick with the tick before the hold (only the free slot read the mark): the idle SDK host of a limited
@@ -1828,7 +2299,10 @@ module WakeTickWhileLimited {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = true, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeLimitedTick where a normal turn does not remove the mark: the held stale notice, rewake or alarm never goes out
@@ -1843,7 +2317,10 @@ module WakeTickLimitMarkStays {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // every state with an input queued in the SDK host and a usage limit (docs/decisions/20261205-sdk-host-hold-after-limit.md)
@@ -1858,7 +2335,10 @@ module WakeLimitedQueue {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 // broken: the host passes its queued input after a turn that ended on the usage limit (the code before the hold)
 module WakeHostPassWhileLimited {
@@ -1872,7 +2352,10 @@ module WakeHostPassWhileLimited {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = true, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 // broken: the host never releases its limit hold
 module WakeHostHoldStays {
@@ -1886,7 +2369,10 @@ module WakeHostHoldStays {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = true,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeBacklog with no woken mark: a released hold wakes the banto at every read
@@ -1901,7 +2387,10 @@ module WakeBacklogNoMark {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 1, BACKLOG_NO_MARK = true, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 1, BACKLOG_NO_MARK = true, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeBacklog that wakes for a hold before its release
@@ -1916,7 +2405,10 @@ module WakeBacklogEarly {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = true, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false).*
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = true, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
 }
 
 // WakeBacklog that releases a hold only when its after: job ended with success: a failed job never wakes the banto
@@ -1931,5 +2423,154 @@ module WakeBacklogSuccessOnly {
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
-    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = 24, BACKLOG_SUCCESS_ONLY = true).*
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = 24, BACKLOG_SUCCESS_ONLY = true,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeBacklog that still wakes for a hold after bnt backlog unhold
+module WakeBacklogAfterUnhold {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = true, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeBacklog with one hold where the banto may move from the terminal to the Agent SDK: the watcher and the tick
+// both work on the hold (the clock is off: WakeBacklog checks the bound)
+module WakeBacklogMove {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = true, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeBacklogMove whose watcher marks the hold with no read again inside its write: two wakes
+module WakeBacklogNoReread {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = true, BACKLOG_NO_REREAD = true,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeBacklogMove whose watcher reads again only whether the hold is woken for: it marks after the tick posted
+// and before the tick marked, two wakes
+module WakeBacklogRereadWokenOnly {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = true, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = true, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeBacklog whose watcher marks the hold at its first read, before the settle: the wake is lost with no death
+module WakeBacklogMarkAtSee {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 1, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = true,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// broken: no wake for a queue hold whose after: job failed (the code before this record)
+module WakeQueueEndNoWake {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 2, K_QEND = 24, QEND_NO_WAKE = true, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// broken: the wake for a queue hold whose after: job failed writes no mark
+module WakeQueueEndNoMark {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 2, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = true, QEND_START_ANY = false).*
+}
+
+// broken: the item starts once its after: job ended with any outcome
+module WakeQueueEndStartAny {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 2, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = true).*
 }

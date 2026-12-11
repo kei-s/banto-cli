@@ -7,7 +7,7 @@
 //!   (1-second limit), or from terms.status when hc does not answer. What hc says is copied into terms.status. The
 //!   `hc events` process stops when the wait returns
 //! - The interval is `BANTO_WAIT_POLL_MS` (1000 by default). The limit is `--timeout` (100 seconds by default, inside the
-//!   limit of the Bash tool; a background wait uses [`LONG_MAX_S`], see [`limit`])
+//!   limit of the Bash tool; a background wait uses [`LONG_MAX_S`], or [`CACHE_KEEP_S`] for a lead, see [`limit`])
 //! - Messages: returns at once when there is an unread one. verify: returns when it is not running (ended or failed). A
 //!   verify that did not run for lack of a slot (busy) joins the VERIFY slot queue ([`crate::slotq`]) and returns once it
 //!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
@@ -74,6 +74,45 @@ pub const BG_TIMEOUT_S: u32 = 1800;
 /// The limit (seconds) of a background wait that gets the long limit ([`limit`]). It is not woken by a limit that ran out
 /// with nothing: while nothing comes it keeps waiting, with only the long limit left.
 pub const LONG_MAX_S: f64 = 86_400.0;
+/// The limit (seconds, 55 minutes) of a lead's background wait or land while its job is in use ([`keeps_cache`]): it
+/// returns with nothing inside the 1-hour life of the lead's prompt cache, so the turn that runs it again reads the cache
+/// and keeps it ([`cache_return`]).
+pub const CACHE_KEEP_S: f64 = 3300.0;
+
+/// Whether a lead's background wait returns at [`CACHE_KEEP_S`] to keep its prompt cache: the newest message to or from
+/// the lead in its job (`newest_ms`, [`lead_keeps_cache`]) is less than [`LONG_MAX_S`] before `now_ms`. Without one, nobody
+/// is coming back soon, and the wait gets the long limit instead of waking the lead every 55 minutes.
+#[allow(clippy::cast_precision_loss)]
+pub fn keeps_cache(newest_ms: Option<i64>, now_ms: i64) -> bool {
+    newest_ms.is_some_and(|t| ((now_ms - t) as f64) < LONG_MAX_S * 1000.0)
+}
+
+/// [`keeps_cache`] of the lead of `job` now.
+pub fn lead_keeps_cache(conn: &Connection, job: &str) -> Res<bool> {
+    let lead = Role::Lead.addr();
+    let newest: Option<i64> = conn.query_row(
+        "SELECT max(created_at) FROM messages WHERE job=?1 AND (sender=?2 OR recipient=?2)",
+        params![job, lead],
+        |r| r.get(0),
+    )?;
+    Ok(keeps_cache(newest, crate::timefmt::now_ms()))
+}
+
+/// The `Not yet: ` line and the `Next:` step of a lead's background `cmd` (`land`, or `wait` with its arguments) whose
+/// [`CACHE_KEEP_S`] limit ran out with nothing (`what`): the same command again in the background.
+pub fn cache_return(cmd: &str, what: &str) -> [String; 2] {
+    [
+        format!(
+            "{}{what}; returned after {CACHE_KEEP_S} seconds to keep the prompt cache (it lives 1 hour)",
+            names::NOT_YET_MARK
+        ),
+        format!(
+            "{}run {} (the same {cmd} again; it picks up where this one is)",
+            names::NEXT_MARK,
+            bg_form(cmd)
+        ),
+    ]
+}
 
 /// Whether a background wait of `role` gets the long limit. `worker`: the wait has `--worker` (a lead's wait for one
 /// worker keeps its own limit). The banto does not get it: no guide or output tells the banto to wait (deliveries and
@@ -86,11 +125,20 @@ pub fn gets_long(role: &Role, worker: bool) -> bool {
     }
 }
 
-/// The limit of a wait in seconds: without `--timeout` (`given`) [`TIMEOUT_S`]; an explicit `--timeout` of at least
-/// [`BG_TIMEOUT_S`] [`LONG_MAX_S`] when the role gets it ([`gets_long`]); otherwise the given one.
-pub fn limit(role: &Role, worker: bool, given: Option<f64>) -> f64 {
+/// Whether `given` (`--timeout`) marks the background form (at least [`BG_TIMEOUT_S`]).
+pub fn is_bg(given: Option<f64>) -> bool {
+    given.is_some_and(|t| t >= f64::from(BG_TIMEOUT_S))
+}
+
+/// The limit of a wait in seconds: without `--timeout` (`given`) [`TIMEOUT_S`]; the background form ([`is_bg`]) when the
+/// role gets the long limit ([`gets_long`]): [`CACHE_KEEP_S`] for a lead whose job is in use (`keep`, [`keeps_cache`]),
+/// else [`LONG_MAX_S`]; otherwise the given one.
+pub fn limit(role: &Role, worker: bool, given: Option<f64>, keep: bool) -> f64 {
     match given {
-        Some(t) if t >= f64::from(BG_TIMEOUT_S) && gets_long(role, worker) => LONG_MAX_S,
+        Some(_) if is_bg(given) && gets_long(role, worker) => match role {
+            Role::Lead if keep => CACHE_KEEP_S,
+            Role::Lead | Role::Worker(_) | Role::Reviewer(_) | Role::Banto | Role::Ui => LONG_MAX_S,
+        },
         Some(t) => t,
         None => TIMEOUT_S,
     }
@@ -829,15 +877,14 @@ fn peer_now(
     if let Some(h) = doors.ask {
         crate::sys::dev_hold(h);
     }
-    let asked = crate::context::AskedAt::now();
     if let Some(p) = hc_path
-        && let Some(peer) = hc::get_peer(p, term, agent)
+        && let Some((peer, at)) = hc::get_state(p, term, agent)
     {
         let held = doors.read.filter(|h| h.exists());
         if let Some(h) = held {
             crate::sys::dev_hold(h);
         }
-        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer, asked));
+        let _ = l.write_quiet(|tx| deliver::store_status(tx, term, peer, at));
         if let Some(h) = held {
             let _ = fs::write(h.with_extension("stored"), "");
         }
@@ -1359,18 +1406,32 @@ pub fn wait(
 mod tests {
     use super::*;
 
-    /// A worker's and a reviewer's background wait get the long limit like the lead's; a lead's `--worker` wait, the
+    /// A lead's background wait without `--worker` returns at the cache limit while its job is in use, and gets the long
+    /// limit otherwise; a worker's and a reviewer's background wait get the long limit; a lead's `--worker` wait, the
     /// banto's wait and a short `--timeout` keep the given limit.
     #[test]
     fn background_wait_limit_by_role() {
         let w = Role::Worker("t1".into());
         let r = Role::Reviewer("t1".into());
-        assert_eq!(limit(&w, false, Some(1800.0)), 86_400.0);
-        assert_eq!(limit(&r, false, Some(1800.0)), 86_400.0);
-        assert_eq!(limit(&Role::Lead, false, Some(1800.0)), 86_400.0);
-        assert_eq!(limit(&Role::Lead, true, Some(1800.0)), 1800.0);
-        assert_eq!(limit(&Role::Banto, false, Some(1800.0)), 1800.0);
-        assert_eq!(limit(&w, false, Some(60.0)), 60.0);
-        assert_eq!(limit(&w, false, None), 100.0);
+        assert_eq!(limit(&Role::Lead, false, Some(1800.0), true), 3300.0);
+        assert_eq!(limit(&Role::Lead, false, Some(1800.0), false), 86_400.0);
+        assert_eq!(limit(&Role::Lead, true, Some(1800.0), true), 1800.0);
+        assert_eq!(limit(&w, false, Some(1800.0), true), 86_400.0);
+        assert_eq!(limit(&r, false, Some(1800.0), true), 86_400.0);
+        assert_eq!(limit(&Role::Banto, false, Some(1800.0), true), 1800.0);
+        assert_eq!(limit(&Role::Lead, false, Some(60.0), true), 60.0);
+        assert_eq!(limit(&w, false, None, true), 100.0);
+    }
+
+    /// The cache limit stays while the newest message is less than 24 hours old, and falls back after that or without
+    /// any message.
+    #[test]
+    fn keeps_cache_until_a_day_without_messages() {
+        let now = 1_000_000_000_000;
+        assert!(keeps_cache(Some(now), now));
+        assert!(keeps_cache(Some(now - 86_399_999), now));
+        assert!(!keeps_cache(Some(now - 86_400_000), now));
+        assert!(!keeps_cache(Some(now - 200_000_000), now));
+        assert!(!keeps_cache(None, now));
     }
 }

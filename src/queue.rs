@@ -12,7 +12,7 @@
 //!   job's name in `started`)
 //! - hold, unhold: the banto's mark to put an item back on purpose. Like cancel it is written only in events (ev=queue,
 //!   op=hold|unhold), and the last hold or unhold decides (the queue table and SCHEMA do not change). next skips held
-//!   items and the watcher does not wake for them. A hold whose reason starts with `after:<job name|q<ID>>[,…]`,
+//!   items and the watcher does not wake for them. A hold whose reason starts with `after:<job name|q<ID>|#<PR>>[,…]`,
 //!   `until:<YYYY-MM-DD[THH:MM]>` (local time) or both (`after:a until:2026-12-05T09:00 text`, either order) counts as
 //!   none once all named jobs have finished and the time has come ([`hold_check`]), and that is written once per item
 //!   in events (ev=queue-after-released). hold checks the after: names with the rule of `queue add --after`
@@ -344,15 +344,20 @@ fn read_after(mut rest: &str) -> (Option<AfterSpec>, &str) {
 /// Checks the reason of `queue hold` and `backlog hold` (inside its write transaction): an unreadable list of after:
 /// names or until: time is exit 2, and the after: names go through [`resolve_after`] (a title becomes its `q<ID>` in
 /// the stored reason). Returns the reason to store and the rewrites.
-pub fn hold_reason(conn: &Connection, reason: &str) -> Res<(String, Resolved)> {
+pub fn hold_reason(
+    conn: &Connection,
+    reason: &str,
+    project: Option<&str>,
+) -> Res<(String, Resolved)> {
     let Some((h, span)) = read_hold(reason) else {
         return Ok((reason.to_string(), Vec::new()));
     };
     let until = names::QUEUE_UNTIL_PREFIX;
     let form = format!(
-        "write {}<job|{}<ID>|queued title>[,…] and/or {until}<YYYY-MM-DD[THH:MM]> (local time) before the text",
+        "write {}<job|{}<ID>|{}<PR>|queued title>[,…] and/or {until}<YYYY-MM-DD[THH:MM]> (local time) before the text",
         names::QUEUE_AFTER_PREFIX,
-        names::QUEUE_AFTER_QID_PREFIX
+        names::QUEUE_AFTER_QID_PREFIX,
+        names::QUEUE_AFTER_PR_PREFIX
     );
     if h.until == Some(Until::Unreadable) {
         return Err(Fail::usage(
@@ -372,7 +377,7 @@ pub fn hold_reason(conn: &Connection, reason: &str) -> Res<(String, Resolved)> {
             form,
         ));
     }
-    let (out, resolved) = resolve_after(conn, &a.names, AfterFrom::Hold)?;
+    let (out, resolved) = resolve_after(conn, &a.names, AfterFrom::Hold, project)?;
     if resolved.is_empty() {
         return Ok((reason.to_string(), resolved));
     }
@@ -450,8 +455,89 @@ fn name_state(conn: &Connection, name: &str) -> Res<NameState> {
     })
 }
 
-/// How `--after` names were rewritten (name, `q<ID>`).
-pub type Resolved = Vec<(String, String)>;
+/// The PR number of a `#<PR>` name (`#127` → 127); None for any other word (`#` followed by anything but digits stays
+/// an unknown name).
+fn pr_ref(name: &str) -> Option<u64> {
+    name.strip_prefix(names::QUEUE_AFTER_PR_PREFIX)
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse::<u64>().ok())
+}
+
+/// What an after name was rewritten from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedFrom {
+    /// the title of one queued item (to its `q<ID>`)
+    Title,
+    /// the PR number of one job (to its name)
+    Pr,
+}
+
+/// One rewrite of an after name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolve {
+    /// the name as written
+    pub name: String,
+    /// the name stored
+    pub to: String,
+    pub from: ResolvedFrom,
+}
+
+impl Resolve {
+    /// The line that reports the rewrite (`place`: `--after` or `after:`).
+    pub fn line(&self, place: &str) -> String {
+        let what = match self.from {
+            ResolvedFrom::Title => "a queued title",
+            ResolvedFrom::Pr => "the PR of a job",
+        };
+        format!(
+            "Resolved: {} in {place} is {what}, so {}",
+            self.name, self.to
+        )
+    }
+}
+
+/// How `--after` names were rewritten.
+pub type Resolved = Vec<Resolve>;
+
+/// The names of the jobs whose PR has number `n` (in name order). When two or more do, only the ones whose PR is in a
+/// repo (`<owner>/<repo>`) where a job of `project` has a PR are kept, if that leaves exactly one; else all of them
+/// (the caller refuses two or more). Reads only the ledger, never GitHub.
+fn pr_matches(conn: &Connection, n: u64, project: Option<&str>) -> Res<Vec<String>> {
+    let mut st = conn
+        .prepare("SELECT name, project, pr_url FROM jobs WHERE pr_url IS NOT NULL ORDER BY name")?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let all: Vec<_> = rows
+        .iter()
+        .filter(|(_, _, u)| crate::flow::pr_number(u) == Some(n))
+        .collect();
+    let names = |v: &[&(String, String, String)]| v.iter().map(|(j, _, _)| j.clone()).collect();
+    if all.len() < 2 {
+        return Ok(names(&all));
+    }
+    let repos: Vec<&str> = rows
+        .iter()
+        .filter(|(_, p, _)| Some(p.as_str()) == project)
+        .filter_map(|(_, _, u)| crate::flow::pr_repo(u))
+        .collect();
+    let near: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|(_, _, u)| crate::flow::pr_repo(u).is_some_and(|r| repos.contains(&r)))
+        .collect();
+    Ok(if near.len() == 1 {
+        names(&near)
+    } else {
+        names(&all)
+    })
+}
 
 /// The IDs of queued items whose title (the theme of start: the part after the date of the job name) matches `name`
 /// (cancelled ones left out).
@@ -474,13 +560,15 @@ enum AfterFrom {
 }
 
 /// Checks the names of `queue add --after` and of a `queue hold` reason. Job names and existing `q<ID>` stay; a name
-/// that matches the title of exactly one queued item becomes that `q<ID>`. Any name that matches nothing or the titles of
-/// two or more items is exit 2 (the caller's transaction rolls back). Returns (the list after the rewrite, the rewrites
-/// (name, q<ID>)).
+/// that matches the title of exactly one queued item becomes that `q<ID>`; a `#<PR>` becomes the name of the one job
+/// whose PR has that number ([`pr_matches`], with `project`: the project of the item that waits, when known). Any name
+/// that matches nothing, the titles of two or more items or two or more jobs is exit 2 (the caller's transaction rolls
+/// back). Returns (the list after the rewrite, the rewrites).
 fn resolve_after(
     conn: &Connection,
     after: &[String],
     from: AfterFrom,
+    project: Option<&str>,
 ) -> Res<(Vec<String>, Resolved)> {
     let (flag, outcome) = match from {
         AfterFrom::Add => (format!("--{}", names::QUEUE_AFTER_FLAG), "not queued"),
@@ -491,14 +579,39 @@ fn resolve_after(
     let mut resolved = Vec::new();
     let mut missing = Vec::new();
     let mut ambiguous = Vec::new();
+    let mut pr_ambiguous = Vec::new();
     for n in after {
-        let r = if name_state(conn, n)? != NameState::Missing {
+        // a job name never starts with the PR prefix, so a #<PR> is not tried as a job name
+        let r = if let Some(pr) = pr_ref(n) {
+            match pr_matches(conn, pr, project)?.as_slice() {
+                [job] => {
+                    resolved.push(Resolve {
+                        name: n.clone(),
+                        to: job.clone(),
+                        from: ResolvedFrom::Pr,
+                    });
+                    job.clone()
+                }
+                [] => {
+                    missing.push(n.clone());
+                    continue;
+                }
+                jobs => {
+                    pr_ambiguous.push(format!("{n} (candidates: {})", jobs.join(", ")));
+                    continue;
+                }
+            }
+        } else if name_state(conn, n)? != NameState::Missing {
             n.clone()
         } else {
             match title_matches(conn, n)?.as_slice() {
                 [id] => {
                     let q = format!("{qp}{id}");
-                    resolved.push((n.clone(), q.clone()));
+                    resolved.push(Resolve {
+                        name: n.clone(),
+                        to: q.clone(),
+                        from: ResolvedFrom::Title,
+                    });
                     q
                 }
                 [] => {
@@ -516,14 +629,21 @@ fn resolve_after(
             out.push(r);
         }
     }
-    if missing.is_empty() && ambiguous.is_empty() {
+    if missing.is_empty() && ambiguous.is_empty() && pr_ambiguous.is_empty() {
         return Ok((out, resolved));
     }
+    let pp = names::QUEUE_AFTER_PR_PREFIX;
     let mut msg = Vec::new();
     if !missing.is_empty() {
         msg.push(format!(
-            "{flag} names that match no job name, {qp}<ID> or queued title: {}",
+            "{flag} names that match no job name, {qp}<ID>, job PR ({pp}<PR>) or queued title: {}",
             missing.join(", ")
+        ));
+    }
+    if !pr_ambiguous.is_empty() {
+        msg.push(format!(
+            "{flag} PR numbers that match the PRs of two or more jobs: {}",
+            pr_ambiguous.join(", ")
         ));
     }
     if !ambiguous.is_empty() {
@@ -532,12 +652,16 @@ fn resolve_after(
             ambiguous.join(", ")
         ));
     }
-    Err(Fail::usage(
-        format!("{} ({outcome})", msg.join(". ")),
+    let fix = if pr_ambiguous.is_empty() {
         format!(
             "find the ID with {BIN} queue list --all and run again with {flag} {qp}<ID> (for a job, use the name in {BIN} status as is)"
-        ),
-    ))
+        )
+    } else {
+        format!(
+            "run again with {flag} <job name> (one of the candidates) in place of {pp}<PR>; for a queued item, {flag} {qp}<ID> from {BIN} queue list --all"
+        )
+    };
+    Err(Fail::usage(format!("{} ({outcome})", msg.join(". ")), fix))
 }
 
 /// When the after: names of a hold count as met.
@@ -591,6 +715,15 @@ impl HoldCheck {
     /// Whether the hold counts as none (every condition is met and there is no other condition).
     pub fn released(&self) -> bool {
         self.after_met() && self.until_met() && self.spec.other.is_none()
+    }
+
+    /// Whether every after: name ended and at least one without success, and none is still pending or missing: with
+    /// [`AfterRule::Success`] such a hold is never released by itself ([`end_wake`]).
+    pub fn after_failed(&self) -> bool {
+        self.spec.after.as_ref().is_some_and(|a| !a.malformed)
+            && self.pending.is_empty()
+            && self.missing.is_empty()
+            && !self.ended.is_empty()
     }
 
     /// The state shown in list and next.
@@ -753,6 +886,102 @@ pub fn note_released(l: &mut Ledger) {
     }
 }
 
+/// The seq of the hold event of a held item (the last op=hold of events; one wake per hold).
+fn hold_seq(conn: &Connection, id: i64) -> Res<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT max(seq) FROM events WHERE ev='queue' AND json_extract(data, '$.op')='hold'
+         AND json_extract(data, '$.id')=?1",
+        params![id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether the banto was woken for hold `seq` of item `id` ([`names::QUEUE_HOLD_ENDED_WOKEN_EVENT`]).
+fn end_woken(conn: &Connection, id: i64, seq: i64) -> Res<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM events WHERE ev=?1 AND json_extract(data, '$.id')=?2
+         AND json_extract(data, '$.hold')=?3",
+        params![names::QUEUE_HOLD_ENDED_WOKEN_EVENT, id, seq],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// The queued items held after jobs that ended without success ([`HoldCheck::after_failed`]) that the banto was not
+/// woken for, and the wake text. They stay held.
+#[derive(Debug, Clone)]
+pub struct EndWake {
+    /// (queue ID, seq of its hold)
+    pub items: Vec<(i64, i64)>,
+    pub lines: Vec<String>,
+}
+
+/// The wake for the held items whose after: names ended without success and that were not woken for (None when none).
+pub fn end_wake(conn: &Connection) -> Res<Option<EndWake>> {
+    end_wake_of(conn, |_| true)
+}
+
+/// [`end_wake`] of the holds (queue ID, seq) that `keep` accepts.
+fn end_wake_of(conn: &Connection, keep: impl Fn((i64, i64)) -> bool) -> Res<Option<EndWake>> {
+    let mut items = Vec::new();
+    let mut lines = Vec::new();
+    for q in list(conn, false)? {
+        let Some(c) = hold_check(conn, &q)?.filter(HoldCheck::after_failed) else {
+            continue;
+        };
+        let Some(seq) = hold_seq(conn, q.id)? else {
+            continue;
+        };
+        if !keep((q.id, seq)) || end_woken(conn, q.id, seq)? {
+            continue;
+        }
+        items.push((q.id, seq));
+        let theme = parse_start(&q.args).map(|sa| sa.theme).unwrap_or_default();
+        // how each after: job ended, so the banto decides with the outcome
+        let ended: Vec<String> = c
+            .done
+            .iter()
+            .map(|j| format!("{j} (done, {})", lifecycle::Outcome::Success.label()))
+            .chain(c.ended.iter().cloned())
+            .collect();
+        lines.push(format!(
+            "queue {}{} {theme}: stays held, its after: jobs ended without success ({}); after: jobs ended: {}",
+            names::QUEUE_AFTER_QID_PREFIX,
+            q.id,
+            q.hold_reason.as_deref().unwrap_or_default(),
+            ended.join(", ")
+        ));
+    }
+    if items.is_empty() {
+        return Ok(None);
+    }
+    lines.push(format!(
+        "{NEXT}see {BIN} queue list, then release it with {BIN} queue unhold <ID>, hold it again with {BIN} queue unhold <ID> and {BIN} queue hold <ID> --reason '<reason>', or cancel it with {BIN} queue cancel <ID> --reason '<reason>'"
+    ));
+    // one wake text, marked like every text bnt passes to the banto
+    let lines = vec![crate::deliver::marked(&lines.join("\n"))];
+    Ok(Some(EndWake { items, lines }))
+}
+
+/// Writes that the banto was woken for `w`'s holds, so they do not wake it again. It reads them again first (call it
+/// inside a write transaction): only a hold that is still the item's hold, ended without success and not woken for
+/// gets the mark. Returns the wake of the holds it marked (None when none): the watcher gives only that one.
+pub fn mark_end_woken(conn: &Connection, w: &EndWake, actor: &str) -> Res<Option<EndWake>> {
+    let Some(now) = end_wake_of(conn, |item| w.items.contains(&item))? else {
+        return Ok(None);
+    };
+    for (id, seq) in &now.items {
+        message::event(
+            conn,
+            None,
+            actor,
+            names::QUEUE_HOLD_ENDED_WOKEN_EVENT,
+            &json!({"id": id, "hold": seq}),
+        )?;
+    }
+    Ok(Some(now))
+}
+
 /// Records the started job (called in the same transaction as start; when someone started or cancelled it first, exit 7
 /// rolls back).
 pub fn mark_started(conn: &Connection, id: i64, name: &str) -> Res<()> {
@@ -792,6 +1021,8 @@ pub struct NextPick {
     pub pick_hold: Option<HoldCheck>,
     /// the overlaps told and let through for the first item that can start
     pub overlaps: Vec<records::Overlap>,
+    /// the marker of the jobs that may have done the first item that can start ([`DoneSince::mark`])
+    pub pick_done: Option<String>,
     /// the skipped items (ID and reason)
     pub skipped: Vec<(i64, String)>,
     /// how many are still queued (not started)
@@ -808,6 +1039,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
     let mut pick = None;
     let mut pick_hold = None;
     let mut overlaps = Vec::new();
+    let mut pick_done = None;
     if running < limit {
         for q in rows {
             let after = hold_check(conn, &q)?;
@@ -836,6 +1068,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
             match overlap(conn, &sa)? {
                 Err(why) => skipped.push((q.id, why)),
                 Ok(o) => {
+                    pick_done = done_since_queued(conn, &q)?.mark();
                     pick = Some(q);
                     pick_hold = after;
                     overlaps = o;
@@ -850,6 +1083,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
         pick,
         pick_hold,
         overlaps,
+        pick_done,
         skipped,
         waiting,
     })
@@ -867,6 +1101,331 @@ fn overlap(conn: &Connection, sa: &StartArgs) -> Res<Result<Vec<records::Overlap
         Ok(o) => Ok(Ok(o)),
         Err(f) if f.code == Code::Gate => Ok(Err(f.msg)),
         Err(f) => Err(f),
+    }
+}
+
+/// What an item is checked against: the jobs that ended since it was queued may already have done it ([`done_since`]).
+/// Kept apart from [`QueueRow`] so other rows (the backlog) can be checked the same way.
+#[derive(Debug, Clone)]
+pub struct DoneTarget {
+    /// the project of the jobs to look at (None: every project; a backlog item added by hand has none)
+    pub project: Option<String>,
+    /// epoch ms: only jobs closed at or after it count
+    pub since: i64,
+    /// the queue ID (a job that names it as `q<ID>` matches)
+    pub qid: Option<i64>,
+    /// the backlog IDs it closes or names (a job that closed one of them matches)
+    pub backlog: Vec<i64>,
+    /// its text (a job whose name or PR `#<n>` it names matches)
+    pub text: String,
+    /// the jobs waited for on purpose (its `after:` names); never a match
+    pub skip: Vec<String>,
+}
+
+/// Why a job may have done the item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoneWhy {
+    /// the job closed (or the queue item it started was linked to) this backlog item, which the item closes or names
+    Backlog(i64),
+    /// the job's title, a request text or the text of the queue item it started names this backlog item as `B<n>`
+    /// (without closing it), which the item closes or names
+    NamesBacklog(i64),
+    /// the job's title or request text names the item as `q<ID>`
+    NamesItem(i64),
+    /// the item's text names the job (its name or its PR `#<n>`, as written)
+    NamedByItem(String),
+}
+
+impl DoneWhy {
+    pub fn label(&self) -> String {
+        match self {
+            DoneWhy::Backlog(b) => format!("both close {}", crate::backlog::fmt_id(*b)),
+            DoneWhy::NamesBacklog(b) => format!("the job names {}", crate::backlog::fmt_id(*b)),
+            DoneWhy::NamesItem(q) => format!("the job names {}{q}", names::QUEUE_AFTER_QID_PREFIX),
+            DoneWhy::NamedByItem(w) => format!("the item names {w}"),
+        }
+    }
+}
+
+/// A job of the same project that ended with success since the item was queued.
+#[derive(Debug, Clone)]
+pub struct DoneJob {
+    pub job: String,
+    /// the first line of its first request (its theme when it has none)
+    pub title: String,
+    /// empty for a weak match
+    pub why: Vec<DoneWhy>,
+}
+
+impl DoneJob {
+    pub fn line(&self) -> String {
+        let why = self
+            .why
+            .iter()
+            .map(DoneWhy::label)
+            .collect::<Vec<_>>()
+            .join("; ");
+        if why.is_empty() {
+            format!("{} ({})", self.job, self.title)
+        } else {
+            format!("{} ({}): {why}", self.job, self.title)
+        }
+    }
+}
+
+/// The jobs that may have done an item: strong ones (with a reason) and weak ones (other jobs of the project ended with
+/// success since; at most [`names::DONE_SINCE_WEAK_MAX`]). Both newest first.
+#[derive(Debug, Clone, Default)]
+pub struct DoneSince {
+    pub strong: Vec<DoneJob>,
+    pub weak: Vec<DoneJob>,
+}
+
+impl DoneSince {
+    /// The marker of list and next (None without strong matches).
+    pub fn mark(&self) -> Option<String> {
+        (!self.strong.is_empty()).then(|| {
+            format!(
+                "{}{}",
+                names::DONE_SINCE_MARK,
+                self.strong
+                    .iter()
+                    .map(|j| j.job.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+    }
+}
+
+/// The words of `text` cut at every character that is not ASCII alphanumeric and not in `keep`.
+fn words<'a>(text: &'a str, keep: &'a [char]) -> impl Iterator<Item = &'a str> + 'a {
+    text.split(move |c: char| !c.is_ascii_alphanumeric() && !keep.contains(&c))
+        .filter(|w| !w.is_empty())
+}
+
+/// The backlog items a queue item is or was linked to (`queue add --closes`, events op=backlog-link) and the ones it
+/// names.
+fn linked_backlog(conn: &Connection, qid: i64) -> Res<Vec<i64>> {
+    let mut st = conn.prepare(
+        "SELECT id FROM backlog WHERE closes_q=?1
+         UNION SELECT json_extract(data, '$.id') FROM events
+          WHERE ev=?2 AND json_extract(data, '$.op')=?3 AND json_extract(data, '$.queue')=?1",
+    )?;
+    let v = st
+        .query_map(
+            params![qid, names::BACKLOG_EVENT, names::OP_BACKLOG_LINK],
+            |r| r.get::<_, i64>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(v)
+}
+
+/// The target of an unstarted queue item (None when it is started or cancelled, has no queued time or its arguments do
+/// not parse now).
+pub fn queue_target(conn: &Connection, q: &QueueRow) -> Res<Option<DoneTarget>> {
+    let (None, None, Some(since)) = (&q.started, &q.cancelled, q.at) else {
+        return Ok(None);
+    };
+    let Ok(sa) = parse_start(&q.args) else {
+        return Ok(None);
+    };
+    let mut backlog = linked_backlog(conn, q.id)?;
+    backlog.extend(words(&q.body, &[]).filter_map(crate::backlog::bref));
+    let mut skip = Vec::new();
+    let after = q
+        .hold_reason
+        .as_deref()
+        .and_then(parse_hold)
+        .and_then(|h| h.after)
+        .map(|a| a.names)
+        .unwrap_or_default();
+    for n in after {
+        match qref(&n) {
+            Some(id) => skip.extend(get(conn, id)?.and_then(|r| r.started)),
+            None => skip.push(n),
+        }
+    }
+    Ok(Some(DoneTarget {
+        project: Some(sa.project),
+        since,
+        qid: Some(q.id),
+        backlog,
+        text: q.body.clone(),
+        skip,
+    }))
+}
+
+/// A job of the project that ended (or is ending) with success, as [`job_why`] reads it.
+struct EndedJob {
+    name: String,
+    theme: String,
+    pr_url: Option<String>,
+}
+
+/// The jobs of `t.project` that ended with success (done, success) at or after `t.since`, except `t.skip`, split into
+/// strong matches ([`DoneWhy`]) and weak ones. Reads the ledger only.
+pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
+    let mut st = conn.prepare(
+        "SELECT name, theme, result, pr_url FROM jobs
+          WHERE (?1 IS NULL OR project=?1) AND state=?2 AND closed_at >= ?3 ORDER BY closed_at DESC, name",
+    )?;
+    let jobs = st
+        .query_map(params![t.project, JobState::Done, t.since], |r| {
+            Ok((
+                EndedJob {
+                    name: r.get(0)?,
+                    theme: r.get(1)?,
+                    pr_url: r.get(3)?,
+                },
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = DoneSince::default();
+    for (j, result) in jobs {
+        if t.skip.contains(&j.name)
+            || lifecycle::stored_outcome(result.as_deref()) != Some(lifecycle::Outcome::Success)
+        {
+            continue;
+        }
+        let requests = requests_of(conn, &j.name)?;
+        let why = job_why(conn, t, &j, &requests)?;
+        let title = requests
+            .first()
+            .map(|b| first_line(b, 60))
+            .filter(|x| !x.is_empty())
+            .unwrap_or(j.theme);
+        let d = DoneJob {
+            job: j.name,
+            title,
+            why,
+        };
+        if !d.why.is_empty() {
+            out.strong.push(d);
+        } else if out.weak.len() < names::DONE_SINCE_WEAK_MAX {
+            out.weak.push(d);
+        }
+    }
+    Ok(out)
+}
+
+/// The reasons why job `job`, which is ending with success now, may have done target `t` (empty when it is of another
+/// project or in `t.skip`). The caller makes sure the job ends after `t.since` (`finish` of a job that started before the
+/// item was added still ends after it).
+pub fn done_by(conn: &Connection, t: &DoneTarget, job: &str) -> Res<Vec<DoneWhy>> {
+    let Some((j, project)) = conn
+        .query_row(
+            "SELECT name, theme, pr_url, project FROM jobs WHERE name=?1",
+            params![job],
+            |r| {
+                Ok((
+                    EndedJob {
+                        name: r.get(0)?,
+                        theme: r.get(1)?,
+                        pr_url: r.get(2)?,
+                    },
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(Vec::new());
+    };
+    if t.skip.contains(&j.name) || t.project.as_ref().is_some_and(|p| *p != project) {
+        return Ok(Vec::new());
+    }
+    job_why(conn, t, &j, &requests_of(conn, job)?)
+}
+
+/// The request texts of a job, oldest first.
+fn requests_of(conn: &Connection, job: &str) -> Res<Vec<String>> {
+    Ok(conn
+        .prepare("SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id")?
+        .query_map(params![job], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The strong reasons why job `j` (with its request texts) may have done target `t`.
+fn job_why(
+    conn: &Connection,
+    t: &DoneTarget,
+    j: &EndedJob,
+    requests: &[String],
+) -> Res<Vec<DoneWhy>> {
+    let job = j.name.as_str();
+    let mut why = Vec::new();
+    let mut closed: Vec<i64> = conn
+        .prepare("SELECT id FROM backlog WHERE closed_by=?1")?
+        .query_map(params![job], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let started: Vec<(i64, String)> = conn
+        .prepare("SELECT id, body FROM queue WHERE started=?1")?
+        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (q, _) in &started {
+        closed.extend(linked_backlog(conn, *q)?);
+    }
+    closed.sort_unstable();
+    closed.dedup();
+    let texts: Vec<&str> = std::iter::once(j.theme.as_str())
+        .chain(requests.iter().map(String::as_str))
+        .collect();
+    let mut named: Vec<i64> = texts
+        .iter()
+        .copied()
+        .chain(started.iter().map(|(_, b)| b.as_str()))
+        .flat_map(|x| words(x, &[]).filter_map(crate::backlog::bref))
+        .filter(|b| !closed.contains(b))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    why.extend(
+        closed
+            .into_iter()
+            .filter(|b| t.backlog.contains(b))
+            .map(DoneWhy::Backlog),
+    );
+    why.extend(
+        named
+            .into_iter()
+            .filter(|b| t.backlog.contains(b))
+            .map(DoneWhy::NamesBacklog),
+    );
+    if let Some(id) = t.qid
+        && texts
+            .iter()
+            .any(|x| words(x, &[]).any(|w| qref(w) == Some(id)))
+    {
+        why.push(DoneWhy::NamesItem(id));
+    }
+    let item_names: Vec<&str> = words(&t.text, &['-', '#']).collect();
+    if item_names.contains(&job) {
+        why.push(DoneWhy::NamedByItem(job.to_string()));
+    }
+    if let Some(n) = j.pr_url.as_deref().and_then(crate::flow::pr_number) {
+        let pr = format!("{}{n}", names::QUEUE_AFTER_PR_PREFIX);
+        if item_names.contains(&pr.as_str()) {
+            why.push(DoneWhy::NamedByItem(pr));
+        }
+    }
+    Ok(why)
+}
+
+/// The two ways on for an item with strong matches: cancel it, or start it anyway (recorded in events).
+pub fn done_since_next(id: i64) -> String {
+    format!(
+        "read those jobs; if they did it: {BIN} queue cancel {id} --reason 'done in <job>'; if not: {BIN} start --from-queue {id} --{}",
+        names::QUEUE_CHECKED_FLAG
+    )
+}
+
+/// [`done_since`] of an unstarted queue item (empty for any other).
+pub fn done_since_queued(conn: &Connection, q: &QueueRow) -> Res<DoneSince> {
+    match queue_target(conn, q)? {
+        Some(t) => done_since(conn, &t),
+        None => Ok(DoneSince::default()),
     }
 }
 
@@ -1055,7 +1614,8 @@ pub fn wake_line(running: u32, c: &WakeCand) -> String {
     )
 }
 
-fn row_line(q: &QueueRow, after: Option<&HoldCheck>) -> String {
+/// `done`: the marker of strong matches ([`DoneSince::mark`]).
+fn row_line(q: &QueueRow, after: Option<&HoldCheck>, done: Option<&str>) -> String {
     let mut s = format!(
         "{} {} {}",
         q.id,
@@ -1089,6 +1649,9 @@ fn row_line(q: &QueueRow, after: Option<&HoldCheck>) -> String {
         if let Some(a) = after {
             s.push_str(&format!(" {}", a.note()));
         }
+    }
+    if let Some(d) = done {
+        s.push_str(&format!(" {d}"));
     }
     s.push_str(&format!(" — {}", first_line(&q.body, 60)));
     s
@@ -1203,8 +1766,9 @@ fn split_reason(rest: &[String], usage: &str) -> Res<(Option<String>, Vec<String
 
 pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
     let until = names::QUEUE_UNTIL_PREFIX;
+    let pr = names::QUEUE_AFTER_PR_PREFIX;
     let usage = format!(
-        "{BIN} queue add [--after <job|q<ID>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>; a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] (a reason that starts with after:<job|q<ID>|queued title>[,…] and/or {until}<YYYY-MM-DD[THH:MM]> (local time), e.g. 'after:q3 {until}2026-12-05T09:00 <text>', counts as none once every named job finishes (done, success) and the time has come; the names are checked as in --after and a name that matches none or two or more is not held; text after ／ is another condition that keeps the hold) | {BIN} queue unhold <ID>"
+        "{BIN} queue add [--after <job|q<ID>|{pr}<PR>|queued title>[,…]] [--reason <reason>] [--closes B1,B2] [--external-file <path>] <start arguments…> (job text on stdin. --external-file: text the user pasted (wrapped as external text and appended after the job text). With --after, next and the watcher skip the item until every named job finishes (done, success). A title that matches exactly one item becomes q<ID>, and {pr}<PR> becomes the job whose PR has that number (two or more: only the ones in the repo of the item's project); a name that matches none or two or more is not queued. To change it later: queue hold <ID> --reason 'after:…') | {BIN} queue list [--all] [--json] | {BIN} queue next [--force] | {BIN} queue cancel <ID> --reason <reason> | {BIN} queue hold <ID> [--reason <reason>] (a reason that starts with after:<job|q<ID>|{pr}<PR>|queued title>[,…] and/or {until}<YYYY-MM-DD[THH:MM]> (local time), e.g. 'after:q3 {until}2026-12-05T09:00 <text>', counts as none once every named job finishes (done, success) and the time has come; the names are checked as in --after and a name that matches none or two or more is not held; text after ／ is another condition that keeps the hold) | {BIN} queue unhold <ID>"
     );
     let Some(sub) = rest.first().map(String::as_str) else {
         return Err(Fail::usage(
@@ -1225,7 +1789,7 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 return Err(Fail::usage("no start arguments", usage));
             }
             // check with the same parser as start first (so that a wrong form is not found only after it was queued)
-            parse_start(&args)?;
+            let start = parse_start(&args)?;
             let external = external.map(|p| load_external_file(&p)).transpose()?;
             let (mut l, ctx) = open_ctx(env)?;
             ctx.require_role(
@@ -1242,7 +1806,8 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             let body = append_external(&body, external.as_deref());
             let (id, after, resolved) = l.write(|tx| {
                 // a name that matches nothing is refused with exit 2 before queueing (a title becomes q<ID>)
-                let (after, resolved) = resolve_after(tx, &after, AfterFrom::Add)?;
+                let (after, resolved) =
+                    resolve_after(tx, &after, AfterFrom::Add, Some(&start.project))?;
                 let id = add(tx, &args, &body, reason.as_deref())?;
                 // a closed or missing item is exit 2 and rolls back the queued item too
                 crate::backlog::link_queue(tx, &closes, id)?;
@@ -1261,11 +1826,8 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 Ok((id, after, resolved))
             })?;
             println!("Queued: queue {id} ({})", args.join(" "));
-            for (n, q) in &resolved {
-                println!(
-                    "Resolved: {n} in --{} is a queued title, so {q}",
-                    names::QUEUE_AFTER_FLAG
-                );
+            for r in &resolved {
+                println!("{}", r.line(&format!("--{}", names::QUEUE_AFTER_FLAG)));
             }
             if !after.is_empty() {
                 println!(
@@ -1338,7 +1900,11 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 // the after: names and the until: time are checked before the hold is written (exit 2 writes nothing)
                 let (reason, resolved) = match reason.as_deref() {
                     Some(r) if on => {
-                        let (r, resolved) = hold_reason(tx, r)?;
+                        // the project of the held item decides a #<PR> found in two repos
+                        let project = get(tx, id)?
+                            .and_then(|q| parse_start(&q.args).ok())
+                            .map(|a| a.project);
+                        let (r, resolved) = hold_reason(tx, r, project.as_deref())?;
                         (Some(r), resolved)
                     }
                     _ => (reason.clone(), Vec::new()),
@@ -1347,11 +1913,8 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             })?;
             if on {
                 println!("On hold: queue {id} ({})", q.args.join(" "));
-                for (n, q) in &resolved {
-                    println!(
-                        "Resolved: {n} in {} is a queued title, so {q}",
-                        names::QUEUE_AFTER_PREFIX
-                    );
+                for r in &resolved {
+                    println!("{}", r.line(names::QUEUE_AFTER_PREFIX));
                 }
                 println!(
                     "{NEXT}nothing to do ({BIN} queue next and the watcher skip it; when it may start: {BIN} queue unhold {id})"
@@ -1375,16 +1938,16 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
             let rows = l.read(|tx| {
                 list(tx, a.has("all"))?
                     .into_iter()
-                    .map(|q| Ok((hold_check(tx, &q)?, q)))
+                    .map(|q| Ok((hold_check(tx, &q)?, done_since_queued(tx, &q)?.mark(), q)))
                     .collect::<Res<Vec<_>>>()
             })?;
-            for (after, q) in &rows {
-                println!("{}", row_line(q, after.as_ref()));
+            for (after, done, q) in &rows {
+                println!("{}", row_line(q, after.as_ref(), done.as_deref()));
             }
             println!("Queue: {}", rows.len());
             if rows
                 .iter()
-                .any(|(_, q)| q.started.is_none() && q.cancelled.is_none())
+                .any(|(_, _, q)| q.started.is_none() && q.cancelled.is_none())
             {
                 println!("{NEXT}check for a free slot with {BIN} queue next");
             } else {
@@ -1479,12 +2042,18 @@ fn print_next(p: &NextPick, paused: Option<&str>) -> Res<()> {
     }
     match &p.pick {
         Some(q) => {
-            println!("{CAN_START_MARK}{}", row_line(q, p.pick_hold.as_ref()));
+            println!(
+                "{CAN_START_MARK}{}",
+                row_line(q, p.pick_hold.as_ref(), p.pick_done.as_deref())
+            );
             for x in records::overlap_notice(&p.overlaps) {
                 println!("{x}");
             }
             println!("{gate}");
-            println!("{NEXT}{BIN} start --from-queue {}", q.id);
+            match &p.pick_done {
+                Some(_) => println!("{NEXT}{}", done_since_next(q.id)),
+                None => println!("{NEXT}{BIN} start --from-queue {}", q.id),
+            }
             Ok(())
         }
         None => {

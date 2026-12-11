@@ -498,6 +498,10 @@ pub const QUEUE_AFTER_PREFIX: &str = "after:";
 /// The head that names a queue item ID in `after:` (`q3` is the job that queue item 3 started).
 pub const QUEUE_AFTER_QID_PREFIX: &str = "q";
 
+/// The head that names a PR number in `after:` and `--after` (`#127`). It is resolved when written to the job whose PR
+/// has that number, so the stored list holds the job name. A job name cannot start with it.
+pub const QUEUE_AFTER_PR_PREFIX: &str = "#";
+
 /// The character that separates the list of names in `after:` from another condition (a full-width slash). With it,
 /// the hold is never released by itself.
 pub const QUEUE_AFTER_OTHER_SEP: char = '／';
@@ -509,6 +513,10 @@ pub const QUEUE_UNTIL_PREFIX: &str = "until:";
 /// The events `ev` that marks an `after:` or `until:` hold treated as gone (once per item; data
 /// `{"id", "after", "jobs", "until"}`, `until` in epoch ms or null).
 pub const QUEUE_AFTER_RELEASED_EVENT: &str = "queue-after-released";
+/// The events `ev` written when the banto was woken for a queue hold whose after: names all ended and at least one
+/// without success (data `{"id", "hold"}`; hold is the seq of the hold event), so the same hold does not wake it again.
+/// The item stays held.
+pub const QUEUE_HOLD_ENDED_WOKEN_EVENT: &str = "queue-hold-ended-woken";
 
 /// The events note `op` when report finds a process left in another process group under the reporter's agent (one
 /// row per process; data `{"op", "task", "pid", "pgid", "cmd", "etime"}`).
@@ -614,6 +622,11 @@ pub const DEV_WAIT_VERIFY_HOLD: &str = "DEV_WAIT_VERIFY_HOLD";
 /// `<file>.ready` and waits until the test removes the file, so the lines behind it wait in the pipe while a test stores
 /// a newer state of a terminal.
 pub const DEV_WATCH_LINE_HOLD: &str = "DEV_WATCH_LINE_HOLD";
+
+/// The env suffix of a hold file for the watcher (test only; only with `BANTO_DEV=1`): while the file exists, the
+/// watcher stops after its read of the reasons that follows the settle and before it writes their marks, writes
+/// `<file>.ready` and waits until the test removes the file, so a test can let the other path mark a reason in between.
+pub const DEV_WATCH_MARK_HOLD: &str = "DEV_WATCH_MARK_HOLD";
 
 /// The base the VERIFY command compares with (`BANTO_VERIFY_BASE`: the integration branch for a task,
 /// `origin/<base>` for the integration). A project's "tests for the change" entry point reads it with
@@ -989,6 +1002,23 @@ pub const QUEUE_CLOSES_FLAG: &str = "closes";
 /// The `bnt queue add` argument of the jobs that should finish first (`--after <job|q<ID>>[,…]`). It adds the
 /// `QUEUE_AFTER_PREFIX` hold mark when it queues.
 pub const QUEUE_AFTER_FLAG: &str = "after";
+
+/// The `bnt start --from-queue <ID>` argument that starts an item even though jobs that ended since it was queued may
+/// have done it (strong matches of `queue::done_since`). It is recorded in events (ev=queue, op=`QUEUE_OP_CHECKED`).
+pub const QUEUE_CHECKED_FLAG: &str = "checked";
+
+/// The events op (ev=queue) of a start that went past strong matches with `--checked` (data `{"op", "id", "jobs"}`).
+pub const QUEUE_OP_CHECKED: &str = "checked";
+
+/// The most jobs listed as weak matches (other jobs of the project that ended with success since an item was queued).
+pub const DONE_SINCE_WEAK_MAX: usize = 3;
+
+/// The mark of a queue item with strong matches in `queue list` and `queue next` (the job names follow).
+pub const DONE_SINCE_MARK: &str = "done-since-queued=";
+
+/// The mark of an open backlog item in `backlog list` that jobs ended since it was added name as `B<n>` without closing
+/// it (`backlog::maybe_done`; the job names follow).
+pub const BACKLOG_MAYBE_DONE_MARK: &str = "maybe-done=";
 
 /// The text of the hold reason after `after:<names>` when `queue add --after` has no `--reason`.
 pub const QUEUE_AFTER_DEFAULT_NOTE: &str = "queued with queue add --after";
