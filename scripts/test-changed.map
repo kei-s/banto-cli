@@ -46,9 +46,10 @@ src/launch.rs lifecycle worker sdk codex
 src/reach.rs config cli delegate reach_marks reach_final
 src/reachfinal.rs reach_final
 # message.rs: post answer checks the approval kinds and the PR head of a merge approval (the finals of flow and sync)
-src/message.rs message json hooks config cli lifecycle flow sync
+src/message.rs message json hooks config cli lifecycle flow sync spec_mail
 src/decisions.rs message json hooks config cli lifecycle
-src/deliver.rs deliver robust hooks worker lifecycle json sdk
+# deliver.rs, wait.rs: tests/spec_mail.rs replays the traces of MailTrace (spec/Mail.qnt) against them
+src/deliver.rs deliver robust hooks worker lifecycle json sdk spec_mail
 src/hc.rs deliver robust hooks worker lifecycle json
 src/hook.rs hooks config robust sdk
 # the held-PR wake (the watcher and sdk tick both call it)
@@ -71,7 +72,7 @@ src/verify.rs worker sync guide
 src/slot.rs worker sync guide
 src/shell.rs lifecycle worker sdk hooks pretool sync guide
 # wait.rs: the wait lock and its mark, read by deliveries (deliver, robust, sdk), the Stop hook (hooks) and land (flow)
-src/wait.rs worker sync guide deliver robust hooks sdk flow
+src/wait.rs worker sync guide deliver robust hooks sdk flow spec_mail
 src/flow.rs flow worker sync
 src/flowcmd.rs flow worker sync
 src/sync.rs sync
@@ -184,6 +185,8 @@ scripts/guide-reads guide_reads
 spec/joblife-table.itf.json spec_joblife
 # the module SlotsTrace, whose traces tests/spec_slots.rs replays against src/slotq.rs
 spec/Slots.qnt spec_slots
+# the module MailTrace, whose traces tests/spec_mail.rs replays against src/deliver.rs and src/wait.rs
+spec/Mail.qnt spec_mail
 spec/* none
 scripts/spec-verify none
 scripts/spec-changed spec_changed
