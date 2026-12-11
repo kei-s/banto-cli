@@ -36,6 +36,9 @@ pub const TIMEOUT_S: u64 = 1200;
 pub const RETURN_MS: u64 = 100_000;
 /// The exit code written on a timeout (the same as GNU timeout).
 pub const RC_TIMEOUT: u8 = 124;
+/// The exit code written when the command passed but the diff touches a FORBIDDEN path (the same as a failed guard; the
+/// command's own exit code stays in the summary and the log).
+pub const RC_FORBIDDEN: u8 = Code::Guard.exit();
 
 pub fn log_path(root: &Path, job: &str, task: &str) -> PathBuf {
     workers::reports_dir(root, job).join(format!("{task}.verify.log"))
@@ -725,7 +728,11 @@ pub fn run_in(env: &Env, run: i64, take_slot: bool, stop: &dyn Fn() -> Option<i3
     };
     let _ = writeln!(log, "\n# End exit {rc:?} ({} seconds)", ms / 1000);
     // the summary at the end (exit code, diff stat, out of scope); it compares with the HEAD that ran (taken before the run)
-    let (sum, marks) = summary_marks(&Summary {
+    let Ended {
+        summary: sum,
+        marks,
+        rc,
+    } = summary_marks(&Summary {
         root: &root,
         job: rq.as_ref(),
         job_name: &job,
@@ -941,13 +948,42 @@ fn readers_of(
     crate::readers::summary_lines(&crate::readers::check(env, readers, cwd, base, head))
 }
 
+/// What the end of a run records: the summary, its marks and the exit code.
+pub struct Ended {
+    pub summary: String,
+    pub marks: Vec<&'static str>,
+    /// the exit code to record (verify_rc and verify-done): the command's, or [`RC_FORBIDDEN`]
+    pub rc: Option<i64>,
+}
+
+/// What the FORBIDDEN check of a task found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForbiddenCheck {
+    /// the diff touches a path that matches the Paths: of FORBIDDEN
+    Hit,
+    /// no path matches (or FORBIDDEN is empty)
+    Clear,
+    /// no diff, the brief cannot be read, or no Paths: on the first FORBIDDEN line
+    CannotCheck,
+}
+
+/// The exit code to record: a command that passed fails when the diff touches a FORBIDDEN path. A failure, a timeout
+/// or no exit code stays as it is.
+fn recorded_rc(rc: Option<i64>, fb: ForbiddenCheck) -> Option<i64> {
+    match (rc, fb) {
+        (Some(0), ForbiddenCheck::Hit) => Some(i64::from(RC_FORBIDDEN)),
+        (_, ForbiddenCheck::Hit | ForbiddenCheck::Clear | ForbiddenCheck::CannotCheck) => rc,
+    }
+}
+
 /// The summary at the end of a verify result (written in the log; `bnt verify` and `bnt wait --verify` print it): the
 /// exit code, the diff stat (against the integration branch for a task, the base for the integration), out of scope
 /// (paths that match none of the Paths: of SCOPE), forbidden (paths that match the Paths: of FORBIDDEN), and the words it
-/// could not check. Out of scope does not change the exit code. With the summary come its marks (those of
-/// [`MARK_OUT_OF_SCOPE`], [`MARK_FORBIDDEN`] and [`MARK_UNMATCHED`] that are not "none"). The marks go into `marks` of
-/// the verify-done events.
-pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
+/// could not check. A forbidden path fails a task's verify (the recorded exit code becomes [`RC_FORBIDDEN`] when the
+/// command passed); out of scope, "cannot check" and the unchecked words do not change the exit code, and the
+/// integration is not checked. With the summary come its marks (those of [`MARK_OUT_OF_SCOPE`], [`MARK_FORBIDDEN`] and
+/// [`MARK_UNMATCHED`] that are not "none"). The marks go into `marks` of the verify-done events.
+pub fn summary_marks(x: &Summary) -> Ended {
     let mut marks: Vec<&'static str> = Vec::new();
     let mut out: Vec<String> = vec![format!("{SUMMARY_MARK} ({BIN} verify, run {})", x.run)];
     out.push(match (x.rc, x.timed_out) {
@@ -984,7 +1020,11 @@ pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
     if x.task == INTEGRATION {
         out.push(format!("{MARK_OUT_OF_SCOPE}: not checked (integration)"));
         out.extend(x.readers.iter().cloned());
-        return (finish(&out), marks);
+        return Ended {
+            summary: finish(&out),
+            marks,
+            rc: x.rc,
+        };
     }
     let brief = crate::workers::load_brief(x.root, x.job_name, x.task);
     // with NONZERO: artifact in the brief, it shows in the line after the exit code (the exit code and the verdict do not
@@ -1035,28 +1075,42 @@ pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
         marks.push(MARK_OUT_OF_SCOPE);
     }
     let fb_none = |why: &str| format!("{MARK_FORBIDDEN}: cannot check ({why})");
-    match (&names, &forbidden) {
+    let fb_check = match (&names, &forbidden) {
         (None, _) => {
             marks.push(MARK_FORBIDDEN);
-            out.push(fb_none("no diff"))
+            out.push(fb_none("no diff"));
+            ForbiddenCheck::CannotCheck
         }
         (_, None) => {
             marks.push(MARK_FORBIDDEN);
-            out.push(fb_none("cannot read the brief"))
+            out.push(fb_none("cannot read the brief"));
+            ForbiddenCheck::CannotCheck
         }
         (Some(_), Some(fb)) if fb.globs.is_empty() && fb.unmatched.is_empty() => {
-            out.push(format!("{MARK_FORBIDDEN}: none (FORBIDDEN is empty)"))
+            out.push(format!("{MARK_FORBIDDEN}: none (FORBIDDEN is empty)"));
+            ForbiddenCheck::Clear
         }
         (Some(_), Some(fb)) if fb.globs.is_empty() => {
             marks.push(MARK_FORBIDDEN);
-            out.push(fb_none("no paths: on the first FORBIDDEN line"))
+            out.push(fb_none("no paths: on the first FORBIDDEN line"));
+            ForbiddenCheck::CannotCheck
         }
-        (Some(ns), Some(fb)) => list(
-            &mut out,
-            &mut marks,
-            MARK_FORBIDDEN,
-            ns.iter().filter(|p| fb.matches(p)).collect(),
-        ),
+        (Some(ns), Some(fb)) => {
+            let hits: Vec<&String> = ns.iter().filter(|p| fb.matches(p)).collect();
+            let check = if hits.is_empty() {
+                ForbiddenCheck::Clear
+            } else {
+                ForbiddenCheck::Hit
+            };
+            list(&mut out, &mut marks, MARK_FORBIDDEN, hits);
+            check
+        }
+    };
+    let rc = recorded_rc(x.rc, fb_check);
+    if rc != x.rc {
+        out.push(format!(
+            "Verify failed: the diff touches {MARK_FORBIDDEN} paths (the command exited 0; recorded as exit {RC_FORBIDDEN})"
+        ));
     }
     if unmatched.is_empty() {
         out.push(format!("{MARK_UNMATCHED}: none"));
@@ -1068,7 +1122,11 @@ pub fn summary_marks(x: &Summary) -> (String, Vec<&'static str>) {
         ));
         out.extend(unmatched.drain(..).map(|w| format!("- {w}")));
     }
-    (finish(&out), marks)
+    Ended {
+        summary: finish(&out),
+        marks,
+        rc,
+    }
 }
 
 pub const MARK_EXIT_CODE: &str = "Exit code";

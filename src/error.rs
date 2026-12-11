@@ -71,7 +71,7 @@ impl Code {
     ];
 
     /// The process exit status.
-    pub fn exit(self) -> u8 {
+    pub const fn exit(self) -> u8 {
         match self {
             Code::Internal => 1,
             Code::Usage => 2,

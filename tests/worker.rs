@@ -2253,10 +2253,15 @@ fn verify_summary_lists_out_of_scope_paths_and_keeps_rc_of_the_tests() {
         ],
         "{sum}"
     );
+    // the earlier summary is shown also when already passed on the same HEAD (not run)
+    let o = run(herd(&s).args(["verify", "i"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Already passed"), "{}", o.stdout);
+    assert_eq!(summary_of(&o.stdout), sum);
     // inside SCOPE too, a match with FORBIDDEN is forbidden
     commit_files_in(&s, "i", &["src/secret.rs"]);
     let o = run(herd(&s).args(["verify", "i"]), None);
-    o.ok();
+    o.fails(5);
     let sum = summary_of(&o.stdout);
     assert_eq!(
         section(&sum, "Out of scope"),
@@ -2268,11 +2273,6 @@ fn verify_summary_lists_out_of_scope_paths_and_keeps_rc_of_the_tests() {
         ["Forbidden: 1", "- src/secret.rs"],
         "{sum}"
     );
-    // the earlier summary is shown also when already passed on the same HEAD (not run)
-    let o = run(herd(&s).args(["verify", "i"]), None);
-    o.ok();
-    assert!(o.stdout.contains("Already passed"), "{}", o.stdout);
-    assert_eq!(summary_of(&o.stdout), sum);
     // an old brief without Paths: (brief() has "SCOPE: src/" and "FORBIDDEN: ~/.claude") is shown as not checkable and
     // passes
     start_worker(&s, "o", &brief("exit 0", "none", "no", None)).ok();
@@ -2301,6 +2301,31 @@ fn verify_summary_lists_out_of_scope_paths_and_keeps_rc_of_the_tests() {
         "{sum}"
     );
     assert!(sum.contains("other.txt"), "the stat is shown: {sum}");
+}
+
+#[test]
+fn verify_fails_on_forbidden_path_and_merge_refuses() {
+    let s = lab("repo");
+    start_worker(
+        &s,
+        T,
+        &brief_paths("true", "Paths: src/**", "Paths: mise.toml"),
+    )
+    .ok();
+    commit_files(&s, &["src/a.rs", "mise.toml"]);
+    let o = run(herd(&s).args(["verify", T]), None);
+    o.fails(5);
+    let sum = summary_of(&o.stdout);
+    // the command's own exit code stays visible
+    assert!(sum.contains("Exit code: 0"), "{sum}");
+    assert_eq!(
+        section(&sum, "Forbidden"),
+        ["Forbidden: 1", "- mise.toml"],
+        "{sum}"
+    );
+    let o = run(herd(&s).args(["merge", T]), None);
+    o.fails(5);
+    assert!(o.stderr.contains("not verified"), "{}", o.stderr);
 }
 
 /// On timeout: an interactive shell (-lic) ignores TERM and goes on to the next line (bash and zsh on Linux), and a
