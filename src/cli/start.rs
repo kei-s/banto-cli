@@ -185,7 +185,8 @@ fn start_in(env: &Env, l: &mut Ledger, ctx: &Ctx, from: StartFrom, force: bool) 
         StartFrom::Queue(id, check) => {
             let (q, done) = l.read(|tx| {
                 let q = crate::queue::must_unstarted(crate::queue::get(tx, id)?, id)?;
-                let done = crate::queue::done_since_queued(tx, &q)?;
+                let mut reads = crate::queue::DoneReads::new(tx)?;
+                let done = crate::queue::done_since_queued(tx, &mut reads, &q)?;
                 Ok((q, done))
             })?;
             for j in &done.strong {

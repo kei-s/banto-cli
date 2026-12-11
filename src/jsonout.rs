@@ -532,6 +532,7 @@ pub fn show_message(conn: &Connection, m: &MessageRow) -> Res<Value> {
 pub fn queue(conn: &Connection, rows: &[QueueRow], all: bool) -> Res<Value> {
     let mut v = head(conn)?;
     v.insert("all".into(), json!(all));
+    let mut reads = crate::queue::DoneReads::new(conn)?;
     let q: Vec<Value> = rows
         .iter()
         .map(|q| {
@@ -539,7 +540,7 @@ pub fn queue(conn: &Connection, rows: &[QueueRow], all: bool) -> Res<Value> {
             let effective =
                 crate::queue::hold_effective(q, crate::queue::hold_check(conn, q)?.as_ref());
             // the jobs that may have done it since it was queued (strong matches; empty for started and cancelled ones)
-            let done: Vec<String> = crate::queue::done_since_queued(conn, q)?
+            let done: Vec<String> = crate::queue::done_since_queued(conn, &mut reads, q)?
                 .strong
                 .into_iter()
                 .map(|j| j.job)

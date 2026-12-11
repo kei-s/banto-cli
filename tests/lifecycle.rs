@@ -3168,6 +3168,33 @@ fn backlog_item_added_after_the_job_ended_is_not_maybe_done() {
     assert!(!b2.contains("maybe-done="), "{b2}");
 }
 
+/// The job's queue item was linked to B1, and B1 was then linked to a later queue item (only the event keeps the first
+/// link): the job that names B1 and B2 is maybe-done for B2 only, in finish and in backlog list
+#[test]
+fn backlog_item_once_linked_to_the_job_is_not_maybe_done() {
+    let s = seeded_lc("proj");
+    run(fore(&s).args(["backlog", "add", "first fix"]), None).ok();
+    run(fore(&s).args(["backlog", "add", "second fix"]), None).ok();
+    queue_proj(&s, &["--closes", "B1"], "qa", "make the fix\n");
+    queue_proj(&s, &["--closes", "B1"], "qb", "make the fix again\n");
+    s.db()
+        .execute("UPDATE queue SET started=?1 WHERE id=1", [JOB])
+        .unwrap();
+    post_request(&s, "make the fixes of B1 and B2\n");
+    run(herd(&s).args(["inbox"]), None).ok();
+    let o = run(
+        herd(&s).args(["finish", "done", "--result", "success"]),
+        Some("fixed\n"),
+    );
+    o.ok();
+    assert!(o.stdout.contains("backlog close B2"), "{}", o.stdout);
+    assert!(!o.stdout.contains("backlog close B1"), "{}", o.stdout);
+    let b1 = backlog_line(&s, "B1");
+    assert!(!b1.contains("maybe-done="), "{b1}");
+    let b2 = backlog_line(&s, "B2");
+    assert!(b2.contains(&format!("maybe-done={JOB}")), "{b2}");
+}
+
 #[test]
 fn queue_add_external_file_is_wrapped_after_body_through_start_from_queue() {
     // pasted text is wrapped when queued and goes after the job text; the body of the request of start --from-queue has
