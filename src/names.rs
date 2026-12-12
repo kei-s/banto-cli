@@ -979,7 +979,7 @@ pub const INSTALL_TARGETS: &[&str] = &[
 /// (`bnt close <job> --result cancelled --reason R`; the banto).
 pub const CLOSE_CMD: &str = "close";
 
-/// The subcommand of the banto's backlog of candidates and checks (`bnt backlog add|list|keep|drop|close`; table
+/// The subcommand of the banto's backlog of candidates and checks (`bnt backlog add|list|keep|drop|close|checked`; table
 /// backlog).
 pub const BACKLOG_CMD: &str = "backlog";
 
@@ -992,6 +992,9 @@ pub const OP_BACKLOG_ADD: &str = "backlog-add";
 pub const OP_BACKLOG_KEEP: &str = "backlog-keep";
 pub const OP_BACKLOG_DROP: &str = "backlog-drop";
 pub const OP_BACKLOG_CLOSE: &str = "backlog-close";
+/// `bnt backlog checked <B> <job>[,…]` (data `{"op", "id", "jobs"}`): the banto read these maybe-done jobs and the item
+/// stays open.
+pub const OP_BACKLOG_CHECKED: &str = "backlog-checked";
 /// A queue item tied to backlog items with `bnt queue add --closes`.
 pub const OP_BACKLOG_LINK: &str = "backlog-link";
 /// `bnt backlog hold <B> --reason 'after:… until:…'` and `bnt backlog unhold <B>`: the last of them decides.
