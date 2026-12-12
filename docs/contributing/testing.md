@@ -176,6 +176,11 @@ are posted, delivered, redelivered, taken by a wait (`wait::wait`, whose lock `w
 start), printed and read. After every step it compares each message (not posted, not sent, sent, read) and each wait
 (waiting, what it returned) with the model (docs/decisions/20261210-mail-trace-replay.md).
 
+## The permission trial
+
+`scripts/permission-trial/run.sh` records how the PermissionRequest hook of the real Claude Code behaves. Only a person
+runs it, never a test, CI or an agent (docs/contributing/permission-trial.md).
+
 ## Guide reads
 
 `scripts/guide-reads [--since YYYY-MM-DD] [--projects <dir>] [--guides <dir>]` measures how much of each installed
