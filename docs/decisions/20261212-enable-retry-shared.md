@@ -2,7 +2,7 @@ Superseded by 20261212-sync-retry-delegation.md (only the statement under Unveri
 
 # bnt automerge enable tries again while GitHub has not caught up, with the retry of bnt sync
 
-Date: 2026-12-12. PR: #<n>
+Date: 2026-12-12. PR: #171
 
 ## Context
 

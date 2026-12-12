@@ -1,6 +1,6 @@
 # bnt status --json --follow: a screen hears of changes instead of polling
 
-Date: 2026-12-12. PR: #<n>
+Date: 2026-12-12. PR: #174
 
 ## Context
 
@@ -42,7 +42,7 @@ the end of the writing `bnt` process to the line; the CPU is of the follow in 60
 
 | | median | p95 | CPU in 60 s idle |
 |---|---|---|---|
-| kqueue and `data_version` (chosen) | 33 ms | 35 ms | 0.13 to 0.23 s (4 runs) |
+| kqueue and `data_version` (chosen) | 33 ms | 35 ms | 0.13 to 0.23 s (2 runs) |
 | `data_version` every 50 ms | 48 and 64 ms | 77 and 84 ms | 0.36 s |
 
 Of the idle CPU, about 0.1 s is the two full builds, which both need.
