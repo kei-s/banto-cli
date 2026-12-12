@@ -315,6 +315,36 @@ pub struct Config {
     /// `[[mcp_fallback]]` (the CLI patterns that stand in for MCP servers, in the order written; unreadable elements are
     /// dropped with an NG line)
     mcp_fallbacks: Vec<McpFallback>,
+    /// `[ui] addresses` (the addresses of the user's screen; unreadable values are dropped with an NG line)
+    ui_addresses: Vec<UiAddress>,
+}
+
+/// An address the user's screen is served at (one `host:port` of `[ui] addresses`). Only from config.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAddress {
+    /// in lower case; an IPv6 address keeps its brackets (`[::1]`)
+    pub host: String,
+    pub port: u16,
+}
+
+impl UiAddress {
+    /// Reads `host:port` (None when it has another form, such as a URL or a missing port).
+    fn parse(s: &str) -> Option<UiAddress> {
+        let (host, port) = s.rsplit_once(':')?;
+        let name = |h: &str| {
+            h.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        };
+        let ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
+            None => !host.is_empty() && name(host),
+        };
+        let port = port.parse().ok().filter(|p| *p != 0)?;
+        ok.then(|| UiAddress {
+            host: host.to_ascii_lowercase(),
+            port,
+        })
+    }
 }
 
 /// A CLI that stands in for an MCP server (one `[[mcp_fallback]]`; matched with [`crate::guard::glob`]). Only from
@@ -508,6 +538,7 @@ impl Config {
             guards: Vec::new(),
             guards_dropped: 0,
             mcp_fallbacks: Vec::new(),
+            ui_addresses: Vec::new(),
         }
     }
 
@@ -767,6 +798,13 @@ impl Config {
                     c.guards_dropped = dropped;
                 }
                 names::MCP_FALLBACK_TABLE => c.mcp_fallbacks = r.mcp_fallbacks(k, v),
+                names::UI_TABLE => r.each(names::UI_TABLE, k, v, |r, k, v| {
+                    match k.get_ref().as_ref() {
+                        names::UI_KEY_ADDRESSES => c.ui_addresses = r.ui_addresses(k, v),
+                        _ => return false,
+                    }
+                    true
+                }),
                 _ => r.unknown_key("", k),
             }
         }
@@ -1444,6 +1482,11 @@ impl Config {
         &self.mcp_fallbacks
     }
 
+    /// `[ui] addresses` (only the readable ones; none by default).
+    pub fn ui_addresses(&self) -> &[UiAddress] {
+        &self.ui_addresses
+    }
+
     /// The one word on the config's place (`~/.config/banto/config.toml (missing; defaults)` and the like).
     pub fn where_line(&self) -> String {
         let p = self
@@ -1733,6 +1776,11 @@ schema = {SCHEMA}
 # {mcp_req} = [\"example-mcp\"]   # names of the servers to check ({env}{mcp_req_var}. Comma-separated). Default all servers in the log. Example: [\"aws-mcp\"] on this machine
 # {mcp_wait} = {mcp_wait_def}            # limit of waiting for loading (seconds). Still loading after it counts as unavailable (timed out) ({env}{mcp_wait_var})
 
+[{ui_t}]
+# The addresses (host:port) the user's screen is served at. {BIN} hook pre-tool denies requests to them from the Bash of the agents {BIN} runs
+# (the answers on the screen are the user's). Default none: no check. Not settable by environment variables
+# {ui_addr} = [\"127.0.0.1:8080\", \"host.example:8443\"]
+
 # A section per project (the name in {BIN} start --project). Not settable by environment variables (an array of tables)
 # When {contract}'s JSON_VERSION changes on the job branch, post final and verify --integration compare it with the readers' versions
 # verify_full is one line that runs all tests. If set, the integration verify runs it once and passes {env}VERIFY_FULL_DONE=1 to the following task VERIFYs.
@@ -1827,6 +1875,8 @@ schema = {SCHEMA}
         k_subs = names::BANTO_KEY_SUBSCRIPTIONS,
         k_next = names::BANTO_KEY_NEXT_STEPS_HEAD,
         next_var = names::NEXT_STEPS_HEAD,
+        ui_t = names::UI_TABLE,
+        ui_addr = names::UI_KEY_ADDRESSES,
         mcp_t = names::MCP_TABLE,
         mcp_req = names::MCP_KEY_REQUIRED,
         mcp_req_var = names::MCP_REQUIRED,
@@ -2623,6 +2673,36 @@ impl Reader<'_> {
         out
     }
 
+    /// `[ui] addresses` (an array of `host:port`). An error in one value drops only that value.
+    fn ui_addresses(&mut self, k: &Key, v: &Spanned<DeValue>) -> Vec<UiAddress> {
+        let at = format!("[{}] {}", names::UI_TABLE, k.get_ref());
+        let fix = format!("write it as {} = [\"127.0.0.1:8080\"]", k.get_ref());
+        let DeValue::Array(a) = v.get_ref() else {
+            self.ng(
+                v.span(),
+                format!("{at} is not an array of strings. Ignored"),
+                fix,
+            );
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for e in a.iter() {
+            let address = match e.get_ref() {
+                DeValue::String(s) => UiAddress::parse(s),
+                _ => None,
+            };
+            match address {
+                Some(x) => out.push(x),
+                None => self.ng(
+                    e.span(),
+                    format!("{at} has a value that is not \"host:port\". Ignored that value"),
+                    fix.clone(),
+                ),
+            }
+        }
+        out
+    }
+
     /// An array of command strings (`[limits] heavy_cmds` and the like). A wrong type sets the whole key to the default
     /// (None).
     fn cmds(&mut self, k: &Key, v: &Spanned<DeValue>) -> Option<Vec<String>> {
@@ -2987,6 +3067,28 @@ mod tests {
             c.issue_line(&c.issues[0])
                 .starts_with("config.toml:3: unknown ID pr-craete")
         );
+    }
+
+    #[test]
+    fn ui_address_that_is_not_host_port_is_ng_and_others_apply() {
+        let c = p(concat!(
+            "[ui]\naddresses = [\n\"Host.example:8443\",\n\"http://a.example:80\",\n\"a.example\",\n",
+            "\"a.example:0\",\n\":80\",\n\"::1:80\",\n80,\n\"[::1]:8080\"]\n"
+        ));
+        let address = |host: &str, port| UiAddress {
+            host: host.into(),
+            port,
+        };
+        assert_eq!(
+            c.ui_addresses(),
+            [address("host.example", 8443), address("[::1]", 8080)]
+        );
+        let lines: Vec<_> = c.issues.iter().map(|i| i.line.unwrap()).collect();
+        assert_eq!(lines, vec![4, 5, 6, 7, 8, 9]);
+        assert!(c.issues.iter().all(|i| i.level == Level::Ng));
+        // not an array
+        let c = p("[ui]\naddresses = \"a.example:80\"\n");
+        assert_eq!((c.ui_addresses().len(), c.issues.len()), (0, 1));
     }
 
     #[test]

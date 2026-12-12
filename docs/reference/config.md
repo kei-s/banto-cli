@@ -12,6 +12,14 @@ The keys, their meaning and their defaults are not copied here:
 - `bnt help ask-rules` (the always-ask kinds that `[ask]` can remove)
 - `bnt doctor` (the values it read, and NG with a line number for an unknown key)
 
+## The user's screen
+
+`[ui] addresses` is the list of addresses (`host:port`) the user's screen is served at, for example
+`["127.0.0.1:8080", "host.example:8443"]`. `bnt hook pre-tool` denies requests to them from the Bash of the banto,
+leads, workers and reviewers, reads included: the page holds the token that writes the user's answers. `127.0.0.1`,
+`localhost` and `[::1]` count as one host, and the case of a host does not matter. Without the key there is no check. No
+environment variable sets it. A value of another form is an NG line in `bnt doctor`.
+
 ## The agent
 
 `[agent]` says what the roles run on:

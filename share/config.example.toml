@@ -83,6 +83,12 @@ schema = 1
 # required = ["example-mcp"]   # names of the servers to check (BANTO_MCP_REQUIRED. Comma-separated). Default all servers in the log
 # wait_s = 180             # limit of waiting for loading (seconds. BANTO_MCP_WAIT_S). Default 180
 
+[ui]
+# The addresses (host:port) the user's screen is served at. bnt hook pre-tool denies requests to them (curl, python3 -c and the like)
+# from the Bash of the agents bnt runs, because the answers on the screen are the user's. 127.0.0.1, localhost and [::1] count as one host.
+# Default none: no check. Not settable by environment variables
+# addresses = ["127.0.0.1:8080", "host.example:8443"]
+
 # Below are arrays of tables and similar, not settable by environment variables. None of them exist by default
 
 # A section per project (the name in bnt start --project).
