@@ -2769,6 +2769,31 @@ pub fn enable_auto(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> R
     .map(|_| ())
 }
 
+/// Why [`enable_auto`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnableFailure {
+    /// GitHub has not caught up with a push made just before: the same call works some seconds later
+    NotCaughtUp,
+    /// anything else (auth, network, a conflict, a text not known here)
+    Other,
+}
+
+/// Reads gh's error text: nothing else tells these two from a real failure. A text GitHub changes counts as
+/// [`EnableFailure::Other`].
+pub fn enable_failure(f: &Fail) -> EnableFailure {
+    const NOT_CAUGHT_UP: [&str; 2] = [
+        // the PR still has the head before the push
+        "expected head oid does not match the current head oid",
+        // gh asked for a merge at once, on the state of the PR before the push
+        "Base branch was modified",
+    ];
+    if NOT_CAUGHT_UP.iter().any(|t| f.msg.contains(t)) {
+        EnableFailure::NotCaughtUp
+    } else {
+        EnableFailure::Other
+    }
+}
+
 /// After [`enable_auto`] failed: whether GitHub has auto-merge on at `head` anyway (gh can fail after GitHub took the
 /// request). A failed read counts as off: the caller still returns the first error.
 pub fn auto_on_after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> bool {

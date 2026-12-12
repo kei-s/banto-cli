@@ -59,6 +59,14 @@ case "$1 $2" in
     if [ -f "$D/gh/pr-list.json" ]; then cat "$D/gh/pr-list.json"; else echo "pr list failed" >&2; exit 1; fi ;;
   "pr merge")
     [ -f "$D/gh/merge-fail" ] && { echo "merge failed" >&2; exit 1; }
+    # each --auto call takes the first line of gh/merge-auto-fail and fails with it, until no line is left; while
+    # gh/merge-auto-hold exists it writes merge-auto-held and waits first (what happens meanwhile is up to the test)
+    f="$D/gh/merge-auto-fail"
+    if [ -s "$f" ] && [ "$4" = "--auto" ]; then
+      text=$(sed -n 1p "$f"); sed 1d "$f" > "$f.rest"; mv "$f.rest" "$f"
+      i=0; while [ -f "$D/gh/merge-auto-hold" ] && [ $i -lt 1200 ]; do : > "$D/merge-auto-held"; sleep 0.05; i=$((i + 1)); done
+      echo "${text}" >&2; exit 1
+    fi
     # GitHub takes the request but gh fails: the PR has auto-merge on at the --match-head-commit head
     if [ -f "$D/gh/merge-fail-after-on" ] && [ "$4" = "--auto" ]; then
       prev=""; head=""; for a in "$@"; do [ "${prev}" = "--match-head-commit" ] && head="${a}"; prev="${a}"; done
