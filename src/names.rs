@@ -885,6 +885,14 @@ pub const SDK_HOST_TICK_ARG: &str = "--tick-ms";
 /// The env suffix of the tick period (`BANTO_WATCH_TICK_MS`; the test door of `hook::WATCH_TICK_MS`, for the watcher
 /// and the SDK banto host alike).
 pub const WATCH_TICK_MS_VAR: &str = "WATCH_TICK_MS";
+/// The flag of `bnt status --json` that keeps it open and prints the status again each time it changes (src/follow.rs).
+pub const FOLLOW_FLAG: &str = "follow";
+/// The env suffixes of the times of [`FOLLOW_FLAG`] (the test doors of `follow::GAP_MS`, `follow::TICK_MS`,
+/// `follow::FULL_MS` and `follow::HEARTBEAT_MS`).
+pub const FOLLOW_GAP_MS_VAR: &str = "FOLLOW_GAP_MS";
+pub const FOLLOW_TICK_MS_VAR: &str = "FOLLOW_TICK_MS";
+pub const FOLLOW_FULL_MS_VAR: &str = "FOLLOW_FULL_MS";
+pub const FOLLOW_HEARTBEAT_MS_VAR: &str = "FOLLOW_HEARTBEAT_MS";
 /// The env suffix of the watcher's "1 minute" (`BANTO_WATCH_MINUTE_MS`; the test door of `deliver::MINUTE_MS`).
 pub const WATCH_MINUTE_MS_VAR: &str = "WATCH_MINUTE_MS";
 /// The meta key of the messages the stale notice ("undelivered 30 min", "terminal gone 5 min") already woke the banto

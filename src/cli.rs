@@ -178,11 +178,13 @@ Commands:
                                       --approve X, or the approval it needs, of the decision where the recommendation was chosen. No --via. The body is not built.
                                       For a final the line ends with <--wait-ok|--no-wait>; replace it with one of them (as is, it does not run).
                                       Put printf '%s' '<answer text>' | in front and run it. --json is JSON with one key, line)
-  status [--brief] [--json [--all [--done-since <ms>]] [--with-body]] [--no-hc]
+  status [--brief] [--json [--follow] [--all [--done-since <ms>]] [--with-body]] [--no-hc]
                                       the overall state (--all also shows finished jobs, up to {done}. --done-since shows jobs
                                       closed at or after the epoch ms without cutting by count. --with-body puts the body in open_messages. --no-hc does not call hc).
                                       Also shows VERIFY slot use and the queue (order, remaining reservation. --json has verify_queue).
-                                      Before reading, it marks conversations whose Agent SDK host died as lost (--json has convs)
+                                      Before reading, it marks conversations whose Agent SDK host died as lost (--json has convs).
+                                      --json --follow stays open and prints the whole JSON as one line now and each time it changes, with
+                                      a heartbeat line in between (the key {stream} tells the lines apart; start it again when it ends)
   events [--since <seq>] --json
                                       events as JSON Lines in seq order (the UI's cursor)
   banto register [--take-over]        record this terminal as the banto in the ledger (exit 7 if another banto is alive. --take-over only to take over)
@@ -227,6 +229,7 @@ Phases ({BIN} help <phase>):
         role = names::env_var("ROLE"),
         ui = context::UI,
         ap = message::APPROVE_USAGE,
+        stream = crate::follow::STREAM_KEY,
         rules = crate::startargs::start_args_rules(),
     )
 }
@@ -358,13 +361,16 @@ impl Entry {
     }
 
     /// Whether the command handles a closed stdout itself, so SIGPIPE stays ignored: a hook keeps its exit code
-    /// (0, or 2 to wake), `wait` and `land` report the reason they could not write with exit 13, and `slot` returns the exit code
-    /// of its child.
-    fn keeps_sigpipe_ignored(self) -> bool {
-        matches!(
-            self,
-            Entry::Hook | Entry::Run(Cmd::Wait | Cmd::Slot | Cmd::Land)
-        )
+    /// (0, or 2 to wake), `wait` and `land` report the reason they could not write with exit 13, `slot` returns the exit code
+    /// of its child, and `status --follow` stops its `hc events` before it ends.
+    fn keeps_sigpipe_ignored(self, rest: &[String]) -> bool {
+        match self {
+            Entry::Hook | Entry::Run(Cmd::Wait | Cmd::Slot | Cmd::Land) => true,
+            Entry::Run(Cmd::Status) => rest
+                .iter()
+                .any(|a| a.strip_prefix("--") == Some(names::FOLLOW_FLAG)),
+            Entry::SelfInstall | Entry::Run(_) => false,
+        }
     }
 }
 
@@ -384,7 +390,7 @@ pub fn main(args: &[String], env: &Env) -> u8 {
     };
     // None: no argument (print the help); Some(Err): a word that is no command
     let entry = word.map(|w| Entry::parse(w).ok_or(w));
-    if !matches!(entry, Some(Ok(e)) if e.keeps_sigpipe_ignored()) {
+    if !matches!(entry, Some(Ok(e)) if e.keeps_sigpipe_ignored(rest)) {
         // Rust ignores SIGPIPE, so println! panics on a closed stdout (`bnt show | head -1`). Restore the default so
         // the process ends quietly instead.
         // SAFETY: first thing in main, before any thread; it only restores the default (no handler).
