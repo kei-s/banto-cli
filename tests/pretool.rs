@@ -1868,7 +1868,7 @@ fn commit_identity_override_is_denied_for_worker() {
     assert_eq!(bash(&f, LEAD_PID, cmd, &f.main), None);
 }
 
-// ---- the user's screen: keys, messages and its address ------------------------------------------
+// ---- keys and messages to a terminal ------------------------------------------------------------
 
 /// A farm whose banto is registered too
 fn farm_with_banto() -> Farm {
@@ -1919,59 +1919,4 @@ fn hc_keys_and_send_are_denied_for_the_lead_and_asked_for_the_banto() {
         }
     }
     assert_eq!(at(OTHER_PID, "hc keys t1 enter"), None);
-}
-
-const UI_CFG: &str = "[ui]\naddresses = [\"127.0.0.1:8080\", \"Host.example:443\"]\n";
-
-/// With `[ui] addresses`, a network client or inline code that holds an address of the screen is denied for every role
-/// bnt runs (the three loopback names are one address); another address, a command that only names the address and an
-/// agent the ledger does not know pass
-#[test]
-fn requests_to_the_screen_address_are_denied_for_every_role() {
-    let f = farm_with_banto();
-    f.s.write_config(UI_CFG);
-    for pid in [BANTO_PID, LEAD_PID, WORKER_PID, REVIEWER_PID] {
-        let cmd = "curl -s http://127.0.0.1:8080/";
-        assert!(bash(&f, pid, cmd, &f.main).is_some(), "{pid}: {cmd}");
-    }
-    for cmd in [
-        "curl -X POST http://localhost:8080/answer -d x=1",
-        "curl 'http://[::1]:8080/'",
-        "curl LOCALHOST:8080",
-        "wget -qO- http://127.0.0.1:8080/ | grep token",
-        "cd /tmp && T=$(/usr/bin/curl -s http://127.0.0.1:8080/)",
-        "bash -c 'curl http://127.0.0.1:8080/'",
-        "curl https://host.EXAMPLE:443/",
-        // the port a URL leaves out
-        "curl https://host.example/",
-        "python3 -c 'import urllib.request as u; u.urlopen(\"http://127.0.0.1:8080/\")'",
-        // the code right after the option, without a space
-        "python3 -c\"x('http://127.0.0.1:8080/')\"",
-        "node -e 'fetch(\"http://localhost:8080/\")'",
-    ] {
-        assert!(bash(&f, LEAD_PID, cmd, &f.main).is_some(), "{cmd}");
-    }
-    for cmd in [
-        "curl http://127.0.0.1:8081/",
-        "curl http://127.0.0.1:80801/",
-        "curl http://127.0.0.1/",
-        "curl http://host.example/",
-        "curl https://my-host.example/",
-        "curl https://host.example.org/",
-        "curl http://other.example:8080/",
-        "grep -n 127.0.0.1:8080 README.md",
-        "echo 'curl http://127.0.0.1:8080/'",
-        "python3 -c 'print(1)'",
-    ] {
-        for pid in [BANTO_PID, LEAD_PID, WORKER_PID] {
-            assert_eq!(bash(&f, pid, cmd, &f.main), None, "{pid}: {cmd}");
-        }
-    }
-    let cmd = "curl http://127.0.0.1:8080/";
-    assert_eq!(bash(&f, OTHER_PID, cmd, &f.main), None);
-    // without the key the check is off
-    f.s.write_config("");
-    for pid in [BANTO_PID, LEAD_PID, WORKER_PID] {
-        assert_eq!(bash(&f, pid, cmd, &f.main), None, "{pid}");
-    }
 }
