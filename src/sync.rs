@@ -7,7 +7,8 @@
 //!   `gh pr merge --disable-auto` → push → check that the approval carries ([`carry`]) → when it does, turn auto-merge on
 //!   again with the new head (events automerge op=carry). When it does not carry, auto-merge stays off, pr_head is
 //!   cleared (op=refuse) and final is asked again. Auto-merge is turned off before the push, so an unapproved head is
-//!   never on auto-merge, not even for a moment
+//!   never on auto-merge, not even for a moment. When GitHub has not caught up with the push, the turning on is tried
+//!   again a few times ([`limits::ENABLE_RETRIES`]), each time after a new look at the approval and pr_head in the ledger
 //! - On a conflict the merge is aborted, the integration worktree is put back, and the guidance says to resolve it in a
 //!   worker's task worktree (exit 13; during auto-merge it is not turned off and nothing is pushed)
 //! - Carrying approvals ([`carry`]): when the way from the approved head to the current head is a chain of merges made
@@ -32,6 +33,7 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
 use crate::flow::{self, short};
 use crate::ledger::Ledger;
+use crate::limits;
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull};
 use crate::verify;
@@ -344,16 +346,31 @@ fn reenable(
         Some(m) => m,
         None => flow::precheck(gh, iwt, base, None)?.method,
     };
-    let failed = match flow::enable_auto(gh, iwt, n, head, &method) {
-        Ok(()) => None,
+    let first_wait: u64 = env
+        .banto_num("ENABLE_RETRY_MS")
+        .unwrap_or(limits::ENABLE_RETRY_MS);
+    let mut retries = 0;
+    let failed = loop {
+        let f = match flow::enable_auto(gh, iwt, n, head, &method) {
+            Ok(()) => break None,
+            Err(f) => f,
+        };
         // GitHub turned it on anyway: the ledger records it as on (below), and the first error still fails sync
-        Err(f) if flow::auto_on_after_error(gh, iwt, n, head) => Some(f),
-        Err(f) => {
+        if flow::auto_on_after_error(gh, iwt, n, head) {
+            break Some(f);
+        }
+        if retries == limits::ENABLE_RETRIES
+            || flow::enable_failure(&f) == flow::EnableFailure::Other
+        {
             auto_off(l, job, n, "enable-failed")?;
+            let tries = match retries {
+                0 => String::new(),
+                r => format!(" after {} tries", r + 1),
+            };
             return Err(Fail::new(
                 Code::External,
                 format!(
-                    "could not enable auto-merge again at the pushed head {} (left disabled): {}",
+                    "could not enable auto-merge again at the pushed head {} (left disabled){tries}: {}",
                     short(head),
                     f.msg
                 ),
@@ -361,6 +378,13 @@ fn reenable(
                     "check gh auth status and the network, then {BIN} automerge enable (if only merged in, the approval carries over)"
                 ),
             ));
+        }
+        std::thread::sleep(Duration::from_millis(
+            first_wait.saturating_mul(1 << retries),
+        ));
+        retries += 1;
+        if let Some(why) = stopped_meanwhile(l, job, n, approval.filter(|_| needs))? {
+            return Ok(AutoSync::Refused { why });
         }
     };
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
@@ -370,7 +394,8 @@ fn reenable(
             job,
             Some(head),
             &json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
-                   "method": method, "pr": n, "carried": c.as_ref().map(Carry::json)}),
+                   "method": method, "pr": n, "carried": c.as_ref().map(Carry::json),
+                   "retries": retries}),
         )?;
         Ok(())
     })?;
@@ -386,6 +411,43 @@ fn reenable(
         method,
         lines,
     })
+}
+
+/// Reads the ledger again before another try to turn auto-merge on. When the merge approval it rests on (`approval`; None
+/// when the config needs none) is no longer the one that counts, clears pr_head and returns why. When auto-merge was
+/// turned off meanwhile (pr_head is empty), fails: the approval still stands, so final is not asked again.
+fn stopped_meanwhile(
+    l: &mut Ledger,
+    job: &str,
+    n: u64,
+    approval: Option<i64>,
+) -> Res<Option<String>> {
+    let (on, now) = l.read(|tx| {
+        Ok((
+            flow::pr_head(tx, job)?.is_some(),
+            crate::approval::approval(tx, job, "merge")?.map(|a| a.id),
+        ))
+    })?;
+    if let Some(ap) = approval
+        && now != approval
+    {
+        if on {
+            auto_off(l, job, n, "approval-changed")?;
+        }
+        return Ok(Some(format!(
+            "the merge approval (message {ap}) was withdrawn or replaced while sync waited to enable auto-merge again"
+        )));
+    }
+    if !on {
+        return Err(Fail::new(
+            Code::Guard,
+            format!(
+                "pushed, but auto-merge of PR {n} was turned off while sync waited to enable it again (left disabled)"
+            ),
+            format!("{BIN} automerge enable when it should be on"),
+        ));
+    }
+    Ok(None)
 }
 
 fn head_of(dir: &Path) -> Res<String> {

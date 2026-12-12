@@ -117,7 +117,8 @@ impl Repo {
         c.env("PATH", self.path_wrapped())
             .env(names::env_var("HC_BIN"), self.s.dir.join("hc"))
             .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"))
-            .env(names::env_var("SHELL"), "/bin/bash");
+            .env(names::env_var("SHELL"), "/bin/bash")
+            .env(names::env_var("ENABLE_RETRY_MS"), "1");
         c
     }
 
@@ -413,6 +414,129 @@ fn sync_enable_error_with_auto_on_records_it() {
     let ev = r.last_automerge();
     assert_eq!(ev["op"], "carry", "{ev}");
     assert_eq!(ev["head"], head.as_str(), "{ev}");
+}
+
+/// What gh says when GitHub has not caught up with the push of sync yet (the texts of real runs)
+const HEAD_MISMATCH: &str = "GraphQL: Failed to add PR #7: expected head oid does not match the current head oid (enablePullRequestAutoMerge)";
+const BASE_MODIFIED: &str =
+    "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)";
+
+impl Repo {
+    /// Under auto-merge and behind the base; the next enables fail once for each of `errors`. Returns the approval
+    fn behind_with_enable_errors(&self, errors: &[&str]) -> i64 {
+        self.automerge_on();
+        self.advance_base("b.txt", "base\n");
+        self.gh_file("merge-auto-fail", &format!("{}\n", errors.join("\n")));
+        self.clear_calls();
+        self.s
+            .db()
+            .query_row(
+                "SELECT max(id) FROM messages WHERE job=?1 AND approve='merge'",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap()
+    }
+
+    /// How many times gh was asked to turn auto-merge on at `head` (and never at another head)
+    fn enables(&self, head: &str) -> usize {
+        let calls = self.gh_calls();
+        let auto: Vec<_> = calls.iter().filter(|c| c.contains(" --auto ")).collect();
+        let want = format!("pr merge 7 --auto --match-head-commit {head} --squash");
+        assert!(auto.iter().all(|c| **c == want), "{auto:?}");
+        auto.len()
+    }
+
+    /// Runs sync, and `c` while its first (failing) enable is under way
+    fn sync_with(&self, c: &mut Command) -> Out {
+        let max = std::time::Duration::from_secs(30);
+        self.gh_file("merge-auto-hold", "");
+        let mut sync = Bg::spawn(self.lead().args(["sync"]), "");
+        let held = self.s.dir.join("merge-auto-held");
+        assert!(self.s.wait_until(max, || held.exists()), "no enable");
+        run(c, None).ok();
+        std::fs::remove_file(self.s.dir.join("gh/merge-auto-hold")).unwrap();
+        sync.wait_for(max).expect("sync ends")
+    }
+}
+
+/// GitHub has not caught up with the push yet: sync tries again, and auto-merge is on at the pushed head
+#[test]
+fn sync_tries_again_when_github_has_not_caught_up() {
+    let r = Repo::new();
+    r.automerge_on();
+    for (file, text) in [("b.txt", HEAD_MISMATCH), ("c.txt", BASE_MODIFIED)] {
+        r.advance_base(file, "base\n");
+        r.gh_file("merge-auto-fail", &format!("{text}\n"));
+        r.clear_calls();
+        r.bnt(&["sync"]).ok();
+        let head = r.int_head();
+        assert_eq!(r.enables(&head), 2, "{text}");
+        assert_eq!(r.pr_head().as_deref(), Some(head.as_str()), "{text}");
+        let ev = r.last_automerge();
+        assert_eq!(ev["op"], "carry", "{ev}");
+        assert_eq!(ev["retries"], 1, "{ev}");
+    }
+}
+
+/// GitHub never catches up: sync stops after the fixed number of calls, with auto-merge off and the last error
+#[test]
+fn sync_gives_up_after_the_last_retry() {
+    let r = Repo::new();
+    r.behind_with_enable_errors(&[
+        BASE_MODIFIED,
+        BASE_MODIFIED,
+        BASE_MODIFIED,
+        HEAD_MISMATCH,
+        HEAD_MISMATCH,
+    ]);
+    let o = r.bnt(&["sync"]);
+    o.fails(13);
+    assert_eq!(r.enables(&r.int_head()), 4);
+    assert!(o.stderr.contains("4 tries"), "{}", o.stderr);
+    assert!(o.stderr.contains("expected head oid"), "{}", o.stderr);
+    assert_eq!(r.pr_head(), None);
+    assert_eq!(r.last_automerge()["why"], "enable-failed");
+}
+
+/// Any other error of gh is not tried again
+#[test]
+fn sync_does_not_try_again_on_another_enable_error() {
+    let r = Repo::new();
+    r.behind_with_enable_errors(&["HTTP 502: Bad Gateway (https://api.github.com/graphql)"]);
+    r.bnt(&["sync"]).fails(13);
+    assert_eq!(r.enables(&r.int_head()), 1);
+    assert_eq!(r.pr_head(), None);
+    assert_eq!(r.last_automerge()["why"], "enable-failed");
+}
+
+/// The banto withdraws the merge approval while sync waits to try again: sync does not turn auto-merge on
+#[test]
+fn sync_does_not_try_again_after_the_approval_is_withdrawn() {
+    let r = Repo::new();
+    let merge = r.behind_with_enable_errors(&[HEAD_MISMATCH]);
+    let mut c = r.banto();
+    c.env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+        .args(["withdraw", &merge.to_string()]);
+    let o = r.sync_with(&mut c);
+    o.ok();
+    assert_eq!(r.enables(&r.int_head()), 1);
+    assert_eq!(r.pr_head(), None);
+    assert!(o.stdout.contains("withdrawn"), "{}", o.stdout);
+}
+
+/// Auto-merge turned off by hand while sync waits to try again stays off, though the approval stands
+#[test]
+fn sync_does_not_try_again_after_auto_merge_is_turned_off() {
+    let r = Repo::new();
+    r.behind_with_enable_errors(&[HEAD_MISMATCH]);
+    let mut c = r.lead();
+    c.args(["automerge", "disable"]);
+    let o = r.sync_with(&mut c);
+    o.fails(5);
+    assert_eq!(r.enables(&r.int_head()), 1);
+    assert_eq!(r.pr_head(), None);
+    assert!(o.stderr.contains("turned off"), "{}", o.stderr);
 }
 
 /// When merging is not on the always-ask list, a sync under auto-merge still writes the head of the merge approval
