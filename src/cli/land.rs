@@ -1236,7 +1236,7 @@ fn pr_quiet(watch: &flow::Watch) -> End {
                 "auto-merge is on and GitHub has not merged the PR yet",
             );
             s.lines = vec![format!(
-                "While held, {BIN} watches the PR: on the merge it reopens the job; on closed, behind, conflict, a failed required check or auto-merge off it wakes the banto"
+                "While held, {BIN} watches the PR: on the merge it reopens the job; on closed, behind, conflict, a failed required check, auto-merge off or a ready PR that GitHub does not merge it wakes the banto"
             )];
             s.next = Some(format!(
                 "cat notice.md | {BIN} finish hold --result success (first line of the body: waiting for auto-merge; this closes your terminal)"

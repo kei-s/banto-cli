@@ -23,7 +23,7 @@ use crate::ext::gh::{self, PrView};
 use crate::flow::{self, PrChange, Watch};
 use crate::ledger::{self, Ledger};
 use crate::lifecycle;
-use crate::limits::{BASE_DEFAULT, HELD_PR_WAKES_MAX};
+use crate::limits::{BASE_DEFAULT, HELD_PR_STALLED_MINUTES, HELD_PR_WAKES_MAX};
 use crate::message;
 use crate::names::{self, BIN};
 use crate::records::JobState;
@@ -31,6 +31,10 @@ use crate::timefmt;
 
 /// The reason word when gh could not read the PR for [`deliver::STALE_MINUTES`].
 pub const UNREADABLE: &str = "unreadable";
+
+/// The reason word when the PR was read ready with auto-merge on ([`PrView::ready_on_auto`]) for
+/// [`HELD_PR_STALLED_MINUTES`] and GitHub still did not merge it.
+pub const STALLED: &str = "stalled";
 
 /// A held job whose PR bnt watches.
 #[derive(Debug, Clone)]
@@ -72,6 +76,18 @@ pub fn targets(conn: &Connection) -> Res<Vec<Target>> {
         .collect())
 }
 
+/// A run of reads that all showed the PR ready ([`PrView::ready_on_auto`]), in one hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ready {
+    /// The first read of the run (ms).
+    pub since: i64,
+    /// The hold round ([`hold_round`]) of the run.
+    pub round: Option<i64>,
+    /// The banto was woken for this run ([`STALLED`]). It is not in [`Seen::woken`], which a read with no change clears.
+    #[serde(default)]
+    pub told: bool,
+}
+
 /// What bnt last read of one job's PR.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
@@ -87,7 +103,10 @@ pub struct Seen {
     /// Its one-line description.
     #[serde(default)]
     pub line: Option<String>,
-    /// The reason word the banto was last woken for.
+    /// The current run of ready reads (None after a read that worked and was not ready; a failed read keeps it).
+    #[serde(default)]
+    pub ready: Option<Ready>,
+    /// The reason word the banto was last woken for ([`STALLED`] is in [`Ready::told`]).
     #[serde(default)]
     pub woken: Option<String>,
     /// The hold round ([`hold_round`]) `woken` and `wakes` belong to. A different round (held again after a reopen)
@@ -107,6 +126,15 @@ impl Seen {
         } else {
             (None, 0)
         }
+    }
+
+    /// The run of ready reads when it is of `round` and lasted [`HELD_PR_STALLED_MINUTES`] up to the last read. A failed
+    /// last read gives None: it does not show the PR ready.
+    fn stall(&self, round: Option<i64>, minute_ms: i64) -> Option<&Ready> {
+        let at = self.read_at.filter(|_| self.fail_since.is_none())?;
+        self.ready
+            .as_ref()
+            .filter(|r| r.round == round && at - r.since >= HELD_PR_STALLED_MINUTES * minute_ms)
     }
 }
 
@@ -153,13 +181,14 @@ fn word(c: &PrChange) -> &'static str {
 }
 
 /// The change bnt wakes the banto for (None: keep waiting): [`PrView::change_in`] with the job's way of waiting
-/// ([`flow::watch_of`]; Off counts as auto-merge), the same judgment as `bnt wait --pr`.
-pub fn judge(conn: &Connection, job: &str, view: &PrView) -> Res<Option<PrChange>> {
+/// ([`flow::watch_of`]; Off counts as auto-merge), the same judgment as `bnt wait --pr`. With it, whether the PR is
+/// ready ([`PrView::ready_on_auto`]).
+pub fn judge(conn: &Connection, job: &str, view: &PrView) -> Res<(Option<PrChange>, bool)> {
     let w = match flow::watch_of(conn, job)? {
         Watch::Off | Watch::Auto => Watch::Auto,
         Watch::Serial => Watch::Serial,
     };
-    Ok(view.change_in(&w))
+    Ok((view.change_in(&w), view.ready_on_auto(&w)))
 }
 
 fn cwd_of(t: &Target, root: &Path) -> PathBuf {
@@ -206,14 +235,16 @@ pub fn refresh(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
             flow::note_checks(l, &t.job, v)?;
         }
         n += 1;
-        let change = match &view {
+        let judged = match &view {
             Some(v) => Some(l.read(|tx| judge(tx, &t.job, v))?),
             None => None,
         };
         // a merged PR: bnt reopens the job itself and the lead takes it on; the job is no longer a target, so `store`
         // drops its mark and no wake comes. When reopen refuses (the lead's agent runs, hc does not answer), the merge
         // stays a reason and wakes the banto as before
-        if matches!(change, Some(Some(PrChange::Merged))) && reopen_merged(l, env, &t.job).is_ok() {
+        if matches!(judged, Some((Some(PrChange::Merged), _)))
+            && reopen_merged(l, env, &t.job).is_ok()
+        {
             l.write_quiet(|tx| store(tx, load(tx)?))?;
             continue;
         }
@@ -221,8 +252,17 @@ pub fn refresh(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
             let mut m = load(tx)?;
             let s = m.entry(t.job.clone()).or_default();
             s.read_at = Some(now);
-            if let Some(c) = &change {
+            if let Some((c, ready)) = &judged {
                 s.fail_since = None;
+                let round = hold_round(tx, &t.job)?;
+                let run = s.ready.take().filter(|r| r.round == round);
+                s.ready = ready.then(|| {
+                    run.unwrap_or(Ready {
+                        since: now,
+                        round,
+                        told: false,
+                    })
+                });
                 s.reason = c.as_ref().map(|c| word(c).to_string());
                 s.line = c.as_ref().map(|c| c.line(&t.base));
                 if s.reason.is_none() {
@@ -297,8 +337,8 @@ pub struct HeldWake {
 
 /// The wake due at `now` (None if none): for each target, the reason of the last read that worked, or [`UNREADABLE`]
 /// once reads have failed for [`deliver::STALE_MINUTES`] (in `minute_ms` units), when it differs from the reason the
-/// banto was last woken for in the current hold ([`hold_round`]) and that hold has woken fewer than
-/// [`HELD_PR_WAKES_MAX`] times. The last wake of a hold says no more come.
+/// banto was last woken for in the current hold ([`hold_round`]); or [`STALLED`] ([`Seen::stall`]), once per run of ready
+/// reads. Nothing once that hold has woken [`HELD_PR_WAKES_MAX`] times. The last wake of a hold says no more come.
 pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>> {
     let m = load(conn)?;
     if m.is_empty() {
@@ -308,6 +348,8 @@ pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>
     let mut lines = Vec::new();
     for t in targets(conn)? {
         let Some(s) = m.get(&t.job) else { continue };
+        let round = hold_round(conn, &t.job)?;
+        let (woken, wakes) = s.marks(round);
         let (reason, line) = match (&s.reason, &s.line) {
             (Some(r), Some(l)) => (r.clone(), l.clone()),
             _ if s
@@ -322,9 +364,14 @@ pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>
                     ),
                 )
             }
+            _ if s.stall(round, minute_ms).is_some_and(|r| !r.told) => (
+                STALLED.to_string(),
+                format!(
+                    "the PR is ready and auto-merge is on, but GitHub has not merged it for {HELD_PR_STALLED_MINUTES} min"
+                ),
+            ),
             _ => continue,
         };
-        let (woken, wakes) = s.marks(hold_round(conn, &t.job)?);
         if woken == Some(reason.as_str()) || wakes >= HELD_PR_WAKES_MAX {
             continue;
         }
@@ -353,9 +400,17 @@ pub fn mark_woken(conn: &Connection, items: &[(String, String)], actor: &str) ->
         let mut capped = false;
         if let Some(s) = m.get_mut(job) {
             let round = hold_round(conn, job)?;
-            let (_, wakes) = s.marks(round);
+            let (woken, wakes) = s.marks(round);
+            s.woken = if reason == STALLED {
+                let woken = woken.map(str::to_string);
+                if let Some(r) = s.ready.as_mut() {
+                    r.told = true;
+                }
+                woken
+            } else {
+                Some(reason.clone())
+            };
             s.round = round;
-            s.woken = Some(reason.clone());
             s.wakes = wakes + 1;
             capped = s.wakes == HELD_PR_WAKES_MAX;
         }
@@ -377,4 +432,21 @@ pub fn mark_woken(conn: &Connection, items: &[(String, String)], actor: &str) ->
         }
     }
     store(conn, m)
+}
+
+/// Whether the banto was last woken for `job` because its PR stalled ([`STALLED`]) and auto-merge was not turned on
+/// again after it (no automerge enable or carry). Read from events: the row of [`names::HELD_PR_META`] goes with the hold.
+pub fn told_stalled(conn: &Connection, job: &str) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM events w
+            WHERE w.seq=(SELECT max(seq) FROM events
+                          WHERE job=?1 AND ev='note' AND json_extract(data, '$.op')=?2)
+              AND json_extract(w.data, '$.reason')=?3
+              AND NOT EXISTS(SELECT 1 FROM events a
+                              WHERE a.job=?1 AND a.ev=?4 AND a.seq > w.seq
+                                AND json_extract(a.data, '$.op') IN ('enable', 'carry')))",
+        params![job, names::OP_HELD_PR_WAKE, STALLED, flow::EV_AUTOMERGE],
+        |r| r.get(0),
+    )?)
 }

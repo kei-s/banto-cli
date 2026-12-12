@@ -114,6 +114,10 @@ pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
 /// new count; this bounds gh flapping between readable and not, which swaps the reason woken for.
 pub const HELD_PR_WAKES_MAX: u32 = 3;
 
+/// How long (minutes, in `deliver::minute_ms` units) GitHub may show a held job's PR ready with auto-merge on before bnt
+/// tells the banto that it was not merged (`heldpr::STALLED`). GitHub normally merges within seconds.
+pub const HELD_PR_STALLED_MINUTES: i64 = 10;
+
 /// The most times one answered ask that the banto has not read wakes the SDK banto, over all its conversations
 /// (`ask::to_wake`; the wake at the answer counts). Past it the ask stays in the banto's inbox, the rewake of an unrelayed
 /// ask goes on (`askrelay::rewake`), and the alarms of status name the waiting question (spec/Wake.qnt ASK_WAKES_MAX).
