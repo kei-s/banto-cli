@@ -3149,6 +3149,102 @@ fn finish_success_shows_backlog_items_the_job_names() {
     assert!(line.contains(" kept "), "{line}");
 }
 
+/// Ends JOB and OTHER_JOB with success; both were asked for B1 and B2 (added here, not tied with --closes)
+fn two_jobs_naming_b1_and_b2(s: &Sandbox) {
+    run(fore(s).args(["backlog", "add", "first fix"]), None).ok();
+    run(fore(s).args(["backlog", "add", "second fix"]), None).ok();
+    run(
+        s.dev().args([
+            "dev",
+            "seed-job",
+            OTHER_JOB,
+            "--short",
+            "othq",
+            "--project",
+            "proj",
+        ]),
+        None,
+    )
+    .ok();
+    s.bind(OTHER_JOB, "lead", None, "bind-other", Some("sid-other"));
+    s.set_status("bnt-othq", "idle");
+    for (job, bind, sid) in [(JOB, BIND, SID), (OTHER_JOB, "bind-other", "sid-other")] {
+        run(
+            fore(s).args(["post", "request", job]),
+            Some("make the fixes of B1 and B2\n"),
+        )
+        .ok();
+        run(herd_as(s, job, bind, sid).args(["inbox"]), None).ok();
+        run(
+            herd_as(s, job, bind, sid).args(["finish", "done", "--result", "success"]),
+            Some("fixed\n"),
+        )
+        .ok();
+    }
+}
+
+/// The jobs after `maybe-done=` of backlog item `b` in `backlog list`, sorted (empty without the mark)
+fn maybe_done_jobs(s: &Sandbox, b: &str) -> Vec<String> {
+    let line = backlog_line(s, b);
+    let mut jobs: Vec<String> = line
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("maybe-done="))
+        .map(|v| v.split(',').map(str::to_string).collect())
+        .unwrap_or_default();
+    jobs.sort();
+    jobs
+}
+
+/// Two jobs are marked on B1 and B2. After one is checked for B1, only that mark goes away, in the text and in the JSON;
+/// after the other one is checked too, B1 has no mark. B1 stays open
+#[test]
+fn backlog_checked_clears_the_mark_of_that_job_on_that_item() {
+    let s = seeded_lc("proj");
+    two_jobs_naming_b1_and_b2(&s);
+    assert_eq!(maybe_done_jobs(&s, "B1"), [JOB, OTHER_JOB]);
+
+    run(fore(&s).args(["backlog", "checked", "B1", JOB]), None).ok();
+    assert_eq!(maybe_done_jobs(&s, "B1"), [OTHER_JOB]);
+    assert_eq!(maybe_done_jobs(&s, "B2"), [JOB, OTHER_JOB]);
+    let o = run(fore(&s).args(["backlog", "list", "--json"]), None);
+    o.ok();
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(
+        v["backlog"][0]["maybe_done_by"],
+        serde_json::json!([OTHER_JOB])
+    );
+
+    // a name that is checked already may be given again with a new one
+    let both = format!("{JOB},{OTHER_JOB}");
+    run(fore(&s).args(["backlog", "checked", "B1", &both]), None).ok();
+    let line = backlog_line(&s, "B1");
+    assert!(!line.contains("maybe-done="), "{line}");
+    assert!(line.contains(" kept "), "{line}");
+    run(fore(&s).args(["backlog", "checked", "B1", &both]), None).fails(7);
+}
+
+/// A name that is not a mark of the item is refused (exit 2) and the job given with it stays marked; the lead may not
+/// check; a closed item is refused as backlog hold refuses it (exit 7)
+#[test]
+fn backlog_checked_refuses_a_job_that_is_not_a_mark_of_the_item() {
+    let s = seeded_lc("proj");
+    two_jobs_naming_b1_and_b2(&s);
+    let typo = format!("{JOB},20261116-typo-x");
+    let o = run(fore(&s).args(["backlog", "checked", "B1", &typo]), None);
+    o.fails(2);
+    assert!(o.stderr.contains(OTHER_JOB), "{}", o.stderr);
+    let o = run(herd(&s).args(["backlog", "checked", "B1", JOB]), None);
+    assert_ne!(o.code, 0, "{}", o.stdout);
+    assert_eq!(maybe_done_jobs(&s, "B1"), [JOB, OTHER_JOB]);
+
+    run(
+        fore(&s).args(["backlog", "close", "B1", "--why", "done"]),
+        None,
+    )
+    .ok();
+    run(fore(&s).args(["backlog", "checked", "B1", JOB]), None).fails(7);
+}
+
 /// Of two items the job names, the one added before it ended is marked and the one added after it ended is not
 #[test]
 fn backlog_item_added_after_the_job_ended_is_not_maybe_done() {
