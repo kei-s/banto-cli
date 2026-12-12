@@ -16,7 +16,7 @@ functions for the decisions.
 | ledger questions | `bnt ask` | banto, ui | `src/ask.rs` (`ask::cmd_ask`) |
 | state | `bnt status` (`--json --follow`: stays open and prints each change, [the status stream](machine-codes.md#the-status-stream)), `bnt events` | anyone | `src/cli/show.rs`, `src/follow.rs`, `src/jsonout.rs`, `src/alarm.rs`, `src/events.rs` |
 | life of a job | `bnt start`, `bnt reopen`, `bnt close`, `bnt finish`, `bnt task`, `bnt note`, `bnt declare` | banto (start, reopen, close), lead | `src/cli/start.rs`, `src/cli/finish.rs`, `src/cli/task.rs`, `src/lifecycle.rs`, `src/launch.rs` |
-| queue and backlog | `bnt queue`, `bnt backlog` (`add`, `list`, `keep`, `drop`, `close`, `hold`, `unhold`), `bnt pause`, `bnt resume` | banto, lead (backlog add, hold, unhold) | `src/queue.rs`, `src/backlog.rs` (the hold's wake: `backlog::wake`, called from `src/wake.rs`), `src/pause.rs` |
+| queue and backlog | `bnt queue`, `bnt backlog` (`add`, `list`, `keep`, `drop`, `close`, `checked`, `hold`, `unhold`), `bnt pause`, `bnt resume` | banto, lead (backlog add, hold, unhold) | `src/queue.rs`, `src/backlog.rs` (the hold's wake: `backlog::wake`, called from `src/wake.rs`), `src/pause.rs` |
 | workers | `bnt worker`, `bnt reviewer`, `bnt report`, `bnt verify`, `bnt wait` | lead, worker, reviewer | `src/workercmd.rs`, `src/workers.rs`, `src/verify.rs`, `src/wait.rs` |
 | VERIFY slots | `bnt slot` | anyone | `src/slot.rs`, `src/slotq.rs` |
 | integration and PR | `bnt merge`, `bnt cleanup`, `bnt pr`, `bnt automerge`, `bnt sync` | lead (cleanup --stray and --sweep-done: banto) | `src/flowcmd.rs`, `src/flow.rs`, `src/sync.rs` |

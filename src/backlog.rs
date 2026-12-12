@@ -1,4 +1,4 @@
-//! `bnt backlog add|list|keep|drop|close|hold|unhold`: the banto's backlog (next candidates and things to check
+//! `bnt backlog add|list|keep|drop|close|checked|hold|unhold`: the banto's backlog (next candidates and things to check
 //! later), table backlog.
 //!
 //! - Kinds: a candidate (cand) and a check (check; needs the job that triggers it, `when_job`)
@@ -6,12 +6,16 @@
 //! - `bnt queue add --closes B1,B2` ties items to the queue item (`closes_q`). When the job started from that queue item
 //!   closes with `finish done --result success`, they become closed in the same transaction ([`close_for_finished`])
 //! - Every write puts one line in events (ev=[`names::BACKLOG_EVENT`])
+//! - checked: the banto read jobs marked as maybe-done on an open item and it stays open; written only in events, and
+//!   list no longer marks the item with those jobs ([`set_checked`])
 //! - hold, unhold: an open item waits for jobs or a time (`after:<job|q<ID>|#<PR>>[,…]` and/or `until:<YYYY-MM-DD[THH:MM]>`,
 //!   read by the queue's parser, [`queue::hold_reason`]). Like the queue's hold it is written only in events (op
 //!   hold|unhold; the last one decides), and the state stays new or kept. When every after: job has ended, with any
 //!   outcome ([`queue::AfterRule::Ended`]), and the until: time came, the release is written once per hold
 //!   ([`record_released`], ev=[`names::BACKLOG_HOLD_RELEASED_EVENT`]) and the banto is woken once for it ([`wake`],
 //!   [`mark_woken`]; `crate::wake::WakeReason::Backlog`); the wake says how each after: job ended
+
+use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -394,8 +398,8 @@ fn names_item(why: &[queue::DoneWhy], id: i64) -> bool {
 }
 
 /// The jobs that may have done an open item: they ended with success since it was added and name it (newest first;
-/// empty for an item that is not open).
-pub fn maybe_done(conn: &Connection, reads: &mut queue::DoneReads, it: &Item) -> Res<Vec<String>> {
+/// empty for an item that is not open). The ones the banto checked ([`checked_jobs`]) are still in it.
+fn maybe_done(conn: &Connection, reads: &mut queue::DoneReads, it: &Item) -> Res<Vec<String>> {
     if !it.is_open() {
         return Ok(Vec::new());
     }
@@ -405,6 +409,64 @@ pub fn maybe_done(conn: &Connection, reads: &mut queue::DoneReads, it: &Item) ->
         .filter(|d| names_item(&d.why, it.id))
         .map(|d| d.job)
         .collect())
+}
+
+/// The (item ID, job) pairs of every `backlog checked`. A command reads them once for all its items.
+fn checked_jobs(conn: &Connection) -> Res<HashSet<(i64, String)>> {
+    Ok(conn
+        .prepare(
+            "SELECT json_extract(e.data, '$.id'), j.value FROM events e, json_each(e.data, '$.jobs') j
+             WHERE e.ev=?1 AND json_extract(e.data, '$.op')=?2",
+        )?
+        .query_map(
+            params![names::BACKLOG_EVENT, names::OP_BACKLOG_CHECKED],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// `backlog checked`: the banto read `jobs` and the open item stays open, so they no longer mark it. Every job must be a
+/// maybe-done job of the item (exit 2); when all are checked already it is exit 7. Returns the item and the jobs that
+/// still mark it.
+pub fn set_checked(
+    conn: &Connection,
+    actor: &str,
+    id: i64,
+    jobs: &[String],
+) -> Res<(Item, Vec<String>)> {
+    let it = must_open(conn, id)?;
+    let b = fmt_id(id);
+    let checked = checked_jobs(conn)?;
+    let (old, marks): (Vec<String>, Vec<String>) =
+        maybe_done(conn, &mut queue::DoneReads::new(conn)?, &it)?
+            .into_iter()
+            .partition(|j| checked.contains(&(id, j.clone())));
+    if let Some(j) = jobs.iter().find(|j| !old.contains(j) && !marks.contains(j)) {
+        return Err(Fail::usage(
+            format!("{j} is not a maybe-done job of backlog {b} (nothing written)"),
+            if marks.is_empty() {
+                format!("{b} has no maybe-done job to check (see {BIN} backlog list)")
+            } else {
+                format!("give jobs that mark {b} now: {}", marks.join(","))
+            },
+        ));
+    }
+    let (new, left): (Vec<String>, Vec<String>) = marks.into_iter().partition(|j| jobs.contains(j));
+    if new.is_empty() {
+        return Err(Fail::new(
+            Code::Already,
+            format!("already checked for backlog {b}: {}", jobs.join(",")),
+            format!("nothing to do (see the marks with {BIN} backlog list)"),
+        ));
+    }
+    message::event(
+        conn,
+        None,
+        actor,
+        names::BACKLOG_EVENT,
+        &json!({"op": names::OP_BACKLOG_CHECKED, "id": id, "jobs": new}),
+    )?;
+    Ok((it, left))
 }
 
 /// On finish done with success (before the job is closed): the open items that `job` names without closing them. They
@@ -423,7 +485,8 @@ pub fn maybe_done_by(conn: &Connection, job: &str) -> Res<Vec<Item>> {
     Ok(out)
 }
 
-/// The lines that show the banto the items `job` may have done, each with a ready close command (none when empty).
+/// The lines that show the banto the items `job` may have done, each with a ready close command and a ready
+/// checked command (none when empty).
 pub fn maybe_done_lines(job: &str, items: &[Item]) -> Vec<String> {
     if items.is_empty() {
         return Vec::new();
@@ -435,7 +498,7 @@ pub fn maybe_done_lines(job: &str, items: &[Item]) -> Vec<String> {
     for it in items {
         let b = fmt_id(it.id);
         out.push(format!(
-            "{b} {}: if it did it, {BIN} backlog close {b} --why 'done in {job}'",
+            "{b} {}: if it did it, {BIN} backlog close {b} --why 'done in {job}'; if not: {BIN} backlog checked {b} {job}",
             first_line(&it.title, 60)
         ));
     }
@@ -793,7 +856,7 @@ fn item_json(it: &Item, hold: Option<&Hold>, maybe: &[String]) -> Value {
     })
 }
 
-/// An item of list with the hold and the maybe-done jobs ([`maybe_done`]) of an open one.
+/// An item of list with the hold and the maybe-done jobs ([`maybe_done`], without the checked ones) of an open one.
 struct ListRow {
     it: Item,
     hold: Option<Hold>,
@@ -803,6 +866,7 @@ struct ListRow {
 /// The items of list with the hold and the maybe-done jobs of each open one.
 fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
     let mut reads = queue::DoneReads::new(conn)?;
+    let checked = checked_jobs(conn)?;
     list(conn, all)?
         .into_iter()
         .map(|it| {
@@ -811,7 +875,8 @@ fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
             } else {
                 None
             };
-            let maybe = maybe_done(conn, &mut reads, &it)?;
+            let mut maybe = maybe_done(conn, &mut reads, &it)?;
+            maybe.retain(|j| !checked.contains(&(it.id, j.clone())));
             Ok(ListRow { it, hold, maybe })
         })
         .collect()
@@ -819,7 +884,7 @@ fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
 
 fn usage() -> String {
     format!(
-        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W | {BIN} backlog hold <B> --reason '{a}<job|{q}<ID>|{p}<PR>|queued title>[,…] {u}<YYYY-MM-DD[THH:MM]> <text>' (after: and/or until: (local time); when every named job finishes (done, success) and the time has come, the watcher wakes the banto once for it) | {BIN} backlog unhold <B>",
+        "{BIN} backlog add [--check --when <job>] [--reason R] <title> (job text on stdin, optional) | {BIN} backlog list [--all] [--json] | {BIN} backlog keep <B> | {BIN} backlog drop <B> --why W | {BIN} backlog close <B> --why W | {BIN} backlog checked <B> <job>[,<job>…] (you read these maybe-done jobs and the item stays open) | {BIN} backlog hold <B> --reason '{a}<job|{q}<ID>|{p}<PR>|queued title>[,…] {u}<YYYY-MM-DD[THH:MM]> <text>' (after: and/or until: (local time); when every named job finishes (done, success) and the time has come, the watcher wakes the banto once for it) | {BIN} backlog unhold <B>",
         a = names::QUEUE_AFTER_PREFIX,
         q = names::QUEUE_AFTER_QID_PREFIX,
         p = names::QUEUE_AFTER_PR_PREFIX,
@@ -836,7 +901,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
     let usage = usage();
     let Some(sub) = rest.first().map(String::as_str) else {
         return Err(Fail::usage(
-            "after backlog: add, list, keep, drop, close, hold or unhold",
+            "after backlog: add, list, keep, drop, close, checked, hold or unhold",
             usage,
         ));
     };
@@ -932,7 +997,7 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
             println!("Backlog: {}", rows.len());
             if rows.iter().any(|r| !r.maybe.is_empty()) {
                 println!(
-                    "{NEXT}read the jobs after {}; if they did it: {BIN} backlog close <B> --why 'done in <job>'",
+                    "{NEXT}read the jobs after {}; if they did it: {BIN} backlog close <B> --why 'done in <job>'; if not: {BIN} backlog checked <B> <job>[,…]",
                     names::BACKLOG_MAYBE_DONE_MARK
                 );
             } else if rows.iter().any(|r| r.it.state == BacklogState::New) {
@@ -1009,6 +1074,37 @@ pub fn cmd_backlog(rest: &[String], env: &Env) -> Res<()> {
                 first_line(&it.title, 60)
             );
             println!("{NEXT}nothing to do (it stays in {BIN} backlog list --all)");
+            Ok(())
+        }
+        "checked" => {
+            let a = Args::parse(rest, &[], &[], &usage)?;
+            let [id, jobs] = a.pos.as_slice() else {
+                return Err(Fail::usage(
+                    "give one backlog ID and the jobs you read",
+                    format!("{BIN} backlog checked <B> <job>[,<job>…]"),
+                ));
+            };
+            let id = parse_id(id)?;
+            let jobs: Vec<String> = jobs.split(',').map(|j| j.trim().to_string()).collect();
+            let (mut l, ctx) = open_ctx(env)?;
+            let role = ctx.require_role(
+                &[crate::context::RoleKind::Banto],
+                &format!("{BIN} backlog checked"),
+            )?;
+            let actor = role.kind().as_str();
+            let (it, left) = l.write(|tx| set_checked(tx, actor, id, &jobs))?;
+            println!(
+                "Checked: backlog {} ({}) stays {}; no longer marked with {}",
+                fmt_id(id),
+                first_line(&it.title, 60),
+                it.state,
+                jobs.join(",")
+            );
+            if left.is_empty() {
+                println!("{NEXT}nothing to do");
+            } else {
+                println!("{NEXT}read the jobs that still mark it: {}", left.join(","));
+            }
             Ok(())
         }
         "hold" | "unhold" => {

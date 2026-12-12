@@ -92,9 +92,10 @@ Commands:
                                       queue a job to start later, list, take the free head, mark as put off (banto. Job text on stdin.
                                       --closes ties it to open backlog items; when the started job ends with success they are closed)
   backlog add [--check --when <job name>] [--reason R] <title>|list [--all] [--json]|keep <B>|drop <B> --why W|close <B> --why W
-        |hold <B> --reason 'after:<job|q<ID>>[,…] until:<YYYY-MM-DD[THH:MM]> text'|unhold <B>
+        |checked <B> <job>[,…]|hold <B> --reason 'after:<job|q<ID>>[,…] until:<YYYY-MM-DD[THH:MM]> text'|unhold <B>
                                       notes of next candidates and things to check later (add: banto and lead. Job text on stdin, optional.
-                                      --check needs --when. keep, drop and close: banto. Doing it again on a closed or dropped item is exit 7.
+                                      --check needs --when. keep, drop, close and checked: banto. Doing it again on a closed or dropped item is exit 7.
+                                      checked: you read these maybe-done jobs and the item stays open; their marks go away.
                                       hold, unhold: banto and lead; after: and/or until:; when the wait is over the banto is woken once)
   reopen <job> [--json]               wake a failed or held lead again (banto. With stdin, it is posted as a request). The {role}={ui} screen may
                                       restart only the lead of an open job (not held, not done) whose agent does not run (a lost SDK
