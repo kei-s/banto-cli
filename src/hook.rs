@@ -699,8 +699,8 @@ pub fn path_version_warning(
 // ---- pre-tool -----------------------------------------------------------------------------
 
 /// PreToolUse: denies the forbidden operations of workers' and reviewers' agents, and a lead's `bnt wait … &`, merges
-/// into main and publishing that do not go through bnt; for the banto the latter become ask (src/pretool.rs). When it
-/// cannot decide, it lets it through (a failure becomes an incident at the entry and exit 0).
+/// into main and publishing that do not go through bnt, `hc keys` and `hc send`; for the banto all but the first become
+/// ask (src/pretool.rs). When it cannot decide, it lets it through (a failure becomes an incident at the entry and exit 0).
 fn pre_tool(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A tool is about to run: the turn goes on (best-effort; a failure does not stop the tool)
     if let Some(bind) = env.banto("BIND") {

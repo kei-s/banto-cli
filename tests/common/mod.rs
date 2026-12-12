@@ -603,6 +603,27 @@ impl Sandbox {
             .collect()
     }
 
+    /// Makes the command a call of the screen (only `BANTO_ROLE=ui`) that does not come from below an agent
+    /// ([`Sandbox::age_own_agents`]). The tests of the refusal itself (tests/ui_caller.rs) do not use it.
+    pub fn as_ui<'a>(&self, c: &'a mut Command) -> &'a mut Command {
+        self.age_own_agents();
+        c.env(names::env_var("ROLE"), "ui")
+    }
+
+    /// An agent that a test registers or claims without a pid of its own is the test process, the parent of every `bnt`
+    /// call, so a ui write would be refused as one from below an agent. This dates those records long before the test
+    /// process started: the pid reads as one the system gave again after the agent died.
+    pub fn age_own_agents(&self) {
+        let (db, me) = (self.db(), std::process::id());
+        db.execute(
+            "UPDATE events SET at=1 WHERE ev='term' AND json_extract(data, '$.pid')=?1",
+            [me],
+        )
+        .unwrap();
+        db.execute("UPDATE convs SET state_at=1 WHERE owner_pid=?1", [me])
+            .unwrap();
+    }
+
     /// The default place of the personal config under the throwaway HOME.
     pub fn config_path(&self) -> PathBuf {
         self.dir

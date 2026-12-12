@@ -1749,8 +1749,7 @@ fn status_open_asks_until_answered() {
     }
 
     run(
-        ui(&s)
-            .env(names::env_var("ROLE"), "ui")
+        s.as_ui(&mut ui(&s))
             .args(["ask", "answer", "a1", "--choice", "1=2"]),
         None,
     )
@@ -1942,8 +1941,7 @@ fn status_alarms_answer_wait_for_unrelayed_ask_on_declare_info() {
     )
     .ok();
     run(
-        s.cmd()
-            .env(names::env_var("ROLE"), banto_cli::context::UI)
+        s.as_ui(&mut s.cmd())
             .args(["ask", "answer", "a1", "--choice", "1=1"]),
         None,
     )

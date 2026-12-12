@@ -144,6 +144,7 @@ impl From<Code> for u8 {
 /// | no-approval-path | 15 | false | false | no approval route for `--approve` (no button answer, the `--said` words do not match) |
 /// | outside-delegation | 15 | false | false | an answer by the delegation route outside the delegation |
 /// | ui-grant | 15 | false | false | ui gave `--approve` or `--wait-ok` |
+/// | ui-from-agent | 3 | false | false | ui called from below an agent in the ledger, or bnt cannot tell (every write of ui) |
 /// | choice-mismatch | 5 | false | false | `--choice` does not fit the decision |
 /// | wait-choice | 5 | false | false | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer) |
 /// | declare-needs-answer | 5 | — | — | a `bnt done` failure (not in the post answer JSON): a declare info has no answer (a held job's may be done without one) |
@@ -188,6 +189,9 @@ pub enum Reason {
     OutsideDelegation,
     /// `post answer` from the ui role with `--approve` or `--wait-ok` (only the banto gives them). exit 15
     UiGrant,
+    /// Any write of the ui role: the call comes from below an agent the ledger knows, or the processes above it cannot be
+    /// read. exit 3
+    UiFromAgent,
     /// `post answer`: the banto answered a final with neither `--wait-ok` nor `--no-wait`, or both were given. exit 5
     WaitChoice,
     /// `post rework`: the limit of answers to questions and instructions before the report is reached. exit 5
@@ -243,6 +247,7 @@ impl Reason {
             Reason::NoApprovalPath => "no-approval-path",
             Reason::OutsideDelegation => "outside-delegation",
             Reason::UiGrant => "ui-grant",
+            Reason::UiFromAgent => "ui-from-agent",
             Reason::WaitChoice => "wait-choice",
             Reason::AnswerLimit => "answer-limit",
             Reason::NoJob => "no-job",
