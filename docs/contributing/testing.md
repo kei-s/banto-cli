@@ -138,7 +138,8 @@ changed files (against `<base>`, `BANTO_VERIFY_BASE` or `origin/main`), plus `--
 after them (the map name `e2e`). A file the map does not know runs everything
 (`mise run ci`). The map is a guess of the tests that mostly exercise a file; `mise run ci` before a commit still runs
 everything. When you add a file under `src/`, add its line to the map (`mise run lint-sh` runs
-`test-changed --check-map`).
+`test-changed --check-map`). `scripts/test-changed --help` prints the usage, and an unknown option stops with exit 2;
+neither starts a check.
 
 Before the tests, `test-changed` runs `scripts/scan --emails` (every author, committer and `user.email` is a GitHub
 noreply address), also when it chooses no tests, so a commit with a personal email stops on the task branch.

@@ -174,8 +174,9 @@ scripts/sdk-deps all
 
 # tests/scan.rs runs the scan on a throwaway repository
 scripts/scan scan
-# This tool and the perf and latency scripts have no test (shellcheck only)
-scripts/test-changed none
+# tests/test_changed.rs runs the options of this tool with a fake mise
+scripts/test-changed test_changed
+# The map (lint-sh checks it with --check-map) and the perf and latency scripts have no test
 scripts/test-changed.map none
 scripts/perf-status none
 scripts/latency none
