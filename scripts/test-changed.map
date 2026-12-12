@@ -24,6 +24,7 @@ src/bundle.rs self_install
 src/cli/land.rs flow pretool
 # bnt branch-rule: its scenarios (a throwaway repository, a fake gh) are in tests/branch_rule.rs
 src/cli/branchrule.rs branch_rule cli
+src/cli/show.rs cli lifecycle message json hooks follow
 src/cli/* cli lifecycle message json hooks
 src/branchrule.rs branch_rule
 src/ctx.rs cli lifecycle message json hooks
@@ -83,7 +84,9 @@ src/records.rs lifecycle guide cli message
 src/queue.rs lifecycle cli guide hooks sdk
 src/pause.rs lifecycle cli guide hooks
 src/guide.rs guide worker flow release
-src/jsonout.rs json lifecycle cli
+src/jsonout.rs json lifecycle cli follow
+# follow.rs: the stream of bnt status --json --follow; cli/show.rs builds the status for it and for status (json)
+src/follow.rs follow json
 # alarm.rs: agent-dead is stored by a wait of tests/worker.rs (a worker whose agent died in its live terminal)
 src/alarm.rs json sdk cli worker
 src/readers.rs worker
