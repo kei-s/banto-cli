@@ -3674,7 +3674,7 @@ fn backlog_unhold_before_release_does_not_wake() {
 /// The UI terminal (only BANTO_ROLE=ui; no BANTO_JOB, no HC_TERMINAL_ID)
 fn ui(s: &Sandbox) -> std::process::Command {
     let mut c = s.cmd();
-    c.env(names::env_var("ROLE"), "ui");
+    s.as_ui(&mut c);
     c
 }
 

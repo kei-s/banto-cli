@@ -417,7 +417,7 @@ fn reopen_sdk_restarts_host() {
 /// The screen's `bnt reopen` (role ui), with the fakes of an sdk job.
 fn ui_reopen(s: &Sandbox, job: &str) -> Out {
     let mut c = s.cmd();
-    wire(s, &mut c).env(names::env_var("ROLE"), "ui");
+    s.as_ui(wire(s, &mut c));
     s.trace_redeliver(&mut c).args(["reopen", job, "--json"]);
     let o = run(&mut c, None);
     s.wait_redelivers_done();
@@ -486,6 +486,7 @@ fn ui_reopens_lost_sdk_lead() {
 fn ui_reopen_refuses_live_lead() {
     let s = sdk_job();
     lead_conv(&s, HSID, 1, None, Some("idle"), Some(std::process::id()));
+    s.age_own_agents();
     let before = ledger_rows(&s);
     let o = ui_reopen(&s, JOB);
     o.fails(4);
@@ -512,6 +513,7 @@ fn ui_reopen_refuses_held_and_missing_job() {
     s.db()
         .execute("UPDATE jobs SET state='held' WHERE name=?1", [JOB])
         .unwrap();
+    s.age_own_agents();
     let before = ledger_rows(&s);
     let o = ui_reopen(&s, JOB);
     o.fails(6);

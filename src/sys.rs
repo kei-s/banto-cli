@@ -1,7 +1,8 @@
 //! Thin OS helpers shared by several modules: whether a pid or a process group is alive, a file's mtime, where an
-//! outside tool (ps) is, the flock files under `locks/` (open, try, retry, and remove when nobody holds it), starting
+//! outside tool (ps) is, the parents of this process, the flock files under `locks/` (open, try, retry, and remove when nobody holds it), starting
 //! bnt itself as a detached child, and starting and stopping a child in its own session.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -171,6 +172,80 @@ pub fn tool(name: &str) -> Option<Command> {
     tool_path(name).map(Command::new)
 }
 
+/// A process above this one ([`ancestors`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parent {
+    pub pid: u32,
+    /// How long ago it started (None when ps did not tell).
+    pub age: Option<Duration>,
+}
+
+/// What [`ancestors`] found, nearest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parents {
+    pub procs: Vec<Parent>,
+    /// Whether the walk reached the top. False when it stopped at the limit or a parent is not in the list of ps.
+    pub to_top: bool,
+}
+
+/// The processes above this one, up to `max` levels. None when the list of processes cannot be read (ps is not found or
+/// failed), which is not the same as no parents.
+pub fn ancestors(max: usize) -> Option<Parents> {
+    let first = std::os::unix::process::parent_id();
+    let o = tool("ps")?
+        .args(["-axo", "pid=,ppid=,etime="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let table: HashMap<u32, (u32, Option<Duration>)> = String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let pid = it.next()?.parse().ok()?;
+            let ppid = it.next()?.parse().ok()?;
+            Some((pid, (ppid, it.next().and_then(parse_etime))))
+        })
+        .collect();
+    (!table.is_empty()).then(|| walk_up(&table, first, max))
+}
+
+/// The walk of [`ancestors`] over the table pid -> (parent, age). It takes no more steps than there are processes.
+fn walk_up(table: &HashMap<u32, (u32, Option<Duration>)>, first: u32, max: usize) -> Parents {
+    let mut procs = Vec::new();
+    let mut pid = first;
+    while pid > 1 && procs.len() < max.min(table.len()) {
+        let row = table.get(&pid);
+        procs.push(Parent {
+            pid,
+            age: row.and_then(|r| r.1),
+        });
+        match row {
+            Some(r) => pid = r.0,
+            None => break,
+        }
+    }
+    Parents {
+        procs,
+        to_top: pid <= 1,
+    }
+}
+
+/// Reads the etime of ps (`[[dd-]hh:]mm:ss`).
+fn parse_etime(s: &str) -> Option<Duration> {
+    let (days, clock) = match s.split_once('-') {
+        Some((d, c)) => (d.parse::<u64>().ok()?, c),
+        None => (0, s),
+    };
+    let secs = clock
+        .split(':')
+        .try_fold(0, |n, part| Some(n * 60 + part.parse::<u64>().ok()?))?;
+    Some(Duration::from_secs(days * 86_400 + secs))
+}
+
 /// The Command that runs this bnt binary again with exactly `env` (nothing else of the caller's environment).
 pub fn bnt_cmd(env: &Env) -> std::io::Result<Command> {
     let mut c = Command::new(std::env::current_exe()?);
@@ -258,6 +333,33 @@ pub fn new_session(c: &mut Command) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn walk_up_tells_the_top_from_a_missing_parent_and_the_limit() {
+        let table = HashMap::from([(30, (20, None)), (20, (1, None)), (50, (40, None))]);
+        let got = |first, max| {
+            let p = walk_up(&table, first, max);
+            let pids: Vec<u32> = p.procs.iter().map(|p| p.pid).collect();
+            (pids, p.to_top)
+        };
+        assert_eq!(got(30, usize::MAX), (vec![30, 20], true));
+        assert_eq!(got(1, usize::MAX), (vec![], true));
+        // 40 is not in the list
+        assert_eq!(got(50, usize::MAX), (vec![50, 40], false));
+        assert_eq!(got(30, 1), (vec![30], false));
+        // a list read while pids changed may have a ring
+        let ring = HashMap::from([(30, (20, None)), (20, (30, None))]);
+        assert!(!walk_up(&ring, 30, usize::MAX).to_top);
+    }
+
+    #[test]
+    fn etime_is_read_with_and_without_hours_and_days() {
+        let secs = |s| parse_etime(s).map(|d| d.as_secs());
+        assert_eq!(secs("01:02"), Some(62));
+        assert_eq!(secs("03:00:05"), Some(10_805));
+        assert_eq!(secs("2-01:00:00"), Some(176_400));
+        assert_eq!(secs("-"), None);
+    }
 
     #[test]
     fn find_tool_falls_back_to_path_then_none() {

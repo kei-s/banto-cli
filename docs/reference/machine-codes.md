@@ -152,6 +152,7 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `no-approval-path` | 15 | `post answer --approve` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask the user (the fix follows `[ask] channel`: the ledger ask or the ask tool) |
 | `outside-delegation` | 15 | `post answer --approve … --via delegated` | outside the delegation (`[[delegate]]` keys, the decision's approval, after a conflict, no repo, unreadable diff, approval-core paths) |
 | `ui-grant` | 15 | `post answer` (role ui) | `--approve` or `--wait-ok` given; only the banto gives them |
+| `ui-from-agent` | 3 | every write of the role ui (`post answer`, `ask answer`, `pause`, `resume`, `reopen`, `backlog keep`, `drop`, `hold`, `unhold`) | the call comes from below an agent the ledger knows, or bnt cannot read the processes above the call; nothing was written. Reads are not checked |
 | `wait-choice` | 5 | `post answer` | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer); nothing posted |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
 | `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
