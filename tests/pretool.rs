@@ -1867,3 +1867,56 @@ fn commit_identity_override_is_denied_for_worker() {
     let cmd = "git -c user.email=someone@example.com commit -m x";
     assert_eq!(bash(&f, LEAD_PID, cmd, &f.main), None);
 }
+
+// ---- keys and messages to a terminal ------------------------------------------------------------
+
+/// A farm whose banto is registered too
+fn farm_with_banto() -> Farm {
+    let f = farm();
+    let mut c = f.s.banto();
+    c.env(names::env_var("DEV"), "1")
+        .env(names::env_var("DEV_CLAUDE_PID"), BANTO_PID.to_string());
+    run(c.args(["banto", "register"]), None).ok();
+    f
+}
+
+/// `hc keys` and `hc send` can press Yes on a permission prompt: denied for the lead, ask for the banto, with the reason
+/// and the commands to use instead. Cancelling, reading, text that only names them and other everyday commands pass
+#[test]
+fn hc_keys_and_send_are_denied_for_the_lead_and_asked_for_the_banto() {
+    let f = farm_with_banto();
+    let at = |pid: u32, cmd: &str| decision(&pre_tool(&f.s, Some(pid), &bash_input(cmd, &f.main)));
+    for (pid, want) in [(LEAD_PID, "deny"), (BANTO_PID, "ask")] {
+        for cmd in [
+            "hc keys t1 enter",
+            "hc send t1 1",
+            "hc send --if idle t1 hello",
+            "cd /tmp && ~/.local/bin/hc keys t1 enter",
+            "echo $(hc keys t1 enter)",
+            "bash -c 'hc send t1 1'",
+            "eval 'hc keys t1 enter'",
+        ] {
+            let (d, why) = at(pid, cmd).unwrap_or_else(|| panic!("{pid}: {cmd}"));
+            assert_eq!(d, want, "{pid}: {cmd}");
+            for part in ["the user's", "bnt post", "hc interrupt <terminal>"] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
+        }
+        for cmd in [
+            "hc interrupt t1",
+            "hc read t1",
+            "hc ls",
+            "hc get t1",
+            "hc events",
+            "hc wait t1",
+            "echo 'hc keys t1 enter'",
+            "grep -rn 'hc send' docs",
+            "bnt next",
+            "cat a.md | bnt post info",
+            "bnt land --timeout 1800",
+        ] {
+            assert_eq!(at(pid, cmd), None, "{pid}: {cmd}");
+        }
+    }
+    assert_eq!(at(OTHER_PID, "hc keys t1 enter"), None);
+}

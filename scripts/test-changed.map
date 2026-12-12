@@ -30,8 +30,9 @@ src/branchrule.rs branch_rule
 src/ctx.rs cli lifecycle message json hooks
 src/messageview.rs cli lifecycle message json hooks worker
 src/startargs.rs cli lifecycle message json hooks guide sdk
-# context.rs: set_status, whose write of a read state loses to a newer status (worker holds a wait between the two)
-src/context.rs cli lifecycle hooks pretool codex worker
+# context.rs: set_status, whose write of a read state loses to a newer status (worker holds a wait between the two), and
+# the refusal of a ui write from below an agent (ui_caller; the walk of the parents is in sys.rs)
+src/context.rs cli lifecycle hooks pretool codex worker message ui_caller
 src/env.rs cli config robust
 src/error.rs cli message
 src/names.rs cli release config guide
@@ -125,7 +126,7 @@ src/handoff/* cli sdk self_install
 src/prfeedback.rs flow worker
 src/reportdoc.rs worker guide
 src/external.rs sync flow lifecycle cli message
-src/sys.rs hooks sdk worker sync lifecycle cli flow guide
+src/sys.rs hooks sdk worker sync lifecycle cli flow guide pretool ui_caller
 src/langcheck.rs message
 # testdir.rs: the temp folder guard of the unit tests (cfg(test) only); the unit tests (--lib) that every src change runs
 src/testdir.rs none

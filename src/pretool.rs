@@ -48,10 +48,11 @@
 //! - An assignment of `BANTO_ROLE=` (`env BANTO_ROLE=…` and `export BANTO_ROLE=…` included) in the Bash of the banto and
 //!   of the roles bnt starts (agents bound to terminals in the ledger) is denied ([`check_role_assign`]; nobody makes
 //!   ui's answers themselves)
+//! - `hc keys` and `hc send` of a lead or the banto can press Yes on a permission prompt: deny for the lead, ask for the
+//!   banto ([`check_hc_press`]). For workers and reviewers they are among the hc writes ([`hc`])
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
@@ -292,6 +293,12 @@ fn decide_checks(
         && let Some(leader) = find_leader(env)?
     {
         return Ok(Some(deny_child_agent_json(&leader, &h)));
+    }
+    // keys and text sent to a terminal by a lead or the banto (deny for the lead, ask for the banto)
+    if let Some(h) = check_hc_press(cmd)
+        && let Some(leader) = find_leader(env)?
+    {
+        return Ok(Some(leader_json(env, &leader, &h)));
     }
     // merges into main and publishing by a lead or the banto that do not go through bnt (deny for the lead, ask for the
     // banto)
@@ -665,9 +672,11 @@ fn match_pid<T: Clone>(env: &Env, pids: &HashMap<u32, T>) -> Option<T> {
     let own = crate::agent::env_pid(crate::agent::running(env), env);
     match own.and_then(|p| pids.get(&p)) {
         Some(r) => Some(r.clone()),
-        None => ancestors(ANCESTOR_MAX)
-            .into_iter()
-            .find_map(|p| pids.get(&p).cloned()),
+        // when the processes cannot be read, nothing is found and the hook lets the command through
+        None => crate::sys::ancestors(ANCESTOR_MAX)?
+            .procs
+            .iter()
+            .find_map(|p| pids.get(&p.pid).cloned()),
     }
 }
 
@@ -770,42 +779,6 @@ fn live_verifies(env: &Env) -> Res<Vec<String>> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
     })
-}
-
-/// The pids of up to `max` levels above the hook's parent (empty when ps is not found or cannot be read; its place is
-/// [`crate::hook::tool_path`]).
-fn ancestors(max: usize) -> Vec<u32> {
-    let Some(mut ps) = crate::sys::tool("ps") else {
-        return Vec::new();
-    };
-    let Ok(o) = ps
-        .args(["-axo", "pid=,ppid="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !o.status.success() {
-        return Vec::new();
-    }
-    let parent: HashMap<u32, u32> = String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.split_whitespace();
-            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
-        })
-        .collect();
-    let mut out = Vec::new();
-    let mut pid = std::os::unix::process::parent_id();
-    while out.len() < max && pid > 1 {
-        out.push(pid);
-        match parent.get(&pid) {
-            Some(&p) => pid = p,
-            None => break,
-        }
-    }
-    out
 }
 
 /// The roles told apart by the approval gate (the nearer role: worker or reviewer > banto > lead; the same order as
@@ -1285,6 +1258,29 @@ pub fn check_publish(cmd: &str, guarded: &[String]) -> Option<Hit> {
             "gh" => gh_publish(args, guarded),
             _ => None,
         }
+    })
+}
+
+/// Looks for the hc commands that can answer a permission prompt in another terminal (`hc keys` and `hc send`). Whether
+/// the terminal waits for a permission is not looked at: that can change before the key arrives.
+fn check_hc_press(cmd: &str) -> Option<Hit> {
+    walk_heads(cmd, 0, &mut |words| {
+        if basename(&words[0]) != "hc" {
+            return None;
+        }
+        let sub = words[1..].iter().find(|a| !a.starts_with('-'))?;
+        matches!(sub.as_str(), "keys" | "send").then(|| Hit {
+            what: format!("hc {sub}"),
+            why: format!(
+                "it can answer a permission prompt, and that answer is the user's; \
+                 use {BIN} post for a message to an agent and hc interrupt <terminal> to cancel",
+                BIN = names::BIN
+            ),
+            fix: Some(format!(
+                "Fix: if neither is enough, ask the banto with {BIN} post question",
+                BIN = names::BIN
+            )),
+        })
     })
 }
 
@@ -2090,32 +2086,19 @@ fn role_assign_in(src: &str, var: &str, depth: usize) -> bool {
 }
 
 /// Whether the agent that called the hook is the banto or a role bnt starts (a lead, worker, reviewer, judge
-/// conversation and the like: an agent bound to a terminal of a job that has not ended). Matched the same way as
-/// [`find_worker`], by `CLAUDE_PID`, then the ancestors. False without a ledger.
+/// conversation and the like: [`context::agent_pids`]). Matched the same way as [`find_worker`], by `CLAUDE_PID`, then
+/// the ancestors. False without a ledger.
 fn is_banto_agent(env: &Env) -> Res<bool> {
     let root = env.state_root()?;
     let Some(mut l) = Ledger::open_existing(&root)? else {
         return Ok(false);
     };
     l.conn.busy_timeout(Duration::from_millis(BUSY_MS))?;
-    let pids = l.read(|tx| {
-        let mut m: HashMap<u32, ()> = HashMap::new();
-        if let Some(p) = context::banto_pid(tx)? {
-            m.insert(p, ());
-        }
-        let mut st = tx.prepare(
-            "SELECT m.value FROM terms t
-             JOIN meta m ON m.key = 'term_pid:' || t.name
-             JOIN jobs r ON r.name = t.job
-             WHERE r.state <> 'done'",
-        )?;
-        for v in st.query_map([], |r| r.get::<_, String>(0))? {
-            if let Ok(p) = v?.parse::<u32>() {
-                m.insert(p, ());
-            }
-        }
-        Ok(m)
-    })?;
+    let pids: HashMap<u32, ()> = l
+        .read(|tx| context::agent_pids(tx))?
+        .into_iter()
+        .map(|a| (a.pid, ()))
+        .collect();
     Ok(!pids.is_empty() && match_pid(env, &pids).is_some())
 }
 

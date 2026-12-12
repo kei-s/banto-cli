@@ -722,8 +722,7 @@ fn banto_with_fakes(s: &Sandbox) -> std::process::Command {
 /// The UI (only BANTO_ROLE=ui).
 fn pui(s: &Sandbox) -> std::process::Command {
     let mut c = s.cmd();
-    s.with_hc(&mut c)
-        .env(names::env_var("ROLE"), context::UI)
+    s.as_ui(s.with_hc(&mut c))
         .env(Tool::Claude.var(), s.dir.join("claude"));
     c
 }

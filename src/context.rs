@@ -6,7 +6,7 @@
 //!   match (an SDK banto registers with its terminal name, and the host's claim remembers the hc address of
 //!   `HC_TERMINAL_ID`)
 //! - The UI (banto's screen): only `BANTO_ROLE=ui`. It is tied to no job, and it may write only the things listed in
-//!   [`Role::Ui`]
+//!   [`Role::Ui`], and only when the call does not come from below an agent the ledger knows ([`refuse_below_agent`])
 //! - None of these (a person): read only
 //!
 //! The binding is done by `bnt hook session-start` (`src/hook.rs`) with [`bind_session`].
@@ -198,7 +198,8 @@ pub enum Role {
     Worker(String),
     Reviewer(String),
     /// The UI. Decided by `BANTO_ROLE=ui` alone and tied to no job. It may write only these (the source for what ui may
-    /// write; the ui lines of `bnt help`, `bnt next` and `bnt whoami` say the same in short):
+    /// write; the ui lines of `bnt help`, `bnt next` and `bnt whoami` say the same in short), and each of them is refused
+    /// when the call comes from below an agent the ledger knows ([`Ctx::require_role`]; reads are not checked):
     /// - `post answer` (without `--approve` or `--wait-ok`)
     /// - `ask answer` (the answer to a ledger ask; only ui may run it; `src/ask.rs`)
     /// - `pause`, `resume` (pausing new starts)
@@ -336,6 +337,9 @@ pub struct Ctx {
     /// the terminal (HC_TERMINAL_ID for the banto, else terms.name)
     pub term: Option<String>,
     pub binding: Binding,
+    /// for the ui: the agents the ledger knows, which a write must not come from (empty for the other roles, which are
+    /// not checked)
+    pub agents: Vec<AgentPid>,
 }
 
 fn fix_unbound() -> String {
@@ -349,6 +353,7 @@ impl Ctx {
             job: None,
             term: None,
             binding: Binding::Unbound(reason.into()),
+            agents: Vec::new(),
         }
     }
 
@@ -394,7 +399,8 @@ impl Ctx {
         Ok(role)
     }
 
-    /// Limits the writing roles (ui passes only when allowed has "ui").
+    /// Limits the writing roles (ui passes only when allowed has "ui"). Every write of the ui goes through here, so this
+    /// is where a ui call from below an agent is refused ([`refuse_below_agent`]).
     pub fn require_role(&self, allowed: &[RoleKind], what: &str) -> Res<&Role> {
         let role = self.writer()?;
         if !allowed.contains(&role.kind()) {
@@ -415,6 +421,14 @@ impl Ctx {
                         .join(", ")
                 ),
             ));
+        }
+        if *role == Role::Ui {
+            // the only place that starts ps: the reads of the ui do not come here
+            refuse_below_agent(
+                &self.agents,
+                crate::sys::ancestors(usize::MAX),
+                timefmt::now_ms(),
+            )?;
         }
         Ok(role)
     }
@@ -582,6 +596,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 job: None,
                 term: env.get(HC_TERMINAL_VAR).map(str::to_string),
                 binding: Binding::Bound,
+                agents: agent_pids(conn)?,
             });
         }
         if kind == "banto" {
@@ -632,6 +647,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 job: Some(job.into()),
                 term: None,
                 binding: Binding::Unbound(format!("no {}", names::env_var("BIND"))),
+                agents: Vec::new(),
             });
         };
         let Some(t) = term_by_bind(conn, bind)? else {
@@ -640,6 +656,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 job: Some(job.into()),
                 term: None,
                 binding: Binding::Unbound("bind is not in the ledger".into()),
+                agents: Vec::new(),
             });
         };
         // terms.role is the role and the task (worker:<task>, reviewer:<task>); changing BANTO_TASK cannot make it another task
@@ -678,6 +695,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
             job: Some(job.into()),
             term: Some(t.name),
             binding,
+            agents: Vec::new(),
         });
     }
 
@@ -705,6 +723,7 @@ pub fn resolve(conn: &Connection, env: &Env) -> Res<Ctx> {
                 job: None,
                 term: Some(term.into()),
                 binding: Binding::Bound,
+                agents: Vec::new(),
             });
         }
         return Ok(Ctx::none(format!(
@@ -884,6 +903,104 @@ pub fn lead_pids(conn: &Connection) -> Res<std::collections::HashMap<u32, String
         }
     }
     Ok(out)
+}
+
+/// An agent the ledger knows: the banto's, or one of a role of a job that is not done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentPid {
+    pub term: String,
+    pub pid: u32,
+    /// When the ledger last recorded this agent with its pid, so the agent started before it (epoch ms; None when the
+    /// ledger does not tell).
+    pub seen_at: Option<i64>,
+}
+
+/// How much later than [`AgentPid::seen_at`] a process must have started to be read as another one (the clock may have
+/// been set in between).
+const PID_REUSE_SLACK_MS: i64 = 60_000;
+
+impl AgentPid {
+    /// Whether `p` is this agent. A process that started after the agent was recorded only got the pid of an agent that
+    /// died.
+    fn is(&self, p: &crate::sys::Parent, now: i64) -> bool {
+        let started = p
+            .age
+            .and_then(|a| i64::try_from(a.as_millis()).ok())
+            .map(|a| now - a);
+        let reused = matches!((started, self.seen_at),
+            (Some(start), Some(seen)) if start > seen + PID_REUSE_SLACK_MS);
+        p.pid == self.pid && !reused
+    }
+}
+
+/// The agents of the banto and of every role of a job that is not done: the pid SessionStart or `bnt banto register`
+/// remembered, and for an Agent SDK conversation also the pid its host claimed with (the claude it started).
+pub fn agent_pids(conn: &Connection) -> Res<Vec<AgentPid>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT t.name, CAST(m.value AS INTEGER),
+                (SELECT max(e.at) FROM events e WHERE e.job IS t.job AND e.ev='term'
+                   AND json_extract(e.data, '$.pid') = CAST(m.value AS INTEGER))
+         FROM terms t JOIN meta m ON m.key = 'term_pid:' || t.name LEFT JOIN jobs r ON r.name = t.job
+         WHERE t.role = 'banto' OR r.state <> 'done'
+         UNION ALL
+         SELECT term, owner_pid, state_at FROM convs
+         WHERE surface = '{sdk}' AND owner_pid IS NOT NULL AND {open}
+           AND (job IS NULL OR job IN (SELECT name FROM jobs WHERE state <> 'done'))",
+        sdk = crate::limits::SURFACE_SDK,
+        open = crate::sdk::not_ended_sql(),
+    ))?;
+    let rows = st.query_map([], |r| {
+        Ok(AgentPid {
+            term: r.get(0)?,
+            pid: r.get(1)?,
+            seen_at: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Refuses a write of the ui that comes from below one of `agents`, up to the top of the processes, so that an agent
+/// does not answer in the user's place by a slip, also from inside a script. It also refuses when it cannot tell
+/// (`parents` is None, or does not reach the top). Not a wall: a process cut off from its parents passes
+/// (docs/contributing/ask-rules-enforcement.md).
+fn refuse_below_agent(
+    agents: &[AgentPid],
+    parents: Option<crate::sys::Parents>,
+    now: i64,
+) -> Res<()> {
+    let refuse = |msg: String, fix: String| {
+        Err(Fail::context(msg, fix).with_reason(crate::error::Reason::UiFromAgent))
+    };
+    let unknown = |why: &str| {
+        refuse(
+            format!(
+                "cannot tell whether an agent made this {UI} call: {why} (nothing was written)"
+            ),
+            format!("run the same command again. If it keeps failing, check ps with {BIN} doctor"),
+        )
+    };
+    let Some(parents) = parents else {
+        return unknown("the list of processes cannot be read");
+    };
+    if let Some(a) = agents
+        .iter()
+        .find(|a| parents.procs.iter().any(|p| a.is(p, now)))
+    {
+        return refuse(
+            format!(
+                "this {UI} call comes from below the agent of terminal {} (pid {}) (nothing was written)",
+                a.term, a.pid
+            ),
+            format!(
+                "an agent asks the user with {BIN} {} (a lead: {BIN} post question) and does not answer it. If you are a person and your screen was started from an agent's terminal, start the screen again from a terminal outside it",
+                names::ASK_CMD
+            ),
+        );
+    }
+    if !parents.to_top {
+        return unknown("its parent processes cannot be followed to the top");
+    }
+    Ok(())
 }
 
 /// The permission mode a SessionStart input names, against the mode bnt launched the role with.
@@ -1463,4 +1580,26 @@ pub fn register_banto(
     // a banto that is not SDK has no screen to answer ledger asks, so its open asks are withdrawn (answered asks stay)
     crate::ask::withdraw_if_not_sdk(conn)?;
     Ok(prev.filter(|p| p != term))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::{Parent, Parents};
+
+    #[test]
+    fn ui_write_is_refused_when_the_parents_do_not_reach_the_top() {
+        let above = |to_top| {
+            Some(Parents {
+                procs: vec![Parent { pid: 20, age: None }],
+                to_top,
+            })
+        };
+        assert!(refuse_below_agent(&[], above(true), 0).is_ok());
+        let f = refuse_below_agent(&[], above(false), 0).unwrap_err();
+        assert_eq!(
+            (f.code, f.reason()),
+            (Code::Context, crate::error::Reason::UiFromAgent)
+        );
+    }
 }

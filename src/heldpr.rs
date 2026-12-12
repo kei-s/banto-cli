@@ -287,6 +287,7 @@ fn reopen_merged(l: &mut Ledger, env: &Env, job: &str) -> Res<()> {
         job: None,
         term: None,
         binding: Binding::Bound,
+        agents: Vec::new(),
     };
     lifecycle::reopen_launch(env, l, &ctx, job, None)?;
     Ok(())

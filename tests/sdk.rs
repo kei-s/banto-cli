@@ -246,8 +246,7 @@ fn answered_declare_ask_is_relayed_by_the_inbox_line() {
     )
     .ok();
     run(
-        s.cmd()
-            .env(names::env_var("ROLE"), "ui")
+        s.as_ui(&mut s.cmd())
             .args(["ask", "answer", "a1", "--choice", "1=2"]),
         None,
     )
@@ -1941,7 +1940,7 @@ fn answered_ask_wakes_idle_sdk_banto_until_inbox() {
         .unwrap();
     h.busy.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ui = s.cmd();
-    ui.env(names::env_var("ROLE"), "ui")
+    s.as_ui(&mut ui)
         .args(["ask", "answer", "a1", "--choice", "1=2"]);
     run(&mut ui, None).ok();
     assert!(h.inputs().is_empty(), "{:?}", h.inputs());
@@ -2003,7 +2002,7 @@ fn answered_ask_wakes_a_bounded_number_of_times_over_conversations() {
         )
         .unwrap();
     let mut ui = s.cmd();
-    ui.env(names::env_var("ROLE"), "ui")
+    s.as_ui(&mut ui)
         .args(["ask", "answer", "a1", "--choice", "1=1"]);
     run(&mut ui, None).ok();
     let inputs = h.inputs();
@@ -2083,7 +2082,7 @@ fn answered_ask_wakes_sdk_banto_registered_by_addr() {
     )
     .unwrap();
     let mut ui = s.cmd();
-    ui.env(names::env_var("ROLE"), "ui")
+    s.as_ui(&mut ui)
         .args(["ask", "answer", "a1", "--choice", "1=2"]);
     run(&mut ui, None).ok();
     let inputs = h.inputs();
@@ -2481,7 +2480,7 @@ fn wake_and_inbox_name_every_unrelayed_answered_ask() {
     }
     let answer = |s: &Sandbox, id: &str| {
         let mut ui = s.cmd();
-        ui.env(names::env_var("ROLE"), "ui")
+        s.as_ui(&mut ui)
             .args(["ask", "answer", id, "--choice", "1=1"]);
         run(&mut ui, None).ok();
     };
@@ -2534,7 +2533,7 @@ fn relayed_ask_is_not_woken_nor_shown_in_next_session() {
         )
         .unwrap();
     let mut ui = s.cmd();
-    ui.env(names::env_var("ROLE"), "ui")
+    s.as_ui(&mut ui)
         .args(["ask", "answer", "a1", "--choice", "1=1"]);
     run(&mut ui, None).ok();
     let banto = |s: &Sandbox| {
@@ -2984,7 +2983,7 @@ fn limited_banto_gets_the_ask_wake_once_after_its_next_turn() {
         .unwrap();
     banto_turn_end(&s, true);
     let mut ui = s.cmd();
-    ui.env(names::env_var("ROLE"), "ui")
+    s.as_ui(&mut ui)
         .args(["ask", "answer", "a1", "--choice", "1=1"]);
     run(&mut ui, None).ok();
     let idle = |s: &Sandbox| {
