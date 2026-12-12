@@ -77,7 +77,8 @@ that tries to get around it. The user chose this level; signing an answer with a
   writing the ledger file or the SDK socket directly, changing bnt or its settings, and an agent the ledger does not
   know (the user's own session).
 - Ways the hook does not see: a script file, a here document (`python3 - <<EOF`), an address built from variables or
-  with the host and port written apart, a client that is not in its short list, a process cut off from its parents,
+  with the host and port written apart, a client that is not in its short list, HTTPie's short form
+  for localhost (`http :8080/`), a process cut off from its parents,
   `hc run`, `hc exec` and other terminals, a browser, and MCP tools. A `[[guard]]` rule that matches the same command of
   the banto is checked first and asks the user, and a Yes there runs it.
 - The check was run with shells in the place of agents, not below a real claude on a terminal or on the Agent SDK.

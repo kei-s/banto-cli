@@ -2125,7 +2125,7 @@ fn deny_role_assign_json(var: &str) -> Value {
 const NET_CLIENTS: &[&str] = &["curl", "wget", "http", "https", "xh", "websocat"];
 
 /// The interpreters that take code on the command line (without a version, `python3.12` is `python`), each with the
-/// letters of its short options for that (`-c`, also at the end of a group such as `-Ic`).
+/// letters of its short options for that (`-c`, also with the code right after it, and at the end of a group: `-Ic`).
 const INLINE_CODE: &[(&str, &[char])] = &[
     ("python", &['c']),
     ("node", &['e', 'p']),
@@ -2170,10 +2170,10 @@ fn has_inline_code(head: &str, args: &[String]) -> bool {
     };
     args.iter().any(|a| {
         if a.starts_with("--") {
-            a.starts_with("--eval") || a.starts_with("--print")
-        } else {
-            a.len() > 1 && a.starts_with('-') && a.ends_with(*letters)
+            return a.starts_with("--eval") || a.starts_with("--print");
         }
+        a.strip_prefix('-')
+            .is_some_and(|o| o.starts_with(*letters) || o.ends_with(*letters))
     })
 }
 

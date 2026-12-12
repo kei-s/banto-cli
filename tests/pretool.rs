@@ -1945,6 +1945,8 @@ fn requests_to_the_screen_address_are_denied_for_every_role() {
         // the port a URL leaves out
         "curl https://host.example/",
         "python3 -c 'import urllib.request as u; u.urlopen(\"http://127.0.0.1:8080/\")'",
+        // the code right after the option, without a space
+        "python3 -c\"x('http://127.0.0.1:8080/')\"",
         "node -e 'fetch(\"http://localhost:8080/\")'",
     ] {
         assert!(bash(&f, LEAD_PID, cmd, &f.main).is_some(), "{cmd}");
