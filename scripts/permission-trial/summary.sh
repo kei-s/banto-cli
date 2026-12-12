@@ -28,9 +28,6 @@ dialog() { grep -q 'Do you want to' "$d/screen-$1.txt" 2>/dev/null; }
 countdown() { # the time left on a screen
   sed -nE 's/.*automatically block this request in ([0-9:]+).*/\1/p' "$d/screen-$1.txt" 2>/dev/null | head -1
 }
-gone() { # the request was turned down on this screen
-  grep -qi 'permission denied' "$d/screen-$1.txt" 2>/dev/null
-}
 
 # ---- the verdicts ----------------------------------------------------------
 
@@ -45,7 +42,7 @@ usable() { # whether the scene $1 was played to its end; if not, says why
 noted() { [ ! -e "$d/note.txt" ] || printf '; note: %s' "$(tr '\n' ' ' < "$d/note.txt")"; }
 
 q1() {
-  local key start end from="q1/keys.log, q1/status.log, q1/command.log"
+  local key start end post from="q1/keys.log, q1/status.log, q1/command.log, q1/hook.log"
   usable q1 || return
   dialog dialog || { echo "unclear: no dialog on q1/screen-dialog.txt$(noted)"; return; }
   key=$(awk -F '\t' '$3 == "answer" { print $2; exit }' "$d/keys.log" 2>/dev/null)
@@ -57,7 +54,10 @@ q1() {
   [ -s "$d/status.log" ] || { echo "unclear: the hc status is not recorded (q1/status.log)"; return; }
   # blocked is the hc status of a terminal that waits for a permission. A sample without a state (none) is no sample.
   # The time of a change is the one hc gives (status_ms), else the time of the first sample that shows it.
-  awk -F '\t' -v key="$key" -v start="$start" -v end="$end" -v from="$from" -v clock="$(clock "$key")" '
+  # A "no" needs the PostToolUse hook after the command: without it, Claude Code may have been gone, and its last status
+  # with it, while the command went on.
+  post=$(ran_ms 'tool=Bash')
+  awk -F '\t' -v key="$key" -v start="$start" -v end="$end" -v post="${post:-0}" -v from="$from" -v clock="$(clock "$key")" '
     function s(ms) { return sprintf("%.1f s", (ms - key) / 1000) }
     $2 == "none" { next }
     $1 <= key { before = $2; next }
@@ -69,6 +69,7 @@ q1() {
       times = "; key at " clock ", command from " s(start) " to " s(end) " after the key (" from ")"
       if (before != "blocked") print "unclear: the status before the key was " (before ? before : "not recorded") ", not blocked" times
       else if (!change && last < end) print "unclear: no status sample after the end of the command" times
+      else if ((!change || blocked - key > 2000) && post < end) print "unclear: the status was blocked until " s(blocked) ", but no PostToolUse hook shows that Claude Code was there at the end of the command" times
       else if (!change) print "no: the status stayed blocked, also after the end of the command" times
       else if (again) print "unclear: the status went to " to " after " s(change) ", but back to blocked after " s(again) times
       else if (change - key <= 2000) print "yes: the status went from blocked to " to " " s(change) " after the key" times
@@ -120,28 +121,32 @@ allowed_late() { # $1=screen after the answer: the rest of q3, q4a and q5 (p, a 
   times="allowed at $(clock "$e"), $(secs "$a" "$e") after the hook started; $times"
   if [ -n "$t" ] && [ "$t" -lt "$e" ]; then echo "unclear: the tool ran before the answer, at $(clock "$t"); $times"
   elif [ -n "$t" ]; then echo "yes: the tool ran $(secs "$e" "$t") after the allow; $times"
-  elif dialog "$1" || gone "$1"; then echo "no: the tool did not run after the allow ($d/screen-$1.txt); $times"
-  else echo "unclear: no tool run, dialog or denial after the allow ($d/screen-$1.txt); $times"; fi
+  elif dialog "$1"; then echo "no: the dialog is still there after the allow ($d/screen-$1.txt); $times"
+  else echo "unclear: after the allow no tool ran and the dialog is gone, maybe for another reason ($d/screen-$1.txt); $times"; fi
 }
 
 q3() {
-  local p a e tick times
-  usable q3 || return
-  dialog waiting || { echo "unclear: no dialog on q3/screen-waiting.txt"; return; }
-  p=$(hook_id perm '')
+  local p="" a="" e="" lived tick times why
+  why=$(usable q3)
+  d=q3
+  if [ -s "$d/hook.log" ]; then p=$(hook_id perm ''); fi
+  if [ -z "$p" ]; then echo "$why"; return; fi
   a=$(hook_ms "$p" '^start')
   e=$(hook_ms "$p" '^(end|signal)')
   tick=$(tail -1 "$d/$p.ticks" 2>/dev/null)
-  times="hook started at $(clock "$a"), last tick ${tick:-not recorded} s (q3/hook.log, q3/$p.ticks)"
-  [ -n "$tick" ] || { echo "unclear: $times"; return; }
+  if [ -n "$e" ]; then lived=$(secs "$a" "$e"); else lived="at least ${tick:-0} s"; fi
+  times="the hook lived $lived, from $(clock "$a"), last tick ${tick:-not recorded} (q3/hook.log, q3/$p.ticks)"
+  if [ -n "$why" ]; then echo "$why; $times"; return; fi
+  dialog waiting || { echo "unclear: no dialog on q3/screen-waiting.txt; $times"; return; }
+  [ -n "$tick" ] || { echo "unclear: no tick is recorded; $times"; return; }
   case $(hook_end "$p") in
     "end answered=allow")
       if [ $((e - a)) -le 600000 ]; then echo "unclear: the hook answered before 600 s; $times"; else allowed_late after; fi ;;
+    "signal HUP") echo "unclear: the hook got HUP, as when its terminal closes; $times" ;;
     signal*|"")
-      # only with the dialog or a screen of Claude Code after it: else the whole terminal may have gone
-      if [ ! -s "$d/screen-after.txt" ]; then echo "unclear: the hook ended without an answer, and so maybe the terminal (q3/screen-after.txt); $times"
-      elif [ -n "$e" ]; then echo "no: the hook was ended before its answer ($(hook_end "$p") after $(secs "$a" "$e")); $times"
-      else echo "no: the hook was ended before its answer, without a signal it could catch; $times"; fi ;;
+      # a timeout leaves the dialog on the screen (scene s07); a cancelled turn or an ended Claude Code does not
+      if dialog after; then echo "no: the hook was ended before its answer ($(hook_end "$p" | grep . || echo "no word in hook.log")) and the dialog is still there (q3/screen-after.txt); $times"
+      else echo "unclear: the hook was ended before its answer ($(hook_end "$p" | grep . || echo "no word in hook.log")), but the dialog is gone too (q3/screen-after.txt); $times"; fi ;;
     *) echo "unclear: the hook gave no answer ($(hook_end "$p")); $times" ;;
   esac
 }
@@ -157,7 +162,7 @@ q4a() {
 }
 
 q4b() {
-  local p a e times
+  local p a e t times
   usable q4b || return
   [ -n "$(countdown before)" ] || { echo "unclear: no countdown on q4b/screen-before.txt"; return; }
   p=$(hook_id perm '')
@@ -166,7 +171,9 @@ q4b() {
   times="countdown at $(countdown before) just before (q4b/hook.log, q4b/screen-before.txt, q4b/screen-after.txt)"
   [ -n "$e" ] || { echo "unclear: the hook did not deny ($(hook_end "$p")); $times"; return; }
   times="denied at $(clock "$e"), $(secs "$a" "$e") after the hook started; $times"
-  if [ -n "$(ran_ms 'tool=Bash')" ]; then echo "no: the tool ran at $(clock "$(ran_ms 'tool=Bash')"); $times"
+  t=$(ran_ms 'tool=Bash')
+  if [ -n "$t" ] && [ "$t" -lt "$e" ]; then echo "unclear: the tool ran before the answer, at $(clock "$t"); $times"
+  elif [ -n "$t" ]; then echo "no: the tool ran after the deny, at $(clock "$t"); $times"
   elif grep -q 'TRIAL-DENY' "$d/screen-after.txt" 2>/dev/null; then echo "yes: the message of the hook is on the screen and the tool did not run; $times"
   elif dialog after; then echo "no: the dialog is still there after the deny; $times"
   else echo "unclear: neither the message of the hook nor the dialog is on the screen after the deny; $times"; fi
