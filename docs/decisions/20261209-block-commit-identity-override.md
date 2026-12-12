@@ -1,6 +1,6 @@
 # The PreToolUse hook stops workers and reviewers from overriding the commit identity
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #147
 
 ## Context
 

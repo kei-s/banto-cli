@@ -1,6 +1,6 @@
 # Token use per role and job in bnt-stats
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #148
 
 ## Context
 
