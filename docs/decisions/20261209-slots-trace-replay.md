@@ -2,7 +2,7 @@ Superseded by 20261210-slots-trace-kinds.md
 
 # Replay traces of the Slots model against the slot queue
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #152
 
 ## Context
 

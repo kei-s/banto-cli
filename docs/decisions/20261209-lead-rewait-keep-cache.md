@@ -1,6 +1,6 @@
 # A lead's background wait returns every 55 minutes to keep its prompt cache
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #153
 
 ## Context
 
