@@ -413,7 +413,7 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
                 );
             }
             println!(
-                "{NEXT_MARK}do not push. {BIN} finish hold --result success (first line of the body: waiting for auto-merge). Do not wait with {BIN} wait --pr: while held, bnt watches the PR: on merged it reopens the job itself, and it wakes the banto on closed without merge, behind, conflict, a failed required check or auto-merge off; the reopen brings you back to {BIN} next"
+                "{NEXT_MARK}do not push. {BIN} finish hold --result success (first line of the body: waiting for auto-merge). Do not wait with {BIN} wait --pr: while held, bnt watches the PR: on merged it reopens the job itself, and it wakes the banto on closed without merge, behind, conflict, a failed required check, auto-merge off or a ready PR that GitHub does not merge; the reopen brings you back to {BIN} next"
             );
             Ok(())
         }

@@ -3365,6 +3365,46 @@ fn wait_pr_refuses_without_automerge() {
     );
 }
 
+/// After the banto was woken because the ready PR was not merged (stalled), next gives sync, not the wait; without that
+/// wake, once the PR is not ready, and once auto-merge was turned on again after it, next waits as before
+#[test]
+fn next_syncs_a_stalled_pr_only_after_its_wake() {
+    let r = Repo::new();
+    let head = auto_on(&r);
+    set_pr(&r, &head, "OPEN", "CLEAN", true, CHECK_OK);
+    let syncs = |why: &str, want: bool| {
+        let o = lead_next(&r);
+        assert!(o.stdout.starts_with("Phase: merge-wait"), "{}", o.stdout);
+        let sync = o.stdout.contains(&format!("{} sync", names::BIN));
+        let wait = o.stdout.contains(&format!("{} land", names::BIN));
+        assert_eq!((sync, wait), (want, !want), "{why}: {}", o.stdout);
+    };
+    let woken = |reason: &str| {
+        r.s.db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'banto', 'note', ?3)",
+                rusqlite::params![
+                    banto_cli::timefmt::now_ms(),
+                    JOB,
+                    serde_json::json!({"op": "held-pr-wake", "reason": reason}).to_string()
+                ],
+            )
+            .unwrap();
+    };
+    syncs("no wake", false);
+    woken("stalled");
+    syncs("woken for the stall", true);
+    set_pr(&r, &head, "OPEN", "BLOCKED", true, CHECK_PENDING);
+    syncs("not ready now", false);
+    set_pr(&r, &head, "OPEN", "CLEAN", true, CHECK_OK);
+    woken("unreadable");
+    syncs("woken for something else last", false);
+    woken("stalled");
+    syncs("woken for the stall again", true);
+    r.bnt(&["automerge", "enable"]).ok();
+    syncs("auto-merge turned on again", false);
+}
+
 /// Together with --message it also returns on a message
 #[test]
 fn wait_pr_with_message_returns_on_message() {

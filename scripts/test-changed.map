@@ -52,8 +52,8 @@ src/decisions.rs message json hooks config cli lifecycle
 src/deliver.rs deliver robust hooks worker lifecycle json sdk spec_mail
 src/hc.rs deliver robust hooks worker lifecycle json
 src/hook.rs hooks config robust sdk
-# the held-PR wake (the watcher and sdk tick both call it)
-src/heldpr.rs hooks sdk
+# the held-PR wake (the watcher and sdk tick both call it); the merge-wait of bnt next reads its last wake (flow)
+src/heldpr.rs hooks sdk flow
 src/hook/* hooks config robust sdk
 src/sdk.rs sdk json ledger deliver
 src/mcpcheck.rs worker guide message
