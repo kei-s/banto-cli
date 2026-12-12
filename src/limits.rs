@@ -9,9 +9,9 @@ pub const CLOSING_STALE_MS: i64 = 10 * 60 * 1000;
 /// How many times one `bnt land` runs `bnt sync` before it stops (`sync-max`): the base keeps moving.
 pub const LAND_SYNC_MAX: u32 = 3;
 
-/// How many times `bnt sync` tries again to turn auto-merge on after its push while GitHub has not caught up with that
-/// push ([`crate::flow::EnableFailure::NotCaughtUp`]). With [`ENABLE_RETRY_MS`] the waits are 2, 4 and 8 s: GitHub had
-/// caught up 8 to 9 s after the failures seen. Only the failing path waits.
+/// How many times `bnt automerge enable` and `bnt sync` try again to turn auto-merge on while GitHub has not caught up
+/// with a change made just before ([`crate::flow::EnableFailure::NotCaughtUp`]). With [`ENABLE_RETRY_MS`] the waits are
+/// 2, 4 and 8 s: GitHub had caught up 8 to 9 s after the failures seen after a push. Only the failing path waits.
 pub const ENABLE_RETRIES: u32 = 3;
 
 /// The wait before the first of those tries (ms); each later wait is twice the one before (`BANTO_ENABLE_RETRY_MS`

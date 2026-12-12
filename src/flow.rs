@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -2784,19 +2785,21 @@ pub fn enable_auto(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> R
 /// Why [`enable_auto`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnableFailure {
-    /// GitHub has not caught up with a push made just before: the same call works some seconds later
+    /// GitHub has not caught up with a change made just before (a push to the PR, a merge into the base): the same call
+    /// works some seconds later
     NotCaughtUp,
     /// anything else (auth, network, a conflict, a text not known here)
     Other,
 }
 
-/// Reads gh's error text: nothing else tells these two from a real failure. A text GitHub changes counts as
-/// [`EnableFailure::Other`].
+/// Reads gh's error text: nothing else tells these two from a real failure. The first one also comes when the PR head
+/// really changed: who tries again looks at the PR first when it has not pushed that head itself. A text GitHub changes
+/// counts as [`EnableFailure::Other`].
 pub fn enable_failure(f: &Fail) -> EnableFailure {
     const NOT_CAUGHT_UP: [&str; 2] = [
-        // the PR still has the head before the push
+        // GitHub still has the PR at the head before a push
         "expected head oid does not match the current head oid",
-        // gh asked for a merge at once, on the state of the PR before the push
+        // gh asked for a merge at once, and the base or the PR had just changed
         "Base branch was modified",
     ];
     if NOT_CAUGHT_UP.iter().any(|t| f.msg.contains(t)) {
@@ -2812,6 +2815,63 @@ pub fn auto_on_after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> bool {
     pr_view(gh, cwd, n).is_ok_and(|v| {
         v.auto_merge == Some(true) && v.head.as_deref().is_some_and(|h| same_sha(h, head))
     })
+}
+
+/// How [`enable_auto_retrying`] ended.
+pub enum Enabled<S> {
+    /// auto-merge is on after `retries` more tries; `despite` is the error of the last call when gh failed though GitHub
+    /// turned it on ([`enabled_despite`])
+    On { retries: u32, despite: Option<Fail> },
+    /// not on: the error of the last of `tries` calls
+    Off { last: Fail, tries: u32 },
+    /// not on: the look before a new try found a reason to stop
+    Stopped(S),
+}
+
+/// [`enable_auto`], tried again while GitHub has not caught up ([`EnableFailure::NotCaughtUp`]): at most
+/// [`crate::limits::ENABLE_RETRIES`] times, after waits that start at [`crate::limits::ENABLE_RETRY_MS`] and double.
+/// Things can change in a wait, so `look` runs before each new try, and what it returns stops the tries. The caller
+/// holds no ledger transaction here and writes the result in the ledger.
+pub fn enable_auto_retrying<S>(
+    env: &Env,
+    gh: &Path,
+    cwd: &Path,
+    n: u64,
+    head: &str,
+    method: &str,
+    mut look: impl FnMut() -> Res<Option<S>>,
+) -> Res<Enabled<S>> {
+    let first_wait: u64 = env
+        .banto_num("ENABLE_RETRY_MS")
+        .unwrap_or(crate::limits::ENABLE_RETRY_MS);
+    let mut retries = 0;
+    loop {
+        let Err(f) = enable_auto(gh, cwd, n, head, method) else {
+            return Ok(Enabled::On {
+                retries,
+                despite: None,
+            });
+        };
+        if auto_on_after_error(gh, cwd, n, head) {
+            return Ok(Enabled::On {
+                retries,
+                despite: Some(f),
+            });
+        }
+        if retries == crate::limits::ENABLE_RETRIES || enable_failure(&f) == EnableFailure::Other {
+            return Ok(Enabled::Off {
+                last: f,
+                tries: retries + 1,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(
+            first_wait.saturating_mul(1 << retries),
+        ));
+        retries += 1;
+        if let Some(stop) = look()? {
+            return Ok(Enabled::Stopped(stop));
+        }
+    }
 }
 
 /// The failure of [`enable_auto`] when GitHub has auto-merge on anyway and the ledger now records it.
@@ -2846,6 +2906,86 @@ pub fn pr_number_of(r: &JobFull) -> Res<u64> {
     pr_of(r).map(|(_, n)| n)
 }
 
+fn not_open(n: u64, state: &PrState) -> Fail {
+    Fail::new(
+        Code::Guard,
+        format!("PR {n} is not open ({state})"),
+        format!("check the PR with {BIN} show (if merged, clean up and finish)"),
+    )
+}
+
+/// The fix when the merge approval does not count any more.
+fn ask_merge_again() -> String {
+    format!(
+        "with {BIN} post question, ask the banto again for merge approval ({BIN} automerge enable after the --approve merge answer comes)"
+    )
+}
+
+/// The look of `bnt automerge enable` before another try: why it must stop, if it must. `approval` is the merge approval
+/// it rests on (None when the config needs none), `was_on` whether auto-merge was on when the command began. The ledger
+/// is read last, right before the try.
+#[allow(clippy::too_many_arguments)]
+fn enable_stopped(
+    l: &mut Ledger,
+    gh: &Path,
+    cwd: &Path,
+    job: &str,
+    n: u64,
+    head: &str,
+    approval: Option<i64>,
+    was_on: bool,
+) -> Res<Option<Fail>> {
+    let (state, now) = pr_state(gh, cwd, n)?;
+    if state != PrState::Open {
+        return Ok(Some(not_open(n, &state)));
+    }
+    if !same_sha(&now, head) {
+        return Ok(Some(Fail::new(
+            Code::Guard,
+            format!(
+                "the head of PR {n} changed while waiting to try again ({} → {}). Auto-merge is not enabled",
+                short(head),
+                short(&now)
+            ),
+            format!("{BIN} automerge enable again (it checks the approval against the new head)"),
+        )));
+    }
+    let (on, merge) = l.read(|tx| {
+        Ok((
+            pr_head(tx, job)?.is_some(),
+            crate::approval::approval(tx, job, "merge")?.map(|a| a.id),
+        ))
+    })?;
+    if let Some(ap) = approval
+        && merge != approval
+    {
+        let (what, fix) = match merge {
+            Some(new) => (
+                format!("replaced by message {new}"),
+                format!("{BIN} automerge enable again (it goes by the new approval)"),
+            ),
+            None => ("withdrawn".to_string(), ask_merge_again()),
+        };
+        return Ok(Some(Fail::new(
+            Code::Guard,
+            format!(
+                "the merge approval (message {ap}) was {what} while waiting to try again. Auto-merge is not enabled"
+            ),
+            fix,
+        )));
+    }
+    if was_on && !on {
+        return Ok(Some(Fail::new(
+            Code::Guard,
+            format!(
+                "auto-merge of PR {n} was turned off while waiting to try again (left disabled)"
+            ),
+            format!("{BIN} automerge enable when it should be on"),
+        )));
+    }
+    Ok(None)
+}
+
 /// `bnt automerge enable [--method m]` (lead).
 pub fn automerge_enable(
     l: &mut Ledger,
@@ -2861,7 +3001,12 @@ pub fn automerge_enable(
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
     let needs = Config::load(env).asks_id(ASK_MERGE);
-    let merge = l.read(|tx| crate::approval::approval(tx, &job, "merge"))?;
+    let (merge, was_on) = l.read(|tx| {
+        Ok((
+            crate::approval::approval(tx, &job, "merge")?,
+            pr_head(tx, &job)?.is_some(),
+        ))
+    })?;
     let approval = merge.as_ref().map(|a| a.id);
     if needs && approval.is_none() {
         return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
@@ -2881,17 +3026,14 @@ pub fn automerge_enable(
         )
     })?;
     if state != PrState::Open {
-        return Err(Fail::new(
-            Code::Guard,
-            format!("PR {n} is not open ({state})"),
-            format!("check the PR with {BIN} show (if merged, clean up and finish)"),
-        ));
+        return Err(not_open(n, &state));
     }
     // match the approved head (the head pushed by the last pr create before the approval message) with the current PR head.
     // When they differ, do not turn it on (turn it off when on) and ask again. When the config needs no approval, turn it
     // on at the current head
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let mut carried: Option<crate::sync::Carry> = None;
+    let mut carried_delegated = false;
     if let Some(a) = merge.as_ref().filter(|_| needs) {
         let ap = a.id;
         // for a delegated approval the head kept in the approval's events is the approved head, with the same carry as for
@@ -2906,6 +3048,7 @@ pub fn automerge_enable(
             match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, bound.delegated()) {
                 Ok(c) => {
                     carried = Some(c);
+                    carried_delegated = bound.delegated();
                     ok = true;
                 }
                 Err(w) => why_not = Some(w),
@@ -2989,10 +3132,30 @@ pub fn automerge_enable(
     let pc = pb.pc;
     // when gh fails but GitHub turned auto-merge on anyway, the ledger records it too (so a withdraw turns it off),
     // and the first error still fails the command
-    let failed = match enable_auto(&gh, &iwt, n, &head, &pc.method) {
-        Ok(()) => None,
-        Err(f) if auto_on_after_error(&gh, &iwt, n, &head) => Some(f),
-        Err(f) => return Err(f),
+    let rests_on = approval.filter(|_| needs);
+    let look = || {
+        // the delegation can end in the wait, as before the first try (the check after the carry above)
+        if carried_delegated
+            && let Err(why) =
+                crate::delegate::recheck_carried(&Config::load(env), &r, &crate::delegate::today())
+        {
+            return Ok(Some(Fail::new(
+                Code::Guard,
+                format!("{why}, seen while waiting to try again. Auto-merge is not enabled"),
+                ask_merge_again(),
+            )));
+        }
+        enable_stopped(l, &gh, &iwt, &job, n, &head, rests_on, was_on)
+    };
+    let (retries, despite) = match enable_auto_retrying(env, &gh, &iwt, n, &head, &pc.method, look)?
+    {
+        Enabled::On { retries, despite } => (retries, despite),
+        Enabled::Off { last, tries: 1 } => return Err(last),
+        Enabled::Off { mut last, tries } => {
+            last.msg.push_str(&format!(" (after {tries} tries)"));
+            return Err(last);
+        }
+        Enabled::Stopped(why) => return Err(why),
     };
     l.write(|tx| {
         put_pr_head(
@@ -3000,11 +3163,11 @@ pub fn automerge_enable(
             &job,
             Some(&head),
             &json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
-                   "carried": carried.as_ref().map(crate::sync::Carry::json)}),
+                   "carried": carried.as_ref().map(crate::sync::Carry::json), "retries": retries}),
         )?;
         Ok(())
     })?;
-    if let Some(f) = failed {
+    if let Some(f) = despite {
         return Err(enabled_despite(&f, &head));
     }
     // after a carry, show what was taken in (the lead tells the banto with an info)
