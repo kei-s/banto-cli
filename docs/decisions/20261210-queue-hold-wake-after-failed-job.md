@@ -1,6 +1,6 @@
 # A queue hold whose after: job ends without success stays held and wakes the banto once
 
-Date: 2026-12-10. PR: #<n>
+Date: 2026-12-10. PR: #159
 
 ## Context
 

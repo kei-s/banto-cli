@@ -1,6 +1,6 @@
 # Replay the Slots traces with verify, land and two slots
 
-Date: 2026-12-10. PR: #<n>
+Date: 2026-12-10. PR: #164
 
 ## Context
 
