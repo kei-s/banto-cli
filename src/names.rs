@@ -265,10 +265,6 @@ pub const VERIFY_SLOTS: &str = "VERIFY_SLOTS";
 pub const HEAVY_CMDS: &str = "HEAVY_CMDS";
 /// The config table of the approval guard (`[[guard]]`).
 pub const GUARD_TABLE: &str = "guard";
-/// The config table of the user's screen and its key (`[ui] addresses`: the `host:port`s the screen is served at, which
-/// the agents bnt runs may not send requests to).
-pub const UI_TABLE: &str = "ui";
-pub const UI_KEY_ADDRESSES: &str = "addresses";
 /// The PreToolUse hook subcommand (`bnt hook <this>`; doctor also looks for it in the hooks commands).
 pub const HOOK_PRE_TOOL: &str = "pre-tool";
 /// The env suffix of the names the finish cleanup removes (config `[limits] sweep_dirs`; comma-separated).

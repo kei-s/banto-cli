@@ -36,33 +36,27 @@ that tries to get around it. The user chose this level; signing an answer with a
   out of the screen. So a process that started more than 60 seconds after the ledger last recorded the agent with that
   pid (the `term` event, or `convs.state_at`) is not read as that agent. The age comes from the same call of ps.
 
-### The hook stops keys, messages and requests that can act as the user
+### The hook stops keys and messages that can act as the user
 
 - `hc keys` and `hc send` in the Bash of a lead are denied, and for the banto they become ask (the user's permission
   button), the same two forms as a merge that does not go through `bnt`. Either can press Yes on another agent's
   permission prompt. A message to an agent is `bnt post`, and `hc interrupt` cancels. Workers and reviewers were denied
   already. The keys and messages `bnt` itself sends are its own child processes and do not go through the hook.
-- `[ui] addresses` in the config is the list of `host:port` the screen is served at. A Bash command of the banto, a
-  lead, a worker or a reviewer that sends to one of them is denied: a network client in command position with the address
-  in its arguments, or inline code of an interpreter that holds it. GET is denied too, because the page holds the token
-  for writing. The three loopback names are one host. A URL that leaves out the port is read with the default port of
-  its scheme (80 or 443).
-- There is no default address, because it is a value of the user's machine; without the key the check is off. An older
-  `bnt` reports `[ui]` as an unknown key, so the key goes into the config after the install of this version.
 
 ### Guide changes
 
-- `share/docs/lead.md`: the line that lists what the hook stops in the lead's session gets `hc keys`, `hc send` and
-  requests to the screen's address. The hook is the check; the line only says what it does, and it was no longer true.
+- `share/docs/lead.md`: the line that lists what the hook stops in the lead's session gets `hc keys` and
+  `hc send`. The hook is the check; the line only says what it does, and it was no longer true.
 
 ## Options not chosen
 
 - Stop `hc keys` and `hc send` only while the target waits for a permission: the state can change before the key
   arrives, and a lead has no other use for them.
 - Write both as `[[guard]]` rules: an `--approve` answer opens those, and this must not be opened by one.
-- Let GET through: the page gives the token for writing.
-- Deny every command that holds the address: `grep` in the docs or a note would be stopped.
-
+- Deny, in the hook, requests to the address of the screen (a network client or inline code with the address in its
+  arguments), with the addresses in a config key. This was built and taken out before the merge. The user decided that a
+  guard that needs a setting does not go in, and a default address cannot be in the code, because it is a value of the
+  user's machine.
 - Run the check when the ledger is opened (where the role is resolved): the screen polls `status`, so ps would run on
   every poll.
 - Let the write through when the processes cannot be read, as the hook does: a write is rare and a person can run it
@@ -76,11 +70,11 @@ that tries to get around it. The user chose this level; signing an answer with a
 - Ways that stay open: a process cut off from its parents (nohup, setsid and so on), `hc run` in another terminal,
   writing the ledger file or the SDK socket directly, changing bnt or its settings, and an agent the ledger does not
   know (the user's own session).
-- Ways the hook does not see: a script file, a here document (`python3 - <<EOF`), an address built from variables or
-  with the host and port written apart, a client that is not in its short list, HTTPie's short form
-  for localhost (`http :8080/`), a process cut off from its parents,
-  `hc run`, `hc exec` and other terminals, a browser, and MCP tools. A `[[guard]]` rule that matches the same command of
-  the banto is checked first and asks the user, and a Yes there runs it.
+- An agent can send a request straight to the address of the screen, with the token that is in the page. The screen then
+  calls `bnt` itself, so the call does not come from below an agent and is not refused. To close this, the screen's own
+  side is to refuse a connection that comes from an agent's process, with no setting. That is separate work.
+- Ways the hook does not see `hc keys` and `hc send`: inside a script file, or built from variables. `hc run`, `hc exec`
+  and other terminals are not stopped for a lead or the banto.
 - The check was run with shells in the place of agents, not below a real claude on a terminal or on the Agent SDK.
 - If the clock is set forward by more than 60 seconds while an agent runs, the agent may read as a later process with
   its pid, and the check lets its call through.
