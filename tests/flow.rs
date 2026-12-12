@@ -176,7 +176,8 @@ impl Repo {
         let mut c = self.s.lead();
         c.env("PATH", path_with_git())
             .env(names::env_var("HC_BIN"), self.s.dir.join("hc-flow"))
-            .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"));
+            .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"))
+            .env(names::env_var("ENABLE_RETRY_MS"), "1");
         c
     }
 
@@ -1747,6 +1748,136 @@ fn automerge_enable_error_with_auto_on_records_it() {
         r.gh_calls()
     );
     assert_eq!(r.job_col("pr_head"), None);
+}
+
+impl Repo {
+    /// Approved and ready for auto-merge; the next enables fail once for each of `errors`. Returns the PR head and the
+    /// approval
+    fn ready_with_enable_errors(&self, errors: &[&str]) -> (String, i64) {
+        self.with_pr();
+        let merge = self.approve("merge");
+        self.gh_ready();
+        let lines: String = errors.iter().map(|e| format!("{e}\n")).collect();
+        self.gh_file("merge-auto-fail", &lines);
+        (self.git(&self.repo(), &["rev-parse", INT]), merge)
+    }
+
+    /// The data of the last automerge event
+    fn last_automerge(&self) -> serde_json::Value {
+        let d: String = self
+            .s
+            .db()
+            .query_row(
+                "SELECT data FROM events WHERE job=?1 AND ev='automerge' ORDER BY seq DESC LIMIT 1",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&d).unwrap()
+    }
+}
+
+/// GitHub has not caught up with a change made just before (another PR merged into the base): enable tries again, and
+/// auto-merge is on at the approved head
+#[test]
+fn automerge_enable_tries_again_when_github_has_not_caught_up() {
+    let r = Repo::new();
+    let (head, _) = r.ready_with_enable_errors(&[BASE_MODIFIED]);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 2);
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "enable", "{ev}");
+    assert_eq!(ev["retries"], 1, "{ev}");
+    // a first try that works has no retries
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.last_automerge()["retries"], 0);
+}
+
+/// GitHub never catches up: enable stops after the fixed number of calls with the last error, and auto-merge is not
+/// recorded as on
+#[test]
+fn automerge_enable_gives_up_after_the_last_retry() {
+    let r = Repo::new();
+    let (head, _) = r.ready_with_enable_errors(&[
+        BASE_MODIFIED,
+        BASE_MODIFIED,
+        BASE_MODIFIED,
+        HEAD_MISMATCH,
+        HEAD_MISMATCH,
+    ]);
+    let o = r.bnt(&["automerge", "enable"]);
+    o.fails(13);
+    assert_eq!(r.enables(&head), 4);
+    assert!(o.stderr.contains("4 tries"), "{}", o.stderr);
+    assert!(o.stderr.contains("expected head oid"), "{}", o.stderr);
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// Any other error of gh is not tried again
+#[test]
+fn automerge_enable_does_not_try_again_on_another_error() {
+    let r = Repo::new();
+    let (head, _) =
+        r.ready_with_enable_errors(&["HTTP 502: Bad Gateway (https://api.github.com/graphql)"]);
+    r.bnt(&["automerge", "enable"]).fails(13);
+    assert_eq!(r.enables(&head), 1);
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// The banto withdraws the merge approval while enable waits to try again: auto-merge is not turned on
+#[test]
+fn automerge_enable_does_not_try_again_after_the_approval_is_withdrawn() {
+    let r = Repo::new();
+    let (head, merge) = r.ready_with_enable_errors(&[BASE_MODIFIED]);
+    let mut c = r.s.banto();
+    c.args(["withdraw", &merge.to_string()]);
+    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+        run(&mut c, None).ok();
+    });
+    o.fails(5);
+    assert_eq!(r.enables(&head), 1);
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(o.stderr.contains("withdrawn"), "{}", o.stderr);
+}
+
+/// Auto-merge that was on when enable began and is turned off while it waits to try again stays off, though the
+/// approval stands
+#[test]
+fn automerge_enable_does_not_try_again_after_auto_merge_is_turned_off() {
+    let r = Repo::new();
+    let (head, _) = r.ready_with_enable_errors(&[]);
+    r.bnt(&["automerge", "enable"]).ok();
+    r.gh_file("merge-auto-fail", &format!("{BASE_MODIFIED}\n"));
+    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+        r.bnt(&["automerge", "disable"]).ok();
+    });
+    o.fails(5);
+    assert_eq!(r.enables(&head), 2);
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(o.stderr.contains("turned off"), "{}", o.stderr);
+}
+
+/// The PR gets another head, or is merged, while enable waits to try again: no more enable calls, and the ledger does
+/// not record auto-merge as on
+#[test]
+fn automerge_enable_does_not_try_again_after_the_pr_changed() {
+    let moved = "0123456789012345678901234567890123456789";
+    for (state, says) in [("OPEN", "0123456"), ("MERGED", "not open")] {
+        let r = Repo::new();
+        let (head, _) = r.ready_with_enable_errors(&[HEAD_MISMATCH]);
+        let now = if state == "OPEN" { moved } else { &head };
+        let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+            r.gh_file(
+                "pr.json",
+                &format!(r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"{state}","headRefOid":"{now}"}}"#),
+            )
+        });
+        o.fails(5);
+        assert_eq!(r.enables(&head), 1, "{state}");
+        assert_eq!(r.job_col("pr_head"), None, "{state}");
+        assert!(o.stderr.contains(says), "{}", o.stderr);
+    }
 }
 
 #[test]

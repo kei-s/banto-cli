@@ -8,7 +8,8 @@
 //!   again with the new head (events automerge op=carry). When it does not carry, auto-merge stays off, pr_head is
 //!   cleared (op=refuse) and final is asked again. Auto-merge is turned off before the push, so an unapproved head is
 //!   never on auto-merge, not even for a moment. When GitHub has not caught up with the push, the turning on is tried
-//!   again a few times ([`limits::ENABLE_RETRIES`]), each time after a new look at the approval and pr_head in the ledger
+//!   again a few times ([`flow::enable_auto_retrying`]), each time after a new look at the approval and pr_head in the
+//!   ledger
 //! - On a conflict the merge is aborted, the integration worktree is put back, and the guidance says to resolve it in a
 //!   worker's task worktree (exit 13; during auto-merge it is not turned off and nothing is pushed)
 //! - Carrying approvals ([`carry`]): when the way from the approved head to the current head is a chain of merges made
@@ -31,9 +32,8 @@ use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
-use crate::flow::{self, short};
+use crate::flow::{self, Enabled, short};
 use crate::ledger::Ledger;
-use crate::limits;
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull};
 use crate::verify;
@@ -346,46 +346,30 @@ fn reenable(
         Some(m) => m,
         None => flow::precheck(gh, iwt, base, None)?.method,
     };
-    let first_wait: u64 = env
-        .banto_num("ENABLE_RETRY_MS")
-        .unwrap_or(limits::ENABLE_RETRY_MS);
-    let mut retries = 0;
-    let failed = loop {
-        let f = match flow::enable_auto(gh, iwt, n, head, &method) {
-            Ok(()) => break None,
-            Err(f) => f,
-        };
-        // GitHub turned it on anyway: the ledger records it as on (below), and the first error still fails sync
-        if flow::auto_on_after_error(gh, iwt, n, head) {
-            break Some(f);
-        }
-        if retries == limits::ENABLE_RETRIES
-            || flow::enable_failure(&f) == flow::EnableFailure::Other
-        {
+    let rests_on = approval.filter(|_| needs);
+    let look = || stopped_meanwhile(l, job, n, rests_on);
+    let (retries, despite) = match flow::enable_auto_retrying(env, gh, iwt, n, head, &method, look)?
+    {
+        Enabled::On { retries, despite } => (retries, despite),
+        Enabled::Off { last, tries } => {
             auto_off(l, job, n, "enable-failed")?;
-            let tries = match retries {
-                0 => String::new(),
-                r => format!(" after {} tries", r + 1),
+            let tries = match tries {
+                1 => String::new(),
+                t => format!(" after {t} tries"),
             };
             return Err(Fail::new(
                 Code::External,
                 format!(
                     "could not enable auto-merge again at the pushed head {} (left disabled){tries}: {}",
                     short(head),
-                    f.msg
+                    last.msg
                 ),
                 format!(
                     "check gh auth status and the network, then {BIN} automerge enable (if only merged in, the approval carries over)"
                 ),
             ));
         }
-        std::thread::sleep(Duration::from_millis(
-            first_wait.saturating_mul(1 << retries),
-        ));
-        retries += 1;
-        if let Some(why) = stopped_meanwhile(l, job, n, approval.filter(|_| needs))? {
-            return Ok(AutoSync::Refused { why });
-        }
+        Enabled::Stopped(why) => return Ok(AutoSync::Refused { why }),
     };
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
     l.write(|tx| {
@@ -399,7 +383,8 @@ fn reenable(
         )?;
         Ok(())
     })?;
-    if let Some(f) = failed {
+    // GitHub turned it on though gh failed: the ledger has it as on, and the error still fails sync
+    if let Some(f) = despite {
         return Err(flow::enabled_despite(&f, head));
     }
     let lines = c.map(|c| c.lines(base)).unwrap_or_default();
