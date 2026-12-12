@@ -8,7 +8,8 @@
 //!   again with the new head (events automerge op=carry). When it does not carry, auto-merge stays off, pr_head is
 //!   cleared (op=refuse) and final is asked again. Auto-merge is turned off before the push, so an unapproved head is
 //!   never on auto-merge, not even for a moment. When GitHub has not caught up with the push, the turning on is tried
-//!   again a few times ([`limits::ENABLE_RETRIES`]), each time after a new look at the approval and pr_head in the ledger
+//!   again a few times ([`flow::enable_auto_retrying`]), each time after a new look at the delegation of a
+//!   carried delegated approval, and at the approval and pr_head in the ledger
 //! - On a conflict the merge is aborted, the integration worktree is put back, and the guidance says to resolve it in a
 //!   worker's task worktree (exit 13; during auto-merge it is not turned off and nothing is pushed)
 //! - Carrying approvals ([`carry`]): when the way from the approved head to the current head is a chain of merges made
@@ -31,9 +32,8 @@ use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
-use crate::flow::{self, short};
+use crate::flow::{self, Enabled, short};
 use crate::ledger::Ledger;
-use crate::limits;
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull};
 use crate::verify;
@@ -326,66 +326,65 @@ fn reenable(
             }
         }
     };
+    // the approval does not count at the pushed head: clears pr_head, and final is asked again
+    let refuse = |l: &mut Ledger, why: String| -> Res<AutoSync> {
+        l.write(|tx| {
+            flow::put_pr_head(
+                tx,
+                job,
+                None,
+                &json!({"op": "refuse", "why": "head-changed", "via": "sync", "approve": approval,
+                       "approved": approved, "head": head, "disabled": true, "carry": why, "pr": n}),
+            )?;
+            Ok(())
+        })?;
+        Ok(AutoSync::Refused { why })
+    };
     let c = match carried {
         Ok(c) => c,
-        Err(why) => {
-            l.write(|tx| {
-                flow::put_pr_head(
-            tx,
-            job,
-            None,
-            &json!({"op": "refuse", "why": "head-changed", "via": "sync", "approve": approval,
-                           "approved": approved, "head": head, "disabled": true, "carry": why, "pr": n}),
-                )?;
-                Ok(())
-            })?;
-            return Ok(AutoSync::Refused { why });
-        }
+        Err(why) => return refuse(l, why),
     };
     let method = match l.read(|tx| flow::automerge_method(tx, job))? {
         Some(m) => m,
         None => flow::precheck(gh, iwt, base, None)?.method,
     };
-    let first_wait: u64 = env
-        .banto_num("ENABLE_RETRY_MS")
-        .unwrap_or(limits::ENABLE_RETRY_MS);
-    let mut retries = 0;
-    let failed = loop {
-        let f = match flow::enable_auto(gh, iwt, n, head, &method) {
-            Ok(()) => break None,
-            Err(f) => f,
+    let rests_on = approval.filter(|_| needs);
+    let carried_delegated = delegated && c.is_some();
+    let look = || {
+        // the delegation can end in the wait. It reads git, so it comes before the ledger, which is read last; a change
+        // in the ledger wins
+        let covered = if carried_delegated {
+            still_delegated(env, r)
+        } else {
+            Ok(())
         };
-        // GitHub turned it on anyway: the ledger records it as on (below), and the first error still fails sync
-        if flow::auto_on_after_error(gh, iwt, n, head) {
-            break Some(f);
+        if let Some(why) = stopped_meanwhile(l, job, n, rests_on)? {
+            return Ok(Some(AutoSync::Refused { why }));
         }
-        if retries == limits::ENABLE_RETRIES
-            || flow::enable_failure(&f) == flow::EnableFailure::Other
-        {
+        covered.err().map(|why| refuse(l, why)).transpose()
+    };
+    let (retries, despite) = match flow::enable_auto_retrying(env, gh, iwt, n, head, &method, look)?
+    {
+        Enabled::On { retries, despite } => (retries, despite),
+        Enabled::Off { last, tries } => {
             auto_off(l, job, n, "enable-failed")?;
-            let tries = match retries {
-                0 => String::new(),
-                r => format!(" after {} tries", r + 1),
+            let tries = match tries {
+                1 => String::new(),
+                t => format!(" after {t} tries"),
             };
             return Err(Fail::new(
                 Code::External,
                 format!(
                     "could not enable auto-merge again at the pushed head {} (left disabled){tries}: {}",
                     short(head),
-                    f.msg
+                    last.msg
                 ),
                 format!(
                     "check gh auth status and the network, then {BIN} automerge enable (if only merged in, the approval carries over)"
                 ),
             ));
         }
-        std::thread::sleep(Duration::from_millis(
-            first_wait.saturating_mul(1 << retries),
-        ));
-        retries += 1;
-        if let Some(why) = stopped_meanwhile(l, job, n, approval.filter(|_| needs))? {
-            return Ok(AutoSync::Refused { why });
-        }
+        Enabled::Stopped(refused) => return Ok(refused),
     };
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
     l.write(|tx| {
@@ -399,7 +398,8 @@ fn reenable(
         )?;
         Ok(())
     })?;
-    if let Some(f) = failed {
+    // GitHub turned it on though gh failed: the ledger has it as on, and the error still fails sync
+    if let Some(f) = despite {
         return Err(flow::enabled_despite(&f, head));
     }
     let lines = c.map(|c| c.lines(base)).unwrap_or_default();
@@ -757,9 +757,15 @@ impl Carry {
     }
 }
 
-/// [`carry`], plus for a delegated approval (`delegated`) the check after the carry
-/// ([`crate::delegate::recheck_carried`]: range, expiry and approval core). Used by `bnt automerge enable` and the
-/// re-entry of sync.
+/// The check after the carry of a delegated approval ([`crate::delegate::recheck_carried`]: range, expiry and approval
+/// core), with the config and the date of now.
+fn still_delegated(env: &Env, r: &JobFull) -> std::result::Result<(), String> {
+    crate::delegate::recheck_carried(&Config::load(env), r, &crate::delegate::today())
+        .map_err(|w| format!("the PR's changed lines can carry over, but {w}"))
+}
+
+/// [`carry`], plus for a delegated approval (`delegated`) the check after the carry ([`still_delegated`]). Used by
+/// `bnt automerge enable` and the re-entry of sync.
 #[allow(clippy::too_many_arguments)]
 pub fn carry_approval(
     l: &mut Ledger,
@@ -773,9 +779,7 @@ pub fn carry_approval(
 ) -> std::result::Result<Carry, String> {
     let c = carry(l, iwt, &r.name, base, approved, head)?;
     if delegated {
-        let cfg = Config::load(env);
-        crate::delegate::recheck_carried(&cfg, r, &crate::delegate::today())
-            .map_err(|w| format!("the PR's changed lines can carry over, but {w}"))?;
+        still_delegated(env, r)?;
     }
     Ok(c)
 }

@@ -4,6 +4,7 @@
 //! [`Repo::cached`] and its own commands in its own `impl Repo` block.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use banto_cli::names;
 
@@ -22,6 +23,11 @@ pub const INT: &str = "banto/demo-x";
 ///   gh/merge-auto-hold exists, it writes merge-auto-held and waits first
 /// - `pr list` → gh/pr-list.json (fails when missing)
 pub const FAKE_GH: &str = include_str!("fake-gh.sh");
+
+/// What gh says when GitHub has not caught up with a change made just before (the texts of real runs)
+pub const HEAD_MISMATCH: &str = "GraphQL: Failed to add PR #7: expected head oid does not match the current head oid (enablePullRequestAutoMerge)";
+pub const BASE_MODIFIED: &str =
+    "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)";
 
 pub struct Repo {
     pub s: Sandbox,
@@ -215,5 +221,27 @@ impl Repo {
             "api_repos_o_r.json",
             r#"{"allow_auto_merge":true,"allow_merge_commit":false,"allow_squash_merge":true,"allow_rebase_merge":false}"#,
         );
+    }
+
+    /// How many times gh was asked to turn auto-merge on at `head` (and never at another head)
+    pub fn enables(&self, head: &str) -> usize {
+        let calls = self.gh_calls();
+        let auto: Vec<_> = calls.iter().filter(|c| c.contains(" --auto ")).collect();
+        let want = format!("pr merge 7 --auto --match-head-commit {head} --squash");
+        assert!(auto.iter().all(|c| **c == want), "{auto:?}");
+        auto.len()
+    }
+
+    /// Runs `bnt`, and `meanwhile` during its first enable (the one that fails with the first line of
+    /// gh/merge-auto-fail)
+    pub fn while_enable_fails(&self, bnt: &mut Command, meanwhile: impl FnOnce()) -> Out {
+        let max = std::time::Duration::from_secs(30);
+        self.gh_file("merge-auto-hold", "");
+        let mut bg = Bg::spawn(bnt, "");
+        let held = self.s.dir.join("merge-auto-held");
+        assert!(self.s.wait_until(max, || held.exists()), "no enable");
+        meanwhile();
+        std::fs::remove_file(self.s.dir.join("gh/merge-auto-hold")).unwrap();
+        bg.wait_for(max).expect("bnt ends")
     }
 }
