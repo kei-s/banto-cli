@@ -1,6 +1,6 @@
 # A task's verify fails when its diff touches a FORBIDDEN path
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #150
 
 ## Context
 

@@ -1,6 +1,6 @@
 # Show when the terminal banto's watcher is down
 
-Date: 2026-12-10. PR: #<n>
+Date: 2026-12-10. PR: #163
 
 ## Context
 

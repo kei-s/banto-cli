@@ -1,6 +1,6 @@
 # Show the new-test rule only to tasks that ask for a test
 
-Date: 2026-12-09. PR: #<n>
+Date: 2026-12-09. PR: #146
 
 ## Context
 
