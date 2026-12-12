@@ -37,6 +37,8 @@ A list of the rules, saying whether bnt stops each one with a mechanism or only 
 | Do not put `&` on `bnt wait` | lead | Slip guard | `bnt hook pre-tool` denies | — |
 | Merging into main and publishing without bnt (`gh pr merge`, push to main or base, force push, `gh repo edit`, `gh secret`, `gh release create` and so on) | lead, banto | Slip guard | `bnt hook pre-tool` denies for the lead and asks for the banto | — |
 | Do not use tools outside the set, or Edit and Write outside the roots you may write | banto | Slip guard | `bnt hook pre-tool` denies (it does not see what Bash writes) | — |
+| Do not answer a worker's permission prompt | lead, banto | Slip guard | `bnt hook pre-tool` denies `hc keys` and `hc send` for the lead and asks for the banto, whatever the terminal waits for (`hc interrupt` and the reads pass). Ways left: `hc run`, `hc exec`, other terminals | — |
+| Do not send requests to the address of the user's screen (the `ui` role), reads included | banto, lead, worker, reviewer | Slip guard | `bnt hook pre-tool` denies a network client (curl, wget and the like) or inline code (`python3 -c`, `node -e` and the like) whose arguments hold an address of the config's `[ui] addresses`. Without the key nothing is stopped. Ways left: a script file, a here document, an address built from variables, a browser, MCP tools | — |
 | Do not put `BANTO_ROLE=` on Bash (do not make the screen's answer yourself) | banto, lead, worker, reviewer | Slip guard | `bnt hook pre-tool` denies (it does not see inside a script file; the write itself is refused, see `ui-from-agent` above) | — |
 | Do not change paths in the Paths: of FORBIDDEN | worker | Enforced | `bnt verify <task>` fails (exit 5) when the diff touches one, and `bnt merge` and `bnt land` refuse the task as not verified. "Forbidden: cannot check" does not fail | — |
 | Do not change paths outside SCOPE | worker | Request only | `bnt verify` only shows Out of scope at its end, and does not change the exit code | kept: a judgment (formatters, Cargo.lock and generated files land outside SCOPE) |
@@ -48,7 +50,6 @@ A list of the rules, saying whether bnt stops each one with a mechanism or only 
 | Operations that fall under always-ask and are not in a `[[guard]]` type: only after asking | banto, lead, worker, reviewer | Request only | none (the list is names of kinds, so the shape of the operation is not fixed) | kept: a judgment |
 | Do not reword an operation a hook or permission prompt stopped to get it through | lead, worker, reviewer | Request only | none (the hook cannot see the reworded form) | kept: a judgment |
 | Do not request forbidden operations in a brief | lead | Request only | none | kept: a judgment |
-| Do not answer a worker's permission prompt | lead | Request only | none (the lead's hc is not stopped) | candidate |
 | Do not write code, and do not touch the main working tree or other leads' worktrees and branches | lead | Request only | none (the lead's git, Edit and Write are not stopped) | candidate |
 | Do not change shared things you do not own (between kind repo jobs) | lead | Request only | `bnt declare` tells with `Overlap:` and lets it through | kept: a judgment |
 | Do not do work (do not touch code, git or workers) | banto | Request only | none (the banto's Bash git is not stopped) | candidate |

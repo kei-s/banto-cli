@@ -48,6 +48,10 @@
 //! - An assignment of `BANTO_ROLE=` (`env BANTO_ROLE=…` and `export BANTO_ROLE=…` included) in the Bash of the banto and
 //!   of the roles bnt starts (agents bound to terminals in the ledger) is denied ([`check_role_assign`]; nobody makes
 //!   ui's answers themselves)
+//! - `hc keys` and `hc send` of a lead or the banto can press Yes on a permission prompt: deny for the lead, ask for the
+//!   banto ([`check_hc_press`]). For workers and reviewers they are among the hc writes ([`hc`])
+//! - A request to an address of the user's screen (config `[ui] addresses`) from the Bash of the banto and of the roles
+//!   bnt starts is denied ([`check_ui_request`])
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -274,6 +278,12 @@ fn decide_checks(
     {
         return Ok(Some(deny_role_assign_json(&var)));
     }
+    // a request to the user's screen by the banto or a role bnt starts (a read too: the page holds the token for writing)
+    if let Some(h) = check_ui_request(cmd, cfg.ui_addresses())
+        && is_banto_agent(env)?
+    {
+        return Ok(Some(deny_ui_request_json(&h)));
+    }
     // a lead's `bnt wait … &` or `bnt land … &` (the shell returns exit 0 at once with no output)
     if let Some(w) = lead_bg_wait(cmd)
         && is_lead(env)?
@@ -291,6 +301,12 @@ fn decide_checks(
         && let Some(leader) = find_leader(env)?
     {
         return Ok(Some(deny_child_agent_json(&leader, &h)));
+    }
+    // keys and text sent to a terminal by a lead or the banto (deny for the lead, ask for the banto)
+    if let Some(h) = check_hc_press(cmd)
+        && let Some(leader) = find_leader(env)?
+    {
+        return Ok(Some(leader_json(env, &leader, &h)));
     }
     // merges into main and publishing by a lead or the banto that do not go through bnt (deny for the lead, ask for the
     // banto)
@@ -1253,6 +1269,29 @@ pub fn check_publish(cmd: &str, guarded: &[String]) -> Option<Hit> {
     })
 }
 
+/// Looks for the hc commands that can answer a permission prompt in another terminal (`hc keys` and `hc send`). Whether
+/// the terminal waits for a permission is not looked at: that can change before the key arrives.
+fn check_hc_press(cmd: &str) -> Option<Hit> {
+    walk_heads(cmd, 0, &mut |words| {
+        if basename(&words[0]) != "hc" {
+            return None;
+        }
+        let sub = words[1..].iter().find(|a| !a.starts_with('-'))?;
+        matches!(sub.as_str(), "keys" | "send").then(|| Hit {
+            what: format!("hc {sub}"),
+            why: format!(
+                "it can answer a permission prompt, and that answer is the user's; \
+                 use {BIN} post for a message to an agent and hc interrupt <terminal> to cancel",
+                BIN = names::BIN
+            ),
+            fix: Some(format!(
+                "Fix: if neither is enough, ask the banto with {BIN} post question",
+                BIN = names::BIN
+            )),
+        })
+    })
+}
+
 fn lead_hit(what: impl Into<String>, fix: String) -> Hit {
     Hit {
         what: what.into(),
@@ -2077,6 +2116,110 @@ fn deny_role_assign_json(var: &str) -> Value {
         format!(
             "cannot run a command with {var}= (the role is decided by {bin} from the ledger; ui answers are written by the user on the UI). \
                  To ask the user, put an ask and wait (follow the `How to ask (config [ask]): ` line of {bin} inbox)",
+            bin = names::BIN,
+        ),
+    )
+}
+
+/// The network clients whose arguments are looked at for an address of the screen.
+const NET_CLIENTS: &[&str] = &["curl", "wget", "http", "https", "xh", "websocat"];
+
+/// The interpreters that take code on the command line (without a version, `python3.12` is `python`), each with the
+/// letters of its short options for that (`-c`, also at the end of a group such as `-Ic`).
+const INLINE_CODE: &[(&str, &[char])] = &[
+    ("python", &['c']),
+    ("node", &['e', 'p']),
+    ("bun", &['e', 'p']),
+    ("ruby", &['e']),
+    ("perl", &['e', 'E']),
+    ("php", &['r']),
+];
+
+/// The host names of this machine itself; an address with one of them is also the address with the others.
+const LOOPBACK: &[&str] = &["127.0.0.1", "localhost", "[::1]"];
+
+/// Looks for a request to an address of the user's screen: a network client ([`NET_CLIENTS`]) or inline code of an
+/// interpreter ([`INLINE_CODE`]) in command position that holds one of `addresses` in its arguments; `what` is the
+/// first word. Not seen: script files, here documents, and an address built from variables.
+fn check_ui_request(cmd: &str, addresses: &[crate::config::UiAddress]) -> Option<Hit> {
+    if !addresses.iter().any(|a| names_address(cmd, a)) {
+        return None;
+    }
+    walk_heads(cmd, 0, &mut |words| {
+        let head = basename(&words[0]);
+        let args = &words[1..];
+        let sends = NET_CLIENTS.contains(&head.as_str()) || has_inline_code(&head, args);
+        (sends
+            && args
+                .iter()
+                .any(|w| addresses.iter().any(|a| names_address(w, a))))
+        .then(|| {
+            hit(
+                head,
+                "the page holds the token that writes the user's answers",
+            )
+        })
+    })
+}
+
+/// Whether the command runs code given in its arguments (`python3 -c`, `node -e`, `node --eval` and the like).
+fn has_inline_code(head: &str, args: &[String]) -> bool {
+    let name = head.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let Some((_, letters)) = INLINE_CODE.iter().find(|(n, _)| *n == name) else {
+        return false;
+    };
+    args.iter().any(|a| {
+        if a.starts_with("--") {
+            a.starts_with("--eval") || a.starts_with("--print")
+        } else {
+            a.len() > 1 && a.starts_with('-') && a.ends_with(*letters)
+        }
+    })
+}
+
+/// Whether the text holds the address: `host:port`, or a URL that leaves out the default port of its scheme. The host
+/// is compared without case and as a whole name.
+fn names_address(text: &str, address: &crate::config::UiAddress) -> bool {
+    let text = text.to_ascii_lowercase();
+    let own = [address.host.as_str()];
+    let hosts = if LOOPBACK.contains(&own[0]) {
+        LOOPBACK
+    } else {
+        &own
+    };
+    let schemes: &[&str] = match address.port {
+        80 => &["http://", "ws://"],
+        443 => &["https://", "wss://"],
+        _ => &[],
+    };
+    let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+    hosts.iter().any(|host| {
+        text.match_indices(host).any(|(i, _)| {
+            let (before, after) = (&text[..i], &text[i + host.len()..]);
+            match after.strip_prefix(':') {
+                Some(rest) => {
+                    let end = rest
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(rest.len());
+                    !before.ends_with(in_name) && rest[..end].parse() == Ok(address.port)
+                }
+                None => !after.starts_with(in_name) && schemes.iter().any(|s| before.ends_with(s)),
+            }
+        })
+    })
+}
+
+/// The deny of a request to the user's screen (for every role).
+fn deny_ui_request_json(h: &Hit) -> Value {
+    gate_json(
+        Decision::Deny,
+        format!(
+            "cannot run {what} with an address of the user's screen (config [{table}] {key}; {why}, so a read is stopped too). \
+                 Fix: read the state with {bin} status; run a server of your own on another port; what needs the user's answer goes through {bin} (an ask, {bin} post question, the QUESTION of the report)",
+            what = h.what,
+            why = h.why,
+            table = names::UI_TABLE,
+            key = names::UI_KEY_ADDRESSES,
             bin = names::BIN,
         ),
     )
