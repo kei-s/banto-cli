@@ -395,11 +395,11 @@ fn names_item(why: &[queue::DoneWhy], id: i64) -> bool {
 
 /// The jobs that may have done an open item: they ended with success since it was added and name it (newest first;
 /// empty for an item that is not open).
-pub fn maybe_done(conn: &Connection, it: &Item) -> Res<Vec<String>> {
+pub fn maybe_done(conn: &Connection, reads: &mut queue::DoneReads, it: &Item) -> Res<Vec<String>> {
     if !it.is_open() {
         return Ok(Vec::new());
     }
-    Ok(queue::done_since(conn, &target(conn, it)?)?
+    Ok(queue::done_since(conn, reads, &target(conn, it)?)?
         .strong
         .into_iter()
         .filter(|d| names_item(&d.why, it.id))
@@ -410,9 +410,13 @@ pub fn maybe_done(conn: &Connection, it: &Item) -> Res<Vec<String>> {
 /// On finish done with success (before the job is closed): the open items that `job` names without closing them. They
 /// stay open; the banto closes them.
 pub fn maybe_done_by(conn: &Connection, job: &str) -> Res<Vec<Item>> {
+    let mut reads = queue::DoneReads::new(conn)?;
     let mut out = Vec::new();
     for it in list(conn, false)? {
-        if names_item(&queue::done_by(conn, &target(conn, &it)?, job)?, it.id) {
+        if names_item(
+            &queue::done_by(conn, &mut reads, &target(conn, &it)?, job)?,
+            it.id,
+        ) {
             out.push(it);
         }
     }
@@ -798,6 +802,7 @@ struct ListRow {
 
 /// The items of list with the hold and the maybe-done jobs of each open one.
 fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
+    let mut reads = queue::DoneReads::new(conn)?;
     list(conn, all)?
         .into_iter()
         .map(|it| {
@@ -806,7 +811,7 @@ fn list_holds(conn: &Connection, all: bool) -> Res<Vec<ListRow>> {
             } else {
                 None
             };
-            let maybe = maybe_done(conn, &it)?;
+            let maybe = maybe_done(conn, &mut reads, &it)?;
             Ok(ListRow { it, hold, maybe })
         })
         .collect()

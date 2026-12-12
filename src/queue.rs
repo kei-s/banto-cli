@@ -1068,7 +1068,7 @@ pub fn pick_next(conn: &Connection, limit: u32) -> Res<NextPick> {
             match overlap(conn, &sa)? {
                 Err(why) => skipped.push((q.id, why)),
                 Ok(o) => {
-                    pick_done = done_since_queued(conn, &q)?.mark();
+                    pick_done = done_since_queued(conn, &mut DoneReads::new(conn)?, &q)?.mark();
                     pick = Some(q);
                     pick_hold = after;
                     overlaps = o;
@@ -1204,33 +1204,116 @@ fn words<'a>(text: &'a str, keep: &'a [char]) -> impl Iterator<Item = &'a str> +
         .filter(|w| !w.is_empty())
 }
 
-/// The backlog items a queue item is or was linked to (`queue add --closes`, events op=backlog-link) and the ones it
-/// names.
-fn linked_backlog(conn: &Connection, qid: i64) -> Res<Vec<i64>> {
-    let mut st = conn.prepare(
-        "SELECT id FROM backlog WHERE closes_q=?1
-         UNION SELECT json_extract(data, '$.id') FROM events
-          WHERE ev=?2 AND json_extract(data, '$.op')=?3 AND json_extract(data, '$.queue')=?1",
-    )?;
-    let v = st
-        .query_map(
-            params![qid, names::BACKLOG_EVENT, names::OP_BACKLOG_LINK],
-            |r| r.get::<_, i64>(0),
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(v)
+/// What the checks of [`done_since`] read of the ledger, whatever the item: a command makes one and passes it down, so
+/// its items do not read the same rows again.
+pub struct DoneReads {
+    /// the backlog items each queue item is or was linked to (`queue add --closes`: `backlog.closes_q` and the events
+    /// op=backlog-link)
+    links: HashMap<i64, Vec<i64>>,
+    /// the jobs looked at so far, by name
+    jobs: HashMap<String, JobFacts>,
+}
+
+/// What an ended job did and names ([`job_why`] compares it with an item).
+struct JobFacts {
+    /// the first line of its first request (its theme when it has none)
+    title: String,
+    /// the backlog items it closed or the queue item it started is or was linked to
+    closed: Vec<i64>,
+    /// the other backlog items its title, its requests or the text of the queue item it started name as `B<n>`
+    named: Vec<i64>,
+    /// the queue items its title or its requests name as `q<ID>`
+    queued: Vec<i64>,
+}
+
+impl DoneReads {
+    pub fn new(conn: &Connection) -> Res<Self> {
+        let mut st = conn.prepare(
+            "SELECT closes_q AS queue, id FROM backlog WHERE closes_q IS NOT NULL
+             UNION SELECT json_extract(data, '$.queue') AS queue, json_extract(data, '$.id') FROM events
+              WHERE ev=?1 AND json_extract(data, '$.op')=?2 AND queue IS NOT NULL",
+        )?;
+        let mut links: HashMap<i64, Vec<i64>> = HashMap::new();
+        for r in st.query_map(params![names::BACKLOG_EVENT, names::OP_BACKLOG_LINK], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })? {
+            let (qid, id) = r?;
+            links.entry(qid).or_default().push(id);
+        }
+        Ok(Self {
+            links,
+            jobs: HashMap::new(),
+        })
+    }
+
+    /// The backlog items queue item `qid` is or was linked to.
+    fn linked(&self, qid: i64) -> &[i64] {
+        self.links.get(&qid).map_or(&[], Vec::as_slice)
+    }
+
+    fn job(&mut self, conn: &Connection, j: &EndedJob) -> Res<&JobFacts> {
+        if !self.jobs.contains_key(&j.name) {
+            let facts = self.job_facts(conn, j)?;
+            self.jobs.insert(j.name.clone(), facts);
+        }
+        Ok(&self.jobs[&j.name])
+    }
+
+    fn job_facts(&self, conn: &Connection, j: &EndedJob) -> Res<JobFacts> {
+        let requests = requests_of(conn, &j.name)?;
+        let mut closed: Vec<i64> = conn
+            .prepare("SELECT id FROM backlog WHERE closed_by=?1")?
+            .query_map(params![j.name], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let started: Vec<(i64, String)> = conn
+            .prepare("SELECT id, body FROM queue WHERE started=?1")?
+            .query_map(params![j.name], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (q, _) in &started {
+            closed.extend(self.linked(*q));
+        }
+        closed.sort_unstable();
+        closed.dedup();
+        let texts: Vec<&str> = std::iter::once(j.theme.as_str())
+            .chain(requests.iter().map(String::as_str))
+            .collect();
+        let mut named: Vec<i64> = texts
+            .iter()
+            .copied()
+            .chain(started.iter().map(|(_, b)| b.as_str()))
+            .flat_map(|x| words(x, &[]).filter_map(crate::backlog::bref))
+            .filter(|b| !closed.contains(b))
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let queued = texts
+            .iter()
+            .flat_map(|x| words(x, &[]).filter_map(qref))
+            .collect();
+        let title = requests
+            .first()
+            .map(|b| first_line(b, 60))
+            .filter(|x| !x.is_empty())
+            .unwrap_or_else(|| j.theme.clone());
+        Ok(JobFacts {
+            title,
+            closed,
+            named,
+            queued,
+        })
+    }
 }
 
 /// The target of an unstarted queue item (None when it is started or cancelled, has no queued time or its arguments do
 /// not parse now).
-pub fn queue_target(conn: &Connection, q: &QueueRow) -> Res<Option<DoneTarget>> {
+pub fn queue_target(conn: &Connection, reads: &DoneReads, q: &QueueRow) -> Res<Option<DoneTarget>> {
     let (None, None, Some(since)) = (&q.started, &q.cancelled, q.at) else {
         return Ok(None);
     };
     let Ok(sa) = parse_start(&q.args) else {
         return Ok(None);
     };
-    let mut backlog = linked_backlog(conn, q.id)?;
+    let mut backlog = reads.linked(q.id).to_vec();
     backlog.extend(words(&q.body, &[]).filter_map(crate::backlog::bref));
     let mut skip = Vec::new();
     let after = q
@@ -1265,7 +1348,7 @@ struct EndedJob {
 
 /// The jobs of `t.project` that ended with success (done, success) at or after `t.since`, except `t.skip`, split into
 /// strong matches ([`DoneWhy`]) and weak ones. Reads the ledger only.
-pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
+pub fn done_since(conn: &Connection, reads: &mut DoneReads, t: &DoneTarget) -> Res<DoneSince> {
     let mut st = conn.prepare(
         "SELECT name, theme, result, pr_url FROM jobs
           WHERE (?1 IS NULL OR project=?1) AND state=?2 AND closed_at >= ?3 ORDER BY closed_at DESC, name",
@@ -1289,17 +1372,11 @@ pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
         {
             continue;
         }
-        let requests = requests_of(conn, &j.name)?;
-        let why = job_why(conn, t, &j, &requests)?;
-        let title = requests
-            .first()
-            .map(|b| first_line(b, 60))
-            .filter(|x| !x.is_empty())
-            .unwrap_or(j.theme);
+        let facts = reads.job(conn, &j)?;
         let d = DoneJob {
+            title: facts.title.clone(),
+            why: job_why(t, &j, facts),
             job: j.name,
-            title,
-            why,
         };
         if !d.why.is_empty() {
             out.strong.push(d);
@@ -1313,7 +1390,12 @@ pub fn done_since(conn: &Connection, t: &DoneTarget) -> Res<DoneSince> {
 /// The reasons why job `job`, which is ending with success now, may have done target `t` (empty when it is of another
 /// project or in `t.skip`). The caller makes sure the job ends after `t.since` (`finish` of a job that started before the
 /// item was added still ends after it).
-pub fn done_by(conn: &Connection, t: &DoneTarget, job: &str) -> Res<Vec<DoneWhy>> {
+pub fn done_by(
+    conn: &Connection,
+    reads: &mut DoneReads,
+    t: &DoneTarget,
+    job: &str,
+) -> Res<Vec<DoneWhy>> {
     let Some((j, project)) = conn
         .query_row(
             "SELECT name, theme, pr_url, project FROM jobs WHERE name=?1",
@@ -1336,7 +1418,7 @@ pub fn done_by(conn: &Connection, t: &DoneTarget, job: &str) -> Res<Vec<DoneWhy>
     if t.skip.contains(&j.name) || t.project.as_ref().is_some_and(|p| *p != project) {
         return Ok(Vec::new());
     }
-    job_why(conn, t, &j, &requests_of(conn, job)?)
+    Ok(job_why(t, &j, reads.job(conn, &j)?))
 }
 
 /// The request texts of a job, oldest first.
@@ -1347,56 +1429,19 @@ fn requests_of(conn: &Connection, job: &str) -> Res<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// The strong reasons why job `j` (with its request texts) may have done target `t`.
-fn job_why(
-    conn: &Connection,
-    t: &DoneTarget,
-    j: &EndedJob,
-    requests: &[String],
-) -> Res<Vec<DoneWhy>> {
+/// The strong reasons why job `j` may have done target `t`.
+fn job_why(t: &DoneTarget, j: &EndedJob, facts: &JobFacts) -> Vec<DoneWhy> {
     let job = j.name.as_str();
-    let mut why = Vec::new();
-    let mut closed: Vec<i64> = conn
-        .prepare("SELECT id FROM backlog WHERE closed_by=?1")?
-        .query_map(params![job], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let started: Vec<(i64, String)> = conn
-        .prepare("SELECT id, body FROM queue WHERE started=?1")?
-        .query_map(params![job], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (q, _) in &started {
-        closed.extend(linked_backlog(conn, *q)?);
-    }
-    closed.sort_unstable();
-    closed.dedup();
-    let texts: Vec<&str> = std::iter::once(j.theme.as_str())
-        .chain(requests.iter().map(String::as_str))
-        .collect();
-    let mut named: Vec<i64> = texts
-        .iter()
-        .copied()
-        .chain(started.iter().map(|(_, b)| b.as_str()))
-        .flat_map(|x| words(x, &[]).filter_map(crate::backlog::bref))
-        .filter(|b| !closed.contains(b))
-        .collect();
-    named.sort_unstable();
-    named.dedup();
-    why.extend(
-        closed
-            .into_iter()
+    let of_item = |ids: &[i64], why: fn(i64) -> DoneWhy| -> Vec<DoneWhy> {
+        ids.iter()
             .filter(|b| t.backlog.contains(b))
-            .map(DoneWhy::Backlog),
-    );
-    why.extend(
-        named
-            .into_iter()
-            .filter(|b| t.backlog.contains(b))
-            .map(DoneWhy::NamesBacklog),
-    );
+            .map(|b| why(*b))
+            .collect()
+    };
+    let mut why = of_item(&facts.closed, DoneWhy::Backlog);
+    why.extend(of_item(&facts.named, DoneWhy::NamesBacklog));
     if let Some(id) = t.qid
-        && texts
-            .iter()
-            .any(|x| words(x, &[]).any(|w| qref(w) == Some(id)))
+        && facts.queued.contains(&id)
     {
         why.push(DoneWhy::NamesItem(id));
     }
@@ -1410,7 +1455,7 @@ fn job_why(
             why.push(DoneWhy::NamedByItem(pr));
         }
     }
-    Ok(why)
+    why
 }
 
 /// The two ways on for an item with strong matches: cancel it, or start it anyway (recorded in events).
@@ -1422,9 +1467,9 @@ pub fn done_since_next(id: i64) -> String {
 }
 
 /// [`done_since`] of an unstarted queue item (empty for any other).
-pub fn done_since_queued(conn: &Connection, q: &QueueRow) -> Res<DoneSince> {
-    match queue_target(conn, q)? {
-        Some(t) => done_since(conn, &t),
+pub fn done_since_queued(conn: &Connection, reads: &mut DoneReads, q: &QueueRow) -> Res<DoneSince> {
+    match queue_target(conn, reads, q)? {
+        Some(t) => done_since(conn, reads, &t),
         None => Ok(DoneSince::default()),
     }
 }
@@ -1936,9 +1981,16 @@ pub fn cmd_queue(rest: &[String], env: &Env) -> Res<()> {
                 return Ok(());
             }
             let rows = l.read(|tx| {
+                let mut reads = DoneReads::new(tx)?;
                 list(tx, a.has("all"))?
                     .into_iter()
-                    .map(|q| Ok((hold_check(tx, &q)?, done_since_queued(tx, &q)?.mark(), q)))
+                    .map(|q| {
+                        Ok((
+                            hold_check(tx, &q)?,
+                            done_since_queued(tx, &mut reads, &q)?.mark(),
+                            q,
+                        ))
+                    })
                     .collect::<Res<Vec<_>>>()
             })?;
             for (after, done, q) in &rows {
