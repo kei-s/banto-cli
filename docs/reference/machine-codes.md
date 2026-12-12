@@ -16,7 +16,7 @@ Every JSON object bnt prints has the head keys:
 
 This includes `version --json` and `show <message id> --answer-line … --json`. When bnt does not open the ledger (`version --json`, the `--json` failure line, `help ask-rules --json`) the head is built without it and `schema` is the ledger version this bnt writes.
 
-The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON Lines, one event row per line (`seq`, `at`, `job`, `actor`, `ev`, `data`), and the rows have no head. It is a stream that `--follow` keeps open, so there is no single object to put the head on, and repeating it on every row would only add bytes; a reader that needs the versions reads them from `version --json` or `status --json` once.
+The one exception is `events [--since <seq>] --json`: it prints JSON Lines, one event row per line (`seq`, `at`, `job`, `actor`, `ev`, `data`), and the rows have no head. Repeating the head on every row would only add bytes; a reader that needs the versions reads them from `version --json` or `status --json` once. To hear of changes, use [the status stream](#the-status-stream), not `events`.
 
 ### Version rules
 
@@ -41,6 +41,47 @@ The one exception is `events [--since <seq>] [--follow] --json`: it prints JSON 
   - `version --json` and `show <message id> --answer-line … --json` carry the head
   - exit codes: a new code for "run again later", approval failures share `15`, `close` on a done job is `7`, the install lock is `14`. See [Exit codes](#exit-codes)
 - `4`: `conv.epoch` of the [`ask` object](#the-ask-object) changed from a string (`"3"`) to a number (`3`), the same type as `convs[].epoch`
+
+## The status stream
+
+`status --json --follow` stays open and prints JSON Lines, so that a screen (the `ui` role) need not run `status` every few seconds. It takes the options of `status --json` (`--all`, `--done-since`, `--with-body`, `--no-hc`) and shows what the same role sees there. Every line has the [head](#json-head) and the key `stream`:
+
+| `stream` | the line | when |
+|---|---|---|
+| `status` | the whole `status --json` object | the first line, then each time something other than the volatile values changed |
+| `heartbeat` | only the head | after about 15 seconds without another line |
+| `end` | the head and `reason` (below) | the last line; the exit code is 0 |
+
+Ignore a `stream` word you do not know. A line without `stream` is the [failure shape](#failure-of-a---json-command): the follow failed and ends with that exit code.
+
+Volatile values move with time alone, so a change of only these gives no line. In a `status` line they are as of that line (`generated_at`) and can be old by the time you read them:
+
+- `generated_at`, `timing_ms`
+- `verify_queue[].left_ms`
+- `alarms[].text` (its minutes and free MB). `kind`, `job`, `task` and `since` are compared: count the minutes from `since`
+
+How soon a change is on stdout:
+
+| change | bound |
+|---|---|
+| a write to the ledger | 0.25 seconds (95th percentile) |
+| the VERIFY slot queue, an Agent SDK host that died, the state of a terminal in hc (not with `--no-hc`) | 3 seconds |
+| an alarm that begins or ends by time alone, and anything else that is not in the ledger | 30 seconds |
+
+Writes that come close together give one line for the first and one for the rest; the last state always comes. Without `--no-hc`, `jobs[].terms[].status` is the state hc gives now, which can be newer than the ledger's; `status_at` stays the ledger's.
+
+Reasons of `end`:
+
+| `reason` | meaning |
+|---|---|
+| `release-switched` | the installed bnt is another release now |
+| `ledger-replaced` | the ledger is another file now (restored by a copy, or moved) |
+
+The follow also ends, with exit 0 and without an `end` line, on TERM, INT or HUP and when its reader closes the pipe (at its next line, so at the latest at the next heartbeat).
+
+How a reader connects again: start the same command again after EOF, after an `end` line, or when no line came for more than about two heartbeats (30 seconds; stop the old one first). Wait a little longer after each try that fails (for example 1, 2, 4, up to 30 seconds). The first line is the whole state, so there is nothing to catch up on.
+
+The code of the stream is `src/follow.rs`.
 
 ## Failure of a `--json` command
 

@@ -1,4 +1,4 @@
-//! Read-only JSON for the UI (banto): `status --json [--all] [--no-hc]`, `show <job> --json`,
+//! Read-only JSON for the UI (banto): `status --json [--all] [--no-hc]` (`--follow`: src/follow.rs), `show <job> --json`,
 //! `show <message ID> --json`, `queue list [--all] --json`.
 //!
 //! - All of them only read the ledger (the caller calls them inside [`crate::ledger::Ledger::read`]). They write no read
@@ -219,13 +219,18 @@ fn report_json(
 /// does not know. The ledger keeps an old state when the watcher misses an hc event; the value is a word of
 /// terms.status.
 pub fn mark_gone(v: &mut Value, gone: &std::collections::HashSet<String>) {
-    if gone.is_empty() {
-        return;
+    if !gone.is_empty() {
+        mark_states(v, |n| gone.contains(n).then_some(crate::hc::Peer::Gone));
     }
+}
+
+/// Sets the `terms[].status` (show) and `jobs[].terms[].status` (status) of each terminal that `state` gives a state
+/// for (by its name). Only the output: the ledger is not written.
+pub(crate) fn mark_states(v: &mut Value, state: impl Fn(&str) -> Option<crate::hc::Peer>) {
     let fix = |terms: Option<&mut Value>| {
         for t in terms.and_then(Value::as_array_mut).into_iter().flatten() {
-            if t["name"].as_str().is_some_and(|n| gone.contains(n)) {
-                t["status"] = json!(crate::hc::Peer::Gone.word());
+            if let Some(p) = t["name"].as_str().and_then(&state) {
+                t["status"] = json!(p.word());
             }
         }
     };
