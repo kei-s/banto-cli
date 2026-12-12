@@ -1,3 +1,5 @@
+Superseded by 20261212-sync-retry-delegation.md (only the statement under Unverified that `bnt sync` does not check the delegation again before its new tries; the rest stays)
+
 # bnt automerge enable tries again while GitHub has not caught up, with the retry of bnt sync
 
 Date: 2026-12-12. PR: #<n>
