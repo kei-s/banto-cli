@@ -2,7 +2,7 @@ Superseded by 20261212-enable-retry-shared.md (only the option "Retry in `bnt au
 
 # bnt sync tries again to turn auto-merge on while GitHub catches up with its push
 
-Date: 2026-12-12. PR: #<n>
+Date: 2026-12-12. PR: #169
 
 ## Context
 

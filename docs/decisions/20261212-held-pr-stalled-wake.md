@@ -1,6 +1,6 @@
 # Wake the banto when a ready held PR is not merged
 
-Date: 2026-12-12. PR: #<n>
+Date: 2026-12-12. PR: #170
 
 ## Context
 
