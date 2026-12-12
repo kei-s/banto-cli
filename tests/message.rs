@@ -932,7 +932,7 @@ fn unanswered_oldest_shows_id_and_posted_time() {
 /// The UI terminal (only BANTO_ROLE=ui; no BANTO_JOB, no HC_TERMINAL_ID).
 fn ui(s: &Sandbox) -> std::process::Command {
     let mut c = s.cmd();
-    c.env(banto_cli::names::env_var("ROLE"), "ui");
+    s.as_ui(&mut c);
     c
 }
 
@@ -1023,8 +1023,7 @@ fn ui_cannot_approve_or_allow_wait_even_from_banto_terminal() {
         assert_eq!(counts(&s), before, "{extra:?}");
         // the banto's terminal (same HC_TERMINAL_ID) with BANTO_ROLE=ui is the ui
         let o = run(
-            s.banto()
-                .env(banto_cli::names::env_var("ROLE"), "ui")
+            s.as_ui(&mut s.banto())
                 .args(["post", "answer", &qs])
                 .args(*extra),
             Some("A"),

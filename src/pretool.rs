@@ -51,7 +51,6 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
@@ -665,9 +664,11 @@ fn match_pid<T: Clone>(env: &Env, pids: &HashMap<u32, T>) -> Option<T> {
     let own = crate::agent::env_pid(crate::agent::running(env), env);
     match own.and_then(|p| pids.get(&p)) {
         Some(r) => Some(r.clone()),
-        None => ancestors(ANCESTOR_MAX)
-            .into_iter()
-            .find_map(|p| pids.get(&p).cloned()),
+        // when the processes cannot be read, nothing is found and the hook lets the command through
+        None => crate::sys::ancestors(ANCESTOR_MAX)?
+            .procs
+            .iter()
+            .find_map(|p| pids.get(&p.pid).cloned()),
     }
 }
 
@@ -770,42 +771,6 @@ fn live_verifies(env: &Env) -> Res<Vec<String>> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
     })
-}
-
-/// The pids of up to `max` levels above the hook's parent (empty when ps is not found or cannot be read; its place is
-/// [`crate::hook::tool_path`]).
-fn ancestors(max: usize) -> Vec<u32> {
-    let Some(mut ps) = crate::sys::tool("ps") else {
-        return Vec::new();
-    };
-    let Ok(o) = ps
-        .args(["-axo", "pid=,ppid="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !o.status.success() {
-        return Vec::new();
-    }
-    let parent: HashMap<u32, u32> = String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.split_whitespace();
-            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
-        })
-        .collect();
-    let mut out = Vec::new();
-    let mut pid = std::os::unix::process::parent_id();
-    while out.len() < max && pid > 1 {
-        out.push(pid);
-        match parent.get(&pid) {
-            Some(&p) => pid = p,
-            None => break,
-        }
-    }
-    out
 }
 
 /// The roles told apart by the approval gate (the nearer role: worker or reviewer > banto > lead; the same order as
@@ -2090,32 +2055,19 @@ fn role_assign_in(src: &str, var: &str, depth: usize) -> bool {
 }
 
 /// Whether the agent that called the hook is the banto or a role bnt starts (a lead, worker, reviewer, judge
-/// conversation and the like: an agent bound to a terminal of a job that has not ended). Matched the same way as
-/// [`find_worker`], by `CLAUDE_PID`, then the ancestors. False without a ledger.
+/// conversation and the like: [`context::agent_pids`]). Matched the same way as [`find_worker`], by `CLAUDE_PID`, then
+/// the ancestors. False without a ledger.
 fn is_banto_agent(env: &Env) -> Res<bool> {
     let root = env.state_root()?;
     let Some(mut l) = Ledger::open_existing(&root)? else {
         return Ok(false);
     };
     l.conn.busy_timeout(Duration::from_millis(BUSY_MS))?;
-    let pids = l.read(|tx| {
-        let mut m: HashMap<u32, ()> = HashMap::new();
-        if let Some(p) = context::banto_pid(tx)? {
-            m.insert(p, ());
-        }
-        let mut st = tx.prepare(
-            "SELECT m.value FROM terms t
-             JOIN meta m ON m.key = 'term_pid:' || t.name
-             JOIN jobs r ON r.name = t.job
-             WHERE r.state <> 'done'",
-        )?;
-        for v in st.query_map([], |r| r.get::<_, String>(0))? {
-            if let Ok(p) = v?.parse::<u32>() {
-                m.insert(p, ());
-            }
-        }
-        Ok(m)
-    })?;
+    let pids: HashMap<u32, ()> = l
+        .read(|tx| context::agent_pids(tx))?
+        .into_iter()
+        .map(|a| (a.pid, ()))
+        .collect();
     Ok(!pids.is_empty() && match_pid(env, &pids).is_some())
 }
 
