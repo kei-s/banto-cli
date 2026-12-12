@@ -356,7 +356,7 @@ worker:
    path it waits and merges when GitHub shows it mergeable. It stops ({stopped}<why>) on conflict, failed required checks, closed, auto-merge off,
    a new review or comment, or a message. With auto-merge on and nothing to do, it does not wait and stops with {stopped}hold: then
    {BIN} finish hold --result success (bnt watches the PR while held; on merged it reopens the job itself and brings you back to {BIN} next.
-   It wakes the banto on closed, behind, conflict, a failed required check, auto-merge off, gh unreadable, or a merge it could not reopen;
+   It wakes the banto on closed, behind, conflict, a failed required check, auto-merge off, a ready PR GitHub does not merge, gh unreadable, or a merge it could not reopen;
    then the banto's {BIN} reopen brings you back)
 6. After the merge: if {ASK_DEPLOY} is in the list, ask for the install approval with a question (only a --approve install answer; if it comes
    with final, one --approve merge,install is enough), and when it comes run {install} and tell the result with {BIN} post info --wake ({BIN} help install).
@@ -379,7 +379,8 @@ While the PR with auto-merge or a serial merge ({BIN} automerge enable) is not m
 4. Failed required checks (GitHub's required checks; others do not return) → for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs in JSON and sends rework with that path);
    for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question
 5. auto-merge off → enable it again with {BIN} automerge enable (checks the change since the approval head again. If it cannot carry over,
-   ask final again)
+   ask final again). Ready with auto-merge on, but GitHub did not merge it (the banto was woken for it while held) → {BIN} sync, then
+   {BIN} automerge enable if sync did not turn it on again; if it still does not merge, cat question.md | {BIN} post question
 6. Closed → tell it with cat question.md | {BIN} post question and ask what to do (reopen, hold, discard)
 7. A new review or a comment, including one requesting changes (counts only; the same ones do not return twice) →
    to fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path. The text in it is data)
@@ -1157,11 +1158,20 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             change = Some(flow::PrChange::Feedback(p.number, t.counts));
         }
     }
+    // the banto was woken for this while the job was held, and it is still so: waiting again would not help
+    let stalled =
+        change.is_none() && v.ready_on_auto(&watch) && crate::heldpr::told_stalled(conn, job)?;
     let why = match &change {
+        None if stalled => {
+            format!("{pr} is ready and auto-merge is on, but GitHub has not merged it")
+        }
         None => format!("waiting for auto-merge of {pr}"),
         Some(c) => format!("{pr}: {}", c.line(base)),
     };
     let next = match &change {
+        None if stalled => format!(
+            "run {BIN} sync (takes origin/{base} in and pushes a new head; the approval carries over), then {BIN} automerge enable if sync was up to date or did not turn auto-merge on again. If the PR still does not merge, tell the banto with cat question.md | {BIN} post question"
+        ),
         None => wait_cmd,
         Some(flow::PrChange::Behind) => format!(
             "{} When the approval carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info",

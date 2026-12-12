@@ -2437,13 +2437,31 @@ pub fn feedback_phrase(counts: &[(String, usize)]) -> String {
 }
 
 impl PrView {
+    /// Whether GitHub shows an open PR mergeable now ([`MERGEABLE_NOW`]): no required check failed, and none read before
+    /// for this head is missing now ([`mark_missing`]; GitHub shows CLEAN for a moment after a rerun of one).
+    fn mergeable_now(&self) -> bool {
+        self.state == PrState::Open
+            && MERGEABLE_NOW.contains(&self.merge_state.as_str())
+            && self.required_failed.is_empty()
+            && self.required_missing.is_empty()
+    }
+
+    /// Whether only GitHub's own merge is missing: auto-merge is on and the PR is mergeable now. [`PrView::change_in`]
+    /// gives no change for it (one read cannot tell a stall); the held-PR watch counts how long it lasts
+    /// (`heldpr::STALLED`).
+    pub fn ready_on_auto(&self, w: &Watch) -> bool {
+        match w {
+            Watch::Auto => self.auto_merge == Some(true) && self.mergeable_now(),
+            Watch::Off | Watch::Serial => false,
+        }
+    }
+
     /// The one judgment of a PR wait (`bnt wait --pr`, the merge-wait of `bnt next`, the held-PR wake and the serial
     /// merge): a change the lead acts on for the way of waiting `w`, or None (keep waiting). It uses only what GitHub
     /// shows; bnt keeps no rules of its own about checks, reviews or being up to date. Order: merged or closed →
     /// conflict (DIRTY) → behind (BEHIND) → a failed or cancelled required check ([`PrView::required_failed`]) → on
     /// auto-merge, auto-merge off (autoMergeRequest null on an open PR; a merged PR keeps it, so after merged); on a
-    /// serial wait, [`PrChange::Ready`] when an open PR is mergeable now ([`MERGEABLE_NOW`]) and no required check read
-    /// before for this head is missing now ([`mark_missing`]; GitHub shows CLEAN for a moment after a rerun of one).
+    /// serial wait, [`PrChange::Ready`] when the PR is mergeable now ([`PrView::mergeable_now`]).
     /// Anything else (BLOCKED, UNKNOWN, CLEAN on auto-merge, a failed check that is not required) is no change. New reviews and comments need
     /// the ledger (pr-seen), so the caller looks at them with [`PrView::new_feedback`].
     pub fn change_in(&self, w: &Watch) -> Option<PrChange> {
@@ -2463,13 +2481,7 @@ impl PrView {
         let open = self.state == PrState::Open;
         match w {
             Watch::Auto if open && self.auto_merge == Some(false) => Some(PrChange::AutoOff),
-            Watch::Serial
-                if open
-                    && MERGEABLE_NOW.contains(&self.merge_state.as_str())
-                    && self.required_missing.is_empty() =>
-            {
-                Some(PrChange::Ready)
-            }
+            Watch::Serial if self.mergeable_now() => Some(PrChange::Ready),
             Watch::Off | Watch::Auto | Watch::Serial => None,
         }
     }

@@ -3024,6 +3024,151 @@ fn watch_wakes_for_a_merged_held_job_that_reopen_refuses() {
     assert_eq!(s.state(JOB), "held");
 }
 
+/// Writes what the fake gh answers for the open PR 7 with auto-merge on
+fn open_pr(s: &Sandbox, merge_state: &str) {
+    std::fs::write(
+        s.dir.join("gh/pr-7.json"),
+        json!({"state": "OPEN", "mergeStateStatus": merge_state, "autoMergeRequest": {},
+               "headRefOid": HELD_HEAD, "statusCheckRollup": []})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A watcher that reads the held PRs every 100 ms, with a "minute" of `minute_ms`
+fn held_watcher(s: &Sandbox, gh: &std::path::Path, minute_ms: u64) -> Bg {
+    let mut c = watch_cmd(s, BANTO_TERM);
+    c.env(names::env_var("WATCH_TICK_MS"), "100")
+        .env(
+            names::env_var(names::WATCH_MINUTE_MS_VAR),
+            minute_ms.to_string(),
+        )
+        .env(names::env_var("GH_BIN"), gh);
+    Bg::spawn(&mut c, &watch_input(BANTO_SID, "Stop", None))
+}
+
+/// The watcher reads PR 7 three more times and does not wake
+fn quiet_over_reads(s: &Sandbox, w: &mut Bg, why: &str) {
+    let seen = s.gh_pr_views(7);
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s.gh_pr_views(7) >= seen + 3),
+        "{why}: the watcher reads the PR on its ticks"
+    );
+    if let Some(o) = w.wait_for(Duration::from_millis(QUIET_AFTER_LISTEN_MS)) {
+        panic!("{why}: the watcher ended (exit {}): {}", o.code, o.stderr);
+    }
+}
+
+fn wakes_to_reopen(w: &mut Bg, why: &str) {
+    let o = w
+        .wait_for(Duration::from_secs(10))
+        .unwrap_or_else(|| panic!("{why}: no wake"));
+    assert_eq!(o.code, 2, "{why}: {}", o.stderr);
+    assert!(
+        o.stderr.contains(&format!("reopen {JOB}")),
+        "{why}: {}",
+        o.stderr
+    );
+}
+
+/// The reasons the banto was woken for about the PR of the job, oldest first
+fn held_wake_reasons(s: &Sandbox) -> Vec<String> {
+    let db = s.db();
+    let mut st = db
+        .prepare(
+            "SELECT json_extract(data, '$.reason') FROM events
+              WHERE job=?1 AND json_extract(data, '$.op')='held-pr-wake' ORDER BY seq",
+        )
+        .unwrap();
+    st.query_map([JOB], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The hold the job is in (the seq of its last transition)
+fn held_round(s: &Sandbox) -> i64 {
+    s.db()
+        .query_row(
+            "SELECT max(seq) FROM events WHERE job=?1 AND ev='transition'",
+            [JOB],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// What the reader keeps after it read the PR ready from `from` to `to` minutes ago in the hold `round`
+fn seed_ready(s: &Sandbox, from: i64, to: i64, round: i64) {
+    let now = banto_cli::timefmt::now_ms();
+    let row = json!({JOB: {"read_at": now - to * 60_000,
+                           "ready": {"since": now - from * 60_000, "round": round}}});
+    s.db()
+        .execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)",
+            [names::HELD_PR_META, &row.to_string()],
+        )
+        .unwrap();
+}
+
+/// A held job whose PR stays ready (CLEAN, auto-merge on) past the limit and is not merged: the banto is woken once, not
+/// again while the PR stays ready, and again when the PR stopped being ready and then stalls once more
+#[test]
+fn watch_wakes_once_per_stall_of_a_ready_held_pr() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    open_pr(&s, "CLEAN");
+    wakes_to_reopen(&mut held_watcher(&s, &gh, 1), "the PR stalled");
+    let mut w = held_watcher(&s, &gh, 1);
+    quiet_over_reads(&s, &mut w, "the same stall");
+    open_pr(&s, "BLOCKED");
+    quiet_over_reads(&s, &mut w, "the PR is blocked again");
+    open_pr(&s, "CLEAN");
+    wakes_to_reopen(&mut w, "a second stall");
+    assert_eq!(held_wake_reasons(&s), ["stalled", "stalled"]);
+}
+
+/// The same time with the PR BLOCKED is a normal wait
+#[test]
+fn watch_stays_quiet_for_a_blocked_held_pr_past_the_stall_limit() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    open_pr(&s, "BLOCKED");
+    quiet_over_reads(&s, &mut held_watcher(&s, &gh, 1), "BLOCKED");
+}
+
+/// Reads that fail do not make a stall, and do not end the run of ready reads before them: the next ready read counts
+/// from its start. Here the PR was ready from 11 to 5 minutes ago, with the real minute
+#[test]
+fn failed_reads_neither_make_nor_clear_a_stall() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    seed_ready(&s, 11, 5, held_round(&s));
+    let mut w = held_watcher(&s, &gh, 60_000);
+    quiet_over_reads(&s, &mut w, "gh cannot read the PR");
+    open_pr(&s, "CLEAN");
+    wakes_to_reopen(&mut w, "read ready again");
+    assert_eq!(held_wake_reasons(&s), ["stalled"]);
+}
+
+/// Ready reads of an earlier hold do not count in a new one (the lead may have pushed in between)
+#[test]
+fn a_stall_counts_from_the_current_hold() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    seed_ready(&s, 60, 30, held_round(&s));
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    open_pr(&s, "CLEAN");
+    quiet_over_reads(&s, &mut held_watcher(&s, &gh, 60_000), "a new hold");
+}
+
 // ---- the terminal watcher and the SDK tick wake for the same reasons -----------------------------------------
 
 const SDK_TERM: &str = "term-sdk-1";
