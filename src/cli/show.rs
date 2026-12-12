@@ -6,6 +6,7 @@ use crate::ctx::{Args, no_args, open, open_ctx};
 use crate::deliver;
 use crate::env::{Env, HC_TERMINAL_VAR};
 use crate::error::{Fail, Res};
+use crate::follow::{HcLook, HcSeen};
 use crate::hint;
 use crate::ledger::Ledger;
 use crate::message::{self};
@@ -254,14 +255,186 @@ fn scan_lost(l: &mut Ledger, env: &Env) -> crate::sdk::LostScan {
     r
 }
 
+/// What one read of the state gives, for the text and the JSON of status alike.
+struct Gathered {
+    summary: report::Summary,
+    paused: Option<crate::pause::Paused>,
+    backlog: crate::backlog::Counts,
+    gate_waits: Vec<crate::loadgate::GateWait>,
+    watcher: crate::hook::WatcherState,
+    alarms: Vec<crate::alarm::Alarm>,
+    /// what hc said (nothing with --no-hc)
+    hc: HcSeen,
+    /// the JSON of the ledger part (None for the text)
+    json: Option<serde_json::Value>,
+}
+
+/// What a status shows.
+struct StatusQuery {
+    /// build the JSON (None: the text)
+    json: Option<crate::jsonout::StatusOpts>,
+    /// a lead or a worker sees only its own job
+    only: Option<String>,
+    /// role ui asks (its read mark is written)
+    ui: bool,
+}
+
+/// The time per section (timing_ms of status --json), to see where a slow status spent its time.
+struct Laps {
+    start: std::time::Instant,
+    last: std::time::Instant,
+    ms: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Laps {
+    fn start() -> Laps {
+        let now = std::time::Instant::now();
+        Laps {
+            start: now,
+            last: now,
+            ms: serde_json::Map::new(),
+        }
+    }
+
+    fn lap(&mut self, k: &str) {
+        let now = std::time::Instant::now();
+        self.ms
+            .insert(k.into(), serde_json::json!(ms_of(now - self.last)));
+        self.last = now;
+    }
+
+    fn total(mut self) -> serde_json::Value {
+        self.ms.insert(
+            "total".into(),
+            serde_json::json!(ms_of(self.start.elapsed())),
+        );
+        serde_json::Value::Object(self.ms)
+    }
+}
+
+/// Reads everything a status shows.
+fn gather(
+    l: &mut Ledger,
+    env: &Env,
+    q: &StatusQuery,
+    look: HcLook,
+    laps: &mut Laps,
+) -> Res<Gathered> {
+    let only = q.only.as_deref();
+    let root = l.root.clone();
+    // when the screen (role ui) read it: a file under the root, not the ledger; the banto's status reads it for ui-stale
+    if q.ui {
+        crate::alarm::mark_ui_seen(&root);
+    }
+    // the alarms, before reading (this is also where conversations whose Agent SDK host died become lost); always for the
+    // whole ledger, even when the role narrows the rest
+    let lost = scan_lost(l, env);
+    laps.lap("sdk");
+    let alarms = crate::alarm::collect(l, env, &lost);
+    laps.lap("alarms");
+    // terms[].status of the JSON: a terminal that hc says has finished is not shown with an old state from the ledger
+    // (the ledger is not written). The text status does not show terminal states, so it does not call hc. With --no-hc, as
+    // the ledger says
+    let gone = match look {
+        HcLook::Ask if q.json.is_some() => deliver::gone_terms(l, env, None, only),
+        HcLook::Ask | HcLook::Skip => Default::default(),
+        HcLook::Keep(seen) => seen.gone.clone(),
+    };
+    laps.lap("hc");
+    let (done_limit, done_since) = match q.json {
+        Some(o) if o.all => (crate::jsonout::DONE_LIMIT, o.done_since),
+        _ => (0, None),
+    };
+    // the banto's turn state when no watcher runs (one hc get, only then; none with --no-hc)
+    let watcher_hc = match look {
+        HcLook::Skip => None,
+        HcLook::Ask | HcLook::Keep(_) => crate::hc::hc_path(env).ok(),
+    };
+    let (summary, paused, json, backlog, gate_waits, watcher) = l.read(|tx| {
+        let paused = crate::pause::get(tx)?;
+        let watcher = crate::hook::watcher_state(tx, &root, watcher_hc.as_deref())?;
+        // moves refused at a gate and not run again yet
+        let gate_waits = crate::loadgate::pending_refusals(tx, only)?;
+        let backlog = crate::backlog::counts(tx)?;
+        let s = report::summary_scoped(tx, only, done_limit, done_since)?;
+        let v = match q.json {
+            Some(opts) => {
+                let mut v = crate::jsonout::status(tx, &root, &s, opts)?;
+                // the owners of the conversations
+                v["convs"] = crate::sdk::convs_json(tx, only, &lost.unwritten)?;
+                Some(v)
+            }
+            None => None,
+        };
+        Ok((s, paused, v, backlog, gate_waits, watcher))
+    })?;
+    laps.lap("summary");
+    // workers and reviewers left behind (banto only; None without a warning when hc does not answer; with --no-hc hc is
+    // not called)
+    let strays = match look {
+        HcLook::Ask if only.is_none() => crate::workers::find_strays(l, env),
+        HcLook::Ask | HcLook::Skip => None,
+        HcLook::Keep(seen) => seen.strays.clone(),
+    };
+    laps.lap("strays");
+    Ok(Gathered {
+        summary,
+        paused,
+        backlog,
+        gate_waits,
+        watcher,
+        alarms,
+        hc: HcSeen { gone, strays },
+        json,
+    })
+}
+
+/// The JSON of one status (`status --json` prints it once, `--follow` each time it changes), and what hc said for it.
+fn status_json(
+    l: &mut Ledger,
+    env: &Env,
+    q: &StatusQuery,
+    look: HcLook,
+    mut laps: Laps,
+) -> Res<(serde_json::Value, HcSeen)> {
+    let g = gather(l, env, q, look, &mut laps)?;
+    let mut v = g.json.unwrap_or_default();
+    crate::jsonout::mark_gone(&mut v, &g.hc.gone);
+    v["hc_skipped"] = serde_json::json!(matches!(look, HcLook::Skip));
+    // the terminal banto's watcher: {"state": "running" | "in-turn" | "not-applicable"} or {"state": "down", "why": ...}
+    v["banto_watcher"] = serde_json::to_value(g.watcher)?;
+    // the number of open backlog items
+    v["backlog"] = g.backlog.json();
+    v["stray_workers"] = serde_json::to_value(&g.hc.strays)?;
+    // the alarms ([] when there are none)
+    v["alarms"] = serde_json::to_value(&g.alarms)?;
+    // the VERIFY slot queue, in order
+    v["verify_queue"] = crate::slotq::status_json(&l.root)?;
+    // gate waits, oldest first
+    v["gate_waits"] = serde_json::to_value(&g.gate_waits)?;
+    laps.lap("slots");
+    // Nothing reads declares.exclusive any more; the key stays []. Drop it at the next JSON version bump.
+    v["exclusive"] = serde_json::json!([]);
+    // ms per section; a rough guide that does not include writing the output
+    v["timing_ms"] = laps.total();
+    Ok((v, g.hc))
+}
+
 pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} status [--brief] [--json [--all [--done-since <ms>]] [--with-body]] [--no-hc]"
+        "{BIN} status [--brief] [--json [--follow] [--all [--done-since <ms>]] [--with-body]] [--no-hc]"
     );
     let a = Args::parse(
         rest,
         &["done-since"],
-        &["brief", "json", "all", "no-hc", "with-body"],
+        &[
+            "brief",
+            "json",
+            "all",
+            "no-hc",
+            "with-body",
+            names::FOLLOW_FLAG,
+        ],
         &usage,
     )?;
     no_args(&a.pos, &usage)?;
@@ -270,6 +443,10 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     }
     if a.has("with-body") && !a.has("json") {
         return Err(Fail::usage("--with-body goes with --json", usage));
+    }
+    let follow = a.has(names::FOLLOW_FLAG);
+    if follow && !a.has("json") {
+        return Err(Fail::usage("--follow goes with --json", usage));
     }
     let done_since = match a.val("done-since") {
         None => None,
@@ -283,112 +460,44 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
             )
         })?),
     };
-    let json = a.has("json");
-    let all = a.has("all");
-    let opts = crate::jsonout::StatusOpts {
-        all,
-        with_body: a.has("with-body"),
-        done_since,
+    let look = if a.has("no-hc") {
+        HcLook::Skip
+    } else {
+        HcLook::Ask
     };
-    let no_hc = a.has("no-hc");
-    // time per section (timing_ms of status --json), to see where a slow status spent its time
-    let t0 = std::time::Instant::now();
-    let mut timing = serde_json::Map::new();
-    let mut lap = {
-        let mut last = t0;
-        move |m: &mut serde_json::Map<String, serde_json::Value>, k: &str| {
-            let now = std::time::Instant::now();
-            m.insert(k.into(), serde_json::json!(ms_of(now - last)));
-            last = now;
-        }
-    };
+    let mut laps = Laps::start();
     let (mut l, ctx) = open_ctx(env)?;
-    lap(&mut timing, "open");
-    // a lead or a worker sees only its own job
-    let only = match &ctx.role {
-        Some(Role::Banto) | None => None,
-        Some(_) => ctx.job.clone(),
+    laps.lap("open");
+    let q = StatusQuery {
+        json: a.has("json").then(|| crate::jsonout::StatusOpts {
+            all: a.has("all"),
+            with_body: a.has("with-body"),
+            done_since,
+        }),
+        only: match &ctx.role {
+            Some(Role::Banto) | None => None,
+            Some(_) => ctx.job.clone(),
+        },
+        ui: ctx.role == Some(Role::Ui),
     };
-    let root = l.root.clone();
-    // when the screen (role ui) read it: a file under the root, not the ledger; the banto's status reads it for ui-stale
-    if ctx.role == Some(Role::Ui) {
-        crate::alarm::mark_ui_seen(&root);
+    if follow {
+        return crate::follow::run(&mut l, env, look, q.only.as_deref(), |l, look| {
+            let mut laps = Laps::start();
+            laps.lap("open");
+            status_json(l, env, &q, look, laps)
+        });
     }
-    // the alarms, before reading (this is also where conversations whose Agent SDK host died become lost); always for the
-    // whole ledger, even when the role narrows the rest
-    let lost = scan_lost(&mut l, env);
-    lap(&mut timing, "sdk");
-    let alarms = crate::alarm::collect(&mut l, env, &lost);
-    lap(&mut timing, "alarms");
-    // terms[].status of the JSON: a terminal that hc says has finished is not shown with an old state from the ledger
-    // (the ledger is not written). The text status does not show terminal states, so it does not call hc. With --no-hc, as
-    // the ledger says
-    let gone = if json && !no_hc {
-        deliver::gone_terms(&mut l, env, None, only.as_deref())
-    } else {
-        Default::default()
-    };
-    lap(&mut timing, "hc");
-    let done_limit = if all { crate::jsonout::DONE_LIMIT } else { 0 };
-    // the banto's turn state when no watcher runs (one hc get, only then; none with --no-hc)
-    let watcher_hc = if no_hc {
-        None
-    } else {
-        crate::hc::hc_path(env).ok()
-    };
-    let (s, paused, mut v, backlog, gate_waits, watcher) = l.read(|tx| {
-        let paused = crate::pause::get(tx)?;
-        let watcher = crate::hook::watcher_state(tx, &root, watcher_hc.as_deref())?;
-        // moves refused at a gate and not run again yet
-        let gate_waits = crate::loadgate::pending_refusals(tx, only.as_deref())?;
-        let backlog = crate::backlog::counts(tx)?;
-        let s = report::summary_scoped(tx, only.as_deref(), done_limit, done_since)?;
-        let v = if json {
-            let mut v = crate::jsonout::status(tx, &root, &s, opts)?;
-            // the owners of the conversations
-            v["convs"] = crate::sdk::convs_json(tx, only.as_deref(), &lost.unwritten)?;
-            Some(v)
-        } else {
-            None
-        };
-        Ok((s, paused, v, backlog, gate_waits, watcher))
-    })?;
-    lap(&mut timing, "summary");
-    // workers and reviewers left behind (banto only; None without a warning when hc does not answer; with --no-hc hc is
-    // not called)
-    let strays = if only.is_none() && !no_hc {
-        crate::workers::find_strays(&mut l, env)
-    } else {
-        None
-    };
-    lap(&mut timing, "strays");
-    if let Some(v) = v.as_mut() {
-        crate::jsonout::mark_gone(v, &gone);
-        v["hc_skipped"] = serde_json::json!(no_hc);
-        // the terminal banto's watcher: {"state": "running" | "in-turn" | "not-applicable"} or {"state": "down", "why": ...}
-        v["banto_watcher"] = serde_json::to_value(watcher)?;
-        // the number of open backlog items
-        v["backlog"] = backlog.json();
-        v["stray_workers"] = serde_json::to_value(&strays)?;
-        // the alarms ([] when there are none)
-        v["alarms"] = serde_json::to_value(&alarms)?;
-        // the VERIFY slot queue, in order
-        v["verify_queue"] = crate::slotq::status_json(&root)?;
-        // gate waits, oldest first
-        v["gate_waits"] = serde_json::to_value(&gate_waits)?;
-        lap(&mut timing, "slots");
-        // Nothing reads declares.exclusive any more; the key stays []. Drop it at the next JSON version bump.
-        v["exclusive"] = serde_json::json!([]);
-        // ms per section; a rough guide that does not include writing the output
-        timing.insert("total".into(), serde_json::json!(ms_of(t0.elapsed())));
-        v["timing_ms"] = serde_json::Value::Object(timing);
+    if q.json.is_some() {
+        let (v, _) = status_json(&mut l, env, &q, look, laps)?;
         println!("{}", serde_json::to_string(&v)?);
         return Ok(());
     }
-    print!("{}", report::render_status(&s, a.has("brief")));
+    let g = gather(&mut l, env, &q, look, &mut laps)?;
+    let root = l.root.clone();
+    print!("{}", report::render_status(&g.summary, a.has("brief")));
     // a registration problem (banto_watch) has its own line and fix
-    if let crate::hook::WatcherState::Down(why) = watcher
-        && s.banto_watch.is_none()
+    if let crate::hook::WatcherState::Down(why) = g.watcher
+        && g.summary.banto_watch.is_none()
     {
         println!("{}", why.line());
     }
@@ -399,19 +508,19 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
     for line in crate::slotq::status_lines(&root)? {
         println!("{line}");
     }
-    for w in &gate_waits {
+    for w in &g.gate_waits {
         println!("{}", w.line());
     }
-    if let Some(line) = backlog.line() {
+    if let Some(line) = g.backlog.line() {
         println!("{line}");
     }
-    if let Some(p) = &paused {
+    if let Some(p) = &g.paused {
         println!(
             "{}. {BIN} start is refused (lift it with {BIN} resume)",
             p.label(timefmt::now_ms())
         );
     }
-    if let Some(st) = strays.as_ref().filter(|v| !v.is_empty()) {
+    if let Some(st) = g.hc.strays.as_ref().filter(|v| !v.is_empty()) {
         println!(
             "Stray workers: {} (terminal still live after the job closed. Cleanup: {BIN} cleanup --stray)",
             st.len()
@@ -427,7 +536,7 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
             );
         }
     }
-    for line in crate::alarm::lines(&alarms) {
+    for line in crate::alarm::lines(&g.alarms) {
         println!("{line}");
     }
     println!("{}{BIN} show <job> for details of one", names::NEXT_MARK);
