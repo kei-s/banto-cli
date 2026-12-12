@@ -1,14 +1,17 @@
 #!/bin/sh
-# Time how long a message takes to reach a lead that waits for it in `bnt wait`, and print the median and the 90th
-# percentile. Not run in CI (times depend on the machine); run it before and after a change with the same build kind.
+# Time how long a message takes to reach a lead that waits for it in `bnt wait` (and the like), and print the median and
+# the 90th and 95th percentiles. Not run in CI (times depend on the machine); run it before and after a change with the same build kind.
 # Usage: scripts/latency <bnt binary> [runs (default 20)]
 #   L1: the banto's `bnt post request` -> the lead's `bnt wait` returns
 #   L2: a bound worker's `bnt report` -> the lead's `bnt wait` returns
 #   L4: the lead's `bnt post question` to the banto -> the banto's watcher (`bnt hook watch`) ends with exit 2
 #   L5: the banto's `bnt post request` -> the lead's `bnt land`, which watches the integration verify, returns
 #   L6: a worker's terminal state changes (working -> idle) in hc -> the lead's `bnt wait --worker` returns
+#   L7: a ledger write by another bnt process (`bnt pause`, `bnt resume`) ends -> the status line of `bnt status --json
+#       --all --no-hc --with-body --follow` is read. Also the CPU seconds that the follow uses in 60 s without a change
 # Prints one line per run (the post or report itself, and post to return, in ms), then for L1, L2, L4, L5 and L6 the
-# median and the 90th percentile of "post to return" (for L6: the change to the return; its post_ms is 0). Exit 0, or 2 on a usage error or when bnt fails.
+# median and the percentiles of "post to return" (for L6: the change to the return; its post_ms is 0). For L7 a run prints
+# the time of the write itself and the times from its start and from its end to the line. Exit 0, or 2 on a usage error or when bnt fails.
 # - Each run uses a throwaway HOME and BANTO_ROOT (removed at the end). No terminal host: the delivery sees the wait
 #   lock and leaves the message to the wait (deliveries result `waiting`), so no real terminal or service is touched
 # - The wait starts first; the post goes 0.3 s after the wait's ready mark (BANTO_DEV_WAIT_READY), so that the wait is in
@@ -25,6 +28,9 @@
 #   (default poll) starts on working; 0.3 s after its ready mark the state file becomes idle and the event line (only
 #   the address, as hc gives it) goes into the push file at once. A wait that polls hc get returns at its next poll;
 #   one that reads hc events returns on the line
+# - L7 runs one follow for all its runs, on a ledger with 200 done jobs and 80,000 notes, so that a status takes about as
+#   long as on a ledger in daily use (its timing_ms.total is printed). The write is over before its process ends, so the
+#   time from the end can be below 0. Needs sqlite3
 set -eu
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
   echo "Usage: scripts/latency <bnt binary> [runs]" >&2
@@ -325,12 +331,77 @@ l6() {
   echo "0 $(($(cat "${dir}/end") - t0))"
 }
 
-# The median and the 90th percentile (nearest rank) of the numbers in file $1
+# Prints the CPU seconds that process $1 used so far
+cpu_s() { ps -o time= -p "$1" | awk '{ n = split($1, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]; printf "%.2f\n", s }'; }
+
+# Waits until the reader of L7 saw a status line after line $1 with paused = $2 (0 or 1), and prints the time of that line
+l7_line() {
+  n=0
+  while :; do
+    at=$(awk -v from="$1" -v want="$2" 'NR > from && $2 == want { print $1; exit }' "${dir}/lines")
+    [ -z "${at}" ] || break
+    n=$((n + 1))
+    if [ "${n}" -gt 1500 ]; then
+      echo "the follow printed no line for the write:" >&2
+      cat "${dir}/follow.err" >&2
+      exit 2
+    fi
+    nap 0.02
+  done
+  echo "${at}"
+}
+
+# All L7 runs: prints one line per run and fills ${tmp}/l7 (from the end of the write) and ${tmp}/l7s (from its start)
+l7() {
+  setup
+  sqlite3 "${dir}/root/banto.db" "
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+    INSERT INTO jobs(name, short, theme, project, kind, model, state, result, created_at, closed_at)
+      SELECT printf('20261001-old-%d', i), printf('old%d', i), 'old', 'demo', 'scratch', 'm', 'done', 'success', i, i FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80000)
+    INSERT INTO events(at, job, actor, ev, data)
+      SELECT i, printf('20261001-old-%d', i % 200 + 1), 'lead', 'note', '{\"op\":\"verify-start\",\"task\":\"t1\"}' FROM n;"
+  : >"${dir}/lines"
+  mkfifo "${dir}/pipe"
+  perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } next unless /"stream":"status"/;
+    printf "%d %d %s\n", time * 1000, /"paused":null/ ? 0 : 1, /"total":(\d+)/' <"${dir}/pipe" >"${dir}/lines" &
+  # exec, so that the pid is bnt itself and not a shell around it
+  (
+    exec env -i HOME="${dir}/home" TZ=Asia/Tokyo PATH=/usr/bin:/bin BANTO_ROOT="${dir}/root" BANTO_ROLE=ui \
+      "${bnt}" status --json --all --no-hc --with-body --follow >"${dir}/pipe" 2>"${dir}/follow.err"
+  ) &
+  wpid=$!
+  l7_line 0 0 >/dev/null
+  nap 1
+  c0=$(cpu_s "${wpid}")
+  nap 60
+  c1=$(cpu_s "${wpid}")
+  idle=$(echo "${c0} ${c1}" | awk '{ printf "%.2f", $2 - $1 }')
+  i=1
+  while [ "${i}" -le "${runs}" ]; do
+    from=$(wc -l <"${dir}/lines")
+    if [ $((i % 2)) -eq 1 ]; then cmd=pause want=1; else cmd=resume want=0; fi
+    t0=$(ms)
+    sb BANTO_ROLE=ui "${bnt}" "${cmd}" >"${dir}/post.out" 2>&1 || true
+    t1=$(ms)
+    at=$(l7_line "${from}" "${want}")
+    echo "l7 run ${i}: write_ms $((t1 - t0)) write_start_to_line_ms $((at - t0)) write_end_to_line_ms $((at - t1))"
+    echo "$((at - t0))" >>"${tmp}/l7s"
+    echo "$((at - t1))" >>"${tmp}/l7"
+    nap "0.3$((i % 10))"
+    i=$((i + 1))
+  done
+  build=$(tail -n 1 "${dir}/lines" | awk '{ print $3 }')
+  kill "${wpid}"
+  wait "${wpid}" || true
+  wpid=""
+}
+
+# The median and the 90th and 95th percentiles (nearest rank) of the numbers in file $1
 stats() {
   sort -n "$1" | awk '{ v[NR] = $1 } END {
     m = (NR % 2) ? v[(NR + 1) / 2] : int((v[NR / 2] + v[NR / 2 + 1]) / 2)
-    r = int((NR * 9 + 9) / 10)
-    printf "median_ms %d p90_ms %d (n=%d)\n", m, v[r], NR
+    printf "median_ms %d p90_ms %d p95_ms %d (n=%d)\n", m, v[int((NR * 90 + 99) / 100)], v[int((NR * 95 + 99) / 100)], NR
   }'
 }
 
@@ -349,3 +420,9 @@ echo "L2 (worker report -> lead wait returns): $(stats "${tmp}/l2")"
 echo "L4 (question to the banto -> watcher exit 2): $(stats "${tmp}/l4")"
 echo "L5 (banto request -> land returns, integration verify running): $(stats "${tmp}/l5")"
 echo "L6 (worker terminal state change -> lead wait --worker returns): $(stats "${tmp}/l6")"
+: >"${tmp}/l7"
+: >"${tmp}/l7s"
+l7
+echo "L7 (ledger write ends -> status line of the follow is read): $(stats "${tmp}/l7")"
+echo "L7 (ledger write starts -> status line of the follow is read): $(stats "${tmp}/l7s")"
+echo "L7 follow: cpu_s ${idle} in 60 s idle; the last status took ${build} ms"

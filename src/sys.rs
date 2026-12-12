@@ -1,11 +1,13 @@
 //! Thin OS helpers shared by several modules: whether a pid or a process group is alive, a file's mtime, where an
 //! outside tool (ps) is, the flock files under `locks/` (open, try, retry, and remove when nobody holds it), starting
-//! bnt itself as a detached child, and starting and stopping a child in its own session.
+//! bnt itself as a detached child, starting and stopping a child in its own session, the stop signals of a command that
+//! has a child, and a wait for writes to a file.
 
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::env::Env;
@@ -34,6 +36,112 @@ pub fn group_alive(pgid: u32) -> bool {
     match libc::pid_t::try_from(pgid) {
         Ok(p) if p > 0 => signal0(-p),
         _ => false,
+    }
+}
+
+/// A TERM, INT or HUP came after [`catch_stop_signals`].
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+/// From now on TERM, INT and HUP only set the mark that [`stop_requested`] reads, so a command that has a child can
+/// stop it before it ends. Without SA_RESTART, so a write that waits for its reader returns too.
+pub fn catch_stop_signals() {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the zeroed sigaction is valid (empty mask, no flags), and the handler only stores an atomic
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_stop_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            libc::sigaction(sig, &raw const sa, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Whether a signal of [`catch_stop_signals`] came.
+pub fn stop_requested() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
+/// Wakes on writes to one file (kqueue). The file stays open while this lives, so never use it for a file whose fcntl
+/// locks this process holds (closing any fd of a file drops them; the WAL of SQLite has none).
+pub struct WriteWatch {
+    #[cfg(target_vendor = "apple")]
+    kq: std::os::fd::OwnedFd,
+    #[cfg(target_vendor = "apple")]
+    _file: File,
+}
+
+#[cfg(target_vendor = "apple")]
+impl WriteWatch {
+    pub fn new(p: &Path) -> std::io::Result<WriteWatch> {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        let file = File::open(p)?;
+        // SAFETY: kqueue takes no argument and returns a new fd or -1
+        let fd = unsafe { libc::kqueue() };
+        if fd == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: fd is a new fd that nothing else owns
+        let kq = unsafe { OwnedFd::from_raw_fd(fd) };
+        let want = libc::kevent {
+            ident: file.as_raw_fd().unsigned_abs() as usize,
+            filter: libc::EVFILT_VNODE,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: libc::NOTE_WRITE | libc::NOTE_EXTEND,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one change to read and no room for events
+        let n = unsafe {
+            libc::kevent(
+                kq.as_raw_fd(),
+                &raw const want,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
+        if n == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(WriteWatch { kq, _file: file })
+    }
+
+    /// Waits up to `max`. True when the file was written since the last call; false after `max` or on a signal.
+    pub fn wait(&self, max: Duration) -> bool {
+        use std::os::fd::AsRawFd as _;
+        let limit = libc::timespec {
+            tv_sec: libc::time_t::try_from(max.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::from(max.subsec_nanos().cast_signed()),
+        };
+        // SAFETY: an all-zero kevent is valid, and the call writes at most the one event it has room for
+        unsafe {
+            let mut got: libc::kevent = std::mem::zeroed();
+            libc::kevent(
+                self.kq.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &raw mut got,
+                1,
+                &raw const limit,
+            ) > 0
+        }
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+impl WriteWatch {
+    /// There is no kqueue here: the caller polls.
+    pub fn new(_: &Path) -> std::io::Result<WriteWatch> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn wait(&self, max: Duration) -> bool {
+        std::thread::sleep(max);
+        false
     }
 }
 
