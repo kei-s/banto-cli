@@ -1,6 +1,6 @@
 # bnt sync checks the delegation again before it tries again to turn auto-merge on
 
-Date: 2026-12-12. PR: #<n>
+Date: 2026-12-12. PR: #172
 
 ## Context
 

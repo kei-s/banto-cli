@@ -1,6 +1,6 @@
 # An agent does not act as the screen
 
-Date: 2026-12-12. PR: #<n>
+Date: 2026-12-12. PR: #173
 
 ## Context
 
