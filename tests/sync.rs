@@ -416,11 +416,6 @@ fn sync_enable_error_with_auto_on_records_it() {
     assert_eq!(ev["head"], head.as_str(), "{ev}");
 }
 
-/// What gh says when GitHub has not caught up with the push of sync yet (the texts of real runs)
-const HEAD_MISMATCH: &str = "GraphQL: Failed to add PR #7: expected head oid does not match the current head oid (enablePullRequestAutoMerge)";
-const BASE_MODIFIED: &str =
-    "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)";
-
 impl Repo {
     /// Under auto-merge and behind the base; the next enables fail once for each of `errors`. Returns the approval
     fn behind_with_enable_errors(&self, errors: &[&str]) -> i64 {
@@ -438,25 +433,11 @@ impl Repo {
             .unwrap()
     }
 
-    /// How many times gh was asked to turn auto-merge on at `head` (and never at another head)
-    fn enables(&self, head: &str) -> usize {
-        let calls = self.gh_calls();
-        let auto: Vec<_> = calls.iter().filter(|c| c.contains(" --auto ")).collect();
-        let want = format!("pr merge 7 --auto --match-head-commit {head} --squash");
-        assert!(auto.iter().all(|c| **c == want), "{auto:?}");
-        auto.len()
-    }
-
     /// Runs sync, and `c` while its first (failing) enable is under way
     fn sync_with(&self, c: &mut Command) -> Out {
-        let max = std::time::Duration::from_secs(30);
-        self.gh_file("merge-auto-hold", "");
-        let mut sync = Bg::spawn(self.lead().args(["sync"]), "");
-        let held = self.s.dir.join("merge-auto-held");
-        assert!(self.s.wait_until(max, || held.exists()), "no enable");
-        run(c, None).ok();
-        std::fs::remove_file(self.s.dir.join("gh/merge-auto-hold")).unwrap();
-        sync.wait_for(max).expect("sync ends")
+        self.while_enable_fails(self.lead().args(["sync"]), || {
+            run(c, None).ok();
+        })
     }
 }
 
@@ -1295,6 +1276,23 @@ fn carry_delegated_approval_over_resolved_conflict() {
     assert_eq!(ev["op"], "enable", "{ev}");
     assert_eq!(ev["carried"]["how"], "diff", "{ev}");
     assert_eq!(ev["carried"]["from"], approved.as_str(), "{ev}");
+}
+
+/// The delegation ends while enable waits to try again: the approval that carried to the new head by it does not pass
+/// any more, and auto-merge is not turned on
+#[test]
+fn enable_does_not_try_again_after_the_delegation_ended() {
+    let r = Repo::new();
+    let (_, head) = r.resolved_by_worker_with("1\nbase\nmine\n", true);
+    r.clear_calls();
+    r.gh_file("merge-auto-fail", &format!("{BASE_MODIFIED}\n"));
+    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+        r.s.write_config("");
+    });
+    o.fails(5);
+    assert_eq!(r.enables(&head), 1);
+    assert_eq!(r.pr_head(), None);
+    assert!(o.stderr.contains("delegated approval"), "{}", o.stderr);
 }
 
 /// When a merge given by delegation cannot be carried over because the changed lines differ, the final that asks again
