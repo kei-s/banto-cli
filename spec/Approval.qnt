@@ -26,7 +26,7 @@
 // | PrCreate | flow::pr_create: approval(pr), the refusal while auto-merge is on at another head, git push, flow::pr_event |
 // | LeadPush | a plain git push of the integration branch by the lead: pretool::auto_merge_push stops it while jobs.pr_head is set (auto-merge on) |
 // | Sync | sync::sync: a take-in of the base (the same changed lines), VERIFY, git push, pr_event; with auto-merge on, auto_off and reenable (approval(merge), Approval::head, carry_approval). With SYNC_RETRY the turning on may fail because GitHub has not caught up with the push, and sync waits (retry) |
-// | SyncRetry | the next try of reenable after a wait (flow::enable_auto_retrying, shared with AutomergeEnable): sync::stopped_meanwhile reads the approval and jobs.pr_head again, then gh pr merge --auto works, or sync gives up (auto_off). One step stands for all the tries: a failed one changes nothing |
+// | SyncRetry | the next try of reenable after a wait (flow::enable_auto_retrying, shared with AutomergeEnable): delegate::recheck_carried checks the delegation of a delegated approval again (the pushed head is new, so it was carried) and sync::stopped_meanwhile reads the approval and jobs.pr_head again, then gh pr merge --auto works, or sync gives up (auto_off). When only the delegation does not cover the job any more, the approval is refused (put_pr_head with op refuse, Approval::refused). One step stands for all the tries: a failed one changes nothing |
 // | AutomergeEnable | flow::automerge_enable: approval(merge), Approval::head, carry_approval (delegate::recheck_carried for a delegated approval), gh pr merge --auto --match-head-commit (enable_auto, which may fail after GitHub turned auto-merge on), or the refusal (put_pr_head with op refuse, Approval::refused). When GitHub has not caught up, flow::enable_auto_retrying waits and tries again: a failed try changes nothing, and flow::enable_stopped (with delegate::recheck_carried after a carry of a delegated approval) reads the approval, the PR head and the delegation again before each new try, so a retry is this step taken again later |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | LandEnable | (LAND_SKIPS_GATE only) a bnt land that turns auto-merge on by itself. The real bnt land (src/cli/land.rs) adds no step here: after the approval it calls flow::automerge_enable, sync::sync_in and flow::merge_to_base, which are AutomergeEnable, Sync and MergeToBase |
@@ -120,7 +120,8 @@ module Approval {
   // broken variant: the pre-tool hook answers allow for an approved guard hit at once, before the other checks of decide
   // (fixed: src/pretool.rs decide returns the allow only when decide_checks gives no answer, so their deny wins)
   const ALLOW_SKIPS_CHECKS: bool
-  // broken variant: sync tries again to turn auto-merge on without reading the approval and jobs.pr_head again
+  // broken variant: sync tries again to turn auto-merge on without reading the approval, jobs.pr_head and the
+  // delegation again
   const RETRY_NO_REREAD: bool
 
   // Bounds of the new actions (off in the big search, which stays as it was)
@@ -471,17 +472,26 @@ module Approval {
   }
 
   // ok: GitHub has caught up with the push; else sync gives up
-  action SyncRetryWith(ok: bool): bool = all {
-    retry != 0, ghMerged == 0, baseMerged == 0,
-    retry' = 0,
-    if (ok and (RETRY_NO_REREAD or (prHead != 0 and apprOf("merge") == retry))) all {
-      prHead' = gh, enAp' = retry, ghAuto' = gh, op("merge"),
-      badHead' = badHead, badInstall' = badInstall, keepLater,
-    } else all {
-      prHead' = 0, enAp' = enAp, ghAuto' = 0, keepBad,
-    },
-    prEv' = prEv, gh' = gh, refused' = refused,
-    keepAnswers, keepHeads, keepEnd,
+  action SyncRetryWith(ok: bool): bool = {
+    // the ledger as the first try left it (sync::stopped_meanwhile)
+    val stands = prHead != 0 and apprOf("merge") == retry
+    // delegate::recheck_carried: the waiting sync carried the approval to a new head
+    val outOfScope = via.get(retry) == "delegated" and not(inScope)
+    all {
+      retry != 0, ghMerged == 0, baseMerged == 0,
+      retry' = 0,
+      if (ok and (RETRY_NO_REREAD or (stands and not(outOfScope)))) all {
+        prHead' = gh, enAp' = retry, ghAuto' = gh, refused' = refused, op("merge"),
+        badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger, badAllow' = badAllow,
+        badDeleg' = (badDeleg or outOfScope),
+      } else all {
+        prHead' = 0, enAp' = enAp, ghAuto' = 0, keepBad,
+        // what the ledger says wins over the delegation
+        refused' = if (stands and outOfScope) refused.set(retry, true) else refused,
+      },
+      prEv' = prEv, gh' = gh,
+      keepAnswers, keepHeads, keepEnd,
+    }
   }
   action SyncRetry = {
     nondet ok = Set(false, true).oneOf()
@@ -941,6 +951,19 @@ module ApprovalBase {
       .then(GhMerge)
       .fail()
 
+  // the delegation ends while a sync waits to turn auto-merge on again: it stays off, and the approval is refused
+  run scopeEndsWhileSyncWaitsTest =
+    init
+      .then(UserSays)
+      .then(AnswerWith(false, Set("pr"), "user"))
+      .then(PrCreate)
+      .then(AnswerWith(false, Set("merge"), "delegated"))
+      .then(AutomergeEnable)
+      .then(SyncWith(true))
+      .then(ScopeEnds)
+      .then(SyncRetryWith(true))
+      .expect(prHead == 0 and ghAuto == 0 and refused.get(2) and Safety)
+
   // an answer that approves nothing, once closed, cannot be withdrawn
   run closedPlainAnswerTest =
     init
@@ -1265,5 +1288,16 @@ module ApprovalRetryNoReread {
     DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
     HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
+    SYNC_RETRY = true, RETRY_NO_REREAD = true).*
+}
+
+// the same for a delegated approval: the delegation stopped covering the job while sync waited
+module ApprovalRetryNoRecheck {
+  import Approval(NANS = 2, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set(), Set("pr"), Set("merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = true,
     SYNC_RETRY = true, RETRY_NO_REREAD = true).*
 }

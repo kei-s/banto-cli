@@ -1295,6 +1295,58 @@ fn enable_does_not_try_again_after_the_delegation_ended() {
     assert!(o.stderr.contains("delegated approval"), "{}", o.stderr);
 }
 
+impl Repo {
+    /// Under auto-merge by a delegated approval and behind the base; the next enable fails once because GitHub has not
+    /// caught up. Returns the approval
+    fn delegated_behind_with_enable_error(&self) -> i64 {
+        self.merged_task("t1", "t1.txt", "x\n");
+        self.pr_create();
+        self.gh_ready();
+        self.pr_json(&self.int_head());
+        self.delegate_config();
+        let q = self.final_merge();
+        let approval = self.answer_delegated(q).message_id();
+        self.bnt(&["inbox"]).ok();
+        self.bnt(&["automerge", "enable"]).ok();
+        self.advance_base("b.txt", "base\n");
+        self.gh_file("merge-auto-fail", &format!("{HEAD_MISMATCH}\n"));
+        self.clear_calls();
+        approval
+    }
+}
+
+/// The delegation ends while sync waits to try again: the approval it carried does not count any more, so auto-merge
+/// stays off and next asks for the final again
+#[test]
+fn sync_does_not_try_again_after_the_delegation_ended() {
+    let r = Repo::new();
+    let approval = r.delegated_behind_with_enable_error();
+    let o = r.while_enable_fails(r.lead().args(["sync"]), || {
+        r.s.write_config("");
+    });
+    o.ok();
+    assert_eq!(r.enables(&r.int_head()), 1);
+    assert_eq!(r.pr_head(), None);
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "refuse", "{ev}");
+    assert_eq!(ev["approve"], approval, "{ev}");
+    assert!(o.stdout.contains("auto-merge stays off"), "{}", o.stdout);
+    let n = r.bnt(&["next"]);
+    n.ok();
+    assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+}
+
+/// The delegation still covers the job: sync tries again and turns auto-merge on
+#[test]
+fn sync_tries_again_while_the_delegation_stands() {
+    let r = Repo::new();
+    r.delegated_behind_with_enable_error();
+    r.bnt(&["sync"]).ok();
+    let head = r.int_head();
+    assert_eq!(r.enables(&head), 2);
+    assert_eq!(r.pr_head().as_deref(), Some(head.as_str()));
+}
+
 /// When a merge given by delegation cannot be carried over because the changed lines differ, the final that asks again
 /// shows the inbox's delegation line
 #[test]
