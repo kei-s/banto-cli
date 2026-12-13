@@ -74,6 +74,11 @@ src/launch.rs spec/Handoff.qnt
 src/sdk.rs spec/Handoff.qnt
 sdk-host/src/host.ts spec/Handoff.qnt
 
+# The permission prompts that the screen can answer: the rows, the waiting hook (and tool-done), the notice of Notification
+src/perm.rs spec/Perm.qnt
+src/hook/permission.rs spec/Perm.qnt
+src/hook/prompt.rs spec/Perm.qnt
+
 # Steps, slots, the queue of slots, the load gate and pause
 src/steps.rs spec/Slots.qnt
 src/workercmd.rs spec/Slots.qnt
