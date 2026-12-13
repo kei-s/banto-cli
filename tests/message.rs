@@ -1078,7 +1078,7 @@ fn ui_is_refused_for_other_writes_and_inbox() {
         o.fails(3);
         assert!(
             o.stderr.contains(
-                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, pause, resume, bnt reopen <job> (a lead that does not run) and bnt backlog keep, drop, hold and unhold"
+                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, bnt perm answer, pause, resume, bnt reopen <job> (a lead that does not run) and bnt backlog keep, drop, hold and unhold"
             ),
             "{args:?}: {}",
             o.stderr
