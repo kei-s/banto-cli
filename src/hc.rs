@@ -527,8 +527,13 @@ pub fn get_state(path: &Path, term: &str, agent: Option<u32>) -> Option<(Peer, A
     get_state_within(path, term, agent, GET_TIMEOUT)
 }
 
-/// [`get_peer`] with the wait passed in (unit tests use it; production uses [`GET_TIMEOUT`]).
-fn get_peer_within(path: &Path, term: &str, agent: Option<u32>, timeout: Duration) -> Option<Peer> {
+/// [`get_peer`] with the wait passed in (for a caller that has less time than [`GET_TIMEOUT`]).
+pub fn get_peer_within(
+    path: &Path,
+    term: &str,
+    agent: Option<u32>,
+    timeout: Duration,
+) -> Option<Peer> {
     get_state_within(path, term, agent, timeout).map(|(p, _)| p)
 }
 

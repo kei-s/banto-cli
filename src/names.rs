@@ -745,6 +745,14 @@ pub const HOOK_STOP_FAILURE: &str = "stop-failure";
 /// [`AGENT_PROMPT_META`].
 pub const HOOK_NOTIFICATION: &str = "notification";
 
+/// The hook that waits for the user's answer to a permission prompt on the screen (`bnt hook <this>`; Claude Code's
+/// PermissionRequest; people do not run it).
+pub const HOOK_PERMISSION: &str = "permission";
+
+/// The hook that settles the permission prompt of a tool that ended (`bnt hook <this>`; Claude Code's PostToolUse and
+/// PostToolUseFailure, async; people do not run it).
+pub const HOOK_TOOL_DONE: &str = "tool-done";
+
 /// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on a usage limit or an API error.
 /// The value is JSON `{"at", "role", "job", "error"}`; a later Stop or UserPromptSubmit of the same role removes it, and
 /// `alarm::collect` shows [`ALARM_AGENT_LIMITED`] while it is there.
@@ -1184,6 +1192,10 @@ pub const PERMISSION_TABLE: &str = "permission";
 pub const PERMISSION_KEY_UI: &str = "ui";
 /// The env suffix of `[permission] ui`.
 pub const PERMISSION_UI: &str = "PERMISSION_UI";
+/// The env suffix of how long [`HOOK_PERMISSION`] waits for an answer (ms; tests shorten it).
+pub const PERM_MAX_MS: &str = "PERM_MAX_MS";
+/// The env suffix of how often [`HOOK_PERMISSION`] reads a countdown on the terminal screen again (ms; tests shorten it).
+pub const PERM_SCREEN_MS: &str = "PERM_SCREEN_MS";
 
 /// The kinds of alarms (`alarms[].kind` of `status --json`; `alarm::collect` decides).
 /// An SDK conversation that should be alive is lost.

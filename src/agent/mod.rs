@@ -166,6 +166,8 @@ pub struct Profile {
     pub osc_app: &'static str,
     /// the name of the agent's tool that asks the user with buttons
     pub ask_tool: &'static str,
+    /// the tools whose permission prompt is a question to the user, not "may I run this?": bnt leaves it in the terminal
+    pub question_tools: &'static [&'static str],
     /// the tags at the head of the system notices the agent puts into a user prompt
     pub system_notice_tags: &'static [&'static str],
     /// the `hc keys` key that clears the agent's input box
@@ -197,6 +199,7 @@ pub fn profile(kind: AgentKind) -> &'static Profile {
             session_id_var: Some(claude::SESSION_ID_VAR),
             osc_app: claude::OSC_STATUS_APP,
             ask_tool: claude::ASK_TOOL,
+            question_tools: &[claude::ASK_TOOL, claude::PLAN_TOOL],
             system_notice_tags: claude::SYSTEM_NOTICE_TAGS,
             clear_input_key: claude::CLEAR_INPUT_KEY,
             banto_tools: claude::tools::BANTO_TOOLS,
@@ -218,6 +221,7 @@ pub fn profile(kind: AgentKind) -> &'static Profile {
             session_id_var: None,
             osc_app: codex::OSC_STATUS_APP,
             ask_tool: codex::ASK_TOOL,
+            question_tools: &[codex::ASK_TOOL],
             system_notice_tags: &[],
             clear_input_key: codex::CLEAR_INPUT_KEY,
             banto_tools: &[],
@@ -556,6 +560,23 @@ pub fn input_box(kind: AgentKind, screen: &str) -> InputBox {
     match kind {
         AgentKind::Claude => claude::input_box_state(screen),
         AgentKind::Codex => codex::input_box(screen),
+    }
+}
+
+/// What the agent's screen says about the permission prompt it shows ([`permission_screen`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermissionScreen {
+    /// why the agent asks
+    pub reason: Option<String>,
+    /// how long until the agent denies by itself (None: no countdown)
+    pub left: Option<std::time::Duration>,
+}
+
+/// Reads the permission prompt on the agent's screen (`hc read`). Nothing for a kind whose screen is not read.
+pub fn permission_screen(kind: AgentKind, screen: &str) -> PermissionScreen {
+    match kind {
+        AgentKind::Claude => claude::permission_screen(screen),
+        AgentKind::Codex => PermissionScreen::default(),
     }
 }
 

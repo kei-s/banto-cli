@@ -1,6 +1,6 @@
 //! The permission prompts in the ledger: `bnt perm answer`, `perm list`, `show p<N>` and `open_perms` of `status --json`.
-//! No hook makes rows yet, so the tests open them with `banto_cli::perm`. The process that "waits" for the answer is the
-//! test itself, or a child that the test ends.
+//! The tests open the rows with `banto_cli::perm`, and the process that "waits" for the answer is the test itself or a
+//! child that the test ends. The hook that really waits is in tests/perm_hook.rs.
 
 // clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -664,24 +664,12 @@ fn list_gives_the_waiting_prompts_or_all_newest_first() {
     run(s.cmd().args(["show", "p99", "--json"]), None).fails(15);
 }
 
-/// A hook that runs after the tool finds the row of its call, and a caller tells the banto once
 #[test]
-fn a_call_is_found_by_its_input_and_told_once() {
+fn the_banto_is_told_once() {
     let s = Sandbox::seeded();
     let id = open(&s);
-    let find = |input: Value| {
-        write(&s, |tx, root| {
-            perm::last_of_call(tx, root, "session-api", "Bash", &input)
-        })
-        .map(|p| p.id)
-    };
-    assert_eq!(find(json!({"command": "ls"})), Some(id));
-    assert_eq!(find(json!({"command": "ls -l"})), None);
-    let twice = |f: fn(&rusqlite::Connection, i64, i64) -> Res<bool>| {
-        [(); 2].map(|()| write(&s, |tx, _| f(tx, id, now_ms())))
-    };
-    assert_eq!(twice(perm::mark_ran), [true, false]);
-    assert_eq!(twice(perm::mark_told), [true, false]);
+    let twice = [(); 2].map(|()| write(&s, |tx, _| perm::mark_told(tx, id, now_ms())));
+    assert_eq!(twice, [true, false]);
     assert_eq!(decisions(&s, "perm-tell").len(), 1);
 }
 

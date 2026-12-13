@@ -3,7 +3,7 @@
 //!
 //! - This module is the only place that reads and writes the rows and the private files. Every write of a row is one of
 //!   [`open`], [`answer`], [`mark_delivered`], [`mark_ran`], [`mark_told`], [`set_deadline`] and [`close`], and puts its line in
-//!   events (none for `ran` and the deadline). The commands are in src/cli/perm.rs
+//!   events (none for `ran` and the deadline). The commands are in src/cli/perm.rs, the hooks in src/hook/permission.rs
 //! - What an agent or a person wrote freely (the tool input, the description, the text of the terminal screen, the deny
 //!   reason) is only in the private files under `perms/` ([`names::PERMS_DIR`]): never in the ledger, the events, the
 //!   backups or `status --json`. The ledger has the name of the tool and of the command ([`summary`]) and hashes mixed
@@ -565,24 +565,47 @@ pub fn all(conn: &Connection, since: i64) -> Res<Vec<Perm>> {
     Ok(rows)
 }
 
-/// The newest prompt of the session for the same tool and input (a hook that runs after the tool finds its row with it).
-pub fn last_of_call(
-    conn: &Connection,
-    root: &Path,
-    session_id: &str,
-    tool: &str,
-    input: &Value,
-) -> Res<Option<Perm>> {
-    let hash = call_hash(&salt(root)?, tool, input);
+/// A tool call that ended, as the agent tells it.
+#[derive(Debug, Clone, Copy)]
+pub struct Ran<'a> {
+    pub session_id: &'a str,
+    pub agent_id: Option<&'a str>,
+    pub tool: &'a str,
+    pub input: &'a Value,
+}
+
+/// The prompt of a tool call that ended: the oldest one of the same session, subagent, tool and input that is not closed
+/// and whose tool did not run yet. A denied one comes last: the tool of a later prompt ran, unless there is none (the
+/// user said yes in the terminal just before the deny came). The input is hashed only when the session has such a row:
+/// this runs after every tool call.
+pub fn of_call(conn: &Connection, root: &Path, c: &Ran) -> Res<Option<Perm>> {
+    const LEFT: &str = "session_id=?1 AND agent_id IS ?2 AND ran_at IS NULL AND closed_at IS NULL";
+    let any: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM perms WHERE {LEFT})"),
+        params![c.session_id, c.agent_id],
+        |r| r.get(0),
+    )?;
+    if !any {
+        return Ok(None);
+    }
+    let hash = call_hash(&salt(root)?, c.tool, c.input);
     Ok(conn
         .query_row(
             &format!(
-                "SELECT {COLS} FROM perms WHERE session_id=?1 AND hash=?2 ORDER BY id DESC LIMIT 1"
+                "SELECT {COLS} FROM perms WHERE {LEFT} AND hash=?3 ORDER BY state=?4, id LIMIT 1"
             ),
-            params![session_id, hash],
+            params![c.session_id, c.agent_id, hash, PermState::Denied],
             row,
         )
         .optional()?)
+}
+
+/// The prompts of the main conversation of a session that are not settled: the ones that the end of its turn ends. The
+/// prompt of a subagent ([`Perm::agent_id`]) may wait on after that.
+pub fn of_turn(conn: &Connection, session_id: &str) -> Res<Vec<Perm>> {
+    let mut rows = unsettled(conn)?;
+    rows.retain(|p| p.session_id == session_id && p.agent_id.is_none());
+    Ok(rows)
 }
 
 /// Whether the hook of the row still runs: a process with its pid that started when the hook did. Starts no process.
@@ -591,7 +614,7 @@ pub fn hook_alive(p: &Perm) -> bool {
 }
 
 /// Why the job of a prompt takes no answer (held or done). None while it is open.
-fn job_refusal(conn: &Connection, job: &str) -> Res<Option<Fail>> {
+pub fn job_refusal(conn: &Connection, job: &str) -> Res<Option<Fail>> {
     Ok(match message::get_job(conn, job)? {
         Some(j) => message::require_open(&j).err(),
         None => Some(Fail::context(
@@ -603,7 +626,7 @@ fn job_refusal(conn: &Connection, job: &str) -> Res<Option<Fail>> {
 
 /// Why a row that is not settled has nobody to answer any more. None while it waits. An answered row goes only when its
 /// hook ended: a hook that runs still takes the answer.
-fn stale(conn: &Connection, p: &Perm, now: i64) -> Res<Option<ClosedWhy>> {
+pub fn stale(conn: &Connection, p: &Perm, now: i64) -> Res<Option<ClosedWhy>> {
     Ok(match p.state {
         PermState::Closed => None,
         PermState::Allowed | PermState::Denied => {
@@ -946,6 +969,38 @@ pub fn close(conn: &Connection, id: i64, why: ClosedWhy, now: i64) -> Res<bool> 
     }
     event(conn, id, BIN, names::PERM_CLOSE_EVENT)?;
     Ok(true)
+}
+
+/// The hook of the row stops waiting for `why`. An answer that came just before is not lost to it: when the hook goes on
+/// running, the row stays and the hook takes the answer (false); when the hook or the agent ends, the row closes as
+/// [`ClosedWhy::Undelivered`].
+pub fn stop_waiting(conn: &Connection, id: i64, why: ClosedWhy, now: i64) -> Res<bool> {
+    let why = match get(conn, id)?.map(|p| p.state) {
+        Some(PermState::Open) => why,
+        Some(PermState::Allowed | PermState::Denied)
+            if matches!(why, ClosedWhy::HookGone | ClosedWhy::AgentGone) =>
+        {
+            ClosedWhy::Undelivered
+        }
+        Some(PermState::Allowed | PermState::Denied | PermState::Closed) | None => {
+            return Ok(false);
+        }
+    };
+    close(conn, id, why, now)
+}
+
+/// A tool call ended: its prompt ([`of_call`]) closes when nobody answered it on the screen (the user did in the
+/// terminal), else it is marked as run. An answered row counts also before `delivered_at` is written: the hook writes
+/// that after the agent got the answer, and a short tool may end first.
+pub fn tool_done(conn: &Connection, root: &Path, c: &Ran, now: i64) -> Res<()> {
+    if let Some(p) = of_call(conn, root, c)? {
+        match p.state {
+            PermState::Open => close(conn, p.id, ClosedWhy::Terminal, now)?,
+            PermState::Allowed | PermState::Denied => mark_ran(conn, p.id, now)?,
+            PermState::Closed => false,
+        };
+    }
+    Ok(())
 }
 
 /// Closes every row that no longer waits ([`stale`]).

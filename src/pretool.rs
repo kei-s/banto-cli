@@ -204,6 +204,15 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
     Ok(decide_checks(env, &cfg, tool, input)?.or(allow))
 }
 
+/// Why [`decide`] denies the call (None when it does not: an ask or an allow is no deny).
+pub fn deny_reason(env: &Env, input: &Value) -> Res<Option<String>> {
+    Ok(decide(env, input)?.and_then(|v| {
+        let out = &v["hookSpecificOutput"];
+        let reason = out["permissionDecisionReason"].as_str().unwrap_or_default();
+        (out["permissionDecision"] == "deny").then(|| reason.to_string())
+    }))
+}
+
 /// The checks of [`decide`] after the approval gate (None lets the tool through).
 fn decide_checks(
     env: &Env,

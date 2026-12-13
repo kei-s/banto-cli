@@ -114,7 +114,7 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | JSON keys | `open_perms`, `perms`, `perm` |
 | Screen words | permission prompt |
 | Config | `[permission] ui` (`BANTO_PERMISSION_UI`) |
-| Files and modules | `src/perm.rs`, `src/cli/perm.rs`, `tests/perm.rs`; state folder `perms/` |
+| Files and modules | `src/perm.rs`, `src/cli/perm.rs`, `src/hook/permission.rs`, `tests/perm.rs`, `tests/perm_hook.rs`; state folder `perms/`; hooks `permission`, `tool-done` |
 
 ### Decision
 
