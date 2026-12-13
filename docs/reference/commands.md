@@ -14,6 +14,7 @@ functions for the decisions.
 | next step | `bnt next` | anyone | `src/guide.rs` (`guide::cmd_next`) |
 | messages | `bnt post`, `bnt inbox`, `bnt done`, `bnt withdraw`, `bnt show` | by kind | `src/cli/post.rs`, `src/cli/inbox.rs`, `src/cli/show.rs`, `src/message.rs`, `src/messageview.rs`, `src/decisions.rs` |
 | ledger questions | `bnt ask` | banto, ui | `src/ask.rs` (`ask::cmd_ask`) |
+| permission prompts | `bnt perm answer`, `bnt perm list`, `bnt show p<N>` | ui (answer), anyone (list, show) | `src/cli/perm.rs`, `src/perm.rs` |
 | state | `bnt status` (`--json --follow`: stays open and prints each change, [the status stream](machine-codes.md#the-status-stream)), `bnt events` | anyone | `src/cli/show.rs`, `src/follow.rs`, `src/jsonout.rs`, `src/alarm.rs`, `src/events.rs` |
 | life of a job | `bnt start`, `bnt reopen`, `bnt close`, `bnt finish`, `bnt task`, `bnt note`, `bnt declare` | banto (start, reopen, close), lead | `src/cli/start.rs`, `src/cli/finish.rs`, `src/cli/task.rs`, `src/lifecycle.rs`, `src/launch.rs` |
 | queue and backlog | `bnt queue`, `bnt backlog` (`add`, `list`, `keep`, `drop`, `close`, `checked`, `hold`, `unhold`), `bnt pause`, `bnt resume` | banto, lead (backlog add, hold, unhold) | `src/queue.rs`, `src/backlog.rs` (the hold's wake: `backlog::wake`, called from `src/wake.rs`), `src/pause.rs` |
@@ -54,6 +55,16 @@ the 8-4-4-4-12 hex form, else exit 2), or for a bare `--conv` the host's `GET /s
 the host answers with another `session_id`, or a bare `--conv` gets no uuid; the mark is never dropped silently. It is
 stored as JSON in `asks.conv` (ledger 1.12), a rerun of the same ask keeps the first mark, and every ask JSON has the
 key `conv` (`null` without a mark; `docs/reference/machine-codes.md`).
+
+`bnt perm` is about the permission prompts of the agents (table `perms`, ledger 1.13). `perm answer p<N>` is only for
+the screen (the `ui` role); its arguments, JSON line and reason words are in
+[machine-codes.md](machine-codes.md#permission-prompts). `perm list` gives the prompts that wait for an answer now,
+newest first; `--all` gives every one, and `--since <ms>` only those that appeared at or after that time (epoch ms).
+Neither prints text that an agent or a person wrote. `show p<N>` prints the whole tool input, the description and the
+text of the terminal screen while the prompt is open. That text is kept in private files in `<state root>/perms/`
+(folder 0700, files 0600), not in the ledger or its backups: `p<N>.json`, `p<N>.reason` (the deny reason) and `salt`
+(random, mixed into the hashes). A file of a prompt is written as `p<N>.….tmp` first and renamed. `perm::clean` closes the prompts that no longer wait and removes the files that nobody
+needs; `perm answer`, `bnt finish done|hold` and `bnt close` call it.
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
 

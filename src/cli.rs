@@ -18,6 +18,7 @@ mod finish;
 mod inbox;
 mod land;
 mod misc;
+mod perm;
 mod post;
 mod selfinstall;
 mod show;
@@ -31,6 +32,7 @@ use finish::cmd_finish;
 use inbox::{cmd_done, cmd_inbox, cmd_withdraw};
 use land::cmd_land;
 use misc::{cmd_version, cmd_whoami};
+use perm::cmd_perm;
 use post::cmd_post;
 use show::{cmd_banto, cmd_show, cmd_status};
 use start::{cmd_close, cmd_reopen, cmd_start};
@@ -52,7 +54,7 @@ Commands:
   post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
   post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
   post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait] [--json]
-                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, pause, resume, reopen a lost lead
+                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, perm answer, pause, resume, reopen a lost lead
                                       and backlog keep, drop, hold and unhold
                                       An answer to a final needs --wait-ok (the lead may wait once) or --no-wait (it may not); without one, or with both, exit 5 (reason wait-choice. The screen needs neither)
                                       bnt decides the approval route by checking the ledger (you need not write --via). button: after the message was
@@ -72,6 +74,12 @@ Commands:
   ask withdraw a<N> [--reason R]|list [--all] [--json]
                                       withdraw an open question (banto) / list questions (show a<N> [--json] for one). bnt withdraws a question
                                       whose source message is closed, and the open questions of a non-SDK banto when one registers
+  perm answer p<N> --hash <hash> --allow|--deny [--scope once] [--from local|tailnet[:<login>]] [--json]
+                                      the screen ({role}={ui}) answers a permission prompt of an agent (deny reason on stdin, optional. The hash is
+                                      the one shown with the prompt. One answer only. Not an approval: --approve is only in post answer)
+  perm list [--all] [--since <ms>] [--json]
+                                      the permission prompts that wait now, newest first (--all: every one; --since: that appeared from then on.
+                                      show p<N> [--json] for one, with the whole tool input while it waits)
   post request <job> [--wait-ok] [--external-file <path>]
                                       banto → lead (body on stdin)
   post stop <job>                     banto → lead (body on stdin)
@@ -249,6 +257,7 @@ pub enum Cmd {
     Queue,
     Backlog,
     Ask,
+    Perm,
     Events,
     Post,
     Inbox,
@@ -309,6 +318,7 @@ const CMD_WORDS: &[(&str, Cmd)] = &[
     ("queue", Cmd::Queue),
     (names::BACKLOG_CMD, Cmd::Backlog),
     (names::ASK_CMD, Cmd::Ask),
+    (names::PERM_CMD, Cmd::Perm),
     ("events", Cmd::Events),
     ("post", Cmd::Post),
     ("inbox", Cmd::Inbox),
@@ -495,6 +505,7 @@ fn run(cmd: Cmd, word: &str, rest: &[String], env: &Env) -> Res<()> {
         Cmd::Queue => crate::queue::cmd_queue(rest, env),
         Cmd::Backlog => crate::backlog::cmd_backlog(rest, env),
         Cmd::Ask => crate::ask::cmd_ask(rest, env),
+        Cmd::Perm => cmd_perm(rest, env),
         Cmd::Events => crate::events::cmd_events(rest, env),
         Cmd::Post => cmd_post(rest, env),
         Cmd::Inbox => cmd_inbox(rest, env),

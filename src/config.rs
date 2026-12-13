@@ -56,6 +56,8 @@ pub const SCRATCH_ALLOWLIST_DEFAULT: bool = true;
 pub const HERDR_STATUS_OSC_DEFAULT: bool = true;
 /// The default of whether the banto asks the decisions of a question or final one at a time.
 pub const ASK_ONE_AT_A_TIME_DEFAULT: bool = true;
+/// The default of whether the screen may answer the permission prompts of the agents (`[permission] ui`).
+pub const PERMISSION_UI_DEFAULT: bool = false;
 /// The default of whether a "later" option ends the banto's questions.
 pub const ASK_LATER_OPTION_DEFAULT: bool = true;
 /// The default number of workers side by side in one wave (a split within a job, not a machine value).
@@ -258,6 +260,8 @@ pub struct Config {
     ask_one_at_a_time: Option<bool>,
     ask_later_option: Option<bool>,
     ask_channel: Option<String>,
+    /// `[permission] ui`
+    permission_ui: Option<bool>,
     wave_parallel: Option<u32>,
     max_leads: Option<u32>,
     load_max: Option<f64>,
@@ -474,6 +478,7 @@ impl Config {
             herdr_status_osc: None,
             ask_later_option: None,
             ask_channel: None,
+            permission_ui: None,
             wave_parallel: None,
             max_leads: None,
             load_max: None,
@@ -739,6 +744,17 @@ impl Config {
                     }
                     true
                 }),
+                names::PERMISSION_TABLE => {
+                    r.sec = names::PERMISSION_TABLE;
+                    r.each(names::PERMISSION_TABLE, k, v, |r, k, v| {
+                        match k.get_ref().as_ref() {
+                            names::PERMISSION_KEY_UI => c.permission_ui = r.boolean(k, v),
+                            _ => return false,
+                        }
+                        true
+                    });
+                    r.sec = "limits";
+                }
                 names::HERDR_TABLE => r.each(names::HERDR_TABLE, k, v, |r, k, v| {
                     match k.get_ref().as_ref() {
                         names::HERDR_KEY_STATUS_OSC => c.herdr_status_osc = r.boolean(k, v),
@@ -1057,6 +1073,14 @@ impl Config {
             .and_then(pick)
             .or_else(|| self.ask_channel.as_deref().and_then(pick))
             .unwrap_or(ASK_CHANNEL_DEFAULT)
+    }
+
+    /// Whether the screen (the `ui` role) may answer the permission prompts of the agents: `BANTO_PERMISSION_UI` →
+    /// `[permission] ui` → the default (false).
+    pub fn permission_ui(&self, env: &Env) -> bool {
+        env.banto_flag(names::PERMISSION_UI)
+            .or(self.permission_ui)
+            .unwrap_or(PERMISSION_UI_DEFAULT)
     }
 
     /// The fix of a refusal that tells the banto how to ask the user (`id` is the message being answered). It follows
@@ -1693,6 +1717,9 @@ schema = {SCHEMA}
 [{t_scratch}]
 # {k_allow} = {allow_def}      # limit the Bash of workers and reviewers of kind scratch jobs to the read-only allowlist ({env}{allow_var})
 
+[{t_perm}]
+# {k_perm_ui} = {perm_ui_def}             # the user may answer the permission prompts of leads, workers and reviewers on the UI screen too ({env}{perm_ui_var})
+
 [{t_herdr}]
 # {k_osc} = {osc_def}         # for a lead's, worker's or reviewer's agent that does not report its status to hc, bnt's hooks write working/idle to its terminal ({env}{osc_var})
 
@@ -1873,6 +1900,10 @@ schema = {SCHEMA}
         k_allow = names::SCRATCH_KEY_BASH_ALLOWLIST,
         allow_def = SCRATCH_ALLOWLIST_DEFAULT,
         allow_var = names::SCRATCH_ALLOWLIST,
+        t_perm = names::PERMISSION_TABLE,
+        k_perm_ui = names::PERMISSION_KEY_UI,
+        perm_ui_def = PERMISSION_UI_DEFAULT,
+        perm_ui_var = names::PERMISSION_UI,
         t_herdr = names::HERDR_TABLE,
         k_osc = names::HERDR_KEY_STATUS_OSC,
         osc_def = HERDR_STATUS_OSC_DEFAULT,

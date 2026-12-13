@@ -12,6 +12,12 @@ The keys, their meaning and their defaults are not copied here:
 - `bnt help ask-rules` (the always-ask kinds that `[ask]` can remove)
 - `bnt doctor` (the values it read, and NG with a line number for an unknown key)
 
+## Permission prompts
+
+`[permission] ui` (`BANTO_PERMISSION_UI`; true or false, default false) says whether the user may answer the permission
+prompts of leads, workers and reviewers on the screen (the `ui` role) too. With false they are answered only in the
+terminal.
+
 ## The agent
 
 `[agent]` says what the roles run on:

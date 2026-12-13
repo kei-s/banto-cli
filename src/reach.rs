@@ -117,6 +117,16 @@ pub const FEATURES: &[Feature] = &[
         gate: "ask_channel",
         defaults: &[],
     },
+    Feature {
+        id: names::REACH_PERMISSION_UI,
+        name: "permission prompts on the UI (the user answers an agent's permission prompt with bnt perm answer)",
+        flag: false,
+        need: "[permission] ui = true",
+        reachable: |c, e| c.permission_ui(e),
+        env: &[names::PERMISSION_UI],
+        gate: "permission_ui",
+        defaults: &["PERMISSION_UI_DEFAULT"],
+    },
 ];
 
 pub const TIES: &[Tie] = &[];

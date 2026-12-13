@@ -465,6 +465,8 @@ pub const REACH_PROXY: &str = "delegate";
 pub const REACH_PROXY_NEED: &str = "at least one [[delegate]]";
 /// The row of ledger asks (`bnt ask` of the banto on the SDK; reached with `[ask] channel = ledger`).
 pub const REACH_ASK_LEDGER: &str = "ask-ledger";
+/// The row of the permission prompts answered on the screen (reached with `[permission] ui = true`).
+pub const REACH_PERMISSION_UI: &str = "permission-ui";
 /// The files the final check (`reachfinal`) reads in the job's repository: the feature table, the constants of the
 /// table IDs, the constants of the defaults.
 pub const REACH_TABLE_FILE: &str = "src/reach.rs";
@@ -1155,6 +1157,33 @@ pub const ASK_OPTIONS_MIN: usize = 2;
 pub const ASK_OPTIONS_MAX: usize = 4;
 /// The option added last when `[ask] later_option` is true.
 pub const ASK_LATER_LABEL: &str = "Later";
+
+// The permission prompts of the agents in the ledger (table perms; src/perm.rs).
+
+/// The subcommand that answers and lists permission prompts (`bnt perm answer p<N>`, `bnt perm list`).
+pub const PERM_CMD: &str = "perm";
+/// The ledger table.
+pub const PERM_TABLE: &str = "perms";
+/// The head of the ID of a permission prompt (`p12`), like [`ASK_ID_PREFIX`].
+pub const PERM_ID_PREFIX: &str = "p";
+/// The folder of the private files of the permission prompts, relative to the state root (0700; what an agent or a
+/// person wrote freely is only here, never in the ledger or its backups).
+pub const PERMS_DIR: &str = "perms";
+/// The file in [`PERMS_DIR`] with the random text mixed into the hashes of the rows.
+pub const PERM_SALT_FILE: &str = "salt";
+/// The events `ev` of a permission prompt: opened, answered, delivered to its hook, closed without a delivery, and told
+/// to the banto (data: `perm::event_data`). None of them is a ground of an approval.
+pub const PERM_OPEN_EVENT: &str = "perm-open";
+pub const PERM_ANSWER_EVENT: &str = "perm-answer";
+pub const PERM_DONE_EVENT: &str = "perm-done";
+pub const PERM_CLOSE_EVENT: &str = "perm-close";
+pub const PERM_TELL_EVENT: &str = "perm-tell";
+/// The config table of the permission prompts.
+pub const PERMISSION_TABLE: &str = "permission";
+/// The config key of whether the screen (the `ui` role) may answer them (under `[permission]`; boolean; default false).
+pub const PERMISSION_KEY_UI: &str = "ui";
+/// The env suffix of `[permission] ui`.
+pub const PERMISSION_UI: &str = "PERMISSION_UI";
 
 /// The kinds of alarms (`alarms[].kind` of `status --json`; `alarm::collect` decides).
 /// An SDK conversation that should be alive is lost.
