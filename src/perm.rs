@@ -266,26 +266,35 @@ pub fn summary(tool: &str, input: &Value) -> String {
     }
 }
 
-/// The name of the first command of a Bash line, without its folder. None when the line does not plainly start with one
-/// (a quote, `$(`, a redirect, …), so that no part of a value or a path with spaces is taken for a name.
+/// What ends a word for the shell. Every other white space is part of the word.
+fn ends_word(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n')
+}
+
+/// The characters of a command name.
+fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// The name of the first command of a Bash line, without its folder. This keeps secrets out of the ledger: the line is
+/// read only while every character is a known plain one, and anything else gives None, so that no part of a value or of
+/// a path is taken for a name.
 fn command_name(command: &str) -> Option<&str> {
-    let mut rest = command.trim_start();
+    let mut rest = command.trim_start_matches(ends_word);
     while let Some(after) = after_assignment(rest) {
-        rest = after.trim_start();
+        rest = after.trim_start_matches(ends_word);
     }
-    let word = rest.split_whitespace().next()?;
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let word = rest.split(ends_word).next()?;
     let mut left = word;
     while let Some(c) = left.chars().next() {
         left = match c {
             '$' => after_variable(left)?,
-            '/' | '~' | '@' | '+' => &left[1..],
-            c if plain(c) => &left[1..],
+            c if in_name(c) || matches!(c, '/' | '~' | '@' | '+') => &left[1..],
             _ => return None,
         };
     }
     let name = word.rsplit('/').next()?;
-    ((1..=COMMAND_NAME_MAX).contains(&name.len()) && name.chars().all(plain)).then_some(name)
+    ((1..=COMMAND_NAME_MAX).contains(&name.len()) && name.chars().all(in_name)).then_some(name)
 }
 
 /// The text after a leading `$NAME` or `${NAME}`. None for every other use of `$`.
@@ -306,8 +315,8 @@ fn after_variable(s: &str) -> Option<&str> {
     }
 }
 
-/// The text after a leading `NAME=value` word. None when there is none, or its value is more than plain and simply quoted
-/// text and variables, so that where it ends cannot be told without a shell.
+/// The text after a leading `NAME=value` word. None when there is none, or when its value has anything but plain
+/// characters, variables and simply quoted text (the command word then has the `=`, which no command name has).
 fn after_assignment(s: &str) -> Option<&str> {
     let (name, mut rest) = s.split_once('=')?;
     let mut cs = name.chars();
@@ -329,9 +338,11 @@ fn after_assignment(s: &str) -> Option<&str> {
             '`' | '\\' => return None,
             _ if quoted => &rest[c.len_utf8()..],
             '\'' => rest[1..].split_once('\'')?.1,
-            '(' | ')' | ';' | '&' | '|' | '<' | '>' => return None,
-            _ if c.is_whitespace() => return Some(rest),
-            _ => &rest[c.len_utf8()..],
+            _ if ends_word(c) => return Some(rest),
+            _ if in_name(c) || matches!(c, '/' | '~' | '@' | '+' | ':' | ',' | '=' | '%') => {
+                &rest[1..]
+            }
+            _ => return None,
         };
     }
     (!quoted).then_some(rest)
@@ -1023,6 +1034,20 @@ mod tests {
             ("/My\\ dir/secret", "Bash"),
             ("2>/tmp/secret ls", "Bash"),
             ("ls;secret", "Bash"),
+            // the shell splits only at space, tab and newline
+            ("TOKEN=abc\u{3000}secretpart gh api x", "Bash"),
+            ("PASS=foo\u{a0}hunter2 gh", "Bash"),
+            ("T=a\u{b}secret gh", "Bash"),
+            ("/My\u{3000}dir/x y", "Bash"),
+            ("A=1\tB=2\n/usr/bin/gh x", "Bash: gh"),
+            // some of these are commands for the shell; in doubt the name is hidden
+            ("T=a;secret x", "Bash"),
+            ("T=a|secret x", "Bash"),
+            ("T=a&secret x", "Bash"),
+            ("T=(a secret) gh", "Bash"),
+            ("T=$'a\\'b secret' gh", "Bash"),
+            ("T+=a secret", "Bash"),
+            ("# secret", "Bash"),
             ("A=1", "Bash"),
             ("", "Bash"),
             ("a123456789012345678901234567890123", "Bash"),
