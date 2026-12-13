@@ -296,7 +296,8 @@ fn a_prompt_answered_in_the_terminal_or_too_old_is_closed() {
         )
         .unwrap();
     assert_eq!(open_perms(&s), json!([]));
-    for (id, why) in [(terminal, "terminal"), (old, "timeout")] {
+    // the old one first: the cleaner of an answer would close it for the next one
+    for (id, why) in [(old, "timeout"), (terminal, "terminal")] {
         let (code, reason, v) = answer(&s, id, &["--allow"], None);
         assert_eq!((code, reason.as_str()), (7, "perm-closed"), "{v}");
         assert_eq!(v["perm"]["closed_why"], why, "{v}");
