@@ -550,6 +550,7 @@ pub(super) fn cmd_close(rest: &[String], env: &Env) -> Res<()> {
         route_word(Route::End(End::Done)),
         lifecycle::CLOSE_RESULT.word()
     );
+    crate::perm::clean_or_warn(&mut l);
     // the same cleanup as finish done: the worktrees and targets of finished tasks (a failure does not stop)
     flowcmd::print_finish_sweep(&mut l, env, &job);
     println!(

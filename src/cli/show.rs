@@ -123,9 +123,13 @@ pub(super) fn cmd_show(rest: &[String], env: &Env) -> Res<()> {
             usage,
         ));
     }
-    // a question (a<N>) is looked up before a job whose lead name (short) has the same form
+    // a question (a<N>) and a permission prompt (p<N>) are looked up before a job whose lead name (short) has the same
+    // form
     if let Some(t) = a.pos.first().filter(|t| crate::ask::looks_like_id(t)) {
         return crate::ask::show(env, crate::ask::parse_id(t)?, json);
+    }
+    if let Some(id) = a.pos.first().and_then(|t| crate::perm::parse_id(t)) {
+        return super::perm::show(env, id, json);
     }
     let (mut l, ctx) = open_ctx(env)?;
     let target = a.pos.first().cloned().or_else(|| ctx.job.clone());
@@ -362,6 +366,8 @@ fn gather(
                 let mut v = crate::jsonout::status(tx, &root, &s, opts)?;
                 // the owners of the conversations
                 v["convs"] = crate::sdk::convs_json(tx, only, &lost.unwritten)?;
+                // the permission prompts that wait for an answer
+                v["open_perms"] = crate::perm::open_json(tx, &root, only, timefmt::now_ms())?;
                 Some(v)
             }
             None => None,

@@ -31,6 +31,9 @@ schema = 1
 # later_option = true      # the banto adds a "later" option last in its asks (BANTO_ASK_LATER_OPTION). Default true
 # channel = "dialog"       # how the banto asks. dialog is AskUserQuestion; ledger is the SDK banto putting an ask in the ledger with bnt ask, answered on a card in the UI screen (BANTO_ASK_CHANNEL). Default dialog
 
+[permission]
+# ui = false               # the user may answer the permission prompts of leads, workers and reviewers on the UI screen too (BANTO_PERMISSION_UI). Default false: only in the terminal
+
 [models]
 # model per role (Claude Code: sonnet, opus and the like). Defaults are the values below
 # worker = "sonnet"        # worker (BANTO_WORKER_MODEL)

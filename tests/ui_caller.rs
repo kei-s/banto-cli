@@ -182,6 +182,19 @@ fn ask_answer_from_a_script_below_an_agent_is_refused() {
     assert_answer_refused(&s, &o, "script");
 }
 
+/// A permission prompt that an agent could otherwise allow itself
+#[test]
+fn perm_answer_below_an_agent_is_refused() {
+    let s = with_job();
+    let args = ["perm", "answer", "p1", "--hash", "0", "--allow", "--json"];
+    let o = below(&s, bnt(), DIRECT, &args, |pid| {
+        register(&s, Agent::Lead, pid);
+    });
+    o.fails(3);
+    let v: Value = serde_json::from_str(o.stdout.trim()).expect("JSON");
+    assert_eq!(v["reason"], "ui-from-agent");
+}
+
 #[test]
 fn pause_below_an_agent_is_refused() {
     let s = with_job();

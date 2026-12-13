@@ -50,6 +50,7 @@ pub mod names;
 pub mod nextcheck;
 pub mod num;
 pub mod pause;
+pub mod perm;
 pub mod pretool;
 pub mod prfeedback;
 pub mod queue;

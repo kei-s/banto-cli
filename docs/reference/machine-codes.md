@@ -65,7 +65,7 @@ How soon a change is on stdout:
 | change | bound |
 |---|---|
 | a write to the ledger | 0.25 seconds (95th percentile) |
-| the VERIFY slot queue, an Agent SDK host that died, the state of a terminal in hc (not with `--no-hc`) | 3 seconds |
+| the VERIFY slot queue, an Agent SDK host that died, a permission prompt whose hook ended or whose time ran out, the state of a terminal in hc (not with `--no-hc`) | 3 seconds |
 | an alarm that begins or ends by time alone, and anything else that is not in the ledger | 30 seconds |
 
 Writes that come close together give one line for the first and one for the rest; the last state always comes. Without `--no-hc`, `jobs[].terms[].status` is the state hc gives now, which can be newer than the ledger's; `status_at` stays the ledger's.
@@ -88,7 +88,7 @@ The code of the stream is `src/follow.rs`.
 When a command that accepts `--json` is run with `--json` and fails, bnt prints exactly one JSON line to stdout:
 
 ```json
-{"schema":"1.12","json":4,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
+{"schema":"1.13","json":4,"generated_at":1795267160842,"ok":false,"exit":2,"reason":"no-message"}
 ```
 
 - `ok`: always `false` in this shape
@@ -97,7 +97,7 @@ When a command that accepts `--json` is run with `--json` and fails, bnt prints 
 - stderr still has the two human lines (`bnt: <message>` and the fix line starting with `Fix: `, `names::FIX_MARK`) and the exit code is unchanged
 - the head is built without opening the ledger (`schema` is the version this bnt writes)
 - usage errors found while parsing the arguments also produce this line, as long as `--json` was given to a command that accepts it. `--json` given to a command that does not accept it prints nothing on stdout
-- `post answer --json`, `ask … --json` (placing a question) and `ask answer --json` have their own shapes (below) and do not print this line on top
+- `post answer --json`, `ask … --json` (placing a question), `ask answer --json` and `perm answer --json` have their own shapes (below) and do not print this line on top
 
 ### `post answer --json`
 
@@ -136,6 +136,74 @@ declaration question or a free question (`ask --question`) has none of them:
 | `undo` | string | `- Undo:` (optional) |
 | `unverified` | string | `- Unverified:` (optional) |
 
+## Permission prompts
+
+A lead, worker or reviewer whose agent asks for a permission is one row of the ledger table `perms` (ledger 1.13) while a hook waits for the answer. Source: `src/perm.rs`. No text that an agent or a person wrote (the command, the description, the text of the terminal screen, the deny reason) is in the ledger, the events, the backups or `status --json`: only `show p<N>` prints it, and only while the prompt is open. A permission answer is not an approval.
+
+### `open_perms`
+
+`status --json` has `open_perms`: the prompts that wait for an answer now, oldest first, `[]` when none. A lead, worker or reviewer sees the ones of its job. A prompt is left out when the process that waits for the answer has ended, when its time ran out, or when its job is held or done.
+
+| key | type | meaning |
+|---|---|---|
+| `id` | number | the number of the prompt |
+| `label` | string | the display id (`p12`); the argument of `show` and `perm answer` |
+| `job` | string | the job |
+| `role` | string | `lead`, `worker:<task>` or `reviewer:<task>` |
+| `term` | string | the terminal name |
+| `tool` | string | the name of the tool |
+| `summary` | string | the name of the tool and, for Bash, of the command (`Bash: gh`); only `Bash` when the line does not plainly start with a command name |
+| `hash` | string | the hash of the tool and its whole input; give it back with `perm answer --hash` |
+| `bytes` | number | the length of the tool input (its JSON text) |
+| `viewable` | bool | `false`: the input is over 64 KB or its text is missing, so the prompt can be denied and not allowed |
+| `scopes` | string[] | the values of `--scope` that this prompt takes (now only `once`) |
+| `at` | number | when the prompt appeared |
+| `expires_at` | number | when the wait for an answer ends |
+| `deadline_at` | number or `null` | when the countdown on the terminal screen ends (a hint read from the screen) |
+| `agent_id` | string or `null` | the subagent that asks (`null`: the main conversation) |
+
+### The `perm` object
+
+`perms[]` of `perm list --json` (the head, `all` and `perms`, newest first) and `perm` of `perm answer --json` have `id`, `label`, `job`, `role`, `term`, `tool`, `summary`, `hash`, `bytes`, `at`, `expires_at`, `deadline_at` and `agent_id` as above, and:
+
+| key | type | meaning |
+|---|---|---|
+| `state` | string | `open`, `allowed`, `denied` or `closed` |
+| `scope` | string or `null` | how far the answer goes: `once` (or `job`, not in use yet) |
+| `answered_at` | number or `null` | when it was answered on the screen |
+| `answered_from` | string or `null` | `--from`: what the screen says about who answered (bnt cannot check it) |
+| `delivered_at` | number or `null` | when the hook gave the answer to the agent |
+| `ran_at` | number or `null` | when the tool ended |
+| `closed_at`, `closed_why` | number, string or `null` | when and why it closed (below) |
+| `told_at` | number or `null` | when the banto was told of it |
+
+`perm` of `show p<N> --json` also has `cwd`, `viewable`, and while the prompt is open `input` (the whole tool input, an object), `description` (the agent's description of the call) and `screen` (the reason text read from the terminal screen); these three are `null` when there is none and after the prompt is answered or closed. `state` is the stored one: the reads write nothing, so a prompt whose hook ended can still be `open` here and not be in `open_perms`.
+
+The words of `closed_why` (`src/perm.rs` `ClosedWhy`):
+
+| `closed_why` | meaning |
+|---|---|
+| `terminal` | answered in the terminal |
+| `hook-gone` | the process that waited for the answer ended (also when the user said no in the terminal) |
+| `auto-denied` | the countdown on the terminal screen ended and the agent denied by itself |
+| `timeout` | nobody answered before `expires_at` |
+| `agent-gone` | the agent ended |
+| `turn-ended` | the turn ended, or the agent got new input |
+| `job-ended` | the job was held or done |
+| `gate` | an approval gate of bnt stops the call |
+| `undelivered` | it was answered, and the process that waited ended before it took the answer |
+| `switched-off` | `[permission] ui` was turned off |
+
+### `perm answer --json`
+
+`bnt perm answer p<N> --hash <hash> --allow|--deny [--scope once|job] [--from local|tailnet[:<login>]] --json` prints always one JSON line, success or failure: the head, `posted` (bool: the answer is in the ledger), `delivered` (bool: the hook gave it to the agent), `rerun` (bool: the same answer was there already), `reason` (word) and `perm` (the object above, or `null` when it was not read). Only the role ui may run it.
+
+- It records the answer, then waits up to 2.5 seconds for the hook. `perm-recorded` means the hook has not taken it yet; look at `perm.delivered_at` later. `perm.closed_why` `undelivered` with it means the hook has ended: the agent does not get the answer
+- `--from` is at most 100 characters and holds no spaces
+- The deny reason comes on stdin, up to 16 KB (over it: exit 8, `too-large`). With `--allow`, text on stdin is a usage error (exit 2) and nothing is recorded, because it would reach nobody
+- `--scope job` is refused (`perm-scope`) until bnt can keep such a permission
+- The first answer wins. The same decision and scope again is exit 0 with `rerun: true` (its deny reason is not kept); another one is `answered`
+
 ## Exit codes
 
 `src/error.rs` `Code`. Shared by all subcommands except `hook` (hooks exit 0 on failure and 2 only to wake the agent). `9` is skipped so it is not confused with hc's blocked exit 9.
@@ -156,7 +224,7 @@ declaration question or a free question (`ask --question`) has none of them:
 | `12` | `Gate` | stop condition (concurrency limit, overlapping declarations) |
 | `13` | `External` | an external command failed |
 | `14` | `Lock` | could not take a lock |
-| `15` | `Unanswerable` | not an answerable message, or this answer cannot answer it or cannot be read as an approval (see `no-message`, `not-answerable`, `needs-approval`, `answer-needs-approval`, `no-approval-path`, `outside-delegation`, `ui-grant`) |
+| `15` | `Unanswerable` | not an answerable message, or this answer cannot answer it or cannot be read as an approval (see `no-message`, `not-answerable`, `needs-approval`, `answer-needs-approval`, `no-approval-path`, `outside-delegation`, `ui-grant`, `no-perm`, `perm-unseen`) |
 | `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing; a wait for messages (`bnt wait`, `bnt land`) began while a delivery was sending messages to this recipient: it returns at once, the messages are not lost, read them with `bnt inbox`) |
 | `17` | `Stopped` | `bnt land` stopped where the lead must decide: the output has `Stopped: <why>`, the grounds, numbered options and the next step |
 
@@ -176,9 +244,9 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `blocked` | 10 | `post answer` | posted; the recipient is waiting for a permission, not sent |
 | `term-down` | 6 | `post answer` | posted; the recipient's terminal is down |
 | `no-term` | 6 | `post answer` | posted; the recipient has no terminal in the ledger |
-| `job-held` | 6 | `post answer` and other posts, `reopen` (role ui) | not posted; the job is held (`reopen` from the UI: a held job is the banto's to reopen) |
-| `job-done` | 6 | `post answer` and other posts, `reopen` | not posted; the job is done (`reopen`: nothing changed) |
-| `answered` | 7 | `post answer`, `ask answer` | a different answer was already sent |
+| `job-held` | 6 | `post answer` and other posts, `perm answer`, `reopen` (role ui) | not posted; the job is held (`reopen` from the UI: a held job is the banto's to reopen) |
+| `job-done` | 6 | `post answer` and other posts, `perm answer`, `reopen` | not posted; the job is done (`reopen`: nothing changed) |
+| `answered` | 7 | `post answer`, `ask answer`, `perm answer` | a different answer was already sent |
 | `superseded` | 7 | `post answer`, `ask answer` | the message (or question) was withdrawn |
 | `message-done` | 7 | `post answer` | the message was closed without an answer |
 | `no-message` | 15 / 2 | `post answer` and `ask --ref` (15), `show <id> --json` and `show <id> --answer-line` (2) | no message with that id (see [Unknown ids](#unknown-ids-2-or-15)) |
@@ -189,11 +257,18 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `answer-limit` | 5 | `post rework` | the task already had the most answers and instructions before its report; ask the banto with a question |
 | `declare-needs-answer` | 5 | `bnt done` (stderr only, no JSON) | a declaration info has no answer yet |
 | `no-ask` | 15 | `ask answer`, `ask withdraw`, `show a<N>` | no question with that id |
+| `perm-delivered` | 0 | `perm answer` | recorded; the waiting hook gave the answer to the agent |
+| `perm-recorded` | 0 | `perm answer` | recorded; the hook has not taken the answer yet |
+| `perm-closed` | 7 | `perm answer` | the prompt does not wait any more; `perm.closed_why` says why |
+| `no-perm` | 15 | `perm answer`, `show p<N>` | no permission prompt with that id |
+| `perm-hash` | 5 | `perm answer` | `--hash` is not the hash of the prompt: the answer is to something else |
+| `perm-scope` | 5 | `perm answer` | the prompt cannot be answered for that `--scope` |
+| `perm-unseen` | 15 | `perm answer --allow` | the input is over 64 KB or its text is missing, so it cannot have been read; deny works |
 | `ask-open` | 7 | `ask --ref` | the same message already has an open question with different content |
 | `no-approval-path` | 15 | `post answer --approve` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask the user (the fix follows `[ask] channel`: the ledger ask or the ask tool) |
 | `outside-delegation` | 15 | `post answer --approve … --via delegated` | outside the delegation (`[[delegate]]` keys, the decision's approval, after a conflict, no repo, unreadable diff, approval-core paths) |
 | `ui-grant` | 15 | `post answer` (role ui) | `--approve` or `--wait-ok` given; only the banto gives them |
-| `ui-from-agent` | 3 | every write of the role ui (`post answer`, `ask answer`, `pause`, `resume`, `reopen`, `backlog keep`, `drop`, `hold`, `unhold`) | the call comes from below an agent the ledger knows, or bnt cannot read the processes above the call; nothing was written. Reads are not checked |
+| `ui-from-agent` | 3 | every write of the role ui (`post answer`, `ask answer`, `perm answer`, `pause`, `resume`, `reopen`, `backlog keep`, `drop`, `hold`, `unhold`) | the call comes from below an agent the ledger knows, or bnt cannot read the processes above the call; nothing was written. Reads are not checked |
 | `wait-choice` | 5 | `post answer` | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer); nothing posted |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
 | `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
@@ -212,9 +287,11 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 
 ### Unknown ids: 2 or 15
 
-The rule: a command that only reads (`show <message id>`, `show <message id> --json`, `show <message id> --answer-line`) exits `2` (`Usage`, reason `no-message`) for an id that does not exist, like any other unknown id. A command that answers or asks about a message (`post answer`, `ask --ref`, `ask answer`, `ask withdraw`) exits `15` (`Unanswerable`, reason `no-message` or `no-ask`), so a UI can tell "this card cannot be answered" from a usage error in its own call.
+The rule: a command that only reads (`show <message id>`, `show <message id> --json`, `show <message id> --answer-line`) exits `2` (`Usage`, reason `no-message`) for an id that does not exist, like any other unknown id. A command that answers or asks about a message or a prompt (`post answer`, `ask --ref`, `ask answer`, `ask withdraw`, `perm answer`) exits `15` (`Unanswerable`, reason `no-message`, `no-ask` or `no-perm`), so a UI can tell "this card cannot be answered" from a usage error in its own call.
 
-The one exception is `show a<N>` (a ledger question): it reads only but exits `15` with reason `no-ask`, because the UI reads that exit code to mark the card missing (`internal/answer/ask.go` `ShowAsk` result, compared with its constant for the unanswerable exit code). Moving it to `2` would make the UI show "could not read" instead of "missing". It stays `15` until the UI matches the reason word instead.
+`show p<N>` (a permission prompt) exits `15` with reason `no-perm`, like `perm answer`.
+
+The other exception is `show a<N>` (a ledger question): it reads only but exits `15` with reason `no-ask`, because the UI reads that exit code to mark the card missing (`internal/answer/ask.go` `ShowAsk` result, compared with its constant for the unanswerable exit code). Moving it to `2` would make the UI show "could not read" instead of "missing". It stays `15` until the UI matches the reason word instead.
 
 ## `bnt land` stop words
 

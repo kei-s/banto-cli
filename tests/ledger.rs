@@ -25,7 +25,7 @@ fn creates_tables_in_wal_with_schema_1_5() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "1.12");
+    assert_eq!(v, "1.13");
     for t in banto_cli::ledger::TABLES {
         let n: i64 = db
             .query_row(
@@ -113,7 +113,7 @@ fn minor_difference_is_read_and_written() {
     let s = Sandbox::seeded();
     s.db()
         .execute(
-            "UPDATE meta SET value='1.13' WHERE key='schema_version'",
+            "UPDATE meta SET value='1.14' WHERE key='schema_version'",
             [],
         )
         .unwrap();
@@ -208,7 +208,7 @@ fn status_json_and_brief() {
     let o = run(s.cmd().args(["status", "--json"]), None);
     o.ok();
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
-    assert_eq!(v["schema"], "1.12");
+    assert_eq!(v["schema"], "1.13");
     assert_eq!(v["banto"], BANTO_TERM);
     assert_eq!(v["jobs"][0]["name"], JOB);
     assert_eq!(v["jobs"][0]["state"], "active");
@@ -457,7 +457,7 @@ fn schema_1_0_and_1_1_ledgers_are_migrated() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "1.12");
+    assert_eq!(v, "1.13");
     let (paths, ex): (String, i64) = db
         .query_row(
             "SELECT paths, exclusive FROM declares WHERE job=?1",
@@ -470,10 +470,10 @@ fn schema_1_0_and_1_1_ledgers_are_migrated() {
     let o = run(s.cmd().args(["version", "--json"]), None);
     o.ok();
     let j: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
-    assert_eq!(j["schema"], "1.12");
+    assert_eq!(j["schema"], "1.13");
     // a newer minor (1.13) ledger keeps its version
     db.execute(
-        "UPDATE meta SET value='1.13' WHERE key='schema_version'",
+        "UPDATE meta SET value='1.14' WHERE key='schema_version'",
         [],
     )
     .unwrap();
@@ -485,7 +485,7 @@ fn schema_1_0_and_1_1_ledgers_are_migrated() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(v, "1.13");
+    assert_eq!(v, "1.14");
     // A SCHEMA 1.1 ledger (declares.exclusive but no pause table) runs the steps from 1.2 and gets pause (the
     // migration up to 1.1 used to return early when the exclusive column was there).
     {
@@ -501,7 +501,7 @@ fn schema_1_0_and_1_1_ledgers_are_migrated() {
         }
         run(s.cmd().arg("status"), None).ok();
         let db = s.db();
-        assert_eq!(schema_of(&db), "1.12");
+        assert_eq!(schema_of(&db), "1.13");
         assert!(has_table(&db, "pause"));
         // pause works on the upgraded ledger
         run(s.banto().args(["pause", "--reason", "after migrate"]), None).ok();
@@ -548,6 +548,12 @@ fn ledger_migrates_older_minors_to_the_current_version() {
             &["term_sessions"],
             &[],
         ),
+        (
+            "1.12",
+            "DROP TABLE IF EXISTS perms;",
+            &["perms"],
+            &[("perms_unsettled", "id")],
+        ),
     ];
     for (version, drop, tables, indexes) in rows {
         let s = Sandbox::seeded();
@@ -558,7 +564,7 @@ fn ledger_migrates_older_minors_to_the_current_version() {
             .unwrap();
         run(s.cmd().args(["status", "--no-hc"]), None).ok();
         let db = s.db();
-        assert_eq!(schema_of(&db), "1.12", "from {version}");
+        assert_eq!(schema_of(&db), "1.13", "from {version}");
         for t in *tables {
             assert!(has_table(&db, t), "from {version}: no table {t}");
         }
@@ -592,7 +598,7 @@ fn ledger_migrates_1_11_asks_to_1_12_with_conv() {
     let o = run(s.banto().args(["ask", "list", "--json"]), None);
     o.ok();
     let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
-    assert_eq!(schema_of(&s.db()), "1.12");
+    assert_eq!(schema_of(&s.db()), "1.13");
     assert_eq!(v["asks"][0]["id"], 1, "{v}");
     assert!(v["asks"][0]["conv"].is_null(), "{v}");
     assert!(v["asks"][0].get("conv").is_some(), "{v}");
@@ -698,7 +704,7 @@ fn ledger_migrates_1_8_to_1_9_result_words_with_backup() {
     let _ = std::fs::remove_dir_all(&dir);
     run(s.cmd().args(["status", "--no-hc"]), None).ok();
     let db = s.db();
-    assert_eq!(schema_of(&db), "1.12");
+    assert_eq!(schema_of(&db), "1.13");
     let results = |c: &rusqlite::Connection| -> Vec<String> {
         let mut st = c
             .prepare("SELECT result FROM jobs WHERE name LIKE '20261101-%' ORDER BY name")
@@ -786,7 +792,7 @@ fn newer_minor_ledger_with_pause_row_is_read() {
         db.execute_batch(
             "CREATE TABLE future_x(id INTEGER PRIMARY KEY, v TEXT);
              INSERT INTO future_x(v) VALUES ('keep');
-             UPDATE meta SET value='1.12' WHERE key='schema_version';",
+             UPDATE meta SET value='1.13' WHERE key='schema_version';",
         )
         .unwrap();
     }
@@ -797,7 +803,7 @@ fn newer_minor_ledger_with_pause_row_is_read() {
     assert_eq!(v["paused"]["reason"], "old version");
     run(s.lead().args(["post", "info"]), Some("hello")).ok();
     let db = s.db();
-    assert_eq!(schema_of(&db), "1.12");
+    assert_eq!(schema_of(&db), "1.13");
     let kept: String = db
         .query_row("SELECT v FROM future_x", [], |r| r.get(0))
         .unwrap();

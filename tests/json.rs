@@ -258,6 +258,8 @@ const STATUS_TOP: &[&str] = &[
     "paused",
     // open ledger asks ([] when none)
     "open_asks",
+    // permission prompts that wait ([] when none)
+    "open_perms",
     // alarms ([] when none)
     // gate waits ([] when none)
     "gate_waits",
