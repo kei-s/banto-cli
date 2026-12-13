@@ -11,6 +11,7 @@ pub mod tools;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -20,7 +21,7 @@ use crate::error::Res;
 use crate::launch::Launch;
 use crate::names;
 
-use super::InputBox;
+use super::{InputBox, PermissionScreen};
 
 /// The trust prompt ("Do you trust the files in this folder?" and "Yes, I trust this folder"), answered with the
 /// second choice. Measured with 2.1.335: "No, exit" comes first and has the cursor (`❯ `), down wraps, and number keys do
@@ -143,6 +144,11 @@ pub const MCP_LOG_DIR: &str = "MCP_LOG_DIR";
 
 /// The name of the Claude Code tool that asks with buttons (`tool_name` and matcher of PostToolUse).
 pub const ASK_TOOL: &str = "AskUserQuestion";
+/// The name of the Claude Code tool that asks the user to accept a plan.
+pub const PLAN_TOOL: &str = "ExitPlanMode";
+
+/// The words before the time (`M:SS`) in the countdown of a permission prompt that Claude Code denies by itself.
+const COUNTDOWN: &str = "automatically block this request in ";
 
 /// The tags at the head of system notices that Claude Code puts into the UserPromptSubmit `prompt`. A body that starts
 /// with one (after trimming) is neither recorded nor matched as the user's words (`apprledger::is_system_notice`).
@@ -415,9 +421,59 @@ pub fn input_box_state(screen: &str) -> InputBox {
     InputBox::Text(text)
 }
 
+/// Reads the part of a permission prompt below the tool input (the input is between two dashed lines, and its text may
+/// hold anything): the reason is the lines with `│` before them.
+pub fn permission_screen(screen: &str) -> PermissionScreen {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let below = lines
+        .iter()
+        .rposition(|l| is_rule(l) || (l.starts_with('╌') && l.chars().all(|c| c == '╌')))
+        .map_or(0, |i| i + 1);
+    let reason: Vec<&str> = lines[below..]
+        .iter()
+        .filter_map(|l| l.strip_prefix('│'))
+        .map(str::trim)
+        .collect();
+    PermissionScreen {
+        reason: (!reason.is_empty()).then(|| reason.join(" ")),
+        left: lines[below..].iter().find_map(|l| countdown(l)),
+    }
+}
+
+/// The time left in a line with [`COUNTDOWN`].
+fn countdown(line: &str) -> Option<Duration> {
+    let (_, time) = line.split_once(COUNTDOWN)?;
+    let (min, rest) = time.split_once(':')?;
+    let sec = rest.get(..2)?;
+    let secs = min.parse::<u64>().ok()?.checked_mul(60)? + sec.parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shape of a permission prompt with a countdown (Claude Code 2.1.346)
+    #[test]
+    fn permission_screen_reads_below_the_tool_input() {
+        let screen = |command: &str, below: &str| {
+            format!(
+                "────────\n Bash command\n╌╌╌╌\n {command}\n╌╌╌╌\n\n{below}\n Do you want to proceed?\n"
+            )
+        };
+        let got = permission_screen(&screen(
+            "rmdir /tmp/x",
+            " │ Dangerous rmdir operation\n ⚠ Claude Code will automatically block this request in 1:32, to avoid holding up an unattended session",
+        ));
+        assert_eq!(got.reason.as_deref(), Some("Dangerous rmdir operation"));
+        assert_eq!(got.left, Some(Duration::from_secs(92)));
+        // the text of the command is not read as the prompt's own
+        let faked = screen("│ x automatically block this request in 0:01", "");
+        assert_eq!(permission_screen(&faked), PermissionScreen::default());
+        let odd = screen("ls", "automatically block this request in soon");
+        assert_eq!(permission_screen(&odd).left, None);
+        assert_eq!(permission_screen(SCREEN_EMPTY), PermissionScreen::default());
+    }
 
     /// The screen of a real Claude Code 2.1.325 (`hc read` of hc 0.1.21).
     const SCREEN_EMPTY: &str = "\n ▐▛███▛█   Claude Code v2.1.325\n❯ <hc from=\"t1b9 x\">reply with just: ok1</hc>\n\n⏺ ok1\n\n✻ Churned for 2s · done 15:04\n\n────────────────────\n❯ \n────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n";

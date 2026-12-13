@@ -572,6 +572,49 @@ fn merge_to_base_needs_merge_approval() {
     assert_eq!(r.to_base_events().len(), 1);
 }
 
+/// The user lets the lead run the command on the screen (`bnt perm answer --allow`): the merge still needs its approval
+#[test]
+fn an_allowed_permission_is_not_a_merge_approval() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    r.verify_integration();
+    let before = r.base_head();
+    r.s.write_config("[permission]\nui = true\n");
+    let input = serde_json::json!({
+        "session_id": SID, "cwd": r.repo(), "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash", "tool_input": {"command": "bnt merge --to-base"},
+    });
+    let mut hook = Bg::spawn(
+        r.s.with_hc(r.s.lead().args(["hook", names::HOOK_PERMISSION])),
+        &input.to_string(),
+    );
+    let row = || -> Option<(i64, String)> {
+        r.s.db()
+            .query_row("SELECT id, hash FROM perms", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .ok()
+    };
+    let max = std::time::Duration::from_secs(20);
+    assert!(r.s.wait_until(max, || row().is_some()), "no row");
+    let (id, hash) = row().unwrap();
+    let mut c = r.s.cmd();
+    let p = format!("p{id}");
+    run(
+        r.s.as_ui(&mut c)
+            .args(["perm", "answer", &p, "--hash", &hash, "--allow"]),
+        None,
+    )
+    .ok();
+    let o = hook.wait_for(max).expect("the hook ends");
+    assert!(o.stdout.contains(r#""behavior":"allow""#), "{}", o.stdout);
+
+    let o = r.bnt(&["merge", "--to-base"]);
+    o.fails(5);
+    assert!(o.stderr.contains("--approve merge"), "{}", o.stderr);
+    assert_eq!(r.base_head(), before);
+}
+
 /// With main-merge removed from the always-ask list, no approval is needed (the integration verify still is)
 #[test]
 fn merge_to_base_without_ask_needs_no_approval() {

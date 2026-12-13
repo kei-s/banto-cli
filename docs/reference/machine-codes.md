@@ -173,7 +173,7 @@ A lead, worker or reviewer whose agent asks for a permission is one row of the l
 | `answered_at` | number or `null` | when it was answered on the screen |
 | `answered_from` | string or `null` | `--from`: what the screen says about who answered (bnt cannot check it) |
 | `delivered_at` | number or `null` | when the hook gave the answer to the agent |
-| `ran_at` | number or `null` | when the tool ended |
+| `ran_at` | number or `null` | when a tool with the same call ended and this prompt was the one it settled (a denied or closed prompt can have it too: the user said yes in the terminal, or the same call ran later) |
 | `closed_at`, `closed_why` | number, string or `null` | when and why it closed (below) |
 | `told_at` | number or `null` | when the banto was told of it |
 
@@ -183,7 +183,7 @@ The words of `closed_why` (`src/perm.rs` `ClosedWhy`):
 
 | `closed_why` | meaning |
 |---|---|
-| `terminal` | answered in the terminal |
+| `terminal` | answered in the terminal (its state in hc changed, or the tool ran) |
 | `hook-gone` | the process that waited for the answer ended (also when the user said no in the terminal) |
 | `auto-denied` | the countdown on the terminal screen ended and the agent denied by itself |
 | `timeout` | nobody answered before `expires_at` |
@@ -193,6 +193,8 @@ The words of `closed_why` (`src/perm.rs` `ClosedWhy`):
 | `gate` | an approval gate of bnt stops the call |
 | `undelivered` | it was answered, and the process that waited ended before it took the answer |
 | `switched-off` | `[permission] ui` was turned off |
+
+The state of the terminal and the end of the turn close only a prompt without `agent_id`: a subagent in the background may wait while the terminal shows no prompt and the main conversation has ended its turn.
 
 ### `perm answer --json`
 

@@ -54,7 +54,9 @@ src/decisions.rs message json hooks config cli lifecycle
 # deliver.rs, wait.rs: tests/spec_mail.rs replays the traces of MailTrace (spec/Mail.qnt) against them
 src/deliver.rs deliver robust hooks worker lifecycle json sdk spec_mail
 src/hc.rs deliver robust hooks worker lifecycle json
-src/hook.rs hooks config robust sdk
+src/hook.rs hooks config robust sdk perm_hook
+# the hooks that wait for and settle a permission prompt; flow: an allowed permission is not a merge approval
+src/hook/permission.rs perm_hook flow
 # the held-PR wake (the watcher and sdk tick both call it); the merge-wait of bnt next reads its last wake (flow)
 src/heldpr.rs hooks sdk flow
 src/hook/* hooks config robust sdk
@@ -85,7 +87,7 @@ src/records.rs lifecycle guide cli message
 src/queue.rs lifecycle cli guide hooks sdk
 src/pause.rs lifecycle cli guide hooks
 # perm.rs: the permission prompts; status and its stream read them, and the end of a job closes them
-src/perm.rs perm follow json ledger
+src/perm.rs perm perm_hook follow json ledger
 src/guide.rs guide worker flow release
 src/jsonout.rs json lifecycle cli follow
 # follow.rs: the stream of bnt status --json --follow; cli/show.rs builds the status for it and for status (json)

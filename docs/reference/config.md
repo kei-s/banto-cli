@@ -16,6 +16,8 @@ The keys, their meaning and their defaults are not copied here:
 
 `[permission] ui` (`BANTO_PERMISSION_UI`; true or false, default false) says whether the user may answer the permission
 prompts of leads, workers and reviewers on the screen (the `ui` role) too. With false they are answered only in the
+terminal. With true the terminal still shows the prompt, and the first answer counts. It works for roles on Claude Code in
+a terminal; a change to false ends the waiting prompts of `open_perms` within about a second, and they stay in the
 terminal.
 
 ## The agent
