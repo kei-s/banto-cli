@@ -534,14 +534,15 @@ fn a_tool_that_ended_settles_one_prompt() {
     r.answer(second, "--allow", None);
     assert_eq!(b.end(&r.s), allow());
     let ran = |id: i64| r.col::<Option<i64>>(id, "ran_at").is_some();
-    assert!(!ran(second));
+    assert_eq!((ran(first), ran(second)), (true, false));
     r.tool_done(&call);
-    assert_eq!((ran(first), ran(second)), (false, true));
+    assert!(ran(second));
 }
 
-/// A denied call did not run: the one that ran is the next
+/// The user may say yes in the terminal just as the deny goes out, so the end of a tool never closes the next prompt
+/// while the denied one could be the one that ran
 #[test]
-fn a_tool_that_ran_is_not_the_one_the_user_denied() {
+fn a_tool_that_ran_is_the_denied_one_before_one_that_waits() {
     let r = Rig::new();
     let call = input("touch a");
     let (a, denied) = r.ask(&call);
@@ -549,9 +550,48 @@ fn a_tool_that_ran_is_not_the_one_the_user_denied() {
     a.end(&r.s);
     let (b, next) = r.ask(&call);
     r.tool_done(&call);
-    assert_eq!(b.end(&r.s), "");
-    assert_eq!(r.state(next), "terminal");
-    assert_eq!(r.col::<Option<i64>>(denied, "ran_at"), None);
+    assert!(r.col::<Option<i64>>(denied, "ran_at").is_some());
+    assert_eq!(
+        (r.state(denied), r.state(next)),
+        ("denied".into(), "open".into())
+    );
+    r.answer(next, "--allow", None);
+    assert_eq!(b.end(&r.s), allow());
+}
+
+/// The first prompt is over in the terminal, its tool runs, and the same call asks again before the hook of that tool
+/// comes: the second prompt waits on
+fn late_end_of_a_tool(why: &str, end: fn(&Rig, &Hook, i64)) {
+    let call = input("touch a");
+    let r = Rig::new();
+    let (mut a, first) = r.ask(&call);
+    end(&r, &a, first);
+    a.bg.wait_for(MAX).expect("it ends");
+    let (b, second) = r.ask(&call);
+    assert_eq!(r.state(first), why);
+    r.tool_done(&call);
+    assert_eq!(
+        (r.state(first), r.state(second)),
+        (why.into(), "open".into())
+    );
+    assert!(r.col::<Option<i64>>(first, "ran_at").is_some());
+    r.answer(second, "--allow", None);
+    assert_eq!(b.end(&r.s), allow());
+}
+
+#[test]
+fn a_late_end_of_a_tool_after_an_undelivered_answer_leaves_the_next_prompt() {
+    late_end_of_a_tool("undelivered", |r, hook, id| {
+        // the answer comes when the hook can take it no more; the next prompt closes the row
+        hook.signal(libc::SIGSTOP);
+        r.answer(id, "--allow", None);
+        hook.signal(libc::SIGKILL);
+    });
+}
+
+#[test]
+fn a_late_end_of_a_tool_after_a_yes_in_the_terminal_leaves_the_next_prompt() {
+    late_end_of_a_tool("terminal", |r, _, _| r.push(&["blocked", "working"]));
 }
 
 /// No transaction stays open while the hook waits: a checkpoint that needs the ledger for itself gets it

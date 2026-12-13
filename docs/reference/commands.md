@@ -70,7 +70,8 @@ Two hooks of Claude Code make and settle the rows (`src/hook/permission.rs`; wit
 The hook `permission` (PermissionRequest) runs the checks of `bnt hook pre-tool`, makes the row, waits for the answer for up
 to 23 hours 50 minutes and prints it; it runs the checks again before it prints an allow. When it prints nothing, the prompt
 stays in the terminal: that is what every failure does. The hook `tool-done` (PostToolUse and PostToolUseFailure, beside the
-agent) closes the prompt of a tool that ran without an answer from the screen, or writes `ran_at`.
+agent) settles one prompt of the call that ran: it writes `ran_at` on the oldest one without it that no longer waits for an
+answer (answered or closed), and only when there is none, it closes the oldest open one as `terminal` and writes `ran_at`.
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.
 

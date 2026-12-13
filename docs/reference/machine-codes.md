@@ -173,7 +173,7 @@ A lead, worker or reviewer whose agent asks for a permission is one row of the l
 | `answered_at` | number or `null` | when it was answered on the screen |
 | `answered_from` | string or `null` | `--from`: what the screen says about who answered (bnt cannot check it) |
 | `delivered_at` | number or `null` | when the hook gave the answer to the agent |
-| `ran_at` | number or `null` | when the tool ended after an answer on the screen (on a denied prompt: it ran before the deny came) |
+| `ran_at` | number or `null` | when a tool with the same call ended and this prompt was the one it settled (a denied or closed prompt can have it too: the user said yes in the terminal, or the same call ran later) |
 | `closed_at`, `closed_why` | number, string or `null` | when and why it closed (below) |
 | `told_at` | number or `null` | when the banto was told of it |
 

@@ -574,12 +574,14 @@ pub struct Ran<'a> {
     pub input: &'a Value,
 }
 
-/// The prompt of a tool call that ended: the oldest one of the same session, subagent, tool and input that is not closed
-/// and whose tool did not run yet. A denied one comes last: the tool of a later prompt ran, unless there is none (the
-/// user said yes in the terminal just before the deny came). The input is hashed only when the session has such a row:
-/// this runs after every tool call.
+/// The prompt that a tool call that ended settles, among those of the same session, subagent, tool and input without
+/// `ran_at`: the oldest one that no longer waits for an answer (answered, or closed for any reason), else the oldest open
+/// one. The hook of a tool runs beside the agent and may come late, when the same call waits again: an open row that
+/// stays too long is better than closing one that waits. So a denied row is not skipped either (the user may have said yes
+/// in the terminal just as the deny went out). The input is hashed only when the session has a row without `ran_at`: this
+/// runs after every tool call.
 pub fn of_call(conn: &Connection, root: &Path, c: &Ran) -> Res<Option<Perm>> {
-    const LEFT: &str = "session_id=?1 AND agent_id IS ?2 AND ran_at IS NULL AND closed_at IS NULL";
+    const LEFT: &str = "session_id=?1 AND agent_id IS ?2 AND ran_at IS NULL";
     let any: bool = conn.query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM perms WHERE {LEFT})"),
         params![c.session_id, c.agent_id],
@@ -594,7 +596,7 @@ pub fn of_call(conn: &Connection, root: &Path, c: &Ran) -> Res<Option<Perm>> {
             &format!(
                 "SELECT {COLS} FROM perms WHERE {LEFT} AND hash=?3 ORDER BY state=?4, id LIMIT 1"
             ),
-            params![c.session_id, c.agent_id, hash, PermState::Denied],
+            params![c.session_id, c.agent_id, hash, PermState::Open],
             row,
         )
         .optional()?)
@@ -989,16 +991,16 @@ pub fn stop_waiting(conn: &Connection, id: i64, why: ClosedWhy, now: i64) -> Res
     close(conn, id, why, now)
 }
 
-/// A tool call ended: its prompt ([`of_call`]) closes when nobody answered it on the screen (the user did in the
-/// terminal), else it is marked as run. An answered row counts also before `delivered_at` is written: the hook writes
-/// that after the agent got the answer, and a short tool may end first.
+/// A tool call ended: its prompt ([`of_call`]) is marked as run, and closes when it was open (the user answered in the
+/// terminal). The mark is on the closed row too, or it would take the end of the next prompt's tool. An answered row
+/// counts also before `delivered_at` is written: the hook writes that after the agent got the answer, and a short tool may
+/// end first.
 pub fn tool_done(conn: &Connection, root: &Path, c: &Ran, now: i64) -> Res<()> {
     if let Some(p) = of_call(conn, root, c)? {
-        match p.state {
-            PermState::Open => close(conn, p.id, ClosedWhy::Terminal, now)?,
-            PermState::Allowed | PermState::Denied => mark_ran(conn, p.id, now)?,
-            PermState::Closed => false,
-        };
+        if p.state == PermState::Open {
+            close(conn, p.id, ClosedWhy::Terminal, now)?;
+        }
+        mark_ran(conn, p.id, now)?;
     }
     Ok(())
 }
