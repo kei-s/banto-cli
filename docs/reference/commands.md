@@ -64,12 +64,12 @@ Neither prints text that an agent or a person wrote. `show p<N>` prints the whol
 text of the terminal screen while the prompt is open. That text is kept in private files in `<state root>/perms/`
 (folder 0700, files 0600), not in the ledger or its backups: `p<N>.json`, `p<N>.reason` (the deny reason) and `salt`
 (random, mixed into the hashes). A file of a prompt is written as `p<N>.….tmp` first and renamed. `perm::clean` closes the prompts that no longer wait and removes the files that nobody
-needs; `perm answer`, `bnt finish done|hold`, `bnt close` and the next `bnt hook permission` call it.
+needs; `perm answer`, `bnt finish done|hold`, `bnt close` and the hook `permission` call it.
 
 Two hooks of Claude Code make and settle the rows (`src/hook/permission.rs`; with `[permission] ui = true` only).
-`bnt hook permission` (PermissionRequest) runs the checks of `bnt hook pre-tool`, makes the row, waits for the answer for up
+The hook `permission` (PermissionRequest) runs the checks of `bnt hook pre-tool`, makes the row, waits for the answer for up
 to 23 hours 50 minutes and prints it; it runs the checks again before it prints an allow. When it prints nothing, the prompt
-stays in the terminal: that is what every failure does. `bnt hook tool-done` (PostToolUse and PostToolUseFailure, beside the
+stays in the terminal: that is what every failure does. The hook `tool-done` (PostToolUse and PostToolUseFailure, beside the
 agent) closes the prompt of a tool that ran without an answer from the screen, or writes `ran_at`.
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.

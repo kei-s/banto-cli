@@ -215,9 +215,14 @@ impl Rig {
         serde_json::from_str(o.ok().stdout.trim()).unwrap()
     }
 
-    /// A short hook of the worker.
+    /// A short hook of the worker (one that waits by mistake ends at once).
     fn run_hook(&self, name: &str, input: &Value) -> Out {
-        let o = run(self.worker().args(["hook", name]), Some(&input.to_string()));
+        let o = run(
+            self.worker()
+                .env(names::env_var(names::PERM_MAX_MS), "1")
+                .args(["hook", name]),
+            Some(&input.to_string()),
+        );
         o.ok();
         o
     }
@@ -323,6 +328,7 @@ fn it_prints_nothing_and_makes_no_row_when_the_terminal_keeps_the_prompt() {
     no_tool.as_object_mut().unwrap().remove("tool_input");
     let mut other_session = push.clone();
     other_session["session_id"] = json!("session-other");
+    let agent = r.agent.id().to_string();
     type Case<'a> = (&'a str, String, Vec<(&'a str, &'a str)>);
     let cases: Vec<Case> = vec![
         (
@@ -335,7 +341,16 @@ fn it_prints_nothing_and_makes_no_row_when_the_terminal_keeps_the_prompt() {
             push.to_string(),
             vec![(names::SURFACE, "sdk")],
         ),
-        ("codex", push.to_string(), vec![(names::AGENT, "codex")]),
+        (
+            "codex",
+            push.to_string(),
+            vec![
+                (names::AGENT, "codex"),
+                // it is bound by its pid
+                (names::DEV, "1"),
+                ("DEV_CLAUDE_PID", &agent),
+            ],
+        ),
         ("no role", push.to_string(), vec![("ROLE", "")]),
         ("not the bound session", other_session.to_string(), vec![]),
         ("a question", tool("AskUserQuestion").to_string(), vec![]),
@@ -346,7 +361,8 @@ fn it_prints_nothing_and_makes_no_row_when_the_terminal_keeps_the_prompt() {
     ];
     let quiet = |what: &str, body: &str, env: &[(&str, &str)]| {
         let mut c = r.worker();
-        c.envs(env.iter().map(|(k, v)| (names::env_var(k), v)));
+        c.env(names::env_var(names::PERM_MAX_MS), "1")
+            .envs(env.iter().map(|(k, v)| (names::env_var(k), v)));
         let o = run(c.args(["hook", "permission"]), Some(body));
         assert_eq!((o.code, o.stdout.as_str()), (0, ""), "{what}");
     };
