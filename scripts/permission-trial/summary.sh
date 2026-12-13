@@ -79,7 +79,7 @@ q1() {
 }
 
 q2_scene() { # $1=scene
-  local p1 p2 a1 a2 e1 e2 t1 t2 one from="$1/hook.log, $1/transcript.jsonl, $1/screen-waiting.txt"
+  local p1 p2 a1 a2 e1 e2 t1 t2 later other pre one from="$1/hook.log, $1/transcript.jsonl, $1/screen-waiting.txt"
   usable "$1" || return
   p1=$(hook_id perm 'target=first') p2=$(hook_id perm 'target=second')
   if [ -z "$p1" ] || [ -z "$p2" ]; then echo "unclear: there were not two permission requests, one for each target ($1/hook.log)$(noted)"; return; fi
@@ -97,9 +97,18 @@ q2_scene() { # $1=scene
   t1=$(ran_ms 'target=first') t2=$(ran_ms 'target=second')
   if [ -z "$t1" ] || [ -z "$t2" ]; then echo "unclear: not both tools ran after the answers ($1/hook.log)"; return; fi
   one="first hook $(clock "$a1") to $(clock "$e1"), its tool done $(clock "$t1"); second hook $(clock "$a2") to $(clock "$e2"), its tool done $(clock "$t2") ($from)"
-  if [ "$a2" -ge "$e1" ] || [ "$a1" -ge "$e2" ]; then echo "no: the hooks ran one after the other; $one"
+  if [ "$a2" -ge "$e1" ] || [ "$a1" -ge "$e2" ]; then
+    # two subagents may make their calls far apart: then the two permissions were never needed at once
+    if [ "$1" = q2c ]; then
+      if [ "$a2" -ge "$e1" ]; then later=second other=$e1; else later=first other=$e2; fi
+      pre=$(hook_ms "$(hook_id pre "target=$later")" '^start')
+      if [ -z "$pre" ]; then echo "unclear: the hooks ran one after the other, but it is not recorded when the $later call was made; $one"; return; fi
+      if [ "$pre" -ge "$other" ]; then echo "unclear: the $later call was made at $(clock "$pre"), after the other hook had answered, so the two permissions were not needed at once; $one"; return; fi
+    fi
+    echo "no: the hooks ran one after the other; $one"
   elif [ "$t2" -lt "$e1" ]; then echo "yes: both hooks ran at once and the second was allowed and ran first; $one"
-  else echo "no: both hooks ran at once, but the second tool ran only after the first answer; $one"; fi
+  elif [ "$e2" -lt "$e1" ]; then echo "no: both hooks ran at once, but the second tool ran only after the first answer; $one"
+  else echo "unclear: the second hook answered only after the first one, so it does not show whether the second can be first; $one"; fi
 }
 
 # the answer to a question from the verdicts of its scenes: $1=yes when "any" or "all" are yes, then the verdicts

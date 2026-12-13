@@ -75,8 +75,9 @@ The records hold paths of your machine. Do not commit them.
 
 - **yes** and **no** come with the times and the files they are based on.
 - **unclear** means that the records do not show it: a scene that was stopped, a dialog or a countdown that never came,
-  a model that did not make the calls as asked. It is not a "no". Read the files it names, then run the scene again in a
-  new out dir. When the text of a dialog changed with a version, change the patterns in `run.sh` and `summary.sh`.
+  a model that did not make the calls as asked, two subagents (`q2c`) that did not need their permissions at the same
+  time. It is not a "no". Read the files it names, then run the scene again in a new out dir. When the text of a dialog
+  changed with a version, change the patterns in `run.sh` and `summary.sh`.
 - "not recorded" in a fact line means that there is no record, not that it did not happen.
 
 `scripts/permission-trial/summary.sh <out-dir>` prints the summary again from the records alone. It starts nothing, so

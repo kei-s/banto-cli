@@ -325,10 +325,12 @@ play() { # the steps of a scene; a return before its end leaves a note
       wait_for 40 grep -qs '^end' "$dir/command.log" || note "the command did not end in 40 s"
       sleep 3; snap after ;;
     q2?)
-      # the second hook may start later, or only after the first one ended
-      wait_for 20 logged perm 'start.*target=(first|second)' 2
+      # the other hook may start later, or only after this one ended (60 s or 20 s, see pair in hook.sh). The screen is
+      # read before either of them can answer.
+      wait_for 15 logged perm 'start.*target=(first|second)' 2
       sleep 1; snap waiting
-      wait_for 70 logged 'post(fail)?' 'start.*target=(first|second)' 2
+      # one hook after the other takes 80 s
+      wait_for 90 logged 'post(fail)?' 'start.*target=(first|second)' 2
       sleep 1; snap after
       # only the conversation tells whether both calls were in one message
       cp "$(cat "$dir"/perm-*.input.json | jq -rs '.[0].transcript_path')" "$dir/transcript.jsonl" ;;

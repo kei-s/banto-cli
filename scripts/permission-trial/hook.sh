@@ -6,7 +6,7 @@
 #   action       none     wait, then answer nothing
 #                allow    wait, then allow
 #                deny     wait, then deny
-#                pair     allow after 25 s when the target is first.txt, else after 5 s
+#                pair     allow after 60 s when the target is first.txt, else after 20 s
 #                session  allow, with an allow rule for this session
 #                fail     exit 1
 #                pre-ask  (PreToolUse) ask for a permission
@@ -36,7 +36,8 @@ case $command in
   *) target=- ;;
 esac
 if [ "$act" = pair ]; then
-  case $target in first) sec=25 ;; *) sec=5 ;; esac
+  # two subagents may start some 10 s apart: both hooks must still wait at once, and the second must answer first
+  case $target in first) sec=60 ;; *) sec=20 ;; esac
 fi
 say "start act=$act sec=$sec tool=$tool target=$target"
 # the names (never the values) of variables that run.sh should have removed
