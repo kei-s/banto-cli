@@ -19,6 +19,7 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -266,7 +267,7 @@ pub fn summary(tool: &str, input: &Value) -> String {
 }
 
 /// The name of the first command of a Bash line, without its folder. None when the line does not plainly start with one
-/// (a quote, a `$`, a redirect, …), so that no part of a value or a path with spaces is taken for a name.
+/// (a quote, `$(`, a redirect, …), so that no part of a value or a path with spaces is taken for a name.
 fn command_name(command: &str) -> Option<&str> {
     let mut rest = command.trim_start();
     while let Some(after) = after_assignment(rest) {
@@ -274,18 +275,39 @@ fn command_name(command: &str) -> Option<&str> {
     }
     let word = rest.split_whitespace().next()?;
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    if !word
-        .chars()
-        .all(|c| plain(c) || matches!(c, '/' | '~' | '@' | '+'))
-    {
-        return None;
+    let mut left = word;
+    while let Some(c) = left.chars().next() {
+        left = match c {
+            '$' => after_variable(left)?,
+            '/' | '~' | '@' | '+' => &left[1..],
+            c if plain(c) => &left[1..],
+            _ => return None,
+        };
     }
     let name = word.rsplit('/').next()?;
     ((1..=COMMAND_NAME_MAX).contains(&name.len()) && name.chars().all(plain)).then_some(name)
 }
 
+/// The text after a leading `$NAME` or `${NAME}`. None for every other use of `$`.
+fn after_variable(s: &str) -> Option<&str> {
+    let s = s.strip_prefix('$')?;
+    let (braced, s) = match s.strip_prefix('{') {
+        Some(s) => (true, s),
+        None => (false, s),
+    };
+    if !s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        return None;
+    }
+    let after = s.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if braced {
+        after.strip_prefix('}')
+    } else {
+        Some(after)
+    }
+}
+
 /// The text after a leading `NAME=value` word. None when there is none, or its value is more than plain and simply quoted
-/// text, so that where it ends cannot be told without a shell.
+/// text and variables, so that where it ends cannot be told without a shell.
 fn after_assignment(s: &str) -> Option<&str> {
     let (name, mut rest) = s.split_once('=')?;
     let mut cs = name.chars();
@@ -296,26 +318,23 @@ fn after_assignment(s: &str) -> Option<&str> {
     {
         return None;
     }
-    loop {
-        let Some(c) = rest.chars().next() else {
-            return Some(rest);
-        };
-        if c.is_whitespace() {
-            return Some(rest);
-        }
+    let mut quoted = false;
+    while let Some(c) = rest.chars().next() {
         rest = match c {
-            '\'' => rest[1..].split_once('\'')?.1,
             '"' => {
-                let (value, after) = rest[1..].split_once('"')?;
-                if value.contains(['$', '`', '\\']) {
-                    return None;
-                }
-                after
+                quoted = !quoted;
+                &rest[1..]
             }
-            '$' | '`' | '\\' | '(' | ')' | ';' | '&' | '|' | '<' | '>' => return None,
+            '$' => after_variable(rest)?,
+            '`' | '\\' => return None,
+            _ if quoted => &rest[c.len_utf8()..],
+            '\'' => rest[1..].split_once('\'')?.1,
+            '(' | ')' | ';' | '&' | '|' | '<' | '>' => return None,
+            _ if c.is_whitespace() => return Some(rest),
             _ => &rest[c.len_utf8()..],
         };
     }
+    (!quoted).then_some(rest)
 }
 
 /// The hash of a call, which the screen gives back with the answer: the salt, the tool and its input. The salt keeps a
@@ -373,7 +392,7 @@ fn reason_path(root: &Path, id: i64) -> PathBuf {
 
 /// Writes a file that only this user can read (0600), in the folder that only this user can enter (0700), whatever the
 /// umask is.
-fn write_private(root: &Path, path: &Path, text: &str) -> Res<()> {
+fn write_file(root: &Path, path: &Path, text: &str) -> Res<()> {
     let d = dir(root);
     fs::DirBuilder::new()
         .recursive(true)
@@ -389,6 +408,21 @@ fn write_private(root: &Path, path: &Path, text: &str) -> Res<()> {
     f.set_permissions(fs::Permissions::from_mode(0o600))?;
     f.write_all(text.as_bytes())?;
     Ok(())
+}
+
+/// The name a file of a prompt has while it is written (`p12.json.<pid>-<n>.tmp`): no two writers share one, and
+/// [`files`] knows it, so one that a dead process left goes with the other files of the prompt.
+fn tmp_path(path: &Path) -> PathBuf {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_added_extension(format!("{}-{n}.tmp", std::process::id()))
+}
+
+/// Writes a file of a prompt whole under another name and renames it, so a reader sees the old text or the new one.
+fn write_private(root: &Path, path: &Path, text: &str) -> Res<()> {
+    let tmp = tmp_path(path);
+    write_file(root, &tmp, text)?;
+    Ok(fs::rename(&tmp, path)?)
 }
 
 /// The text of a private file (None when it is not there).
@@ -429,28 +463,37 @@ fn remove_if_there(path: &Path) -> Res<()> {
 
 /// Removes the private files of a prompt (its hook, after it gave the answer back; else [`clean`]).
 pub fn remove_files(root: &Path, id: i64) -> Res<()> {
-    remove_if_there(&private_path(root, id))?;
-    remove_if_there(&reason_path(root, id))
+    for (of, path) in files(root)? {
+        if of == id {
+            remove_if_there(&path)?;
+        }
+    }
+    Ok(())
 }
 
-/// The prompts that have a private file.
-fn ids_with_files(root: &Path) -> Res<BTreeSet<i64>> {
+/// The private files of the prompts, also the ones that were not written to the end ([`tmp_path`]).
+fn files(root: &Path) -> Res<Vec<(i64, PathBuf)>> {
     let entries = match fs::read_dir(dir(root)) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let mut out = BTreeSet::new();
+    let mut out = Vec::new();
     for e in entries {
-        let name = e?.file_name();
+        let e = e?;
+        let name = e.file_name();
         let id = name
             .to_str()
+            .and_then(|n| match n.strip_suffix(".tmp") {
+                Some(n) => n.rsplit_once('.').map(|(n, _)| n),
+                None => Some(n),
+            })
             .and_then(|n| {
                 n.strip_suffix(".json")
                     .or_else(|| n.strip_suffix(".reason"))
             })
             .and_then(parse_id);
-        out.extend(id);
+        out.extend(id.map(|id| (id, e.path())));
     }
     Ok(out)
 }
@@ -467,7 +510,7 @@ fn salt(root: &Path) -> Res<String> {
     let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let (salt, name) = hex.split_at(64);
     let tmp = dir(root).join(format!("{}.{name}", names::PERM_SALT_FILE));
-    write_private(root, &tmp, salt)?;
+    write_file(root, &tmp, salt)?;
     let linked = fs::hard_link(&tmp, &path);
     remove_if_there(&tmp)?;
     match linked {
@@ -910,13 +953,13 @@ fn close_stale(conn: &Connection, now: i64) -> Res<()> {
 pub fn clean(l: &mut Ledger) -> Res<()> {
     let root = l.root.clone();
     // read before the lock: the row of a file being made now is there when the lock is ours
-    let files = ids_with_files(&root)?;
-    if files.is_empty() && l.read(|tx| Ok(unsettled(tx)?.is_empty()))? {
+    let ids: BTreeSet<i64> = files(&root)?.into_iter().map(|(id, _)| id).collect();
+    if ids.is_empty() && l.read(|tx| Ok(unsettled(tx)?.is_empty()))? {
         return Ok(());
     }
     l.write_quiet(|tx| {
         close_stale(tx, timefmt::now_ms())?;
-        for id in files {
+        for id in ids {
             if get(tx, id)?.is_none_or(|p| p.settled()) {
                 remove_files(&root, id)?;
             }
@@ -964,6 +1007,15 @@ mod tests {
             // the value does not end at the space, so the next word is still the value
             ("T=\"a $(echo secret)\" gh", "Bash"),
             ("T=$(cat secret) gh", "Bash"),
+            ("KUBECONFIG=$HOME/.kube/c kubectl get pods", "Bash: kubectl"),
+            ("A=\"${HOME}/x y\" B=${C} gh api", "Bash: gh"),
+            ("T=\"a $B secret", "Bash"),
+            ("T=${A:-a secret} gh", "Bash"),
+            ("$HOME/bin/tool x", "Bash: tool"),
+            ("${HOME}/bin/tool x", "Bash: tool"),
+            ("$TOOL x", "Bash"),
+            ("$HOME/$TOOL x", "Bash"),
+            ("$(cat /my/secret) x", "Bash"),
             ("T='a secret", "Bash"),
             ("T=a\\ secret gh", "Bash"),
             // a path or a redirect is not a command name
@@ -1004,6 +1056,21 @@ mod tests {
         let a = write(json!({"file_path": "/a", "content": "x"}));
         assert_eq!(write(json!({"content": "x", "file_path": "/a"})), a);
         assert_ne!(write(json!({"file_path": "/a", "content": "y"})), a);
+    }
+
+    #[test]
+    fn a_file_left_half_written_goes_with_its_prompt() {
+        let tmp = crate::testdir::TestDir::new("perm-tmp");
+        salt(&tmp).unwrap();
+        let left = |id: i64| [private_path(&tmp, id), reason_path(&tmp, id)].map(|p| tmp_path(&p));
+        for p in left(1).iter().chain(&left(2)) {
+            write_file(&tmp, p, "{").unwrap();
+        }
+        let ids = || files(&tmp).unwrap().into_iter().map(|(id, _)| id);
+        assert_eq!(ids().filter(|id| *id == 1).count(), 2);
+        remove_files(&tmp, 1).unwrap();
+        assert_eq!(ids().collect::<Vec<_>>(), [2, 2]);
+        assert!(dir(&tmp).join(names::PERM_SALT_FILE).exists());
     }
 
     #[test]

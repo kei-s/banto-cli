@@ -230,11 +230,12 @@ fn answer_do(rest: &[String], env: &Env, led: &mut Option<Ledger>) -> Res<Posted
         })
         .transpose()?;
     let (l, ctx) = open_ctx(env)?;
-    let l = led.insert(l);
     ctx.require_role(
         &[RoleKind::Ui],
         &format!("{BIN} {} answer", names::PERM_CMD),
     )?;
+    // only now: a refused role writes nothing, so the cleaner does not run for it
+    let l = led.insert(l);
     let reason = read_body_opt()?.map(|r| r.trim().to_string());
     if decision == Decision::Allow && reason.is_some() {
         return Err(bad(

@@ -63,7 +63,7 @@ newest first; `--all` gives every one, and `--since <ms>` only those that appear
 Neither prints text that an agent or a person wrote. `show p<N>` prints the whole tool input, the description and the
 text of the terminal screen while the prompt is open. That text is kept in private files in `<state root>/perms/`
 (folder 0700, files 0600), not in the ledger or its backups: `p<N>.json`, `p<N>.reason` (the deny reason) and `salt`
-(random, mixed into the hashes). `perm::clean` closes the prompts that no longer wait and removes the files that nobody
+(random, mixed into the hashes). A file of a prompt is written as `p<N>.….tmp` first and renamed. `perm::clean` closes the prompts that no longer wait and removes the files that nobody
 needs; `perm answer`, `bnt finish done|hold` and `bnt close` call it.
 
 The command `dev` exists only with `BANTO_DEV=1` (tests use it to set times and states); `bnt help` does not list it.

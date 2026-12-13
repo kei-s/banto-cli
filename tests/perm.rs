@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -386,6 +387,43 @@ fn only_the_screen_answers() {
     assert_eq!(col::<String>(&s, id, "state"), "open");
 }
 
+/// Not even the cleaner runs for a role that may not answer
+#[test]
+fn a_refused_role_changes_nothing() {
+    let s = Sandbox::seeded();
+    s.bind(JOB, "worker", Some("api"), "bind-api", Some("session-api"));
+    let hook = live_child();
+    let id = open_by(&s, hook.id(), "Bash", &json!({"command": "ls"}));
+    end(hook);
+    let mut c = s.worker("api", "bind-api", "session-api");
+    let p = format!("p{id}");
+    run(
+        c.args(["perm", "answer", &p, "--hash", "0", "--allow"]),
+        None,
+    )
+    .fails(3);
+    assert_eq!(col::<String>(&s, id, "state"), "open");
+    assert_eq!(decisions(&s, "perm-close").len(), 0);
+    assert!(file(&s, &format!("p{id}.json")).exists());
+}
+
+/// Who opened the file before it is written again reads the old text to its end
+#[test]
+fn a_rewrite_never_shows_a_half_written_file() {
+    let s = Sandbox::seeded();
+    let id = open(&s);
+    let path = file(&s, &format!("p{id}.json"));
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mut reader = std::fs::File::open(&path).unwrap();
+    perm::set_screen(&s.root(), id, "the screen").unwrap();
+    let mut read = String::new();
+    reader.read_to_string(&mut read).unwrap();
+    assert_eq!(read, before);
+    let now = perm::read_private(&s.root(), id).unwrap();
+    assert_eq!(now.screen.as_deref(), Some("the screen"));
+    assert_eq!(mode(&path), 0o600);
+}
+
 /// Two screens deny at once: one answer is recorded, with its own reason
 #[test]
 fn two_denies_at_once_keep_the_reason_of_the_winner() {
@@ -519,7 +557,17 @@ fn the_cleaner_takes_only_files_that_nobody_needs() {
     write(&s, |tx, _| {
         perm::close(tx, closed, ClosedWhy::TurnEnded, now_ms())
     });
-    for name in ["p99.json", "p99.reason", "notes.txt", "px.json"] {
+    // the `.tmp` ones: a process died while it wrote them
+    let half = format!("p{waiting}.json.1-0.tmp");
+    for name in [
+        "p99.json",
+        "p99.reason",
+        "p99.json.1-0.tmp",
+        "notes.txt",
+        "notes.tmp",
+        "px.json",
+        &half,
+    ] {
         std::fs::write(file(&s, name), "{}").unwrap();
     }
     let mut c = s.cmd();
@@ -537,6 +585,8 @@ fn the_cleaner_takes_only_files_that_nobody_needs() {
     left.sort();
     let mut want = vec![
         format!("p{waiting}.json"),
+        half,
+        "notes.tmp".into(),
         format!("p{taken_later}.json"),
         format!("p{taken_later}.reason"),
         "notes.txt".into(),
