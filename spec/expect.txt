@@ -146,6 +146,7 @@ Approval ApprovalInstallAnySha invariant:InstallIsMergedHead
 Approval ApprovalAllowSkipsChecks invariant:AllowKeepsOtherChecks
 Approval ApprovalRetryNoReread invariant:NoOutsideOpWithoutApproval
 Approval ApprovalRetryNoRecheck invariant:DelegatedCarryInScope
+Approval ApprovalPermApproves invariant:PermIsNoApproval
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
@@ -182,3 +183,21 @@ Slots SlotsPauseBlocksWorker invariant:NoStuckStep
 Slots SlotsNoGateWake invariant:NoStuckStep
 Slots SlotsLandHandsBack invariant:ReservedRuns
 Slots SlotsChildOutlives invariant:AtMostNSlots
+
+# Perm: the permission prompts that the screen can answer
+Perm PermBase pass
+Perm PermAll pass
+Perm PermNoGate invariant:AllowOnlyByUser
+Perm PermAllowAtLimit invariant:AllowOnlyByUser
+Perm PermHcClosesChild invariant:ChildStaysOpen
+Perm PermStopClosesChild invariant:ChildStaysOpen
+Perm PermAnswerReplaces invariant:FirstAnswerWins
+Perm PermFilesGoEarly invariant:FilesUntilReturned
+Perm PermTellNoMark invariant:ToldOnce
+Perm PermNotifyNoMark invariant:ToldOnce
+Perm PermTellLooksOnce invariant:ToldWithinK
+Perm PermSweepOwnOnly invariant:ToldWithinK
+Perm PermAnswerClosesAll invariant:OtherStaysOpen
+Perm PermToolDoneAll invariant:OtherStaysOpen
+Perm PermToolDoneLiveOnly invariant:OtherStaysOpen
+Perm PermHcLate invariant:MainClosedWhenOver

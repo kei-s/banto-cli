@@ -97,6 +97,7 @@ jobs:
           - args: WakeBacklog WakeHeld WakeLimitedTick WakeLimited WakeRewakeNamesDue WakeAskWakeEachConversation WakeMergeWakesOnly WakeAnswerBeforeRelay WakeStopEveryTurn WakeAlarmNoMark WakeAlarmNoTick WakeWakeWhileLimited WakeLimitMarkStays WakeTickWhileLimited WakeTickLimitMarkStays
           - args: Wake -WakeBase -WakeAll -WakeAlarm -WakeFreeSlot -WakeNoUnreadMark -WakeMarkBeforePost -WakeSdkSkipsHeld -WakeNoRewake -WakeNoStopBlock -WakeRelayedRewake -WakeHeldNoLiveCheck -WakeHeldNoMark -WakeHeldMarkDeferred -WakeNoUnrelayedAlarm -WakeNoUnrelayedAlarmUntimed -WakeBacklog -WakeHeld -WakeLimitedTick -WakeLimited -WakeRewakeNamesDue -WakeAskWakeEachConversation -WakeMergeWakesOnly -WakeAnswerBeforeRelay -WakeStopEveryTurn -WakeAlarmNoMark -WakeAlarmNoTick -WakeWakeWhileLimited -WakeLimitMarkStays -WakeTickWhileLimited -WakeTickLimitMarkStays
           - args: Handoff ApprovalBase
+          - args: Perm
           - args: Slots -SlotsTwoBase -SlotsBase MailBgWaitFound MailStalls
           - args: MailBgWaitDies MailDeliverNoReread MailKeptDeferred MailNoHandBack MailLateSend MailWaitSkipsSent MailIdleInCall MailLandMarksEarly MailWaitWorkerOnly MailWaitOnSend
           - args: MailLandAfter MailLandPrBlocks ApprovalLandSkipsGate
