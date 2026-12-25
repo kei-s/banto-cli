@@ -1,10 +1,11 @@
-//! The usage-limit mark of a role's agent.
+//! The mark of a role's agent whose turn failed.
 //!
 //! Claude Code runs StopFailure instead of Stop when a turn ends on an API error (a usage limit, an overload, a lost
 //! login, ...); its input has `error` (the error type). `bnt hook stop-failure` ([`record`]) writes the mark meta
 //! `<AGENT_LIMITED_META>:<role addr>[:<job>]` for the banto (by session ID) or the bound lead, worker or reviewer. The
 //! next normal turn of the same role, its Stop or its UserPromptSubmit ([`clear`]), removes it. `alarm::collect` shows
-//! `agent-limited` while it is there, and delivery holds the messages to that role ([`crate::alarm::is_limited`]).
+//! `agent-limited` while it is there. Only the mark of a usage limit holds the messages to that role
+//! ([`crate::alarm::is_limited`]); after another error a message reaches it and is the retry.
 
 use std::time::Instant;
 
@@ -41,7 +42,9 @@ impl Who {
     }
 }
 
-/// StopFailure: marks the role of this agent as limited (nothing for an agent with no role).
+/// StopFailure: marks the role of this agent as stopped on `error` (nothing for an agent with no role). When the error
+/// does not hold the agent ([`alarm::holds`]), its turn ended like at a Stop that does not block ([`super::turn_ended`]),
+/// so that delivery and a lead's wait see it stopped also when hc has no status of its own for it.
 pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
     let input = StopFailure::deserialize(input).unwrap_or(StopFailure {
         session_id: None,
@@ -61,7 +64,11 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
         "error": error,
     })
     .to_string();
-    l.write_quiet(|tx| ledger::meta_put(tx, &who.key(), &value))
+    l.write_quiet(|tx| ledger::meta_put(tx, &who.key(), &value))?;
+    if let Some(bind) = env.banto("BIND").filter(|_| !alarm::holds(&error)) {
+        super::turn_ended(env, &mut l, &who.role, bind);
+    }
+    Ok(())
 }
 
 /// A normal turn (Stop, UserPromptSubmit): removes the mark of this agent's role if there is one (read first; most
