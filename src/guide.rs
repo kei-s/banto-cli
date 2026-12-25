@@ -153,12 +153,12 @@ fn install_skip_hint() -> String {
     )
 }
 
-/// What to do after running install (install_next and help pr print it).
+/// What to do after running install (install_next prints it).
 fn install_after() -> String {
     let min = INSTALL_LOCK_WAIT_MS / 60_000;
     let skip = install_skip_hint();
     format!(
-        "run it with Bash run_in_background (it waits up to {min} minutes for another install's lock). {skip} means success (the current version already has it): tell with {BIN} post info --wake and go to cleanup. exit {INSTALL_EXIT_LOCKED}: another install holds the lock and the wait ran out; wait a bit and run the same command again. exit {INSTALL_EXIT_CHECK}: installed, but a check after it (version, doctor, status --brief) was nonzero; tell the output with {BIN} post info --wake and ask with a question whether to roll back (bnt-rollback)"
+        "run it with Bash run_in_background (it waits up to {min} minutes for another install's lock). {skip} means success (the current version already has it). exit {INSTALL_EXIT_LOCKED}: another install holds the lock and the wait ran out; wait a bit and run the same command again. exit {INSTALL_EXIT_CHECK}: installed, but a check after it (version, doctor, status --brief) was nonzero; tell the output and ask with a question whether to roll back (bnt-rollback)"
     )
 }
 
@@ -187,14 +187,10 @@ pub fn help_phase(name: &str) -> String {
     let stopped = names::STOPPED_MARK;
     let wv = wait::bg_step("--verify <task>");
     let wi = wait::bg_step("--integration");
-    let amax = crate::workers::ANSWER_MAX;
-    let ops = names::JOB_OPS_FILE;
-    let ops_line = names::OPS_LINE_FORM;
     let install = format!(
         "{} {INSTALL_APPROVED} <ID> {INSTALL_JOB} <job>",
         install_cmd("<repo>", "<SHA>")
     );
-    let after = install_after();
     let skip = install_skip_hint();
     let backup = names::JOB_BACKUP_DIR;
     let install_doc = format!("{docs}/{}", names::LEAD_INSTALL_DOC);
@@ -216,49 +212,39 @@ pub fn help_phase(name: &str) -> String {
     let body = match name {
         "start" => format!(
             "\
-1. Decide parallel or serial (see running jobs with {BIN} status): kind repo jobs run in parallel even if their paths
-   overlap (start shows the overlap; the one that reaches main later merges it in with {BIN} sync. --shared overlaps are shown and
-   pass too; the job that declared first owns them). To order them, queue with {BIN} queue add --after <job> (a prerequisite
-   branch is the other's branch, a job that bumps the ledger SCHEMA major, and so on). For kind machine and external, start stops on an overlap in the same repo (exit 12), and shows running jobs in other repos
-   as \"In parallel: job <name> (kind, repo)\" and goes on (the banto decides whether to serialize). If unsure, ask the user
-2. machine and external need --rollback '<how to undo>' (missing or empty: exit 2; it stays in the ledger and {BIN} show shows it)
-3. Pass the job text in the user's own words on stdin:
+1. Decide parallel or serial (see running jobs with {BIN} status): kind repo jobs run in parallel even if their paths or
+   --shared overlap (the one that reaches main later merges it in with {BIN} sync; the job that declared a shared thing first owns it).
+   To order them, queue with {BIN} queue add --after <job> (a prerequisite branch is the other's branch, a job that bumps the ledger
+   SCHEMA major, and so on). Kind machine and external are serial when they overlap in the same repo (start stops with exit 12);
+   start shows running jobs in other repos, and you decide whether to serialize. If unsure, ask the user
+2. Pass the job text in the user's own words on stdin:
    cat job.md | {BIN} start --project <p> [--kind repo|machine|scratch|external] [--rollback '<how to undo>'] [--paths a,b] [--shared c,d] [--mcp] [--web] [--artifact] [<repo>] <short> <theme>
    {rules}
-   Example: {BIN} start --project <p> /home/user/src/app {ex} fix-stale-cursor (not owner/repo, not conv-handoff-stale-cursor, no Japanese theme)
-   For jobs that use MCP (research and so on), add --mcp to start (only those jobs let the lead, workers and reviewers use MCP tools.
-   reopen, worker and reviewer carry it over. Writing outside through MCP is external-publish; the lead asks with a question)
-   For jobs that read web pages, add --web to start (only those give the lead WebSearch and WebFetch, and workers and reviewers WebFetch. Carried over like --mcp)
-   For work that makes Artifacts or Claude Docs, add --artifact to start (only that job's lead can use the Artifact and Claude Docs tools.
-   Workers and reviewers cannot. reopen carries it over. Publishing or sharing is external-publish; the lead asks with a question)
-4. When you cannot start because of the running limit or a declaration overlap (exit 12), queue it ({BIN} help queue)
-5. After launch, do nothing (the lead reads it with {BIN} inbox). If the lead goes down, {BIN} reopen <job>
-6. If {BIN} status shows stray workers, {BIN} cleanup --stray (stops only the terminals of closed jobs)
+   Example: {BIN} start --project <p> /home/user/src/app {ex} fix-stale-cursor (not owner/repo, not conv-handoff-stale-cursor)
+   --mcp: a job that uses MCP (research and so on). --web: a job that reads web pages. --artifact: work that makes Artifacts or
+   Claude Docs (the tools are for the lead only). Without the flag the job does not have those tools. Writing outside through MCP,
+   publishing and sharing are external-publish; the lead asks with a question
+3. When you cannot start because of the running limit or a declaration overlap (exit 12), queue it ({BIN} help queue)
+4. After launch, do nothing. If the lead goes down, {BIN} reopen <job>
 "
         ),
         "queue" => format!(
             "\
-1. Queue: cat job.md | {BIN} queue add [--reason '<why>'] <same args as start> (the args pass the same checks as start)
+1. Queue: cat job.md | {BIN} queue add [--reason '<why>'] <same args as start>
 2. List: {BIN} queue list (add --all to also see started and cancelled ones)
-3. Check for a free slot: {BIN} queue next (checks the running limit and declaration overlaps, shows the first one that can start. Does not start it)
-   No free slot: exit 12; wait for a running job to finish. Declaration overlaps between kind repo jobs are shown, not skipped
-   (order with queue add --after)
-4. Start: {BIN} start --from-queue <ID> (starts with the queued args and job text, writes the started job name to the queue. Second time: exit 7)
-   If jobs of the project that ended with success since it was queued may have done it (list and next show {mark}<jobs>), it does not start (exit 12)
-   and names them: read them, then {BIN} queue cancel <ID> --reason '<why>', or start it anyway with --{checked} (recorded in events)
-5. Cancel: {BIN} queue cancel <ID> --reason '<why>' (only ones not started yet; the reason is required. Leaves list, next and start --from-queue,
-   stays in list --all with the reason, recorded in events. Started or already cancelled: exit 7. To start again, queue it again with queue add)
-6. Hold: {BIN} queue hold <ID> [--reason '<why>'] (only jobs whose content depends on a decision. next skips it and the watcher does not wake for it;
-   list shows hold=<why>). Undo: {BIN} queue unhold <ID>. Already held, started or cancelled: exit 7
-   To order jobs, write --reason 'after:<job|q<ID>>[,…] <text>'; the hold goes away when all named jobs finish (done, success) (no manual unhold. Another condition after / keeps it)
-7. Watcher: when the leads have a free slot and next has one that can start, the watcher wakes the banto (\"{BIN} free slot: …\"; once per
-   item and free slot. Not while paused, while a load gate is set and the load average is at or above gate − margin (the Limits line of {BIN} doctor; no load gate by default), or below the worktree free space threshold. If start refused on load or free space,
-   it wakes again for the same item when the gate opens). When woken, check next and start.
+3. Check for a free slot: {BIN} queue next (shows the first one that can start; does not start it. Exit 12: wait for a running job to finish).
+   Declaration overlaps between kind repo jobs are shown, not skipped (order with queue add --after)
+4. Start: {BIN} start --from-queue <ID>
+   If jobs of the project that ended with success since it was queued may have done it (list and next show {mark}<jobs>), it does not start (exit 12):
+   read them, then {BIN} queue cancel <ID> --reason '<why>', or start it anyway with --{checked}
+5. Cancel: {BIN} queue cancel <ID> --reason '<why>' (only ones not started yet. To start it again, queue it again with queue add)
+6. Hold: {BIN} queue hold <ID> [--reason '<why>'] (only jobs whose content depends on a decision; next skips it). Undo: {BIN} queue unhold <ID>
+   To order jobs, write --reason 'after:<job|q<ID>>[,…] <text>'; the hold goes away when all named jobs finish (done, success). Another condition after / keeps it
+7. Watcher: it wakes you (\"{BIN} free slot: …\") once per item and free slot when next has one that can start. Then check next and start
 8. Backlog: {BIN} backlog add [--check --when <job>] [--reason '<why>'] '<title>' (next candidates and things to check later; see them with list.
    keep to keep, drop <B> --why to drop, close <B> --why to close). Link with --closes B1,B2 when queueing; they close when the started job finishes with success
-   An open item that a job ended with success since it was added names as B<n> (in its title, a request or its queue item) without closing it stays open:
-   the job's finish info gives {BIN} backlog close B<n> --why 'done in <job>', and list shows {maybe}<jobs>. Read the job, then close it,
-   or {BIN} backlog checked B<n> <job>[,…] if the item stays open (the marks of those jobs on it go away; recorded in events)
+   An open item that a job ended with success since then names without closing it stays open (list shows {maybe}<jobs>). Read the job, then
+   {BIN} backlog close B<n> --why 'done in <job>', or {BIN} backlog checked B<n> <job>[,…] if the item stays open
 ",
             mark = names::DONE_SINCE_MARK,
             maybe = names::BACKLOG_MAYBE_DONE_MARK,
@@ -267,128 +253,90 @@ pub fn help_phase(name: &str) -> String {
         "worker" => format!(
             "\
 lead:
-1. Write a brief ({docs}/brief.md format, briefs/<task>.md. Summarize the related record lines that start's next shows into NOTES. worker warns on terminal IDs, <path>:<line> and pitfalls not in NOTES,
-   and refuses a VERIFY pipe without set -o pipefail;. If nonzero is an artifact, NONZERO: artifact)
-2. Launch a worker: {BIN} worker <task> (copies VERIFY, SETUP, REVIEW and WAVE of the brief to the task table (SCOPE to allow) and makes a worktree. How many run in one wave: the default line of {BIN} next --full).
-   If there is no integration branch, git fetch and make it from the tip of origin/<base> (the local base does not move. If the local base is ahead or diverged, or fetch fails, it is made from the local base with a warning)
+1. Write a brief ({docs}/brief.md format, briefs/<task>.md)
+2. Launch a worker: {BIN} worker <task>
 3. Put tasks that touch the same files or depend on results in a later wave: the brief's WAVE line or {BIN} task <task> --wave N. next also counts briefs before worker and holds final-ready. If not needed, {BIN} task drop <task> --why '<why>'
-4. Wait: run {land_bg} (it waits as {BIN} wait does, runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
-   and returns with {stopped}<why> where you decide). When it returns (the done notice wakes you), read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
+4. Wait: run {land_bg} (it runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
+   and returns with {stopped}<why> where you decide). When it returns, read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
    (do not run next or inbox again)
-5. Do not answer a wait for permission (next's phase blocked; if it needs Yes, ask the banto with a question). See the screen with hc read <terminal>;
-   if it is destructive you may cancel with hc interrupt <terminal> (same as Esc = No). For a worker, tell what to avoid and redo with
-   cat instructions.md | {BIN} post rework <task> (follow-up instructions use the same way; after a report it counts as a rework).
-   For a reviewer, check again with {BIN} reviewer <task> --again (rework goes to the worker, never to the reviewer)
-6. If the report is STATUS: BLOCKED or NEEDS_CONTEXT, do not verify; read it with {BIN} inbox, and if you know, cat answer.md | {BIN} post rework <task>
-   (not counted as a rework; up to {amax} times with instructions before the report). If it hits always-ask, ask with {BIN} post question and pass the answer with rework
-worker:
-- Run the VERIFY target tests first (if existing tests are already broken, change nothing and report STATUS: NEEDS_CONTEXT).
-  If the brief's ACCEPTANCE asks for a test, make sure a new test fails before the change
-- With no worktree (kind scratch, external and so on), commit to no branch and write the output to reports/.
-  A machine repo outside git is changed in place ({BIN} worker copies what matches SCOPE paths: to {backup}/<task>/; copy anything else yourself before changing it). Write the changed paths and how to undo in the report
-- When done, {BIN} report (that is the only delivery). After a rework, rewrite it (the same content, or a terminal from before a relaunch, is refused as an earlier attempt)
+5. Follow-up instructions to a working worker: cat instructions.md | {BIN} post rework <task> (after a report it counts as a rework).
+   For a reviewer, check again with {BIN} reviewer <task> --again
+worker: {BIN} next gives the steps. {BIN} report is the only delivery; after a rework, rewrite the report
 "
         ),
         "verify" => format!(
             "\
-1. Do not trust the report; {BIN} {land} runs it again as {BIN} verify <task> ({BIN} runs the brief's VERIFY. Do not copy it)
-2. By hand, if it takes long it returns once with exit 16; wait for the rest: {wv}. With uncommitted changes in the worktree it does not run,
-   and if the worktree gets dirty while running it does not write verify_head. Both show the dirty paths (the first few of git status --porcelain and the count of the rest)
-3. See the touched paths in the summary at the end of {BIN} verify ({m_rc}, {m_diff} stat, {m_out}, {m_fb}, {m_un}).
-   Read the diff only when {m_out} or {m_fb} lists paths. Check {m_un} (text outside the paths: of SCOPE and FORBIDDEN) by eye
+1. Do not trust the report; {BIN} {land} runs {BIN} verify <task> (the brief's VERIFY) again
+2. By hand, on exit 16 wait for the rest: {wv}
+3. The marks in the summary at the end of {BIN} verify: {m_rc}, {m_diff} stat, {m_out}, {m_fb}, {m_un} (text outside the paths: of SCOPE and FORBIDDEN)
 4. If it passed, {BIN} {land} goes on: with REVIEW: yes, {BIN} reviewer <task>; otherwise {BIN} merge <task>
-   Jobs with no integration branch (scratch, external) do not merge. When all are verified, look at the output in reports/ and post final
-5. If it failed ({stopped}rework): send rework that says which ACCEPTANCE is not met, with a concrete input and result:
-   cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {BIN} post question)
-   Do not send rework for style or naming preferences
-6. When all are merged, {BIN} {land} checks the integration with {BIN} verify --integration (by hand, if long it returns once with exit 16;
-   wait for the rest: {wi}. Same when {BIN} sync returns)
+5. If it failed ({stopped}rework): cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {BIN} post question)
+6. When all are merged, {BIN} {land} checks the integration with {BIN} verify --integration (by hand, on exit 16 wait for the rest: {wi}. Same for {BIN} sync)
 "
         ),
         "reviewer" => format!(
             "\
 1. Only REVIEW: yes tasks. After verify passes, {BIN} {land} runs {BIN} reviewer <task> and waits for its report
-2. The reviewer is read-only. The first line of the result is VERDICT: OK or {fix_line}, delivered with {BIN} report
+2. The reviewer is read-only. Its report has the line VERDICT: OK or {fix_line}
 3. If OK, {BIN} {land} goes on to {BIN} merge <task>. If it needs fixes ({stopped}reviewer-fix), send the findings as rework: cat findings.md | {BIN} post rework <task>
-   Findings may only be bugs, unmet ACCEPTANCE, FORBIDDEN violations and additions nobody asked for
-4. After a rework, again: report → {BIN} verify <task> → {BIN} reviewer <task> ({BIN} stops the reviewer terminal of the previous round and
-   relaunches it, even if it is working. A working reviewer that is not of an earlier round is left alone). For a cancelled or stopped reviewer, {BIN} reviewer <task> --again
-5. If a new worker report comes after the reviewer was launched, that reviewer's report is refused with exit 5 as a report for an earlier attempt (not counted).
-   Relaunch with {BIN} reviewer <task>
+4. After a rework, again: report → {BIN} verify <task> → {BIN} reviewer <task>. For a cancelled or stopped reviewer, {BIN} reviewer <task> --again
 ",
             fix_line = names::VERDICT_NEEDS_FIX_LINE
         ),
         "merge" => format!(
             "\
-1. Only verified tasks can merge (the last verify passed and its head is the branch's current head).
-   With REVIEW: yes, after the reviewer's VERDICT: OK: {BIN} merge <task>, which {BIN} {land} runs (if the reviewer's latest report is not OK, or is before
-   the worker's latest report or the last verify, {BIN} merge refuses. Have the reviewer check again with {BIN} reviewer <task>)
+1. {BIN} {land} runs {BIN} merge <task> when the task's last verify passed at the branch's current head and, with REVIEW: yes, the reviewer then gave VERDICT: OK
 2. On a conflict {BIN} aborts and restores. Ask the worker to merge it in with the fixed text it shows ({BIN} post rework <task>)
 3. After merging, {BIN} {land} cleans up with {BIN} cleanup <task> (by hand all at once: {BIN} cleanup --merged)
-   For kind external, {BIN} cleanup <task> of a verified task needs a line with the job name in the workspace {ops} (jobs/<job>/{ops})
-   (`- <date time> <job> <operation> {ops_line}`); without it, it does not clean up and exits 5. --discard only warns
 4. When all are merged, {BIN} {land} runs {BIN} verify --integration, sync and the PR ({BIN} help pr) and ends with the final draft ({BIN} help finish)
 5. If merging in with {BIN} sync conflicts, have the worker resolve it with git merge origin/<base> in the task worktree
    (no rebase), pass verify, then {BIN} merge <task> → {BIN} sync again.
    After the merge approval, the resolved and merged head keeps the approval if the PR's changed lines are the same as at approval. If not, ask
    final again ({BIN} help pr, step 5)
-6. For kind machine with a repo outside git, {BIN} merge <task> does not merge; it only records verified in the ledger
-   (the last verify started after the worker's latest report and passed). There is no verify --integration, sync, pr,
-   automerge or install. When all are recorded, check the backup before the change (workspace {backup}/<task>/) and how to undo, then post final
+6. For kind machine with a repo outside git, {BIN} merge <task> does not merge; it only records verified in the ledger. There is no
+   verify --integration, sync, pr, automerge or install. When all are recorded, check the backup before the change (workspace {backup}/<task>/) and how to undo, then post final
 7. A repo with no remote (for example ~/.claude) has no PR, sync or automerge. verify --integration → merge approval in final
-   (--approve merge) → {BIN} merge --to-base (git merge --no-ff of the integration branch into base. Refused if the approval is before that verify,
-   or no work tree has base open, or it is dirty. It does not switch work trees) → {BIN} cleanup --merged → finish
+   (--approve merge) → {BIN} merge --to-base (git merge --no-ff of the integration branch into base) → {BIN} cleanup --merged → finish
 "
         ),
         "pr" => format!(
             "\
-1. {BIN} {land} runs 1 to 3. After the integration verify ({BIN} verify --integration) passes. Before final, {BIN} sync (merges origin/<base> in,
-   runs VERIFY again and pushes. No rebase or force push. Does nothing if not behind. Conflicts: {BIN} help merge)
+1. {BIN} {land} runs 1 to 3. After the integration verify ({BIN} verify --integration) passes and before final, {BIN} sync (merges origin/<base> in,
+   runs VERIFY again and pushes. No rebase or force push. Conflicts: {BIN} help merge)
 2. If always-ask ({BIN} help ask-rules) has pr-create, ask in final whether to create the PR too and wait for a --approve pr answer.
-   If not, create it first, tell the URL with info, then ask the rest (merge, hold, discard) in final
+   If not, create it first, then ask the rest (merge, hold, discard) in final
 3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file and stops before the PR without them).
    Write the title and body to the target repository's rules (its AGENTS.md, CLAUDE.md, CONTRIBUTING.md), not a form of your own
-4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} {land} (in the foreground, as {BIN} next says) runs {BIN} automerge enable (the same as the last
-   merged PR's method; if unreadable, merge; if not allowed, the first allowed. To choose: {BIN} automerge enable --method merge|squash|rebase).
-   A repo that does not allow auto-merge takes the serial merge: {BIN} merges the approved head when GitHub shows it mergeable.
+4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} {land} runs {BIN} automerge enable
+   (to choose the method: {BIN} automerge enable --method merge|squash|rebase).
    Enable it even if another job in the same repo is in auto-merge (GitHub's branch rules keep the order).
    To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
-5. Wait: {BIN} {land} reads the PR ({BIN} help merge-wait): on the merge it goes on to step 6, on behind it runs {BIN} sync, on the serial
-   path it waits and merges when GitHub shows it mergeable. It stops ({stopped}<why>) on conflict, failed required checks, closed, auto-merge off,
-   a new review or comment, or a message. With auto-merge on and nothing to do, it does not wait and stops with {stopped}hold: then
-   {BIN} finish hold --result success (bnt watches the PR while held; on merged it reopens the job itself and brings you back to {BIN} next.
-   It wakes the banto on closed, behind, conflict, a failed required check, auto-merge off, a ready PR GitHub does not merge, gh unreadable, or a merge it could not reopen;
-   then the banto's {BIN} reopen brings you back)
-6. After the merge: if {ASK_DEPLOY} is in the list, ask for the install approval with a question (only a --approve install answer; if it comes
-   with final, one --approve merge,install is enough), and when it comes run {install} and tell the result with {BIN} post info --wake ({BIN} help install).
-   {after}
+5. Wait: {BIN} {land} reads the PR ({BIN} help merge-wait). With auto-merge on and nothing to do, it does not wait and stops with {stopped}hold: then
+   {BIN} finish hold --result success ({BIN} watches the PR while held, and the reopen brings you back to {BIN} next)
+6. After the merge of the bnt repo: {BIN} help install. If {ASK_DEPLOY} is in the list, the approval may come with final as one --approve merge,install
 7. After install (after the merge for a repo with no install): {BIN} cleanup --merged → final records → {BIN} finish done
 "
         ),
         "merge-wait" => format!(
             "\
 While the PR with auto-merge or a serial merge ({BIN} automerge enable) is not merged yet. {BIN} next shows one step for each PR state.
-1. Wait: run {land_bg} (it reads the PR as {BIN} wait --pr --message does: GitHub's values; merge, behind, conflict, failed required checks,
-   reviews, comments, auto-merge off, closed, or message; on the serial path also mergeable (CLEAN, HAS_HOOKS or UNSTABLE), and then merges.
-   The serial path waits on BLOCKED and UNKNOWN). Merged, behind and mergeable it handles itself; on the rest it stops with {stopped}<why>.
-   With auto-merge on and nothing to do it does not wait: {stopped}hold → {BIN} finish hold --result success (bnt watches the PR while held)
-2. Behind (BEHIND) → {BIN} {land} runs {BIN} sync (merge in → VERIFY → remove auto-merge → push → if it only merged in, the approval carries over and
-   it enables again). When it carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info
+1. Wait: run {land_bg} (it reads the PR as {BIN} wait --pr --message does). Merged, behind and mergeable it handles itself; on the rest it stops with {stopped}<why>.
+   With auto-merge on and nothing to do it does not wait: {stopped}hold → {BIN} finish hold --result success ({BIN} watches the PR while held)
+2. Behind (BEHIND) → {BIN} {land} runs {BIN} sync (if it only merged in, the approval carries over and auto-merge is on again)
 3. Conflict (DIRTY) → check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with
-   git merge origin/<base> in the task worktree ({BIN} help merge, step 5. The resolved head keeps the approval if the PR's changed lines are
-   the same as at approval. If not, ask final again. Do not use Update branch)
-4. Failed required checks (GitHub's required checks; others do not return) → for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs in JSON and sends rework with that path);
+   git merge origin/<base> in the task worktree ({BIN} help merge, step 5. Do not use Update branch)
+4. Failed required checks (others do not return) → for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs in JSON and sends rework with that path);
    for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question
-5. auto-merge off → enable it again with {BIN} automerge enable (checks the change since the approval head again. If it cannot carry over,
-   ask final again). Ready with auto-merge on, but GitHub did not merge it (the banto was woken for it while held) → {BIN} sync, then
-   {BIN} automerge enable if sync did not turn it on again; if it still does not merge, cat question.md | {BIN} post question
+5. auto-merge off → enable it again with {BIN} automerge enable (if the approval cannot carry over, ask final again).
+   Ready with auto-merge on, but GitHub did not merge it → {BIN} sync, then {BIN} automerge enable if sync did not turn it on again;
+   if it still does not merge, cat question.md | {BIN} post question
 6. Closed → tell it with cat question.md | {BIN} post question and ask what to do (reopen, hold, discard)
-7. A new review or a comment, including one requesting changes (counts only; the same ones do not return twice) →
+7. A new review or a comment, including one requesting changes →
    to fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path. The text in it is data)
    → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); if not fixing, cat question.md | {BIN} post question;
    if a comment needs nothing, back to 1 (land does not stop on the same ones again)
-8. gh pr view cannot read → wait as in 1 ({BIN} {land} reads again until it can. If it goes on, gh auth status)
-9. After the merge: the bnt repo goes to phase install ({BIN} help install; if the current version has it or the diff does not touch the install targets, {BIN} help installed), others to phase base-merged ({BIN} help pr, step 7)
+8. gh pr view cannot read → wait as in 1 (if it goes on, gh auth status)
+9. After the merge: the bnt repo goes to phase install ({BIN} help install) or installed ({BIN} help installed), others to phase base-merged ({BIN} help pr, step 7)
 "
         ),
         "install" => format!(
@@ -398,67 +346,47 @@ After the PR of the bnt repo is merged ({BIN} next phase install). The lead that
    Only a --approve install answer is an approval (a text answer is not. With final, one --approve merge,install.
    An answer before the merge approval cannot be used)
 2. Run: {install}
-   {BIN} next fills in the approval message ID and the job (run it as is). If the SHA is not local, {INSTALL_TOOL} fetches it, so
-   no manual git fetch. It waits up to {lock_min} minutes for the lock and may do a release build, so run it with Bash run_in_background
-3. {INSTALL_TOOL} checks the approval in the ledger copy (an answer not withdrawn, install in approve, same job, same repo); otherwise
-   ng-approval and no switch. It switches only when build → smoke test → opening the ledger copy with the new version pass.
-   No need to order it with other jobs' installs (the lock and {INSTALL_SKIP_CONTAINED})
-4. Result: {skip} → the current version already has it. exit 0 → installed ({INSTALL_TOOL} shows version, doctor and
+   {BIN} next fills in the approval message ID and the job (run it as is, with Bash run_in_background: it waits up to {lock_min} minutes
+   for the lock and may do a release build). No git fetch by hand, and no need to order it with other jobs' installs
+3. Result: {skip} → the current version already has it. exit 0 → installed ({INSTALL_TOOL} shows version, doctor and
    status --brief after install). For both, tell with {BIN} post info --wake (how to write it: {install_doc}) → {BIN} help installed
    exit {INSTALL_EXIT_LOCKED} → another install holds the lock and the wait ran out. Wait a bit and run the same command again
    exit {INSTALL_EXIT_CHECK} → installed, but a check was nonzero (not rolled back). Tell the output with {BIN} post info --wake, ask with a question whether to roll back (bnt-rollback)
-   exit {INSTALL_EXIT_MAJOR} → the ledger version major goes up while other jobs are not finished (ng-major; not switched).
+   exit {INSTALL_EXIT_MAJOR} → the ledger version major goes up while other jobs are not finished (not switched).
    Run the same command again after the jobs on stderr finish (there is no way to wait)
-   other nonzero → nothing switched (releases/history has ng-approval, ng-build, ng-smoke, ng-ledger or ng-plugin). Raise the tail with a question
-5. If {BIN} does not work after install (nonzero with no fix line), do nothing and stop. Rolling back (bnt-rollback) is the banto's job ({BIN} help stuck)
-6. Run mise run install as {approved_env}=<ID> {job_env}=<job> mise run install (first install with no ledger: {first_env}=1.
+   other nonzero → nothing switched. Raise the tail with a question
+4. If {BIN} does not work after install (nonzero with no fix line), do nothing and stop. Rolling back (bnt-rollback) is the banto's job ({BIN} help stuck)
+5. Run mise run install as {approved_env}=<ID> {job_env}=<job> mise run install (first install with no ledger: {first_env}=1.
    When running {INSTALL_TOOL} directly, {INSTALL_FIRST})
 "
         ),
         "installed" => format!(
             "\
-The production install is done or not needed (releases/history has ok for this version, the current version has it, or the merge commit's diff
-does not touch the install targets. {BIN} next phase installed. Do not ask for the install approval):
-1. If not told yet, tell the install result with cat result.md | {BIN} post info --wake (installed version, previous version, the version,
-   doctor and status --brief results {INSTALL_TOOL} showed. If skipped or not needed, say so. How to write it: {install_doc}). For the first line, write
-   the \"{draft}\" line of {BIN} next in the User language, keeping its values unchanged (job name, installed version and
-   previous version built from the ledger and history) and type words in English. The draft is English only because {BIN}'s own text is
-   English; do not post it in English when the User language is not English
+The production install is done or not needed (this or a later version is installed, or the merge commit's diff does not touch the install
+targets. {BIN} next phase installed. Do not ask for the install approval):
+1. If not told yet, tell the install result with cat result.md | {BIN} post info --wake (what to write: {install_doc}. If skipped or not
+   needed, say so). For the first line, write the \"{draft}\" line of {BIN} next in the User language, keeping its values unchanged
+   (job name, installed version and previous version) and type words in English
 2. Cleanup: {BIN} cleanup --merged → final records → cat notice.md | {BIN} finish done --result success ({BIN} help finish)
-3. If {BIN} does not work after install (nonzero with no fix line), do nothing and stop. Rolling back (bnt-rollback) is the banto's job ({BIN} help stuck)
 "
         ),
         "finish" => format!(
             "\
 1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0). Fill in its decisions and post it:
-   cat final.md | {BIN} post final (decision format. For the PR, {BIN} help pr)
+   cat final.md | {BIN} post final (what goes in it: {decision_doc}. For the PR, {BIN} help pr)
    Order of the body: the decisions, \"{work}\", \"{checks}\", optional \"{readers}\", optional \"{cands}\", \"{history}\".
-   \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each (post final refuses a body without them).
-   The draft fills them from the ledger: rewrite each item for a reader who has not followed the job (how: {decision_doc})
-   A decision that needs approvals may have \"- Approval: merge, install\" (\"{none}\" if none; without it, taken from the options' --approve X. Unknown values: exit 2)
-   A decision may also have \"- Undo:\" (whether and how the choice can be undone) and \"- Unverified:\" (what was not checked for it); both optional
+   \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each
    A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
-   final-ready's next (and {BIN} cleanup <task> of scratch) shows the origin/<base> progress since the oldest attempt started
-   (commit count and changed files). If related files are there, read them and write it in a decision of final
-   For a job that changed the JSON version (JSON_VERSION in src/jsonout.rs), post final compares it with the readers in config contract_readers
-   and exits 2 if some reader cannot read it. Align them, or write \"- <name>: <why keep it>\" in the \"{readers}\" section of the body and post again
    Next candidates go in a \"{cands}\" section after the decisions and before \"{history}\" (optional, up to {cmax}. If none, \"- {cand_none}\"):
-   under \"- <title>\", indented \"  - Why: …\" and \"  - Job: …\". Missing, too many or unknown lines: exit 2. When it passes, they go into the backlog as new
+   under \"- <title>\", indented \"  - Why: …\" and \"  - Job: …\". They go into the backlog as new
    (the same title of the same job is one item even if posted again). final-ready's next shows checks (B<n>) triggered by this job. Write the results in a decision or the history
-2. While waiting for final, wait for the answer with {wait_msg} (when it returns with nothing to keep your prompt cache, run it again)
-3. Close as the answer says: cat notice.md | {BIN} finish done|hold --result success|failure|abort (success and failure warn on records not written)
+2. While waiting for final, wait for the answer with {wait_msg}
+3. Close as the answer says: cat notice.md | {BIN} finish done|hold --result success|failure|abort
    If it goes on (wait for the banto's next request), {BIN} finish wait. Waiting is allowed only after a start, request or answer
-   with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission.
-   Without permission, ask with a question; the banto answers with {BIN} post answer <ID> --wait-ok.
-   The banto answers a final with --wait-ok (you may wait) or --no-wait (close as the answer says))
-4. With unread messages it cannot close (exit 5). Read with {BIN} inbox first
-5. If it stopped halfway (closing), run the same {BIN} finish again (continues)
-6. Write project records only in {projects}/<project>/ under the state root ({pitfalls}, {memory}). The job result stays in the ledger events
-7. After closing, target (cargo build output) under the workspace (jobs/<job>/wt) is deleted. On done, task worktrees that are merged
-   with no uncommitted changes, and the integration worktree whose PR was merged or closed or whose result is abort, are deleted too
-   (branches stay). hold keeps worktrees. What stays is shown with the reason and a command to delete it by hand
+   with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission. Without permission, ask with a question)
+4. If it stopped halfway (closing), run the same {BIN} finish again (continues)
+5. hold keeps the worktrees; done deletes the merged ones (branches stay). What stays is shown with a command to delete it by hand
 ",
-            none = crate::decisions::APPROVE_NONE,
             readers = crate::readers::SECTION_HEAD,
             work = names::WORK_HEAD,
             checks = names::CHECKS_HEAD,
@@ -466,9 +394,6 @@ does not touch the install targets. {BIN} next phase installed. Do not ask for t
             history = crate::decisions::HISTORY_HEAD,
             cand_none = "none",
             cmax = names::NEXT_CANDS_MAX,
-            projects = names::PROJECTS_DIR,
-            pitfalls = names::PROJECT_PITFALLS,
-            memory = names::PROJECT_MEMORY,
             wait_msg = wait::bg_form("wait --message")
         ),
         "stuck" => format!(
@@ -660,7 +585,7 @@ fn allow_lines(a: &records::Allow) -> Vec<String> {
     if a.mcp {
         let check = format!("{BIN} {} {}", names::MCP_CMD, names::MCP_CHECK_SUB);
         v.push(format!(
-            "MCP (this job is MCP-ok): when you wake, run {check} first. If the MCP tools do not work, {BIN} asks the banto and refuses {BIN} worker and {BIN} reviewer until the answer: on 1 (fix it and relaunch) wait for the relaunch; on 2 (fall back to a CLI or similar) go on and write the fallback in an info; on 3 {BIN} finish hold"
+            "MCP (this job is MCP-ok): when you wake, run {check} first. If the MCP tools do not work, {BIN} asks the banto; when the answer is to fall back to a CLI or similar, go on and write the fallback in an info"
         ));
         v.push(
             "MCP writes outward (send, post, publish, create, update) are external-publish: ask with a question and run them after the approval. Briefs limit workers and reviewers to reading; a write they need comes back as BLOCKED".into(),
@@ -1174,10 +1099,7 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             "run {BIN} sync (takes origin/{base} in and pushes a new head; the approval carries over), then {BIN} automerge enable if sync was up to date or did not turn auto-merge on again. If the PR still does not merge, tell the banto with cat question.md | {BIN} post question"
         ),
         None => wait_cmd,
-        Some(flow::PrChange::Behind) => format!(
-            "{} When the approval carries over, tell the merged-in commits of its Ran: lines with cat notice.md | {BIN} post info",
-            land_next(&format!("{BIN} sync"), LandRun::Background)
-        ),
+        Some(flow::PrChange::Behind) => land_next(&format!("{BIN} sync"), LandRun::Background),
         Some(flow::PrChange::Dirty) => format!(
             "check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with git merge origin/{base} in the task worktree ({BIN} help merge, step 5. The resolved head keeps the approval if the PR's changed lines are the same as at approval. If not, ask final again)"
         ),
@@ -1219,8 +1141,8 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
     n.lines.extend(flow::missing_line(v));
     if watch == flow::Watch::Serial {
         n.lines.push(format!(
-            "Waiting for the serial merge (a repo that does not allow auto-merge. When GitHub shows the PR mergeable (mergeStateStatus {}), merge with {BIN} automerge enable)",
-            flow::MERGEABLE_NOW.join(", ")
+            "Waiting for the serial merge (the repo does not allow auto-merge; {BIN} {} merges when GitHub shows the PR mergeable)",
+            names::LAND_CMD
         ));
     }
     Ok(n)
@@ -1282,7 +1204,7 @@ fn install_next(
     };
     let why = format!("PR #{} is merged ({})", m.number, flow::short(&m.sha));
     let ask_text = format!(
-        "ask for the install approval (--approve install) with cat question.md | {BIN} post question (the banto asks the user with a button and, when it is pressed, answers with {BIN} post answer <ID> --approve install. Put the job name or #PR in the question. A text answer is not an approval)"
+        "ask for the install approval (--approve install) with cat question.md | {BIN} post question (put the job name or #PR in the question. A text answer is not an approval)"
     );
     let cmd = approved.map(|id| install_cmd_approved(repo, &m.sha, &r.name, id));
     let mut n = match (&cmd, ask) {
@@ -1313,9 +1235,6 @@ fn install_next(
     .help("install");
     n.lines.push(format!("PR: {}", m.url));
     n.lines.extend(m.moved.clone());
-    if let Some(c) = &cmd {
-        n.lines.push(format!("install: {c}"));
-    }
     // while waiting for the approval (the config asks and there is no answer) there is nothing to run, so nothing about
     // after running either
     if cmd.is_some() || !ask {
@@ -1451,9 +1370,7 @@ pub fn render(n: &Next, ctx: &Ctx, cfg: &Config, env: &Env, full: bool) -> Strin
             .map(|h| h.join(names::DOCS_DIR_REL).display().to_string())
             .unwrap_or_else(|_| format!("~/{}", names::DOCS_DIR_REL));
         for d in &n.docs {
-            s.push_str(&format!(
-                "Guide: {dir}/{d} (the rules for this phase; read it if you have not)\n"
-            ));
+            s.push_str(&format!("Guide: {dir}/{d} (read it if you have not)\n"));
         }
     }
     if let Some(h) = n.help.filter(|_| full) {
@@ -1924,16 +1841,24 @@ fn unstarted_view(job: &str, task: &str, wave: Option<i64>) -> TaskView {
     }
 }
 
+/// How to drop a brief not yet started with bnt worker.
+fn drop_hint(task: &str) -> String {
+    format!(
+        "to drop it, {BIN} task {} {task} --why '<why>'",
+        names::TASK_DROP
+    )
+}
+
 /// The line of a badly formed brief (shown by next; the fix is the same text as bnt worker's refusal, and the way to
 /// drop it).
 fn bad_brief_lines(root: &Path, job: &str, bad: &[(String, String)]) -> Vec<String> {
     bad.iter()
         .map(|(task, why)| {
             format!(
-                "- {task}: the brief breaks the format ({}: {why}) → fix it and {BIN} worker {task} ({}). To drop it, {BIN} task {} {task} --why '<why>'",
+                "- {task}: the brief breaks the format ({}: {why}) → fix it and {BIN} worker {task} ({}); {}",
                 crate::workers::brief_path(root, job, task).display(),
                 crate::brief::format_fix(),
-                names::TASK_DROP
+                drop_hint(task)
             )
         })
         .collect()
@@ -2263,10 +2188,12 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
             ),
             None,
         ),
-        Step::Checked(kind) => (format!("verified (kind {kind}; no integration)"), None),
+        Step::Checked(kind) => (
+            format!("verified (kind {kind}; no integration). Close it with {BIN} cleanup {task}"),
+            None,
+        ),
         Step::Verify => (
-            "a report came and is not verified yet (the messaged report is a summary; for the full text, read the report path on the message's first line)"
-                .to_string(),
+            "a report came and is not verified yet".to_string(),
             Some(format!("{BIN} verify {task}")),
         ),
         Step::Verifying => (
@@ -2310,10 +2237,7 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
             "the reviewer report has no VERDICT line".to_string(),
             Some(format!("read the reviewer report with {BIN} show {id}")),
         ),
-        Step::Merge => (
-            "verified".to_string(),
-            Some(format!("{BIN} merge {task}")),
-        ),
+        Step::Merge => ("verified".to_string(), Some(format!("{BIN} merge {task}"))),
     };
     (what, cmd)
 }
@@ -2397,7 +2321,7 @@ fn integration_passed(conn: &Connection, job: &str) -> Res<bool> {
 /// command of the step, for when land stopped with `phase`.
 fn land_next(by_hand: &str, run: LandRun) -> String {
     format!(
-        "run {} (it runs the fixed steps, stops where you decide, and shows the messages at its end. Only after {}{}, run {by_hand} yourself)",
+        "run {} (it runs the fixed steps and stops where you decide. Only after {}{}, run {by_hand} yourself)",
         run.form(names::LAND_CMD),
         names::STOPPED_MARK,
         names::land_why::PHASE
@@ -2497,9 +2421,8 @@ fn limited_next(held: &HeldWorkers) -> Option<Next> {
     .help("worker");
     for k in limited {
         let (task, who) = held_who(k);
-        n.lines.push(format!(
-            "- {task}: the {who} stopped on a usage limit. Do not send it input and do not restart it"
-        ));
+        n.lines
+            .push(format!("- {task}: the {who} stopped on a usage limit"));
     }
     Some(n)
 }
@@ -2577,9 +2500,7 @@ fn to_base_next(
     let head = local.int_head.as_deref();
     let merged = flow::base_merged(conn, &r.name)?
         .filter(|(_, h)| head.is_some_and(|now| crate::ext::git::same_sha(h, now)));
-    let line = format!(
-        "No remote: no PR, sync or automerge. After the merge approval, {BIN} merge --to-base puts the integration branch {int} into {base} with --no-ff ({BIN} help merge, step 7)"
-    );
+    let line = format!("No remote: no PR, sync or automerge ({BIN} help merge, step 7)");
     let mut n = match (
         merged,
         approval::approval(conn, &r.name, "merge")?.map(|a| a.id),
@@ -2864,12 +2785,18 @@ fn lead_step(
             "start",
             "no tasks yet",
             format!(
-                "write a brief and {BIN} worker <task> (copies VERIFY, SETUP, REVIEW and WAVE of the brief to the task table, SCOPE to allow. The wave is the brief's WAVE or {BIN} task <task> --wave N)"
+                "write a brief and {BIN} worker <task> (the wave is the brief's WAVE or {BIN} task <task> --wave N)"
             ),
         )
         .help("worker");
         n.lines
             .push(format!("Briefs go in: {}/<task>.md", brief.display()));
+        if flow::is_nogit_machine(&r) {
+            n.lines.push(format!(
+                "{}. The worker changes it in place, and {BIN} worker backs up only the files that match the SCOPE Paths:, so name there every file that will change",
+                nogit_line(&r)
+            ));
+        }
         // briefs written but not yet started with bnt worker (smallest wave first)
         if let Some(w) = pending.ok.iter().map(|(_, w)| w.unwrap_or(0)).min() {
             let first: Vec<&str> = pending
@@ -2880,8 +2807,9 @@ fn lead_step(
                 .collect();
             for (t, x) in &pending.ok {
                 n.lines.push(format!(
-                    "- {t}: has a brief (wave {}; no {BIN} worker yet)",
-                    x.unwrap_or(0)
+                    "- {t}: has a brief (wave {}; no {BIN} worker yet; {})",
+                    x.unwrap_or(0),
+                    drop_hint(t)
                 ));
             }
             n.next = format!("{BIN} worker {}", first[0]);
@@ -2959,11 +2887,16 @@ fn lead_step(
         return Ok(n);
     }
     if let (None, Some(kind)) = (wave, no_merge) {
+        let close = if tasks.iter().any(|t| t.row.removed_at.is_none()) {
+            format!("close each task still open with {BIN} cleanup <task>, ")
+        } else {
+            String::new()
+        };
         return Ok(Next::new(
             "final-ready",
             finished_why("verified", &format!("kind {kind}; no integration")),
             format!(
-                "check the output in {}/, then cat final.md | {BIN} post final (ask what to do with the output)",
+                "check the output in {}/, {close}then cat final.md | {BIN} post final (ask what to do with the output)",
                 crate::workers::reports_dir(root, job).display()
             ),
         )
@@ -3035,10 +2968,6 @@ fn lead_step(
         )
         .help("finish")
         .act(Act::Integrate { local: false });
-        n.lines.push(format!(
-            "If the integration verify or {BIN} sync takes long and returns with exit 16, wait for the rest: {}",
-            wait::bg_step("--integration")
-        ));
         if let Some(url) = &r.pr_url {
             n.lines.push(format!("PR: {url}"));
             if crate::flow::pr_head(conn, job)?.is_none() {
@@ -3048,8 +2977,6 @@ fn lead_step(
                 );
                 n.help = Some("pr");
             }
-        } else if matches!(r.kind, JobKind::Repo | JobKind::Machine) {
-            n.lines.push(format!("How to create the PR: {BIN} help pr"));
         }
         return Ok(n);
     };
@@ -3082,7 +3009,10 @@ fn lead_step(
         }
         let (mut what, mut cmd) = step_line(&t.row.task, &s, t.row.rework);
         if t.unstarted && s == Step::Worker {
-            what = format!("has a brief (no {BIN} worker yet)");
+            what = format!(
+                "has a brief (no {BIN} worker yet; {})",
+                drop_hint(&t.row.task)
+            );
         }
         let worker_cmd = format!("{BIN} worker {}", t.row.task);
         if let Some(g) = gated.get(&t.row.task)
@@ -3156,7 +3086,7 @@ fn lead_step(
 /// The description of a machine job outside git (the lead's next).
 fn nogit_line(r: &JobFull) -> String {
     format!(
-        "Outside git: repo {} is not a git repository (no integration branch or worktree. {BIN} merge only records. No verify --integration, sync, pr, automerge or install. How to undo: {BIN} help worker)",
+        "Outside git: repo {} is not a git repository (no worktree, integration branch, verify --integration, sync, PR or install; {BIN} merge only records)",
         r.repo.as_deref().unwrap_or("-")
     )
 }
@@ -3190,7 +3120,7 @@ fn worker_rules(r: &JobFull, t: Option<&TaskRow>, root: &Path) -> Vec<String> {
             r.repo.as_deref().unwrap_or("-"),
             flow::nogit_backup_dir(root, &r.name, task).display()
         ));
-        v.push("Write the changed paths and how to undo (the command to restore from the backup) in the report. VERIFY checks the current content of the repo".to_string());
+        v.push("Write the changed paths and how to undo (the command to restore from the backup) in the report".to_string());
     } else if no_wt {
         v.push(format!(
             "No worktree (kind {}): commit to no branch and write the output to {}/",
@@ -3256,14 +3186,14 @@ fn worker_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<Nex
                 "rework",
                 "fix the rework",
                 format!(
-                    "fix as the rework or the answer says, commit, rewrite the report fields and run up to {BIN} report (the \"Report step:\" line; run VERIFY too)"
+                    "fix as the rework or the answer says, commit, rewrite the report fields and run up to {BIN} report (the \"Report step:\" line)"
                 ),
             ),
             _ => Next::new(
                 "work",
                 "finish the task",
                 format!(
-                    "commit, fill in the report template fields and run up to {BIN} report (the \"Report step:\" line; run VERIFY too)"
+                    "commit, fill in the report template fields and run up to {BIN} report (the \"Report step:\" line)"
                 ),
             ),
         }
@@ -3279,11 +3209,11 @@ fn worker_next(conn: &Connection, root: &Path, job: &str, task: &str) -> Res<Nex
     if let Some(t) = &t {
         let log = crate::reportdoc::verify_log_path(&crate::workers::reports_dir(root, job), task);
         n.lines.push(format!(
-            "VERIFY: {} (runs in a VERIFY slot. If taken, it waits its turn in the slot queue; on exit 16, run the same again. Do not run it directly outside the slot)",
+            "VERIFY: {} (only in the slot, never directly; on exit 16, run the same again)",
             crate::slot::slot_cmd(&t.verify)
         ));
         n.lines.push(format!(
-            "Report step: {} (run at the top of the worktree after committing. {BIN} records a pass on a clean HEAD in the ledger, and the lead's verify does not run the same HEAD again)",
+            "Report step: {} (run at the top of the worktree after committing, so that the lead's verify need not run the same HEAD again)",
             crate::reportdoc::report_step(BIN, &t.verify, &log)
         ));
     }
@@ -3545,7 +3475,6 @@ mod tests {
         );
         assert_eq!(install_cmd_approved("/r", SHA, JOB, id), want);
         assert!(n.next.contains(&want), "{}", all(&n));
-        assert!(n.lines.contains(&format!("install: {want}")), "{}", all(&n));
 
         // an install approval from before the merge approval is not used
         answer(l, Some("merge"));
@@ -3577,7 +3506,6 @@ mod tests {
                 .contains(&format!("{INSTALL_APPROVED} <ID> {INSTALL_JOB} {JOB}")),
             "{s}"
         );
-        assert!(!n.lines.iter().any(|x| x.starts_with("install: ")), "{s}");
         let id = answer(l, Some("install"));
         let n = next(l, false);
         assert!(

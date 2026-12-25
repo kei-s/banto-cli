@@ -57,6 +57,8 @@ once that it means that path (the start texts of workers and reviewers say it to
   verify that found no slot in `src/verify.rs`)
 - When a wait with no target returns, and that a waiting lead gets no second signal (bnt does it: `src/wait.rs`)
 - No `&` on wait and land (`pretool::deny_bg_wait_json`)
+- Not running next or inbox again after a return (`workercmd::push_lead_next` for wait, `Land::finish` for land), and that
+  the messages of a return count as read (`workercmd::emit_lead_messages`)
 - The background wait after a question or final (`message::lead_post_step`)
 - The list of what the hook stops for a lead, and which command to use instead (`pretool::leader_json` with the fixes of
   `pretool::check_publish` and `pretool::check_hc_press`). The rule not to reword a refused command is now written here;
@@ -70,8 +72,10 @@ once that it means that path (the start texts of workers and reviewers say it to
 
 - How many tasks run in one wave (`guide::lead_next_of`, in the start phase)
 - A later wave is refused, and what counts as finished (`workercmd::wave_gate`)
-- Unlaunched briefs count, and a brief that breaks the format (`guide::lead_step`, `guide::bad_brief_lines`). The way to
-  drop a good brief stays, because next shows it only for a bad one
+- Unlaunched briefs count, and a brief that breaks the format (`guide::lead_step`, `guide::bad_brief_lines`), and how
+  to drop a brief (`guide::drop_hint`, in the line of each brief not launched yet)
+- What a machine repo outside git does not have, and that only the SCOPE `Paths:` are backed up (`guide::lead_step`, the
+  start phase, with `guide::nogit_line`)
 - A task already launched cannot be dropped (`cmd_task_drop` in `src/cli/task.rs`)
 - The exact form of an `ops.md` line and the refusal without one (`recordcheck::ops_fix`). The rule to write it right
   after the operation stays, because the refusal comes later
@@ -86,6 +90,8 @@ once that it means that path (the start texts of workers and reviewers say it to
 - Waiting until the worker has read a rework (`guide::step_line`, `Step::Unread`)
 - A rework undoes the merged mark (`workers::reopen_merged`)
 - cleanup withdraws unread messages by itself (`message::withdraw_for_removed_task`)
+- Closing a verified task of a job with no integration branch (`guide::step_line`, `Step::Checked`, and the final-ready
+  phase of `guide::lead_step`)
 
 **`lead-merge.md`**
 
@@ -93,6 +99,8 @@ once that it means that path (the start texts of workers and reviewers say it to
   `src/cli/land.rs`)
 - Overlapping declarations do not stop the job: said once, in `ask-rules.md`
 - Readers of the JSON version (`readers::gate_final`)
+- Telling the banto that the approval was carried over (`sync::Carry::lines`, the `Tell: ` line of sync, automerge enable
+  and land)
 - The conditions for carrying an approval over (bnt decides: `flow::automerge_enable`, `sync::sync_in`)
 - The commands for a failed check, a closed PR, a review or a comment (`guide::merge_wait_next`, `guide::feedback_step`)
 - The serial merge of a repo without auto-merge, and no disable, sync, enable by hand (bnt does it:
@@ -186,6 +194,9 @@ once that it means that path (the start texts of workers and reviewers say it to
 - New backlog candidates, keep and drop (`backlog::unseen_line`)
 - The next-steps check (the Stop hook, `src/nextcheck.rs`)
 - The handoff memo and `/clear` (`handoff::memo_reason`), and what to do on a wake (`handoff::wake`)
+- Edit and Write only for briefs, memos and handoffs (`pretool::banto_refuse`)
+- "Billing and the like cannot be approved by delegation": the config takes only the kinds of `DELEGATE_APPROVALS`
+  (`src/config.rs`: pr, merge, install), and the banto answers by delegation only where `delegate::offer_line` offers it
 - Stray workers (the `Stray workers:` line in `src/cli/show.rs`)
 - The changed delegation config (the Stop hook, `src/apprnotice.rs`)
 
@@ -199,15 +210,14 @@ the rule:
   the word "test" or "tests"; 20261209-scope-failing-test-rule.md relies on this guide for the other cases.
 - `lead.md`, `worker.md`, `reviewer.md`: reports and questions go by message and files, not on the screen.
   `config::Config::output_rule` gives nothing when `[output] narration` is true.
-- `lead-start.md`: what a machine repo outside git does not have. `guide::nogit_line` is not in the start phase, where the
-  lead splits the tasks.
 
 Statements that were wrong and are fixed:
 
 - `lead-start.md` told the lead to start research as kind machine or repo when it writes the brief. The kind is set by
   `bnt start`, which only the banto runs; the lead now asks the banto.
 - `reviewer.md` told a reviewer to raise a refused operation "in the form of STATUS: BLOCKED". `bnt report` refuses a
-  reviewer's report without a VERDICT line (`workers::report_format_problem`); the request goes below that line.
+  reviewer's report without a VERDICT line (`workers::report_format_problem`); the request goes below a needs-fix line,
+  because after OK `bnt land` goes on to the merge and does not stop for the lead to read it.
 - `lead.md` gave a list as all that the hook stops for a lead. It left out other agents, file writes by the shell and MCP
   tools.
 - `lead-workers.md` said to look at the marks of verify when land stops with `Stopped: rework`. Out of scope and
@@ -221,22 +231,111 @@ Bytes (`wc -c share/docs/*.md`):
 |---|---|---|
 | `ask-rules.md` | 2946 | 1718 |
 | `banto-recover.md` | 2944 | 2944 |
-| `banto.md` | 19640 | 10537 |
+| `banto.md` | 19640 | 10475 |
 | `brief.md` | 4331 | 2644 |
 | `lead-decision.md` | 6348 | 3268 |
 | `lead-finish.md` | 3761 | 1572 |
 | `lead-install.md` | 1443 | 957 |
-| `lead-merge.md` | 3179 | 987 |
-| `lead-start.md` | 4135 | 2614 |
-| `lead-workers.md` | 5444 | 2030 |
-| `lead.md` | 8777 | 3355 |
-| `reviewer.md` | 2747 | 1179 |
+| `lead-merge.md` | 3179 | 830 |
+| `lead-start.md` | 4135 | 2192 |
+| `lead-workers.md` | 5444 | 1877 |
+| `lead.md` | 8777 | 3277 |
+| `reviewer.md` | 2747 | 1236 |
 | `worker.md` | 5868 | 2713 |
-| total | 71563 | 36518 |
+| total | 71563 | 35703 |
 
 ### Output of bnt
 
-(The next task of this job adds here what it cut from the output of bnt.)
+The same groups were used for what bnt prints to the agents. Cut: a sentence that repeats a refusal which itself says the
+fix, a sentence that stands twice in one output, and an explanation of bnt's inside that changes nothing the reader does.
+Kept: every fix of a refusal, the always-ask list, the approval rules, the output rule, the one land or wait in the
+background, and every text named above as the place a guide relies on. Exit codes, JSON, the ledger and the step next picks
+did not change.
+
+By function:
+
+- `guide::help_phase`
+  - `start`: the separate `--rollback` step (it is in the argument rules of the same text), what carries over on reopen, and
+    stray workers (`src/cli/show.rs` prints the command)
+  - `queue`: which exit code a second start, cancel or hold gives (the refusal says it), what is recorded in events, and when
+    the watcher does not wake
+  - `worker`: the checks bnt worker makes on a brief, how it makes the worktree, the steps of a permission wait and of a
+    BLOCKED report (`guide::blocked_next`, `guide::step_line`), and the worker's rules (`guide::worker_next` and
+    `guide::worker_rules` print them)
+  - `verify`: uncommitted changes (the refusal shows the paths), and what to look at and write in a rework
+    (`lead-workers.md`)
+  - `reviewer`: the kinds of findings (`guide::reviewer_next` tells the reviewer) and reports of an earlier attempt
+    (`workers::report_tx` refuses them)
+  - `merge`: the `ops.md` line (`recordcheck::ops_fix`) and the refusals of merge and `--to-base`
+  - `pr`: the results of a PR wait (`merge-wait` has them) and the install steps (`install` has them)
+  - `merge-wait`: the PR states that return, the steps inside sync, and telling the banto of a carried approval
+    (`sync::Carry::lines`)
+  - `install`: the checks inside the install and the names of its history rows
+  - `installed`: the content of the info (`lead-install.md`) and what to do when bnt does not work (`install` has it)
+  - `finish`: the refusals of `post final` and of unread messages, the progress of base (`lead-decision.md`), the readers of
+    the JSON version, the places of the project records, and which folders are deleted when
+- `guide::land_next`: that land shows the messages at its end (`lead.md` says how to read a return)
+- `guide::lead_step`: which brief fields are copied to the task table; the wait after exit 16 and the pointer to `help pr` in
+  final-ready (land runs those steps, and a refusal by hand shows the wait)
+- `guide::step_line`: that the messaged report is a summary (`workers::report_body` ends with the path of the full text)
+- `guide::limited_next`, `guide::to_base_next`, `guide::install_next`: lines that said the same as the `Next: ` line below
+- `guide::install_after`: telling the result, which the `Next: ` line says
+- `guide::merge_wait_next`: the info on a carried approval, and how the serial merge is run (land runs it)
+- `guide::allow_lines`: what to do on the answers "fix and relaunch" and "stop" (`mcpcheck::gate_lines` prints them then)
+- `guide::render`: "the rules for this phase" on each `Guide: ` line
+- `guide::worker_next`, `guide::worker_rules`: how the slot queue works, that bnt writes a pass to the ledger, "run VERIFY
+  too" (the report step holds it), and what VERIFY looks at outside git
+- `config::Config::ask_block_for`: when all items not asked have the same behavior (always for a worker or reviewer), the
+  heading says it once; before, each item repeated it
+- `pr_quiet` in `src/cli/land.rs`: the list of PR states that wake the banto
+
+Lines added so that a guide passage could go (each is shorter than the passage and is printed only in its case): the drop
+command of a brief not launched, the cleanup of a verified task without an integration branch, the machine job outside git
+in the start phase, the Fix of `pretool::banto_refuse`, and "do not run next or inbox again" in `Land::finish`. The carried
+approval needed no new line: `sync::Carry::lines` already ends with a `Tell: ` line in every case.
+
+Fixed: the approval gate (`pretool::guard_gate`), the scratch allowlist (`roallow::Refusal`) and the Stop hook
+(`hook::unreported_reason`) told a reviewer to report `STATUS: BLOCKED`, which `bnt report` refuses from a reviewer. They now
+say to report `VERDICT: needs-fix (N)` with the request below it (`pretool::reviewer_raise`).
+
+Not done, because they change behavior and not only text:
+
+- A warning when a decision has no approval kind, or when the recommendation matches no option
+- Refusing relative links before posting
+- Refusing line numbers, terminal ids and unusable `Paths:` words before launch
+
+Bytes of `bnt help <phase>`, in a throwaway HOME and state root:
+
+| phase | before | after |
+|---|---|---|
+| `start` | 2655 | 1933 |
+| `queue` | 2952 | 1898 |
+| `worker` | 3051 | 1096 |
+| `verify` | 1617 | 890 |
+| `reviewer` | 1072 | 573 |
+| `merge` | 2221 | 1524 |
+| `pr` | 3321 | 1734 |
+| `merge-wait` | 3082 | 2298 |
+| `install` | 2552 | 2098 |
+| `installed` | 1261 | 799 |
+| `finish` | 3642 | 1851 |
+| `stuck` | 704 | 704 |
+
+Bytes of `bnt next`, in the same place (paths shortened to `HOME`):
+
+| role and state | before | after |
+|---|---|---|
+| worker, phase work | 1200 | 1061 |
+| lead, start | 430 | 318 |
+| lead, start with a brief not launched | 307 | 324 |
+| lead, start, machine outside git | 430 | 615 |
+| lead, a worker is working | 434 | 376 |
+| lead, a report came | 527 | 365 |
+| lead, all merged (final-ready) | 818 | 505 |
+| lead, scratch, one task verified | 259 | 262 |
+| lead, scratch, all verified (final-ready) | 725 | 725 |
+
+Some outputs grew: they now hold a line that a guide held for every job.
 
 ## Options not chosen
 

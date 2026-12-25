@@ -394,10 +394,12 @@ fn sent_by(s: &Sandbox, sender: &str) -> i64 {
         .unwrap()
 }
 
-fn assert_unreported_reason(r: &str) {
+/// `forms`: how that role reports that it cannot go on (what `bnt report` takes from it)
+fn assert_unreported_reason(r: &str, forms: &[&str]) {
     assert!(r.contains(&format!("{} report", names::BIN)), "{r}");
-    assert!(r.contains("BLOCKED"), "{r}");
-    assert!(r.contains("NEEDS_CONTEXT"), "{r}");
+    for f in forms {
+        assert!(r.contains(f), "{f}: {r}");
+    }
     // only waiting for background work (VERIFY and so on) may end (it is not prompted again)
     assert!(r.contains("background work"), "{r}");
     assert!(!r.contains("unread"), "{r}");
@@ -416,7 +418,7 @@ fn stop_blocks_unreported_worker_only_once_per_section() {
     // the first time: back to the worker itself
     let r =
         block_reason(&worker_stop(&s, "worker", false)).expect("blocks a Stop before the report");
-    assert_unreported_reason(&r);
+    assert_unreported_reason(&r, &["BLOCKED", "NEEDS_CONTEXT"]);
     // after that (continued turn, next turn): no block and no message (no false alarm while waiting for background work)
     for active in [true, false, true] {
         assert_eq!(block_reason(&worker_stop(&s, "worker", active)), None);
@@ -434,7 +436,7 @@ fn stop_blocks_unreported_worker_only_once_per_section() {
     read(rw);
     let r =
         block_reason(&worker_stop(&s, "worker", false)).expect("blocks a Stop after the rework");
-    assert_unreported_reason(&r);
+    assert_unreported_reason(&r, &["BLOCKED", "NEEDS_CONTEXT"]);
     assert_eq!(block_reason(&worker_stop(&s, "worker", true)), None);
     assert_eq!(block_reason(&worker_stop(&s, "worker", false)), None);
     // the same after an answer (a new stretch without a report in between)
@@ -473,7 +475,7 @@ fn stop_blocks_unreported_reviewer_only_once() {
     let s = worker_t1("reviewer");
     let r = block_reason(&worker_stop(&s, "reviewer", false))
         .expect("blocks a reviewer's Stop before the report");
-    assert_unreported_reason(&r);
+    assert_unreported_reason(&r, &[names::VERDICT_NEEDS_FIX_LINE]);
     assert!(r.contains("reviewer t1"), "{r}");
     assert_eq!(block_reason(&worker_stop(&s, "reviewer", true)), None);
     assert_eq!(block_reason(&worker_stop(&s, "reviewer", false)), None);
@@ -509,7 +511,7 @@ fn stop_blocks_recalled_reviewer_once_even_after_previous_reviewer_report() {
         .unwrap();
     let r = block_reason(&worker_stop(&s, "reviewer", false))
         .expect("blocks the Stop of the relaunched reviewer");
-    assert_unreported_reason(&r);
+    assert_unreported_reason(&r, &[names::VERDICT_NEEDS_FIX_LINE]);
     assert_eq!(block_reason(&worker_stop(&s, "reviewer", true)), None);
     assert_eq!(block_reason(&worker_stop(&s, "reviewer", false)), None);
     // after the second reviewer reported: nothing
@@ -1604,11 +1606,13 @@ fn worker_and_reviewer_get_assumed_for_removed_items() {
         let removed = removed_lines(&t);
         assert_eq!(removed.len(), 2, "{role}:\n{t}");
         for l in &removed {
-            assert!(
-                !l.contains("in an info") && l.contains("ASSUMED"),
-                "{role}: {l}"
-            );
+            assert!(!l.contains("in an info"), "{role}: {l}");
         }
+        // what to do is the same for both, so the heading says it
+        let head = t
+            .lines()
+            .find(|l| l.starts_with("Not asked (removed in the config):"));
+        assert!(head.is_some_and(|l| l.contains("ASSUMED")), "{role}:\n{t}");
         // the always-ask lines do not change by role
         assert_eq!(ask_lines(&t), ask_lines(&lead), "{role}");
     }
