@@ -1513,16 +1513,21 @@ pub fn cached_sandbox(name: &str, build: impl FnOnce() -> Sandbox) -> (Sandbox, 
     copy_tree(&tpl.join("s"), &s.dir);
     let old = std::fs::read_to_string(tpl.join("dir")).unwrap();
     // the prepared banto was registered with the pid of the test process that built it, and the banto role checks the
-    // pid too, so point it at this test process (the parent of bnt)
-    s.db()
-        .execute(
-            "UPDATE meta SET value=?2 WHERE key=?1",
-            rusqlite::params![
-                format!("term_pid:{BANTO_TERM}"),
-                std::process::id().to_string()
-            ],
-        )
-        .unwrap();
+    // pid too, so point it at this test process (the parent of bnt), also in the event that recorded it
+    // ([`Sandbox::age_own_agents`] finds it by the pid)
+    let (db, me) = (s.db(), std::process::id());
+    let key = format!("term_pid:{BANTO_TERM}");
+    db.execute(
+        "UPDATE events SET data=json_set(data, '$.pid', ?2) WHERE ev='term'
+           AND json_extract(data, '$.pid')=(SELECT CAST(value AS INTEGER) FROM meta WHERE key=?1)",
+        rusqlite::params![key, me],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE meta SET value=?2 WHERE key=?1",
+        rusqlite::params![key, me.to_string()],
+    )
+    .unwrap();
     (s, old)
 }
 
