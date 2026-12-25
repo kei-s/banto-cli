@@ -199,7 +199,8 @@ pub fn perm_settle(env: &Env) -> Duration {
 /// - hc idle, done or error ([`Peer::is_idle_like`]), gone, or its agent died in the live terminal ([`Peer::Dead`]):
 ///   stopped since terms.status_at (when the state last changed)
 /// - no hc status ([`Peer::Other`]; worker terminals do not report to hc): stopped only if the last of bnt's own hooks
-///   was a Stop that ended the turn (meta [`names::TURN_END_META`] of the terminal's bind), since that Stop.
+///   was a Stop that ended the turn, or a StopFailure on an error other than a usage limit (meta
+///   [`names::TURN_END_META`] of the terminal's bind), since that hook.
 ///   A PreToolUse or SessionStart after it removes the mark (a long foreground Bash is not stopped)
 /// - anything else (working, blocked): not stopped
 ///
@@ -561,8 +562,7 @@ pub fn limited_marks(
 ) -> Res<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for (k, a) in awaited {
-        let key = crate::alarm::limited_key(&a.party.role(), Some(job));
-        if let Some(v) = crate::ledger::meta_get(conn, &key)? {
+        if let Some(v) = crate::alarm::limit_mark(conn, &a.party.role(), Some(job))? {
             out.insert(k.clone(), v);
         }
     }
@@ -1048,8 +1048,7 @@ fn tell_limited(
     mark: &str,
 ) -> Res<bool> {
     l.write_quiet(|tx| {
-        let key = crate::alarm::limited_key(&party.role(), Some(job));
-        if crate::ledger::meta_get(tx, &key)?.as_deref() != Some(mark) {
+        if crate::alarm::limit_mark(tx, &party.role(), Some(job))?.as_deref() != Some(mark) {
             return Ok(false);
         }
         let told: bool = tx.query_row(

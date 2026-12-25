@@ -1,3 +1,5 @@
+Superseded by 20261225-hold-only-usage-limit.md (only which errors hold; the rest stays)
+
 # Hold delivery to an agent stopped on its usage limit
 
 Date: 2026-12-04. PR: #86
