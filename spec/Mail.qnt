@@ -1049,7 +1049,7 @@ module Mail {
   action ReadAsk(p: str): bool = all {
     READS != "none",
     rd.get(p) == "none",
-    Set("run", "call").contains(pst.get(p)),
+    Set("run", "call", "ask").contains(pst.get(p)),
     rd' = rd.set(p, "asked"),
     pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
     plim' = plim, limitStopped' = limitStopped,
@@ -1104,7 +1104,7 @@ module Mail {
   action LineWrite(p: str): bool = all {
     READS != "none",
     rd.get(p) == "none",
-    Set("run", "call").contains(pst.get(p)),
+    Set("run", "call", "ask").contains(pst.get(p)),
     rd' = rd.set(p, "line"),
     pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
     plim' = plim, limitStopped' = limitStopped,
@@ -1148,7 +1148,7 @@ module Mail {
 
   action partySteps: bool = {
     nondet p = P.oneOf()
-    any { PartyStop(p), PartyLimit(p), PartyGone(p), PartyDie(p), PartyCall(p), PartyRun(p), PartyGated(p) }
+    any { PartyStop(p), PartyLimit(p), PartyGone(p), PartyDie(p), PartyCall(p), PartyAsk(p), PartyRun(p), PartyGated(p) }
   }
 
   // nothing is left to do: every message is posted, delivered by its post, and not unread for a live recipient (the
@@ -1465,6 +1465,8 @@ module Mail {
     not(NOTIFY_BESIDE_ROW) implies R.forall(r => prow.get(r) == "open" implies not(alarmed.get(r))),
     // the alarm of a stall ends with it
     R.forall(r => alarmed.get(r) implies (Stalled.contains(agent.get(r)) or agent.get(r) == "gone")),
+    // an agent stalls only without a wait
+    R.forall(r => Stalled.contains(agent.get(r)) implies wph.get(r) == "none"),
     // the reread after the lock went is only in the broken variant
     not(UNLOCK_BEFORE_REREAD) implies R.forall(r => wph.get(r) != "reread"),
     // the wait lock is held exactly while the wait (or the land) waits, or a wait at its limit is blocked
