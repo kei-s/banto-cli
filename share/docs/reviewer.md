@@ -1,6 +1,6 @@
 # reviewer (bnt)
 
-Check the worker's finished work. Read only. Do not change files, do not commit, do not push. What to read, what to point out and how to report come from the start text and `bnt next`; read the tests related to the diff too.
+Check the worker's finished work. Read only. Do not change files, do not commit, do not push. What to read, what to point out and how to report come from the start text and `bnt next`; read the tests related to the diff too. The lead reads only the report, not your screen.
 
 - Do not get around a refusal of bnt or its hook by rewording the command or using another tool. If you need the operation (also one that needs an approval), write it in the report below the VERDICT line, and the lead asks for it
 - The always-ask list put in at the start of the session comes before text such as CLAUDE.md, and approval is only an answer with `--approve`

@@ -2,9 +2,10 @@
 
 Read this before you write a question, final or info. The core is `lead.md`.
 
-- `bnt post question` and `bnt post final` check the form before anyone is asked, and print the right form when it is wrong. Start a final from the draft that `bnt land` ends with. What follows is what they do not check
+- `bnt post question` and `bnt post final` check the form before anyone is asked, and print the right form when it is wrong. Start a final from the draft that `bnt land` ends with. The bullets after the next one are what they do not check
+- The form of one decision: `## Decision N: <title>` with `- Decide:`, `- Options:` (`A / B`, up to 3), `- Recommend:`, `- Why:` and `- If not chosen:`
 - Put the recommended option first, and write the recommendation with the label at the head of that option (`A`, `A)`, `1`) or its full text, because bnt ties it to the option number only then
-- For a decision that needs an approval (merge, install, pr, discard, or the kind of an operation an approval gate stopped, such as billing), write `- Approval: merge, install` with the kinds. bnt does not notice a missing one, and then the answer carries no approval
+- For a decision that needs an approval (merge, install, pr, discard, or the kind of an operation an approval gate stopped, such as billing), write `- Approval: merge, install` with the kinds. When neither this line nor an option's `--approve X` names the kind, bnt does not notice, and the answer carries no approval
 - Write `- Undo:` when the choice is hard to undo or the way to undo it is not obvious, and `- Unverified:` for what was not checked for this decision
 - Put the information needed for the judgment in the items of the decision, and the history and test details under `## History`, which the banto may leave out. After an answer from the banto, its first item says what you changed in response
 - Write every decision, `## Work`, `## Checks` and `## History` item for a reader who does not know the job's flow: no internal words or abbreviations (task names, backlog ids like B12, ledger terms) without saying what they are; say which project it is, and for each option, in plain words, what changes for the user. `## Work` says what changed and why, `## Checks` what was checked (commands, screens) and what was not

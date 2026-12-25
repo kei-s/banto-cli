@@ -49,7 +49,7 @@ once that it means that path (the start texts of workers and reviewers say it to
 
 - The list of which guide belongs to which phase (`guide::lead_docs`, the `Guide: ` lines of `guide::render`)
 - The language of user-facing text (`config::Config::user_lang_rule`, in the start text)
-- The output rule for prose (`config::Config::output_rule`, in the start text)
+- No progress or reasoning on the screen (`config::Config::output_rule`, in the start text)
 - MCP and Artifact steps are in next (`guide::allow_lines`)
 - What land runs, `--timeout 1800`, and when to run it in the foreground (`guide::land_next` with `guide::LandRun::form`)
 - Running wait or land again on `Not yet: ` (`wait::cache_return`)
@@ -73,7 +73,6 @@ once that it means that path (the start texts of workers and reviewers say it to
 - Unlaunched briefs count, and a brief that breaks the format (`guide::lead_step`, `guide::bad_brief_lines`). The way to
   drop a good brief stays, because next shows it only for a bad one
 - A task already launched cannot be dropped (`cmd_task_drop` in `src/cli/task.rs`)
-- What does not exist for a machine repo outside git (`guide::nogit_line`)
 - The exact form of an `ops.md` line and the refusal without one (`recordcheck::ops_fix`). The rule to write it right
   after the operation stays, because the refusal comes later
 
@@ -118,10 +117,11 @@ once that it means that path (the start texts of workers and reviewers say it to
 **`lead-decision.md`**
 
 - The language of the body, with labels in English (`config::Config::user_lang_rule`)
-- The fields of a decision, up to 3 options, the forms of `- Options:`, and the sections of a final and their order
+- The details of the forms of `- Options:`, and the sections of a final and their order
   (`decisions::parse` with `decisions::FORMAT_FIX`; nothing is posted). For a final, `Land::draft` in `src/cli/land.rs`
-  gives the skeleton first
-- How bnt picks up an approval that is not written, and what the UI shows (no rule for the lead)
+  gives the skeleton first. The form of one decision stays in one line: every question needs it, and a lead that does
+  not know it pays one refused post and one more turn each time
+- What the UI shows from an approval (no rule for the lead). That bnt also reads `--approve X` in an option stays
 - Which list items to ask about and what to do for the others (`config::Config::ask_block_for`)
 - Readers of the JSON version (`readers::gate_final`)
 - The `- MCP fallback:` line (`records::mcp_cli_final`)
@@ -134,11 +134,10 @@ once that it means that path (the start texts of workers and reviewers say it to
 - Items of the list that are not asked (`config::WHEN_REMOVED_WORKER`)
 - The whole `## Report` section: the template, the fields to write, the report step, where to run it and why
   (`guide::worker_next`)
-- A new test must fail before the change (`guide::worker_rules`)
 - The list of what the hook denies, the approval gate, and the two scratch rules (`pretool::deny_json`,
   `pretool::guard_gate`, `pretool::worker_refuse_write`, `roallow::Refusal`)
 - The message ID of ask-delete in ASSUMED (`askdel::cmd_ask_delete`)
-- The output rule (`config::Config::output_rule`)
+- No progress or reasoning on the screen (`config::Config::output_rule`)
 - Do not copy the end of the VERIFY log (`guide::worker_next`: bnt writes `## VERIFY` itself)
 
 **`reviewer.md`**
@@ -148,7 +147,7 @@ once that it means that path (the start texts of workers and reviewers say it to
 - The reminder at the end of a turn (bnt does it: the Stop hook in `src/hook.rs`)
 - No pkill, killall or yes (`pretool::deny_procs_json`)
 - The list of what the hook denies and the approval gate (`pretool::deny_json`, `pretool::guard_gate`)
-- The output rule (`config::Config::output_rule`)
+- No progress or reasoning on the screen (`config::Config::output_rule`)
 
 **`ask-rules.md`**
 
@@ -193,6 +192,16 @@ once that it means that path (the start texts of workers and reviewers say it to
 The approval routes stay in a shorter form, because a wrong route is refused only after the user was asked.
 `banto-recover.md` is unchanged: its steps are for when bnt is broken, so nothing can print them, and their order matters.
 
+Rules that bnt prints only under a condition stay in short form, because the condition can be false when the role needs
+the rule:
+
+- `worker.md`: see a new test or check fail before the change. `guide::worker_rules` prints it only when ACCEPTANCE has
+  the word "test" or "tests"; 20261209-scope-failing-test-rule.md relies on this guide for the other cases.
+- `lead.md`, `worker.md`, `reviewer.md`: reports and questions go by message and files, not on the screen.
+  `config::Config::output_rule` gives nothing when `[output] narration` is true.
+- `lead-start.md`: what a machine repo outside git does not have. `guide::nogit_line` is not in the start phase, where the
+  lead splits the tasks.
+
 Statements that were wrong and are fixed:
 
 - `lead-start.md` told the lead to start research as kind machine or repo when it writes the brief. The kind is set by
@@ -214,16 +223,16 @@ Bytes (`wc -c share/docs/*.md`):
 | `banto-recover.md` | 2944 | 2944 |
 | `banto.md` | 19640 | 10537 |
 | `brief.md` | 4331 | 2644 |
-| `lead-decision.md` | 6348 | 3047 |
+| `lead-decision.md` | 6348 | 3268 |
 | `lead-finish.md` | 3761 | 1572 |
 | `lead-install.md` | 1443 | 957 |
 | `lead-merge.md` | 3179 | 987 |
-| `lead-start.md` | 4135 | 2518 |
+| `lead-start.md` | 4135 | 2614 |
 | `lead-workers.md` | 5444 | 2030 |
-| `lead.md` | 8777 | 3286 |
-| `reviewer.md` | 2747 | 1130 |
-| `worker.md` | 5868 | 2548 |
-| total | 71563 | 35918 |
+| `lead.md` | 8777 | 3355 |
+| `reviewer.md` | 2747 | 1179 |
+| `worker.md` | 5868 | 2713 |
+| total | 71563 | 36518 |
 
 ### Output of bnt
 
@@ -239,7 +248,7 @@ Bytes (`wc -c share/docs/*.md`):
 
 ## Unverified
 
-- Whether leads post a question in the right form as often without the field list. A wrong form costs one more turn, and
-  nobody is asked.
+- Whether leads post a final in the right form as often without the list of its sections. A wrong form costs one more
+  turn, and nobody is asked.
 - Whether leads do more small lookups themselves, and what that saves.
 - The tokens saved in real sessions; only the bytes were measured.

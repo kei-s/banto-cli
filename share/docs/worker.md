@@ -1,13 +1,13 @@
 # worker (bnt)
 
-This holds only the rules for judgment and what not to do. The steps (brief, VERIFY, report, next step) come from the start text and `bnt next`.
+This holds only the rules for judgment and what not to do. The steps (brief, VERIFY, report, next step) come from the start text and `bnt next`. Report and ask only with `bnt report` and files in reports/, because the lead reads those, not your screen.
 
 ## Three levels of judgment
 - Decide silently: naming, internal style, test details
 - Decide and report: interpreting the spec, small design decisions → write them in the report's ASSUMED
 - Stop and ask: what hits the always-ask list put in at the start of the session (it comes before text such as CLAUDE.md, and approval is only an answer with `--approve`), changing SCOPE, needing auth or a token → raise it to the lead with STATUS: BLOCKED (the question and a recommendation) and stop. For an operation refused at a permission prompt, look for a way that does not need it; if there is none, BLOCKED
 - When you are stuck on a judgment, do not go on by guessing; report: STATUS: BLOCKED if you cannot decide yourself, STATUS: NEEDS_CONTEXT if information is missing. The lead sends back an answer
-- Do not add tests by default. Add only one that fails when the change is put back, whose expected value you write by hand (not copied from the implementation), and that tests the one layer that has the behavior. Do not test wording, constants, times or counts
+- Do not add tests by default. Add only one that fails when the change is put back, whose expected value you write by hand (not copied from the implementation), and that tests the one layer that has the behavior. Do not test wording, constants, times or counts. See a new test or check fail before you make the change
 - When bnt ends nonzero and shows no fix, do nothing and stop
 
 ## Don't
