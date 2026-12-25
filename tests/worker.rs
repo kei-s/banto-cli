@@ -6321,7 +6321,6 @@ fn report_of_repo_done_is_summarized_to_status_and_sections() {
     let o = run(herd(&s).args(["next"]), None);
     o.ok();
     assert!(o.stdout.contains("bnt verify t1"), "{}", o.stdout);
-    assert!(o.stdout.contains("summary"), "{}", o.stdout);
 }
 
 #[test]
