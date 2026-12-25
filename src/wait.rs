@@ -78,13 +78,17 @@ pub const LONG_MAX_S: f64 = 86_400.0;
 /// returns with nothing inside the 1-hour life of the lead's prompt cache, so the turn that runs it again reads the cache
 /// and keeps it ([`cache_return`]).
 pub const CACHE_KEEP_S: f64 = 3300.0;
+/// How long (seconds, 12 hours) after the newest message to or from the lead its background wait or land still returns
+/// at [`CACHE_KEEP_S`] ([`keeps_cache`]): after that the empty returns cost more than the cache they keep. It is not
+/// [`LONG_MAX_S`], which is how long one wait may last, for every role.
+pub const CACHE_KEEP_MAX_S: f64 = 43_200.0;
 
 /// Whether a lead's background wait returns at [`CACHE_KEEP_S`] to keep its prompt cache: the newest message to or from
-/// the lead in its job (`newest_ms`, [`lead_keeps_cache`]) is less than [`LONG_MAX_S`] before `now_ms`. Without one, nobody
-/// is coming back soon, and the wait gets the long limit instead of waking the lead every 55 minutes.
+/// the lead in its job (`newest_ms`, [`lead_keeps_cache`]) is less than [`CACHE_KEEP_MAX_S`] before `now_ms`. Without one,
+/// nobody is coming back soon, and the wait gets the long limit instead of waking the lead every 55 minutes.
 #[allow(clippy::cast_precision_loss)]
 pub fn keeps_cache(newest_ms: Option<i64>, now_ms: i64) -> bool {
-    newest_ms.is_some_and(|t| ((now_ms - t) as f64) < LONG_MAX_S * 1000.0)
+    newest_ms.is_some_and(|t| ((now_ms - t) as f64) < CACHE_KEEP_MAX_S * 1000.0)
 }
 
 /// [`keeps_cache`] of the lead of `job` now.
@@ -1450,14 +1454,14 @@ mod tests {
         assert_eq!(limit(&w, false, None, true), 100.0);
     }
 
-    /// The cache limit stays while the newest message is less than 24 hours old, and falls back after that or without
+    /// The cache limit stays while the newest message is less than 12 hours old, and falls back after that or without
     /// any message.
     #[test]
-    fn keeps_cache_until_a_day_without_messages() {
+    fn keeps_cache_until_12_hours_without_messages() {
         let now = 1_000_000_000_000;
         assert!(keeps_cache(Some(now), now));
-        assert!(keeps_cache(Some(now - 86_399_999), now));
-        assert!(!keeps_cache(Some(now - 86_400_000), now));
+        assert!(keeps_cache(Some(now - 43_199_999), now));
+        assert!(!keeps_cache(Some(now - 43_200_000), now));
         assert!(!keeps_cache(Some(now - 200_000_000), now));
         assert!(!keeps_cache(None, now));
     }

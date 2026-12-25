@@ -1,3 +1,5 @@
+Superseded by 20261225-cache-keep-12-hours.md (only the 24 h after which the returns stop; the rest stays)
+
 # A lead's background wait returns every 55 minutes to keep its prompt cache
 
 Date: 2026-12-09. PR: #153
