@@ -457,12 +457,17 @@ module Mail {
     or (ASK_RETURNS and pst.get(p) == "ask")
     or (rd.get(p) == "moved" and Set("stop", "gone", "dead").contains(pst.get(p))))
 
+  // The parts that a step does not change. They are grouped because quint sends the whole file with every instance to
+  // the checker as one JSON text, and past 256 MiB its node runs out of memory now and then
   action keepMsgs = all { st' = st, inCtx' = inCtx }
   action keepWait = all { wph' = wph, wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync }
   action keepSend = all { sending' = sending, waitedOnSend' = waitedOnSend }
+  action keepPushed = all {
+    sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
+    pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
+  }
   action keepPush = all {
-    sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap, keepSend,
+    sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, keepPushed, keepSend,
   }
   action keepIdle = all { wspan' = wspan, nudged' = nudged, silentIdle' = silentIdle }
   action keepCounts = all { deaths' = deaths, turns' = turns, keepIdle }
@@ -473,6 +478,28 @@ module Mail {
   action keepOther = all {
     told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls,
     marked' = marked, waitSkipped' = waitSkipped,
+  }
+  action keepSides = all { keepCounts, keepParty, keepOther }
+  action keepLock = all { wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync }
+  action keepTold = all { told' = told, capTold' = capTold, waitSkipped' = waitSkipped }
+  action keepAgent = all { agent' = agent, pend' = pend }
+  action keepRest = all { keepMsgs, keepWait, keepPush, keepCounts, keepParty }
+  // a read of a party's state changes only rd
+  action keepAllButRead = all {
+    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
+    plim' = plim, limitStopped' = limitStopped,
+    keepMsgs, keepWait, keepPush, keepCounts, keepOther, keepAgent,
+  }
+  // for a step that no clock counts
+  action keepClocks = all {
+    age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
+    surf' = surf,
+  }
+
+  // a wait or land takes the wait lock: a new wait span
+  action newSpan(r: str): bool = all {
+    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
+    silentIdle' = silentIdle,
   }
 
   // ---- delivery: deliver_inner for recipient r and the given messages, in one step ----
@@ -521,14 +548,14 @@ module Mail {
     st' = st.set(m, "unread"),
     pend' = pend.set(m, true),
     inCtx' = inCtx, agent' = agent,
-    keepWait, keepPush, keepCounts, keepParty, keepOther,
+    keepWait, keepPush, keepSides,
   }
 
   action DeliverPost(m: int): bool = all {
     pend.get(m),
     pend' = pend.set(m, false),
     deliverInner(rcpt.get(m), Set(m)),
-    keepMsgs, keepWait, keepCounts, keepParty, keepOther,
+    keepMsgs, keepWait, keepSides,
   }
 
   // SEND_GAP and REREAD_EARLY only: the hc send after the look, with no look at the wait lock or the messages again
@@ -536,7 +563,7 @@ module Mail {
     gap.get(r) != Set(),
     gap' = gap.set(r, Set()),
     pushTo(r, gap.get(r), alive(r), false),
-    pend' = pend, keepMsgs, keepWait, keepCounts, keepParty, keepOther,
+    pend' = pend, keepMsgs, keepWait, keepSides,
   }
 
   // a redelivery that can change something: the recipient is idle (the watcher on an idle event, the SDK host's idle)
@@ -551,7 +578,7 @@ module Mail {
       not(sending.get(r)),
       deliverInner(r, ids),
       pend' = pend,
-      keepMsgs, keepWait, keepCounts, keepParty, keepOther,
+      keepMsgs, keepWait, keepSides,
     }
   }
 
@@ -564,9 +591,8 @@ module Mail {
       lost != Set(),
       sent' = M.mapBy(m => sent.get(m) and not(lost.contains(m))),
       backs' = M.mapBy(m => if (lost.contains(m)) backs.get(m) + 1 else backs.get(m)),
-      pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, sdkInWait' = sdkInWait,
-      pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, gap' = gap, keepSend,
-      keepMsgs, keepWait, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+      pushes' = pushes, hostq' = hostq, keepPushed, keepSend,
+      keepMsgs, keepWait, keepSides, keepAgent,
     }
   }
 
@@ -585,13 +611,10 @@ module Mail {
     lsync' = lsync,
     waitedOnSend' = (waitedOnSend or sending.get(r)),
     sending' = sending,
-    sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
-    // the wait takes the wait lock: a new wait span
-    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
-    silentIdle' = silentIdle,
+    sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, keepPushed,
+    newSpan(r),
     keepMsgs, keepParty, keepOther,
-    agent' = agent, pend' = pend,
+    keepAgent,
   }
 
   // take_unread: the messages u, recorded as sent; wait returns and its lock goes. how: "msg" (it returns for messages),
@@ -607,9 +630,7 @@ module Mail {
     // a wait that returns with nothing: its Bash call ends, so a background wait's agent gets a turn too
     agent' = if (agent.get(r) == "idle") agent.set(r, "working") else agent,
     inCtx' = inCtx,
-    pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
-    pushedLimited' = pushedLimited,
-    sdkInWait' = sdkInWait, gap' = gap, keepSend,
+    pushes' = pushes, backs' = backs, hostq' = hostq, keepPushed, keepSend,
     // any return ends the span
     waits' = waits, pend' = pend, deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "ended"), nudged' = nudged,
     silentIdle' = silentIdle,
@@ -637,8 +658,8 @@ module Mail {
     wph.get(r) == "loop",
     unreadTo(r) != Set(),
     wph' = wph.set(r, "seen"),
-    wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync,
-    keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepLock,
+    keepMsgs, keepPush, keepSides, keepAgent,
   }
 
   // the wait at its limit: inside the delivery lock (so not while a split send or a push holds it) it reads once more,
@@ -652,7 +673,7 @@ module Mail {
       wph' = wph.set(r, "reread"),
       wlock' = wlock.set(r, false),
       wset' = wset, waits' = waits, lsync' = lsync,
-      keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+      keepMsgs, keepPush, keepSides, keepAgent,
     } else take(r, waitSees(r), "limit"),
   }
 
@@ -661,8 +682,8 @@ module Mail {
     wph.get(r) == "blocked",
     not(sending.get(r)),
     wph' = wph.set(r, "loop"),
-    wset' = wset, wlock' = wlock, waits' = waits, lsync' = lsync,
-    keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepLock,
+    keepMsgs, keepPush, keepSides, keepAgent,
   }
 
   // the delivery that pushed ends and lets its share of the wait lock and the delivery lock go
@@ -671,9 +692,8 @@ module Mail {
     gap.get(r) == Set(),
     sending' = sending.set(r, false),
     waitedOnSend' = waitedOnSend,
-    sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, sendInWait' = sendInWait,
-    pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead, pushedLimited' = pushedLimited, sdkInWait' = sdkInWait, gap' = gap,
-    keepMsgs, keepWait, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    sent' = sent, pushes' = pushes, backs' = backs, hostq' = hostq, keepPushed,
+    keepMsgs, keepWait, keepSides, keepAgent,
   }
 
   action WaitReread(r: str): bool = all {
@@ -707,7 +727,7 @@ module Mail {
       wph' = wph.set(r, "none"),
       wset' = wset.set(r, Set()),
     },
-    st' = st, wlock' = wlock, waits' = waits, lsync' = lsync, keepPush, keepCounts, keepParty, keepOther, pend' = pend,
+    st' = st, wlock' = wlock, waits' = waits, lsync' = lsync, keepPush, keepSides, pend' = pend,
   }
 
   // inbox_mark: the shown messages that are still unread become read (or done by kind)
@@ -716,8 +736,7 @@ module Mail {
     st' = M.mapBy(m => if (wset.get(r).contains(m) and st.get(m) == "unread") "read" else st.get(m)),
     wph' = wph.set(r, "none"),
     wset' = wset.set(r, Set()),
-    inCtx' = inCtx, wlock' = wlock, waits' = waits, lsync' = lsync, agent' = agent, keepPush, keepCounts, keepParty,
-    keepOther, pend' = pend,
+    inCtx' = inCtx, wlock' = wlock, waits' = waits, lsync' = lsync, agent' = agent, keepPush, keepSides, pend' = pend,
   }
 
   action WaitDie(r: str): bool = all {
@@ -730,7 +749,7 @@ module Mail {
     wlock' = wlock.set(r, false),
     lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
-    keepMsgs, keepPush, keepParty, keepOther, keepIdle, agent' = agent, pend' = pend,
+    keepMsgs, keepPush, keepParty, keepOther, keepIdle, keepAgent,
   }
 
   // ---- bnt land (a lead's): it holds the wait lock, acts on the reports and returns on any other message ----
@@ -748,11 +767,9 @@ module Mail {
     wlock' = wlock.set(r, true),
     waits' = waits + 1,
     lsync' = lsync.set(r, false),
-    // the land takes the wait lock: a new wait span
-    deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "open"), nudged' = nudged.set(r, false),
-    silentIdle' = silentIdle,
+    newSpan(r),
     keepMsgs, keepPush, keepParty, keepOther,
-    agent' = agent, pend' = pend,
+    keepAgent,
   }
 
   // it acts on an unread report (its steps, then a long step in a child); the report stays unread (by its ID), unless
@@ -767,7 +784,7 @@ module Mail {
     st' = if (LAND_MARKS_EARLY) M.mapBy(m => if (toAct(r).contains(m)) "read" else st.get(m)) else st,
     inCtx' = inCtx,
     wph' = wph, wlock' = wlock, waits' = waits,
-    keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepPush, keepSides, keepAgent,
   }
 
   // after the merge approval: the PR changed (its wait reads the PR and the messages each poll), and the land runs the
@@ -780,7 +797,7 @@ module Mail {
     wanted(r) == Set() or LAND_PR_BLOCKS,
     lsync' = lsync.set(r, true),
     wph' = wph, wset' = wset, wlock' = wlock, waits' = waits,
-    keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepMsgs, keepPush, keepSides, keepAgent,
   }
 
   // the child of the long step ends (the land looks at it and at the messages each poll: a message comes first)
@@ -790,7 +807,7 @@ module Mail {
     wanted(r) == Set() or LAND_BLOCKS_ON_SYNC or LAND_PR_BLOCKS,
     lsync' = lsync.set(r, false),
     wph' = wph, wset' = wset, wlock' = wlock, waits' = waits,
-    keepMsgs, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepMsgs, keepPush, keepSides, keepAgent,
   }
 
   // LAND_BLOCKS_ON_SYNC only: one more poll of the VERIFY of sync, inside the land, that does not look at messages
@@ -798,7 +815,7 @@ module Mail {
     LAND_BLOCKS_ON_SYNC,
     wph.get(r) == "land",
     lsync.get(r),
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepRest, keepOther, keepAgent,
   }
 
   // a message it does not pass returns the land (the child of a long step goes on; the next land picks it up)
@@ -821,13 +838,13 @@ module Mail {
     unreadTo(r) != Set(),
     st' = M.mapBy(m => if (unreadTo(r).contains(m)) "read" else st.get(m)),
     inCtx' = M.mapBy(m => inCtx.get(m) or unreadTo(r).contains(m)),
-    agent' = agent, keepWait, keepPush, keepCounts, keepParty, keepOther, pend' = pend,
+    agent' = agent, keepWait, keepPush, keepSides, pend' = pend,
   }
 
   action Withdraw(m: int): bool = all {
     Set("unread", "read").contains(st.get(m)),
     st' = st.set(m, "withdrawn"),
-    inCtx' = inCtx, agent' = agent, keepWait, keepPush, keepCounts, keepParty, keepOther, pend' = pend,
+    inCtx' = inCtx, agent' = agent, keepWait, keepPush, keepSides, pend' = pend,
   }
 
   // the banto is told of an unread message to a recipient that is gone (the stale notice; it names a sent message too)
@@ -836,7 +853,7 @@ module Mail {
     told' = told.set(m, true),
     capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls,
     marked' = marked, waitSkipped' = waitSkipped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
+    keepRest, keepAgent,
   }
 
   // the banto is told once that a message reached the push cap unread (the stale notice with its own mark)
@@ -844,7 +861,7 @@ module Mail {
     capTellable(m),
     capTold' = capTold.set(m, true),
     told' = told, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
+    keepRest, keepAgent,
   }
 
   // the Stop hook: it blocks while a message is unread and no wait holds the lock; a lead whose wait was killed while
@@ -881,9 +898,7 @@ module Mail {
       agent' = agent.set(r, "idle"),
       sent' = M.mapBy(m => sent.get(m) and not(back.contains(m))),
       backs' = M.mapBy(m => if (back.contains(m)) backs.get(m) + 1 else backs.get(m)),
-      pushes' = pushes, hostq' = hostq, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
-      pushedLimited' = pushedLimited,
-      sdkInWait' = sdkInWait, gap' = gap, keepSend,
+      pushes' = pushes, hostq' = hostq, keepPushed, keepSend,
       keepMsgs, keepWait, keepParty, keepOther, pend' = pend,
     }
   }
@@ -902,10 +917,8 @@ module Mail {
     agent.get(r) == "idle",
     hostq' = hostq.set(r, false),
     agent' = agent.set(r, "working"),
-    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
-    pushedLimited' = pushedLimited,
-    sdkInWait' = sdkInWait, gap' = gap, keepSend,
-    keepMsgs, keepWait, keepCounts, keepParty, keepOther, pend' = pend,
+    sent' = sent, pushes' = pushes, backs' = backs, keepPushed, keepSend,
+    keepMsgs, keepWait, keepSides, pend' = pend,
   }
 
   // a process that ends takes its wait with it (the wait lock is a flock) and the host's queue
@@ -921,9 +934,7 @@ module Mail {
     wlock' = wlock.set(r, false),
     lsync' = lsync.set(r, false),
     waits' = waits, turns' = turns,
-    sent' = sent, pushes' = pushes, backs' = backs, sendInWait' = sendInWait, pushedWithdrawn' = pushedWithdrawn, pushedRead' = pushedRead,
-    pushedLimited' = pushedLimited,
-    sdkInWait' = sdkInWait, gap' = gap, keepSend,
+    sent' = sent, pushes' = pushes, backs' = backs, keepPushed, keepSend,
     keepMsgs, keepParty, keepOther, pend' = pend,
   }
 
@@ -936,8 +947,8 @@ module Mail {
     stalls' = stalls + 1,
     agent' = agent.set(r, goal),
     marked' = if (goal == "limited") marked.set(r, true) else marked,
-    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow.set(r, row), waitSkipped' = waitSkipped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
+    keepTold, alarmed' = alarmed, tells' = tells, prow' = prow.set(r, row),
+    keepRest, pend' = pend,
   }
   action AgentBlock(r: str): bool = stall(r, "blocked", "none")
   action AgentAsk(r: str): bool = stall(r, "blocked", "open")
@@ -951,8 +962,8 @@ module Mail {
     tells' = tells.set(r, 0), prow' = prow.set(r, "none"),
     // the next normal turn after the limit clears the mark (hook::limited::clear)
     marked' = if (from == "lifted" and not(MARK_STAYS)) marked.set(r, false) else marked,
-    told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
+    keepTold, stalls' = stalls,
+    keepRest, pend' = pend,
   }
   // a person answers the permission (the environment)
   action Unblock(r: str): bool = moveOn(r, "blocked", "working")
@@ -983,8 +994,8 @@ module Mail {
   action tell(r: str): bool = all {
     alarmed' = alarmed.set(r, true),
     tells' = tells.set(r, tells.get(r) + 1),
-    told' = told, capTold' = capTold, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
+    keepTold, stalls' = stalls, marked' = marked,
+    keepRest, keepAgent,
   }
   // the hook of the prompt ends without an answer while the terminal still waits (the environment; no clock counts it)
   action RowEnds(r: str): bool = all {
@@ -992,8 +1003,8 @@ module Mail {
     prow.get(r) != "none",
     prow' = prow.set(r, "none"),
     alarmed' = alarmed, tells' = tells,
-    told' = told, capTold' = capTold, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
+    keepTold, stalls' = stalls, marked' = marked,
+    keepRest, keepAgent,
   }
 
   // ---- the parties a lead's wait watches (the environment) ----
@@ -1015,7 +1026,7 @@ module Mail {
     partyEvents' = partyEvents + 1,
     plim' = plim.set(p, isNew and (lim or plim.get(p))),
     missedStop' = missedStop, oldReturn' = oldReturn, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepMsgs, keepWait, keepPush, keepCounts, keepOther, keepAgent,
   }
   // it stops: idle past the limit, a verdict, a refused step the gate now lets run, a permission prompt that only the
   // terminal can answer (from "ask": the hook of the prompt went)
@@ -1041,7 +1052,7 @@ module Mail {
     pnew' = pnew.set(p, false),
     pst' = pst, rd' = rd, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
     plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepMsgs, keepWait, keepPush, keepCounts, keepOther, keepAgent,
   }
 
   // ---- reads of a party's state stored later (READS) ----
@@ -1051,26 +1062,20 @@ module Mail {
     rd.get(p) == "none",
     Set("run", "call", "ask").contains(pst.get(p)),
     rd' = rd.set(p, "asked"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
   // a second reader asks hc after the stop or end while the old answer is still out
   action ReadAskNew(p: str): bool = all {
     rd.get(p) == "old",
     rd' = rd.set(p, "oldnew"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
   // a read asked before the old answer's ask reads hc only after the stop (the two hc calls overlap): its answer is
   // the stop, with the older ask time
   action ReadAskEarly(p: str): bool = all {
     rd.get(p) == "old",
     rd' = rd.set(p, "early"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
   // the old (or current) answer is stored. "state": it never overwrites a newer status. "wins": it overwrites it; once
   // the stop was told, the next read stores the stop with a new time. "write": stored before the second read's newer
@@ -1086,18 +1091,14 @@ module Mail {
       else if (Set("ask", "line").contains(READS) and rd.get(p) == "earlyold" and not(pnew.get(p))) "moved"
       else if (Set("oldnew", "early").contains(rd.get(p))) "new"
       else "none"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
   // the second read's answer (the stop) is stored first: the old answer then finds a newer status under "state" and
   // "write" (and under "ask" when the second read was asked after it)
   action ReadStoreNew(p: str): bool = all {
     Set("oldnew", "new", "early").contains(rd.get(p)),
     rd' = rd.set(p, if (rd.get(p) == "oldnew") "old" else if (rd.get(p) == "early") "earlyold" else "none"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
 
   // hc writes an events line with the state of the running party (the watcher has not read it yet)
@@ -1106,9 +1107,7 @@ module Mail {
     rd.get(p) == "none",
     Set("run", "call", "ask").contains(pst.get(p)),
     rd' = rd.set(p, "line"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
   // the watcher reads the line and stores it. "ask", "write": with hc's time of the state, before the stop, so it
   // never overwrites the stop another reader stored. "line", "wins": once the stop was stored and told, the line read
@@ -1118,9 +1117,7 @@ module Mail {
     rd' = rd.set(p,
       if (rd.get(p) == "lineold" and Set("line", "wins").contains(READS) and not(pnew.get(p))) "moved"
       else "none"),
-    pst' = pst, pnew' = pnew, partyEvents' = partyEvents, missedStop' = missedStop, oldReturn' = oldReturn,
-    plim' = plim, limitStopped' = limitStopped,
-    keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
+    keepAllButRead,
   }
 
   action readSteps: bool = {
@@ -1130,7 +1127,7 @@ module Mail {
 
   // ---- the hc events stream of a lead's wait (the environment) ----
   action keepAllButStream = all {
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepRest, keepOther, keepAgent,
   }
   action EvDrop: bool = all {
     ev,
@@ -1161,7 +1158,7 @@ module Mail {
       and not(sending.get(r)))
   action Quiet: bool = all {
     Finished,
-    keepMsgs, keepWait, keepPush, keepCounts, keepParty, keepOther, agent' = agent, pend' = pend,
+    keepRest, keepOther, keepAgent,
   }
 
   // The steps the system owes, in one predicate: the post's own delivery, a redelivery, an open send, the wait's steps,
@@ -1291,25 +1288,20 @@ module Mail {
     nondet r = R.oneOf()
     any {
       all { system(r), tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, ev' = ev, drops' = drops },
-      all { DeliverEnd(r), age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt,
-        rep' = rep,
-        surf' = surf, ev' = ev, drops' = drops },
+      all { DeliverEnd(r), keepClocks, ev' = ev, drops' = drops },
       // the reads of a party's state are inside a wait's poll (or another reader's step): no clock counts them
       all {
         readSteps,
-        age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
-        surf' = surf, ev' = ev, drops' = drops,
+        keepClocks, ev' = ev, drops' = drops,
       },
       // the stream of a lead's wait drops or comes back (the environment; no clock counts it)
       all {
         any { EvDrop, EvBack },
-        age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
-        surf' = surf,
+        keepClocks,
       },
       all {
         RowEnds(r),
-        age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
-        surf' = surf, ev' = ev, drops' = drops,
+        keepClocks, ev' = ev, drops' = drops,
       },
     }
   }
