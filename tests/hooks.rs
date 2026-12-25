@@ -2757,6 +2757,162 @@ fn permission_prompt_writes_blocked_permission() {
     );
 }
 
+// ---- The kept hook inputs (ev `names::HOOK_INPUT_EVENT`) ------------------------------------------------------
+
+/// The rows of the kept hook inputs: job, actor and data, in the order they were written
+fn hook_inputs(s: &Sandbox) -> Vec<(Option<String>, String, Value)> {
+    let db = s.db();
+    let mut st = db
+        .prepare("SELECT job, actor, data FROM events WHERE ev=?1 ORDER BY seq")
+        .unwrap();
+    st.query_map([names::HOOK_INPUT_EVENT], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .map(|(job, actor, data)| (job, actor, serde_json::from_str(&data).unwrap()))
+    .collect()
+}
+
+/// A StopFailure of the worker leaves one row: the names of all fields, and only the values that are short words,
+/// numbers or bools. The paths, the ids and the message text are nowhere in it
+#[test]
+fn stop_failure_keeps_the_fields_and_the_short_values() {
+    let s = worker_t1("worker");
+    let v = json!({
+        "session_id": WORKER_SID,
+        "prompt_id": "prompt-0001",
+        "transcript_path": "/home/user/.claude/projects/work/session.jsonl",
+        "cwd": "/home/user/work",
+        "scratchpad_dir": "/home/user/scratch",
+        "permission_mode": "auto",
+        "effort": {"level": "high"},
+        "hook_event_name": "StopFailure",
+        "error": "rate_limit",
+        "error_details": "429 Too Many Requests",
+        "last_assistant_message": "API Error: Rate limit reached",
+        "resets_at": 1798160400,
+        "retryable": true,
+        "account": "someone",
+    });
+    run(
+        s.worker("t1", WORKER_BIND, WORKER_SID)
+            .args(["hook", names::HOOK_STOP_FAILURE]),
+        Some(&input(&v)),
+    )
+    .ok();
+    assert_eq!(
+        hook_inputs(&s),
+        vec![(
+            Some(JOB.to_string()),
+            "worker:t1".to_string(),
+            json!({
+                "hook": "stop-failure",
+                "fields": [
+                    "account", "cwd", "effort", "error", "error_details", "hook_event_name",
+                    "last_assistant_message", "permission_mode", "prompt_id", "resets_at", "retryable",
+                    "scratchpad_dir", "session_id", "transcript_path",
+                ],
+                "values": {
+                    "error": "rate_limit",
+                    "error_details": "429 Too Many Requests",
+                    "hook_event_name": "StopFailure",
+                    "permission_mode": "auto",
+                    "resets_at": 1798160400,
+                    "retryable": true,
+                },
+            })
+        )]
+    );
+}
+
+/// The end of the banto's wait for its usage limit leaves one row with no job, and tells the banto nothing. Another
+/// notification type leaves no row
+#[test]
+fn quota_notification_of_the_banto_keeps_a_row_and_tells_nobody() {
+    let s = Sandbox::seeded();
+    let messages = s.message_count();
+    for kind in ["idle_prompt", "quota_auto_resume_stale"] {
+        let v = json!({
+            "session_id": BANTO_SID,
+            "transcript_path": "/home/user/.claude/projects/work/session.jsonl",
+            "cwd": "/home/user/work",
+            "hook_event_name": "Notification",
+            "notification_type": kind,
+            "title": "Usage limit",
+            "message": "Your usage limit has reset",
+        });
+        run(
+            s.banto().args(["hook", names::HOOK_NOTIFICATION]),
+            Some(&input(&v)),
+        )
+        .ok();
+    }
+    assert_eq!(
+        hook_inputs(&s),
+        vec![(
+            None,
+            "banto".to_string(),
+            json!({
+                "hook": "notification",
+                "fields": [
+                    "cwd", "hook_event_name", "message", "notification_type", "session_id", "title",
+                    "transcript_path",
+                ],
+                "values": {
+                    "hook_event_name": "Notification",
+                    "notification_type": "quota_auto_resume_stale",
+                },
+            })
+        )]
+    );
+    assert_eq!(s.message_count(), messages);
+}
+
+/// An `error_details` that is long, has a path, an address or a second line leaves only its name; so does a long
+/// `error`
+#[test]
+fn stop_failure_keeps_no_long_or_path_like_value() {
+    let s = Sandbox::seeded();
+    let long = "x".repeat(65);
+    let cases = [
+        ("rate_limit", long.as_str()),
+        ("rate_limit", "see /home/user/work"),
+        ("rate_limit", "C:\\work"),
+        ("rate_limit", "user@example.com"),
+        ("rate_limit", "429\nToo Many Requests"),
+        (long.as_str(), "429 Too Many Requests"),
+    ];
+    for (error, details) in cases {
+        let v = json!({"session_id": SID, "error": error, "error_details": details});
+        run(
+            s.lead().args(["hook", names::HOOK_STOP_FAILURE]),
+            Some(&input(&v)),
+        )
+        .ok();
+    }
+    let got: Vec<Value> = hook_inputs(&s).into_iter().map(|(_, _, d)| d).collect();
+    let row = |values: Value| {
+        json!({
+            "hook": "stop-failure",
+            "fields": ["error", "error_details", "session_id"],
+            "values": values,
+        })
+    };
+    let only_error = row(json!({"error": "rate_limit"}));
+    assert_eq!(
+        got,
+        vec![
+            only_error.clone(),
+            only_error.clone(),
+            only_error.clone(),
+            only_error.clone(),
+            only_error,
+            row(json!({"error_details": "429 Too Many Requests"})),
+        ]
+    );
+}
+
 // ---- The watcher's timed re-read --------------------------------------------------------------
 
 /// An answered, unrelayed ask that is due for a rewake wakes the terminal banto on the timed re-read. The answer is

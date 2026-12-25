@@ -741,8 +741,9 @@ pub const HOOK_USER_PROMPT: &str = "user-prompt";
 pub const HOOK_STOP_FAILURE: &str = "stop-failure";
 
 /// The hook that tells the banto once when a bound lead, worker or reviewer waits on a Claude Code permission prompt
-/// (`bnt hook <this>`; Claude Code's Notification, matcher `permission_prompt`; people do not run it). The mark is meta
-/// [`AGENT_PROMPT_META`].
+/// (`bnt hook <this>`; Claude Code's Notification, matcher `permission_prompt` and the three `quota_auto_resume_*`
+/// types; people do not run it). The mark is meta [`AGENT_PROMPT_META`]. The `quota_auto_resume_*` types only leave a
+/// [`HOOK_INPUT_EVENT`] row.
 pub const HOOK_NOTIFICATION: &str = "notification";
 
 /// The hook that waits for the user's answer to a permission prompt on the screen (`bnt hook <this>`; Claude Code's
@@ -768,6 +769,11 @@ pub const ASK_ANSWER_EVENT: &str = "ask-answer";
 
 /// The events `ev` of what the user said to the banto (data `{"session","prompt"}`; the whole prompt).
 pub const USER_PROMPT_EVENT: &str = "user-prompt";
+
+/// The events `ev` of a kept hook input: a turn that ended on an API error ([`HOOK_STOP_FAILURE`]), or what became of a
+/// wait for a usage limit ([`HOOK_NOTIFICATION`]). Data `{"hook","fields","values"}` (`hook::inputlog`); nothing in
+/// `bnt` acts on it.
+pub const HOOK_INPUT_EVENT: &str = "hook-input";
 
 /// Where sync-settings copies settings.json before it writes (relative to the state root; apart from the ledger
 /// backups).
