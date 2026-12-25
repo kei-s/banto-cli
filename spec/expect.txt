@@ -28,6 +28,7 @@ Mail MailLateSend invariant:UnreadReadWithinK
 Mail MailSlowWait invariant:WaitReturnsOnMail
 Mail MailWaitSkipsSent invariant:WaitReturnsOnMail
 Mail MailIdleInCall invariant:NoReturnForOldStop
+Mail MailAskReturns invariant:NoReturnForOldStop
 Mail MailLandBlocksOnSync invariant:WaitReturnsOnMail
 Mail MailLandMarksEarly invariant:ReadIsDelivered
 Mail MailLandPrBlocks invariant:WaitReturnsOnMail
@@ -51,6 +52,7 @@ Mail MailPushCap pass
 Mail MailNoCap invariant:PushesWithinCap
 Mail MailNoCapTell invariant:CappedIsTold
 Mail MailTellNoMark invariant:OneTellPerStall
+Mail MailNotifyBesideRow invariant:OneTellPerStall
 Mail MailSendWhileLimited invariant:NoSendWhileLimited
 Mail MailMarkStays invariant:HeldIsSentAfterLimit
 Mail MailWaitIgnoresLimit invariant:LimitedIsNotToldStopped

@@ -78,6 +78,40 @@ crate::word::word_enum! {
     }
 }
 
+crate::word::word_enum! {
+    /// `why` of the event `perm-tell`: why the banto was told of a prompt.
+    pub enum ToldWhy {
+        /// nobody looks at the screen
+        Unseen => "unseen",
+        /// the screen reads, and nobody answers
+        Unanswered => "unanswered",
+        /// the same, sooner because the agent denies by itself soon
+        Countdown => "countdown",
+        /// the hook stopped waiting, and the terminal still waits
+        Ended => "ended",
+        /// the hook was killed before it told, and the terminal still waits
+        Killed => "killed",
+        /// the notice of the Notification hook named the role that waits
+        Notified => "notification",
+    }
+}
+
+impl ToldWhy {
+    /// Whether the prompt `p` still needs the banto for this reason (never after an answer).
+    fn holds(self, p: &Perm) -> bool {
+        match self {
+            ToldWhy::Unseen | ToldWhy::Unanswered | ToldWhy::Countdown => {
+                p.state == PermState::Open
+            }
+            ToldWhy::Ended => matches!(
+                p.closed_why,
+                Some(ClosedWhy::Timeout | ClosedWhy::SwitchedOff)
+            ),
+            ToldWhy::Killed | ToldWhy::Notified => hook_lost(p),
+        }
+    }
+}
+
 impl Decision {
     /// The state of a row with this answer.
     const fn state(self) -> PermState {
@@ -615,6 +649,50 @@ pub fn hook_alive(p: &Perm) -> bool {
     sys::proc_started(p.hook_pid) == Some(p.hook_started)
 }
 
+/// Whether the hook of the row ended before it settled the row, or the row closed for that. The user's no in the terminal
+/// ends the hook too, so the prompt may be over.
+fn hook_lost(p: &Perm) -> bool {
+    match p.closed_why {
+        Some(why) => matches!(why, ClosedWhy::HookGone | ClosedWhy::Undelivered),
+        None => !p.settled() && !hook_alive(p),
+    }
+}
+
+/// The oldest prompt that `of` picks and whose hook still waits for an answer or is about to give one.
+pub fn live(conn: &Connection, of: impl Fn(&Perm) -> bool) -> Res<Option<Perm>> {
+    Ok(unsettled(conn)?
+        .into_iter()
+        .find(|p| of(p) && hook_alive(p)))
+}
+
+/// The live prompt ([`live`]) of a terminal: its agent waits for an answer that the user can give on the screen.
+pub fn live_in(conn: &Connection, term: &str) -> Res<Option<Perm>> {
+    live(conn, |p| p.term == term)
+}
+
+/// The prompts of open jobs whose hook went before anybody told the banto, oldest first, while their agent runs. Another
+/// command may have closed the row before ([`clean`], [`answer`]). Whether the terminal still waits is for hc to say; it
+/// cannot for a subagent, so those are not here.
+pub fn untold_lost(conn: &Connection) -> Res<Vec<Perm>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM perms WHERE agent_id IS NULL AND told_at IS NULL
+           AND (closed_why IN (?1, ?2) OR ({UNSETTLED})) ORDER BY id"
+    ))?;
+    let rows = st
+        .query_map(params![ClosedWhy::HookGone, ClosedWhy::Undelivered], row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = Vec::new();
+    for p in rows {
+        if hook_lost(&p)
+            && p.agent_pid.is_some_and(sys::pid_alive)
+            && job_refusal(conn, &p.job)?.is_none()
+        {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
 /// Why the job of a prompt takes no answer (held or done). None while it is open.
 pub fn job_refusal(conn: &Connection, job: &str) -> Res<Option<Fail>> {
     Ok(match message::get_job(conn, job)? {
@@ -935,17 +1013,17 @@ pub fn mark_ran(conn: &Connection, id: i64, now: i64) -> Res<bool> {
     Ok(n > 0)
 }
 
-/// The banto was told of the prompt. False when it was told before, so a caller tells it once.
-pub fn mark_told(conn: &Connection, id: i64, now: i64) -> Res<bool> {
-    let n = conn.execute(
-        "UPDATE perms SET told_at=?2 WHERE id=?1 AND told_at IS NULL",
-        params![id, now],
-    )?;
-    if n == 0 {
-        return Ok(false);
-    }
-    event(conn, id, BIN, names::PERM_TELL_EVENT)?;
-    Ok(true)
+/// The banto is told of the prompt in the same write (src/permnotice.rs). None when it was told before, or when `why` does
+/// not hold any more; else the row.
+pub fn mark_told(conn: &Connection, id: i64, why: ToldWhy, now: i64) -> Res<Option<Perm>> {
+    let Some(p) = get(conn, id)?.filter(|p| p.told_at.is_none() && why.holds(p)) else {
+        return Ok(None);
+    };
+    conn.execute("UPDATE perms SET told_at=?2 WHERE id=?1", params![id, now])?;
+    let mut data = event_data(&p);
+    data["why"] = json!(why);
+    message::event(conn, Some(&p.job), BIN, names::PERM_TELL_EVENT, &data)?;
+    Ok(Some(p))
 }
 
 /// When the countdown read from the terminal screen ends (None: there is none, or it stopped).

@@ -12,7 +12,7 @@
 //!   verify that did not run for lack of a slot (busy) joins the VERIFY slot queue ([`crate::slotq`]) and returns once it
 //!   has a reservation (returning without one keeps the seat). Terminals: a named task returns when its state changes,
 //!   it waits for a permission, or it went down; without a name, when one waits for a permission (now) or went down after
-//!   the wait began. An awaiting worker or reviewer ([`unreported_workers`]) returns without a name even when it was
+//!   the wait began. A prompt that the user can answer on the screen ([`crate::perm::live_in`]) does not count. An awaiting worker or reviewer ([`unreported_workers`]) returns without a name even when it was
 //!   already down at the start (to restart it), once per stop, also with two waits at once: the return is written in
 //!   the ledger ([`names::OP_STOP_TOLD`], the terminal and the stop time) and a later wait does not return for the same
 //!   stop again ([`stop_unseen`]), not even as a change of its terminal ([`Came::Term`]); nor while the gate holds the relaunch of that worker (a worker step it refused,
@@ -183,6 +183,15 @@ pub fn worker_idle_after(env: &Env) -> Duration {
     )
 }
 
+/// [`Want::perm_settle`]: zero while the screen may not answer permission prompts, so nothing changes then.
+pub fn perm_settle(env: &Env) -> Duration {
+    if crate::config::Config::load(env).permission_ui(env) {
+        crate::limits::PERM_SETTLE
+    } else {
+        Duration::ZERO
+    }
+}
+
 /// Since when (ms) the awaiting worker or reviewer (terminal `term`, now `peer`, owing a report since `from`;
 /// [`Awaited`]) has been stopped without reporting, or None if it is not stopped now. The one judgment for bnt wait and
 /// bnt next:
@@ -262,6 +271,8 @@ pub struct Want {
     pub queue_times: crate::slotq::Times,
     /// watch for the gate to open for a worker step it refused (load exit 12, space exit 11); a lead's wait without a name
     pub gate: Option<GateWatch>,
+    /// how long a blocked terminal must stay without a prompt that the screen can answer before it returns ([`perm_settle`])
+    pub perm_settle: Duration,
     /// the IDs of unread messages it does not return on (`bnt land` passes the reports it has seen; they stay unread)
     pub pass: Vec<i64>,
 }
@@ -1182,6 +1193,8 @@ pub fn wait(
     }
     // when an awaiting worker's terminal became idle (done and error too), counted within this call
     let mut idle_since: BTreeMap<String, Instant> = BTreeMap::new();
+    // when a terminal was first seen blocked with no prompt that the screen can answer, counted the same way
+    let mut blocked_since: BTreeMap<String, Instant> = BTreeMap::new();
     // verify: the named task, or without a name the running ones and the bnt verify steps refused for lack of a slot (added
     // each round)
     let root = l.root.clone();
@@ -1327,10 +1340,24 @@ pub fn wait(
                 // working, waiting for a permission, state unknown, reported or told: count again
                 idle_since.remove(k);
             }
+            // a blocked one whose prompt the user can answer on the screen needs nothing of the lead: the hook of the prompt
+            // tells the banto when nobody answers
+            let blocked =
+                now == Some(Peer::Blocked) && l.read(|tx| crate::perm::live_in(tx, t))?.is_none();
+            if !blocked {
+                blocked_since.remove(k);
+            }
             // an awaiting worker or reviewer that went down is told only by the stop judgment above (once per stop,
             // [`tell_stop`]): a wait that lost the note to another wait does not tell it again here
             let came = match now {
-                Some(Peer::Blocked) => true,
+                Some(Peer::Blocked) => {
+                    blocked
+                        && blocked_since
+                            .entry(k.clone())
+                            .or_insert_with(Instant::now)
+                            .elapsed()
+                            >= want.perm_settle
+                }
                 Some(p) if p.is_down() => explicit || (was != Some(p) && awaited.is_none()),
                 Some(p) => explicit && was.is_some() && was != Some(p),
                 None => false,

@@ -69,7 +69,8 @@ needs; `perm answer`, `bnt finish done|hold`, `bnt close` and the hook `permissi
 Two hooks of Claude Code make and settle the rows (`src/hook/permission.rs`; with `[permission] ui = true` only).
 The hook `permission` (PermissionRequest) runs the checks of `bnt hook pre-tool`, makes the row, waits for the answer for up
 to 23 hours 50 minutes and prints it; it runs the checks again before it prints an allow. When it prints nothing, the prompt
-stays in the terminal: that is what every failure does. The hook `tool-done` (PostToolUse and PostToolUseFailure, beside the
+stays in the terminal: that is what every failure does. While it waits it tells the banto once when nobody looks or answers
+(`src/permnotice.rs`); when it was killed, the 60-second look of the banto's watcher or tick does. The hook `tool-done` (PostToolUse and PostToolUseFailure, beside the
 agent) settles one prompt of the call that ran: it writes `ran_at` on the oldest one without it that no longer waits for an
 answer (answered or closed), and only when there is none, it closes the oldest open one as `terminal` and writes `ran_at`.
 

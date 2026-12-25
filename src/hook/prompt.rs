@@ -2,24 +2,25 @@
 //!
 //! Claude Code runs Notification with `notification_type` `permission_prompt` when its agent has waited on a permission
 //! prompt for a while. `bnt hook notification` ([`record`]) tells the banto once per prompt of a bound lead, worker or
-//! reviewer: one waking info from that role, kept from a second one by the meta mark
-//! `<AGENT_PROMPT_META>:<role addr>:<job>`. The next tool call, Stop or UserPromptSubmit of the same role ([`clear`])
-//! removes the mark. For an agent that does not report its status to hc, it also writes blocked (kind permission) into
-//! the agent's pty ([`super::hcstatus::permission_prompt`]). bnt never answers the prompt: only the user does, in that terminal.
+//! reviewer ([`permnotice::post`]). While a hook of that role waits for the user's answer ([`perm::live`]) it tells nothing:
+//! that hook tells when nobody answers. The mark of the notice keeps a second one out; the next tool call, Stop or
+//! UserPromptSubmit of the same role ([`clear`]) removes it. For an agent that does not report its status to hc, it also
+//! writes blocked (kind permission) into the agent's pty ([`super::hcstatus::permission_prompt`]).
 
 use std::time::Instant;
 
+use rusqlite::Connection;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::context::{self, Binding, Role};
 use crate::deliver;
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::{self, Ledger};
-use crate::message::{self, MessageKind, NewMessage};
-use crate::names::{self, BIN};
-use crate::timefmt;
+use crate::names::BIN;
+use crate::perm::{self, ToldWhy};
+use crate::{permnotice, timefmt};
 
 /// The `notification_type` of a permission prompt (Claude Code's value; also the matcher in the plugin's hooks.json).
 const PERMISSION_PROMPT: &str = "permission_prompt";
@@ -45,12 +46,14 @@ struct Who {
 
 impl Who {
     fn key(&self) -> String {
-        format!(
-            "{}:{}:{}",
-            names::AGENT_PROMPT_META,
-            self.role.addr(),
-            self.job
-        )
+        permnotice::mark_key(&self.role.addr(), &self.job)
+    }
+
+    /// Whether the notice of this prompt is not needed: it was given, or a hook waits for the user's answer.
+    fn quiet(&self, conn: &Connection) -> Res<bool> {
+        let role = self.role.addr();
+        Ok(ledger::meta_get(conn, &self.key())?.is_some()
+            || perm::live(conn, |p| p.role == role && p.job == self.job)?.is_some())
     }
 
     /// The fixed body of the notice.
@@ -80,8 +83,7 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
     let Some((mut l, who)) = open(env, input.session_id.as_deref(), deadline)? else {
         return Ok(());
     };
-    let key = who.key();
-    if l.read(|tx| ledger::meta_get(tx, &key))?.is_some() {
+    if l.read(|tx| who.quiet(tx))? {
         return Ok(());
     }
     let prompt = input
@@ -91,34 +93,18 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
     let body = who.body(&prompt);
     let sender = who.role.addr();
     let posted = l.write(|tx| {
-        if ledger::meta_get(tx, &key)?.is_some() {
+        if who.quiet(tx)? {
             return Ok(None);
         }
-        let posted = message::insert_message(
-            tx,
-            &NewMessage {
-                job: &who.job,
-                kind: MessageKind::Info,
-                sender: &sender,
-                recipient: &Role::Banto.addr(),
-                ref_: None,
-                body: &body,
-                decisions: None,
-                approve: None,
-                wait_ok: false,
-                dedup: true,
-            },
-            timefmt::now_ms(),
-        )?;
-        message::put_mark(tx, &who.job, &sender, posted.id(), message::Mark::Wake)?;
-        let mark = json!({
-            "at": timefmt::now_ms(),
-            "role": sender,
-            "job": who.job,
-            "message": posted.id(),
-        });
-        ledger::meta_put(tx, &key, &mark.to_string())?;
-        Ok(Some(posted.id()))
+        let id = permnotice::post(tx, &who.job, &sender, &body, true)?;
+        // the prompt may have a row whose hook went: the notice is about that one, so nobody else tells of it
+        let row = perm::untold_lost(tx)?
+            .into_iter()
+            .rfind(|p| p.role == sender && p.job == who.job);
+        if let Some(p) = row {
+            perm::mark_told(tx, p.id, ToldWhy::Notified, timefmt::now_ms())?;
+        }
+        Ok(Some(id))
     })?;
     if let Some(id) = posted {
         deliver::deliver_posted(&mut l, env, id)?;

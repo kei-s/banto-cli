@@ -312,6 +312,7 @@ impl Run {
             verify_slots: 0,
             queue_times: banto_cli::slotq::Times::default(),
             gate: None,
+            perm_settle: Duration::ZERO,
             pass: Vec::new(),
         };
         let came = ok(wait::wait(

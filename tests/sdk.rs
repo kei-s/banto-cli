@@ -2236,6 +2236,40 @@ fn sdk_tick_wakes_sdk_banto_once_after_the_gate_opens() {
     assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
 }
 
+/// The tick of an Agent SDK banto tells of a permission prompt whose hook was killed, once
+#[test]
+fn a_tick_tells_of_a_prompt_whose_hook_was_killed() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let mut hook = Sandbox::hook_process();
+    let id = s.open_prompt(&banto_cli::context::Role::Lead, LEAD_TERM, hook.id());
+    drop(hook.stdin.take());
+    hook.wait().unwrap();
+    s.set_status(LEAD_TERM, "blocked");
+    let tick = || {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        run(c.args(["sdk", "tick", TERM, "--epoch", "1"]), None).ok();
+    };
+    tick();
+    let inputs = h.inputs();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    let told = || -> i64 {
+        s.db()
+            .query_row(
+                "SELECT count(*) FROM events WHERE ev='perm-tell' AND data->>'id'=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(told(), 1);
+    tick();
+    assert_eq!(told(), 1);
+}
+
 // ---- Rewake for answered asks that were not relayed ----------------------------
 
 /// A lead question message and an ask on it, answered `ago_ms` before now. Returns the message ID

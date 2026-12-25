@@ -18,7 +18,7 @@ use banto_cli::context::Role;
 use banto_cli::error::Res;
 use banto_cli::ledger::Ledger;
 use banto_cli::names;
-use banto_cli::perm::{self, ClosedWhy, New};
+use banto_cli::perm::{self, ClosedWhy, New, ToldWhy};
 use banto_cli::timefmt::now_ms;
 use common::*;
 use serde_json::{Value, json};
@@ -668,7 +668,12 @@ fn list_gives_the_waiting_prompts_or_all_newest_first() {
 fn the_banto_is_told_once() {
     let s = Sandbox::seeded();
     let id = open(&s);
-    let twice = [(); 2].map(|()| write(&s, |tx, _| perm::mark_told(tx, id, now_ms())));
+    let tell = || {
+        write(&s, |tx, _| {
+            perm::mark_told(tx, id, ToldWhy::Unseen, now_ms())
+        })
+    };
+    let twice = [(); 2].map(|()| tell().is_some());
     assert_eq!(twice, [true, false]);
     assert_eq!(decisions(&s, "perm-tell").len(), 1);
 }

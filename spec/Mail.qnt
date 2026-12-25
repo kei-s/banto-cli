@@ -40,12 +40,15 @@
 // | DeadWaitFound(r) | deliver::hand_back_lost_waits (the watcher's redeliver_due, sdk tick): a recipient that is idle with sent messages unread and no wait gets them handed back |
 // | TellDead(m) | deliver::stale_wake (the stale notice to the banto); for a sent message deliver::dead_sent |
 // | TellCapped(m) | deliver::stale_wake for a message pushed deliver::REDELIVER_MAX times (deliver::Pending::capped; its own once-per-message mark) |
-// | AgentBlock(r), AgentLimit(r) | the agent waits for a permission (hc blocked) or hits its usage limit (hook::limited::record writes the mark; hc shows the terminal as waiting for input) |
+// | AgentBlock(r), AgentAsk(r), AgentLimit(r) | the agent waits for a permission (hc blocked; AgentAsk: with a hook that waits for the user's answer on the screen, spec/Perm.qnt) or hits its usage limit (hook::limited::record writes the mark; hc shows the terminal as waiting for input) |
 // | Unblock(r), LimitLift(r) | a person answers the permission; the usage limit ends |
-// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record); for a permission prompt, hook::prompt::record posts one waking info to the banto (its once-per-prompt mark) |
+// | Alarm(r) | a status read shows that the agent is blocked (alarm::agent_blocked, agent-blocked) or limited (alarm::agent_limited, agent-limited, from the mark of hook::limited::record); for a permission prompt, hook::prompt::record posts one waking info to the banto (permnotice::post; its once-per-prompt mark), or permnotice::sweep does when the hook of the prompt was killed; nothing while that hook waits (perm::live) |
+// | RowTell(r) | the hook of the prompt tells the banto once (hook/permission.rs with permnotice::due and permnotice::tell); it also sets the mark of hook::prompt::record |
+// | RowEnds(r) | the hook of the prompt ends without an answer while the terminal still waits |
 // | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn, and delivery holds nothing more |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again (its next normal turn: hook::limited::clear drops its usage-limit mark) |
 // | PartyDie(p) | the party's agent dies quietly while its terminal stays live (a restart with hc keep leaves only the shell): no Stop hook runs and hc keeps its last status word. The wait still sees it: hc::peer_of_terminal reads Peer::Dead from hc's foreground and the agent pid in the ledger (context::term_pid, hc::agent_dead), wait.rs peer_now asks hc when the pushed state is live but that pid is not alive, and wait::worker_stopped_since takes Dead as stopped now, like gone |
+// | PartyAsk(p) | the party waits on a permission prompt that the user can answer on the screen: wait::wait does not return for it (perm::live_in), and the hook of the prompt tells the banto when nobody answers. When that hook goes and the terminal is still blocked, it is a stop (PartyStop) |
 // | PartyLimit(p) | the party stops on its usage limit: hook::limited::record writes its mark (alarm::limited_key), and hc shows its terminal idle |
 // | PartyGated(p) | the lead runs bnt worker again for an ended worker and the gate refuses it (workercmd.rs): wait::wait leaves that end to the gate (wait.rs stop_unseen, loadgate::pending_refusals) |
 // | WaitStop(r) | wait::wait: Came::Stopped, Came::Limited, Came::Term and Came::Gate (a lead's wait returns for a party); the awaiting parties' usage-limit marks are read with them (wait::limited_marks, the mark of alarm::is_limited), and a party with the mark is told as limited (once per mark, wait::tell_limited, events op=limit-told), never as stopped |
@@ -249,9 +252,15 @@ module Mail {
   // the permission prompt notice does not look at its mark: the hook tells the banto every time it runs for one stall
   // (hook::prompt::record without names::AGENT_PROMPT_META)
   const TELL_NO_MARK: bool
+  // the permission prompt notice does not give way to the hook of the prompt that waits for the user's answer
+  // (hook::prompt::record without perm::live): both tell the banto
+  const NOTIFY_BESIDE_ROW: bool
   // a lead's wait returns for an event of a party that needs no hand (an idle within a tool call, the end of the
   // worker's own verify, a gate step run again)
   const IDLE_IN_CALL: bool
+  // a lead's wait returns for a blocked party whose prompt the user can answer on the screen (wait::wait without
+  // perm::live_in)
+  const ASK_RETURNS: bool
   // the land waits for the VERIFY of sync in its own process, to its end, without looking at messages (a land command)
   const LAND_BLOCKS_ON_SYNC: bool
   // the land marks a report read when it acts on it, before it prints it (a land command)
@@ -334,7 +343,11 @@ module Mail {
   var stalls: int
   // how often the banto was told of the agent's stall since it last moved on (hook::prompt::record)
   var tells: str -> int
-  // the parties a lead's wait watches: "run", "call" (an event that needs no hand), "stop" or "gone"; a stop or end the
+  // the hook of the agent's permission prompt waits for the user's answer on the screen (its row in perms is open):
+  // "none" (no row, or its hook is gone), "open", or "told" (it told the banto)
+  var prow: str -> str
+  // the parties a lead's wait watches: "run", "call" (an event that needs no hand), "ask" (blocked on a prompt that the
+  // user can answer on the screen), "stop" or "gone"; a stop or end the
   // lead's wait has not returned for yet; how many party events so far
   var pst: str -> str
   var pnew: str -> bool
@@ -385,7 +398,7 @@ module Mail {
   pure val Phases = Set("none", "loop", "seen", "reread", "blocked", "land", "got", "shown")
   // the phases that hold the wait lock and return on a message
   pure val Waiting = Set("loop", "seen", "land")
-  pure val PartyStates = Set("run", "call", "stop", "gone", "dead")
+  pure val PartyStates = Set("run", "call", "ask", "stop", "gone", "dead")
   pure val ReadStates = Set("none", "asked", "old", "oldnew", "new", "early", "earlyold", "line", "lineold", "moved")
 
   def unreadTo(r: str): Set[int] = M.filter(m => rcpt.get(m) == r and st.get(m) == "unread")
@@ -433,7 +446,7 @@ module Mail {
   def watches(r: str): bool = r == "lead"
   // the lead's next step is the background wait or land (guide::lead_bg_cmd): a party it watches runs, or its stop or
   // end is new
-  def owesWait(r: str): bool = watches(r) and P.exists(p => Set("run", "call").contains(pst.get(p)) or pnew.get(p))
+  def owesWait(r: str): bool = watches(r) and P.exists(p => Set("run", "call", "ask").contains(pst.get(p)) or pnew.get(p))
   // r's last wait was killed (its span is open and no wait holds the lock) while its next step needs one
   def killedOwed(r: str): bool = owesWait(r) and wspan.get(r) == "open" and not(wlock.get(r))
   // (PUSH_NO_FALLBACK: nothing while its events stream is down)
@@ -441,6 +454,7 @@ module Mail {
     (pnew.get(p) and (p == "worker" or not(WAIT_WORKER_ONLY)) and not(QUIET_DEATH_UNSEEN and pst.get(p) == "dead"))
     or (STALE_GONE and p == "worker" and pst.get(p) == "gone")
     or (IDLE_IN_CALL and pst.get(p) == "call")
+    or (ASK_RETURNS and pst.get(p) == "ask")
     or (rd.get(p) == "moved" and Set("stop", "gone", "dead").contains(pst.get(p))))
 
   action keepMsgs = all { st' = st, inCtx' = inCtx }
@@ -457,7 +471,7 @@ module Mail {
     plim' = plim, limitStopped' = limitStopped,
   }
   action keepOther = all {
-    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls,
     marked' = marked, waitSkipped' = waitSkipped,
   }
 
@@ -599,7 +613,7 @@ module Mail {
     // any return ends the span
     waits' = waits, pend' = pend, deaths' = deaths, turns' = turns, wspan' = wspan.set(r, "ended"), nudged' = nudged,
     silentIdle' = silentIdle,
-    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls, marked' = marked,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls, marked' = marked,
     waitSkipped' = (waitSkipped or unreadTo(r).exists(m => not(u.contains(m)))),
     pst' = pst, rd' = rd, partyEvents' = partyEvents, plim' = plim,
     if (how != "msg" and watches(r)) all {
@@ -820,7 +834,7 @@ module Mail {
   action TellDead(m: int): bool = all {
     tellable(m),
     told' = told.set(m, true),
-    capTold' = capTold, alarmed' = alarmed, tells' = tells, stalls' = stalls,
+    capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls,
     marked' = marked, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
@@ -829,7 +843,7 @@ module Mail {
   action TellCapped(m: int): bool = all {
     capTellable(m),
     capTold' = capTold.set(m, true),
-    told' = told, alarmed' = alarmed, tells' = tells, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
+    told' = told, alarmed' = alarmed, tells' = tells, prow' = prow, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
 
@@ -914,25 +928,27 @@ module Mail {
   }
 
   // ---- an agent that stops inside its turn: blocked (a permission) or limited (its usage limit) ----
-  action stall(r: str, goal: str): bool = all {
+  // row: "open" when the hook of the prompt waits for an answer on the screen
+  action stall(r: str, goal: str, row: str): bool = all {
     agent.get(r) == "working",
     wph.get(r) == "none",
     stalls < STALLS,
     stalls' = stalls + 1,
     agent' = agent.set(r, goal),
     marked' = if (goal == "limited") marked.set(r, true) else marked,
-    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, waitSkipped' = waitSkipped,
+    told' = told, capTold' = capTold, alarmed' = alarmed, tells' = tells, prow' = prow.set(r, row), waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, pend' = pend,
   }
-  action AgentBlock(r: str): bool = stall(r, "blocked")
-  action AgentLimit(r: str): bool = stall(r, "limited")
+  action AgentBlock(r: str): bool = stall(r, "blocked", "none")
+  action AgentAsk(r: str): bool = stall(r, "blocked", "open")
+  action AgentLimit(r: str): bool = stall(r, "limited", "none")
 
   // the agent moves on: from "from" to "goal"; when it works again, the alarm is over
   action moveOn(r: str, from: str, goal: str): bool = all {
     agent.get(r) == from,
     agent' = agent.set(r, goal),
     alarmed' = if (goal == "working") alarmed.set(r, false) else alarmed,
-    tells' = tells.set(r, 0),
+    tells' = tells.set(r, 0), prow' = prow.set(r, "none"),
     // the next normal turn after the limit clears the mark (hook::limited::clear)
     marked' = if (from == "lifted" and not(MARK_STAYS)) marked.set(r, false) else marked,
     told' = told, capTold' = capTold, stalls' = stalls, waitSkipped' = waitSkipped,
@@ -951,8 +967,31 @@ module Mail {
     not(NO_BLOCKED_ALARM),
     Stalled.contains(agent.get(r)),
     TELL_NO_MARK or not(alarmed.get(r)),
+    // it gives way to the hook that waits for the user's answer
+    NOTIFY_BESIDE_ROW or prow.get(r) == "none",
+    prow' = prow,
+    tell(r),
+  }
+  // the hook of the prompt tells, once (its mark is told_at of the row)
+  action RowTell(r: str): bool = all {
+    not(NO_BLOCKED_ALARM),
+    agent.get(r) == "blocked",
+    prow.get(r) == "open",
+    prow' = prow.set(r, "told"),
+    tell(r),
+  }
+  action tell(r: str): bool = all {
     alarmed' = alarmed.set(r, true),
     tells' = tells.set(r, tells.get(r) + 1),
+    told' = told, capTold' = capTold, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
+    keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
+  }
+  // the hook of the prompt ends without an answer while the terminal still waits (the environment; no clock counts it)
+  action RowEnds(r: str): bool = all {
+    agent.get(r) == "blocked",
+    prow.get(r) != "none",
+    prow' = prow.set(r, "none"),
+    alarmed' = alarmed, tells' = tells,
     told' = told, capTold' = capTold, stalls' = stalls, marked' = marked, waitSkipped' = waitSkipped,
     keepMsgs, keepWait, keepPush, keepCounts, keepParty, agent' = agent, pend' = pend,
   }
@@ -978,17 +1017,20 @@ module Mail {
     missedStop' = missedStop, oldReturn' = oldReturn, limitStopped' = limitStopped,
     keepMsgs, keepWait, keepPush, keepCounts, keepOther, agent' = agent, pend' = pend,
   }
-  // it stops: idle past the limit, a verdict, a refused step the gate now lets run
-  action PartyStop(p: str): bool = partyStep(p, Set("run"), "stop", true)
+  // it stops: idle past the limit, a verdict, a refused step the gate now lets run, a permission prompt that only the
+  // terminal can answer (from "ask": the hook of the prompt went)
+  action PartyStop(p: str): bool = partyStep(p, Set("run", "ask"), "stop", true)
+  // it waits on a permission prompt that the user can answer on the screen: the lead can do nothing about it
+  action PartyAsk(p: str): bool = partyStep(p, Set("run"), "ask", false)
   // it stops on its usage limit: hc shows it idle, and it goes on by itself when the limit ends (PartyRun)
   action PartyLimit(p: str): bool = limitStep(p, Set("run"), "stop", true, true)
-  action PartyGone(p: str): bool = partyStep(p, Set("run", "call", "stop", "dead"), "gone", true)
+  action PartyGone(p: str): bool = partyStep(p, Set("run", "call", "ask", "stop", "dead"), "gone", true)
   // its agent dies quietly: the terminal stays live with only the shell, and hc keeps its last status word
-  action PartyDie(p: str): bool = partyStep(p, Set("run", "call"), "dead", true)
+  action PartyDie(p: str): bool = partyStep(p, Set("run", "call", "ask"), "dead", true)
   // an event that needs no hand: an idle within a tool call, the end of its own verify, a gate step run again
   action PartyCall(p: str): bool = partyStep(p, Set("run"), "call", false)
   // the call ends, or the lead started it again after the wait returned for its stop
-  action PartyRun(p: str): bool = all { not(pnew.get(p)), partyStep(p, Set("call", "stop", "dead"), "run", false) }
+  action PartyRun(p: str): bool = all { not(pnew.get(p)), partyStep(p, Set("call", "ask", "stop", "dead"), "run", false) }
   // the lead runs bnt worker again for the ended worker (it read next) and the gate refuses it: the end is no longer
   // new, and the wait waits for the gate (GateWait in spec/Slots.qnt) instead of returning for the end. It stays
   // gone; at most once per end, so it is not a counted event
@@ -1172,6 +1214,7 @@ module Mail {
     capTold' = M.mapBy(m => false),
     alarmed' = R.mapBy(r => false),
     tells' = R.mapBy(r => 0),
+    prow' = R.mapBy(r => "none"),
     stalls' = 0,
     pst' = P.mapBy(p => "run"),
     pnew' = P.mapBy(p => false),
@@ -1234,7 +1277,7 @@ module Mail {
     WaitMark(r), WaitDie(r),
     LandStart(r), LandAct(r), LandPr(r), LandDone(r), LandPoll(r), LandTake(r), LandEnd(r),
     Inbox(r), AgentStop(r), AgentStopAgain(r), AgentTurn(r), HostPass(r), AgentDie(r),
-    AgentBlock(r), AgentLimit(r), Unblock(r), LimitLift(r), Resume(r), Alarm(r),
+    AgentBlock(r), AgentAsk(r), AgentLimit(r), Unblock(r), LimitLift(r), Resume(r), Alarm(r), RowTell(r),
     partySteps,
     Quiet,
   }
@@ -1262,6 +1305,11 @@ module Mail {
         any { EvDrop, EvBack },
         age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
         surf' = surf,
+      },
+      all {
+        RowEnds(r),
+        age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
+        surf' = surf, ev' = ev, drops' = drops,
       },
     }
   }
@@ -1312,7 +1360,8 @@ module Mail {
   val NoReturnForOldStop = not(oldReturn)
   // 12. a wait does not wait for a delivery that pushes (an hc send can take up to about 75 seconds)
   val NoWaitOnSend = not(waitedOnSend)
-  // 13. the banto is told of one stall of an agent (a permission prompt) once: the notice's mark keeps a second one out
+  // 13. the banto is told of one stall of an agent (a permission prompt) once: the notice's mark keeps a second one out,
+  // and the notice of the Notification hook gives way to the hook of a prompt that can be answered on the screen
   val OneTellPerStall = R.forall(r => tells.get(r) <= 1)
   // 15. nothing is pushed (no hc send, no SDK input) to an agent stopped on its usage limit, until its next normal turn
   // (bnt does not start it after its limit: docs/decisions/20261204-remaining-today-lines.md, Limit resume)
@@ -1375,6 +1424,7 @@ module Mail {
     capTold.in(setOfMaps(M, Set(false, true))),
     alarmed.in(setOfMaps(R, Set(false, true))),
     tells.in(setOfMaps(R, 0.to(2))),
+    prow.in(setOfMaps(R, Set("none", "open", "told"))),
     stalls.in(0.to(STALLS)),
     pst.in(setOfMaps(P, PartyStates)),
     pnew.in(setOfMaps(P, Set(false, true))),
@@ -1411,6 +1461,10 @@ module Mail {
     R.forall(r => Limited.contains(agent.get(r)) implies marked.get(r)),
     // the banto is told of a stall only while its alarm is on
     R.forall(r => not(alarmed.get(r)) implies tells.get(r) == 0),
+    // and not before the hook of its prompt told, while that waits
+    not(NOTIFY_BESIDE_ROW) implies R.forall(r => prow.get(r) == "open" implies not(alarmed.get(r))),
+    // the alarm of a stall ends with it
+    R.forall(r => alarmed.get(r) implies (Stalled.contains(agent.get(r)) or agent.get(r) == "gone")),
     // the reread after the lock went is only in the broken variant
     not(UNLOCK_BEFORE_REREAD) implies R.forall(r => wph.get(r) != "reread"),
     // the wait lock is held exactly while the wait (or the land) waits, or a wait at its limit is blocked
@@ -1473,6 +1527,7 @@ module MailBase {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1485,6 +1540,7 @@ module MailBase {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1697,6 +1753,27 @@ module MailBase {
       .then(by("worker", Unblock("worker")))
       .expect(agent.get("worker") == "working" and not(alarmed.get("worker")) and Safety)
 
+  // the hook of a prompt that the user can answer on the screen tells the banto, once, also after it ended
+  run rowTellsOnceTest =
+    initWith(toLead, terms)
+      .then(by("worker", AgentTurn("worker")))
+      .then(by("worker", AgentAsk("worker")))
+      .then(by("worker", RowTell("worker")))
+      .then(by("worker", RowEnds("worker")))
+      .expect(prow.get("worker") == "none" and alarmed.get("worker") and tells.get("worker") == 1)
+
+  // a wait does not return for a blocked worker whose prompt the user can answer on the screen; it does when the hook of
+  // the prompt went and the worker is still blocked
+  run waitStaysForPromptOnScreenTest =
+    initWith(toLead, terms)
+      .then(by("lead", AgentTurn("lead")))
+      .then(by("lead", WaitStart("lead")))
+      .then(by("lead", PartyAsk("worker")))
+      .expect(not(P.exists(p => sees(p))))
+      .then(by("lead", PartyStop("worker")))
+      .then(by("lead", WaitStop("lead")))
+      .expect(wph.get("lead") == "none" and Safety)
+
   // a message that was sent and is unread when its recipient dies is told to the banto
   run deadSentIsToldTest =
     initWith(toLead, terms)
@@ -1725,6 +1802,7 @@ module MailLeadReadTerm {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1737,6 +1815,7 @@ module MailLeadReadTerm {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1761,6 +1840,7 @@ module MailLeadReadSdk {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1773,6 +1853,7 @@ module MailLeadReadSdk {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1797,6 +1878,7 @@ module MailLeadWait {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1809,6 +1891,7 @@ module MailLeadWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1831,6 +1914,7 @@ module MailWorkerReadTerm {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1843,6 +1927,7 @@ module MailWorkerReadTerm {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1867,6 +1952,7 @@ module MailWorkerReadSdk {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1879,6 +1965,7 @@ module MailWorkerReadSdk {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1903,6 +1990,7 @@ module MailWorkerWait {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1915,6 +2003,7 @@ module MailWorkerWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1941,6 +2030,7 @@ module MailLandWaitTermRep {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1953,6 +2043,7 @@ module MailLandWaitTermRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -1980,6 +2071,7 @@ module MailLandWaitTermNoRep {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -1992,6 +2084,7 @@ module MailLandWaitTermNoRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2019,6 +2112,7 @@ module MailLandWaitSdkRep {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2031,6 +2125,7 @@ module MailLandWaitSdkRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2058,6 +2153,7 @@ module MailLandWaitSdkNoRep {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2070,6 +2166,7 @@ module MailLandWaitSdkNoRep {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2100,6 +2197,7 @@ module MailLandAfter {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2112,6 +2210,7 @@ module MailLandAfter {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2136,6 +2235,7 @@ module MailLeadStop {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2148,6 +2248,7 @@ module MailLeadStop {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2171,6 +2272,7 @@ module MailQuietDeathUnseen {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2183,6 +2285,7 @@ module MailQuietDeathUnseen {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2205,6 +2308,7 @@ module MailIdleUnseen {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2217,6 +2321,7 @@ module MailIdleUnseen {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2239,6 +2344,7 @@ module MailWaitIgnoresLimit {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2251,6 +2357,7 @@ module MailWaitIgnoresLimit {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = true,
@@ -2273,6 +2380,7 @@ module MailPushNoFallback {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2285,6 +2393,7 @@ module MailPushNoFallback {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2307,6 +2416,7 @@ module MailReadBeforePrint {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2319,6 +2429,7 @@ module MailReadBeforePrint {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2341,6 +2452,7 @@ module MailUnlockBeforeReread {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2353,6 +2465,7 @@ module MailUnlockBeforeReread {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2375,6 +2488,7 @@ module MailBgWaitDies {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2387,6 +2501,7 @@ module MailBgWaitDies {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2409,6 +2524,7 @@ module MailDeliverNoReread {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2421,6 +2537,7 @@ module MailDeliverNoReread {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2443,6 +2560,7 @@ module MailKeptDeferred {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2455,6 +2573,7 @@ module MailKeptDeferred {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2477,6 +2596,7 @@ module MailNoHandBack {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2489,6 +2609,7 @@ module MailNoHandBack {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2511,6 +2632,7 @@ module MailLateSend {
     LATE_SEND = true,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2523,6 +2645,7 @@ module MailLateSend {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2545,6 +2668,7 @@ module MailSlowWait {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2557,6 +2681,7 @@ module MailSlowWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2580,6 +2705,7 @@ module MailWaitSkipsSent {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = true,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2592,6 +2718,7 @@ module MailWaitSkipsSent {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2614,6 +2741,7 @@ module MailIdleInCall {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = true,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2626,6 +2754,43 @@ module MailIdleInCall {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// a lead's wait returns for a blocked party whose prompt the user can answer on the screen
+module MailAskReturns {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set("worker", "reviewer"), PARTY_EVENTS = 2, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    ASK_RETURNS = true,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2648,6 +2813,7 @@ module MailWaitOnSend {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = true,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2660,6 +2826,7 @@ module MailWaitOnSend {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2683,6 +2850,7 @@ module MailLandBlocksOnSync {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2695,6 +2863,7 @@ module MailLandBlocksOnSync {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2718,6 +2887,7 @@ module MailLandPrBlocks {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2730,6 +2900,7 @@ module MailLandPrBlocks {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2753,6 +2924,7 @@ module MailLandMarksEarly {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2765,6 +2937,7 @@ module MailLandMarksEarly {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2788,6 +2961,7 @@ module MailWaitWorkerOnly {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2800,6 +2974,7 @@ module MailWaitWorkerOnly {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2822,6 +2997,7 @@ module MailSendGap {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = true,
     REREAD_EARLY = false,
@@ -2834,6 +3010,7 @@ module MailSendGap {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2857,6 +3034,7 @@ module MailRereadEarly {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = true,
@@ -2869,6 +3047,7 @@ module MailRereadEarly {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2892,6 +3071,7 @@ module MailSdkIgnoresWait {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2904,6 +3084,7 @@ module MailSdkIgnoresWait {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2927,6 +3108,7 @@ module MailStaleGone {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2939,6 +3121,7 @@ module MailStaleGone {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2962,6 +3145,7 @@ module MailOldReadWins {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -2974,6 +3158,7 @@ module MailOldReadWins {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -2997,6 +3182,7 @@ module MailWriteTimeCompare {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3009,6 +3195,7 @@ module MailWriteTimeCompare {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3033,6 +3220,7 @@ module MailAskTimeCompare {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3045,6 +3233,7 @@ module MailAskTimeCompare {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3069,6 +3258,7 @@ module MailOldLineWins {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3081,6 +3271,7 @@ module MailOldLineWins {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3103,6 +3294,7 @@ module MailBgWaitFound {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3115,6 +3307,7 @@ module MailBgWaitFound {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3139,6 +3332,7 @@ module MailStalls {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3151,6 +3345,7 @@ module MailStalls {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3174,6 +3369,7 @@ module MailSendWhileLimited {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3186,6 +3382,7 @@ module MailSendWhileLimited {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = true,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3208,6 +3405,7 @@ module MailMarkStays {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3220,6 +3418,7 @@ module MailMarkStays {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = true,
     WAIT_IGNORES_LIMIT = false,
@@ -3242,6 +3441,7 @@ module MailDeadSentSilent {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3254,6 +3454,7 @@ module MailDeadSentSilent {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3276,6 +3477,7 @@ module MailNoBlockedAlarm {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3288,6 +3490,7 @@ module MailNoBlockedAlarm {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3312,6 +3515,7 @@ module MailPushCap {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3324,6 +3528,7 @@ module MailPushCap {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3346,6 +3551,7 @@ module MailNoCap {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3358,6 +3564,7 @@ module MailNoCap {
     NO_CAP = true,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3380,6 +3587,7 @@ module MailNoCapTell {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3392,6 +3600,7 @@ module MailNoCapTell {
     NO_CAP = false,
     NO_CAP_TELL = true,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3414,6 +3623,7 @@ module MailTellNoMark {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3426,6 +3636,43 @@ module MailTellNoMark {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = true,
+    NOTIFY_BESIDE_ROW = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
+}
+
+// the permission prompt notice does not look whether the hook of the prompt waits: both tell the banto
+module MailNotifyBesideRow {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 1, MISS = 2, WAITS = 2, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 1, K_TELL = -1, PUSH_CAP = 1,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = true,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3448,6 +3695,7 @@ module MailBgWaitLost {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3460,6 +3708,7 @@ module MailBgWaitLost {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
@@ -3485,6 +3734,7 @@ module MailTrace {
     LATE_SEND = false,
     WAIT_SKIPS_SENT = false,
     IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
     WAIT_ON_SEND = false,
     SEND_GAP = false,
     REREAD_EARLY = false,
@@ -3497,6 +3747,7 @@ module MailTrace {
     NO_CAP = false,
     NO_CAP_TELL = false,
     TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
     SEND_WHILE_LIMITED = false,
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,

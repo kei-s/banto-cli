@@ -1582,6 +1582,12 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     // delivers them, so the tick's one input stays the banto's)
     let lost = deliver::hand_back_lost_waits(&mut l, timefmt::now_ms(), deliver::minute_ms(env))?;
     deliver::spawn_redeliver(env, &lost, 0)?;
+    // the permission prompts whose hook was killed before it told; that notice is the tick's one input
+    let hc_path = hc::hc_path(env).ok();
+    if crate::permnotice::sweep(&mut l, env, hc_path.as_deref()).unwrap_or(false) {
+        println!("Told of a permission prompt");
+        return Ok(());
+    }
     // One input per tick (`wake::Surface::Sdk`): the rewake for an answer the user is waiting on comes first, the
     // free-slot wake last
     let d = match tick_wake(&mut l, env, term)? {

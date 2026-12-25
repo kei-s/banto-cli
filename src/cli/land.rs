@@ -1006,6 +1006,7 @@ impl Land<'_> {
             any: true,
             verify_slots: crate::slot::slots_of(self.env),
             queue_times: slotq::Times::of(self.env),
+            perm_settle: wait::perm_settle(self.env),
             pass,
             ..wait::Want::default()
         };

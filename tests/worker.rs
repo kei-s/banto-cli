@@ -14,6 +14,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use banto_cli::agent::claude;
+use banto_cli::context::Role;
 use banto_cli::names;
 use common::*;
 
@@ -5730,6 +5731,61 @@ fn next_shows_blocked_worker_and_how_to_cancel() {
     s.set_status("bnt-demox-t1", "working");
     let (out, _) = next_last(&s);
     assert!(out.contains("- t1: the worker is working"), "{out}");
+}
+
+/// A blocked worker whose permission prompt the user can answer on the screen: `bnt wait` and `bnt land` stay and `bnt next`
+/// goes on, until the hook of the prompt is gone
+#[test]
+fn a_prompt_on_the_screen_does_not_wake_the_lead() {
+    let s = lab("repo");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    let term = "bnt-demox-t1";
+    let mut hook = Sandbox::hook_process();
+    let id = s.open_prompt(&Role::Worker(T.into()), term, hook.id());
+    s.set_status(term, "blocked");
+    let lead = |args: &[&str]| {
+        let mut c = herd(&s);
+        c.env(names::env_var("WAIT_POLL_MS"), "50").args(args);
+        run(&mut c, None)
+    };
+    lead(&["wait", "--timeout", "0.5"]).fails(16);
+    lead(&["wait", "--worker", T, "--timeout", "0.5"]).fails(16);
+    lead(&[names::LAND_CMD, "--timeout", "0.5"]).fails(16);
+    let (out, _) = next_last(&s);
+    assert!(!out.starts_with("Phase: blocked"), "{out}");
+    let line = format!(
+        "- t1: the worker is waiting for permission (p{id}). The user can answer it on the screen or in terminal {term}"
+    );
+    assert!(out.contains(&line), "{out}");
+
+    drop(hook.stdin.take());
+    hook.wait().unwrap();
+    let o = lead(&["wait", "--timeout", "5"]);
+    let got = "Got: terminal t1 is waiting for permission";
+    assert!(o.ok().stdout.contains(got), "{}", o.stdout);
+    let o = lead(&[names::LAND_CMD, "--timeout", "5"]);
+    let stop = format!("{}{}", names::STOPPED_MARK, names::land_why::BLOCKED);
+    assert!(o.stdout.lines().any(|l| l == stop), "{}", o.stdout);
+    let (out, _) = next_last(&s);
+    assert!(out.starts_with("Phase: blocked"), "{out}");
+}
+
+/// While the screen may answer prompts, hc shows blocked a moment before the hook opens the prompt: the wait returns only
+/// when it stays blocked without one
+#[test]
+fn a_wait_gives_the_hook_a_moment_to_open_the_prompt() {
+    let s = lab("repo");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.write_config("[permission]\nui = true\n");
+    s.set_status("bnt-demox-t1", "blocked");
+    let wait = |timeout: &str| {
+        let mut c = herd(&s);
+        c.env(names::env_var("WAIT_POLL_MS"), "50")
+            .args(["wait", "--timeout", timeout]);
+        run(&mut c, None)
+    };
+    wait("0.5").fails(16);
+    wait("20").ok();
 }
 
 /// The worker's turn ended on its usage limit (StopFailure) while hc still shows it blocked: the mark wins, and next shows

@@ -63,6 +63,8 @@ case $cmd in
       starting|nostatus) printf '{"name":"%s","state":"live","finished_ms":null,"status":null,"foreground":%s,"labels":%s}\n' "$t" "$(fg "$t")" "$(lb "$t")" ;;
       # Claude Code 2.1.326 reports blocked (kind permission, msg "trust this folder") while the trust screen is up
       trustblocked) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"app":"claude-code","kind":"permission","msg":"trust this folder","state":"blocked"},"labels":%s}\n' "$t" "$(lb "$t")" ;;
+      # question: blocked on a question of the agent, not on a permission
+      question) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"app":"claude-code","kind":"question","state":"blocked"},"labels":%s}\n' "$t" "$(lb "$t")" ;;
       racy|slow|idledone) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"state":"idle"},"labels":%s}\n' "$t" "$(lb "$t")" ;;
       *) printf '{"name":"%s","state":"live","finished_ms":null,"status":{"state":"%s"},"status_ms":%s,"foreground":%s,"labels":%s}\n' "$t" "$s" "$(at "$t")" "$(fg "$t")" "$(lb "$t")" ;;
     esac ;;

@@ -9,29 +9,28 @@
 // terminal. A prompt of a child agent that runs in the background (the hook input has an agent_id) shows neither in the
 // terminal nor in the hc status, and the turn of its parent ends while it waits, so those two never close its row.
 //
-// One agent terminal with two prompts (1 asked before 2). Actions and the Rust side they stand for. The files
-// src/hook/permission.rs and the parts of src/hook/prompt.rs and src/alarm.rs that this table names by what they do
-// are written in the same job as this model (20261213); names in () are functions of src/perm.rs:
+// One agent terminal with two prompts (1 asked before 2). Actions and the Rust side they stand for. A name without a file
+// is in src/perm.rs; "the hook" is src/hook/permission.rs:
 //
 // | action | Rust |
 // |---|---|
-// | Ask(p) | Claude Code asks; src/hook/permission.rs passes the first checks and opens the row (open) |
+// | Ask(p) | Claude Code asks; the hook (wait) passes the first checks and opens the row (open) |
 // | ScreenAnswer(p, d) | bnt perm answer (answer): first the rows that no longer wait are closed (close_stale), then open -> allowed or denied |
 // | TermYes(p), TermNo(p) | the user answers in the terminal; a no stops the hook (SIGTERM), and its row is closed by the hook or by the cleaner (Clean) |
-// | Look(p) | src/hook/permission.rs, each tick of the wait, a row without agent_id: the hc status of its terminal, blocked seen after the row opened, and then not blocked: close as terminal or auto-denied (close) |
-// | Return(p, ok) | src/hook/permission.rs: the row is answered, pretool::decide runs again (ok: it does not deny); the answer is printed, or the deny of the check and the row closes as gate |
-// | Finish(p) | src/hook/permission.rs after the output is flushed: mark delivered (mark_delivered), remove the private files (remove_files), end |
-// | GiveUp(p) | src/hook/permission.rs ends without an answer while the prompt waits: the time limit or the key turned off (close); it tells the banto if nobody did (mark_told) |
-// | HookEnds(p) | src/hook/permission.rs ends and prints nothing: its row was closed by another process, the agent is gone, or the job is held or done |
+// | Look(p) | the hook, each tick of the wait (Wait::over), a row without agent_id: the hc status of its terminal, blocked seen after the row opened, and then not blocked: close as terminal or auto-denied (stop_waiting) |
+// | Return(p, ok) | the hook (Wait::give): the row is answered, pretool::decide runs again (ok: it does not deny); the answer is printed, or the deny of the check and the row closes as gate |
+// | Finish(p) | the hook, after the output is flushed: mark delivered (mark_delivered), remove the private files (remove_files), end |
+// | GiveUp(p) | the hook ends without an answer while the prompt waits: the time limit or the key turned off (Wait::stop: stop_waiting); it tells the banto in the same write if nobody did (permnotice::tell, ToldWhy::Ended) |
+// | HookEnds(p) | the hook ends and prints nothing: its row was closed by another process, the agent is gone, or the job is held or done |
 // | HookKilled(p) | the hook gets SIGKILL: nothing is written |
-// | ToolDone(p) | bnt hook tool-done (PostToolUse, PostToolUseFailure; async, so it may come late): one row of the same session, agent_id and hash: ran (mark_ran), or closed when it was open |
+// | ToolDone(p) | bnt hook tool-done (PostToolUse, PostToolUseFailure; async, so it may come late; tool_done): one row of the same session, agent_id and hash: ran (mark_ran), or closed when it was open |
 // | Stop | the Stop and UserPromptSubmit hooks: the open rows of the session without agent_id close as turn-ended |
 // | Clean | the cleaner (clean), which any command may run: the rows that no longer wait are closed (close_stale), the files of settled rows go |
-// | Sweep | the 60-second check of the watcher: Clean, and it tells the banto of a prompt whose hook went before it told, while hc says the terminal is still blocked |
-// | Tell(p) | src/hook/permission.rs, each tick of the wait: nobody looks at the screen, or too long without an answer: one message to the banto (mark_told in the same write) |
-// | Notify(p) | src/hook/prompt.rs record (Notification): nothing while a hook waits; else the notice of today, unless the prompt was told (mark_told) |
+// | Sweep | permnotice::sweep, from the 60-second look of the watcher (src/hook.rs) and the tick of an Agent SDK banto (src/sdk.rs): Clean, and it tells the banto of a prompt whose hook went before it told (untold_lost, also a row that another command closed), while hc says the terminal is still blocked |
+// | Tell(p) | the hook, each tick of the wait (permnotice::due): nobody looks at the screen, or too long without an answer: one message to the banto (permnotice::tell: mark_told and permnotice::post in one write) |
+// | Notify(p) | src/hook/prompt.rs record (Notification): nothing while a hook waits (live); else the notice of today (permnotice::post), unless the prompt was told (the mark that permnotice::post leaves); it sets told_at of the row (mark_told) |
 // | HcMove | hc learns the status of the agent |
-// | Watch | the screen starts or stops reading status (ui-seen, older than 30 s) |
+// | Watch | the screen starts or stops reading status (alarm::ui_seen, older than 30 s) |
 // | AgentDies, JobEnds | the agent process ends; the job is held or done |
 // | Tick | time passes (below) |
 //
