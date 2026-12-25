@@ -1040,9 +1040,16 @@ fn unreported(l: &mut Ledger, role: &Role, job: &str, bind: &str) -> Option<Stri
 
 /// The reason returned on the first Stop in the span of a worker or reviewer that has not reported.
 pub fn unreported_reason(who: &str, task: &str) -> String {
+    let stuck = if who == context::RoleKind::Reviewer.as_str() {
+        crate::pretool::reviewer_raise()
+    } else {
+        format!(
+            "write STATUS: BLOCKED (the question and the recommended option) or STATUS: NEEDS_CONTEXT in the report and run {BIN} report"
+        )
+    };
     format!(
         "{BIN} report has not been run yet ({who} {task}). If you are done, write the report file and run {BIN} report; \
-         if you cannot go on, write STATUS: BLOCKED (the question and the recommended option) or STATUS: NEEDS_CONTEXT in the report and run {BIN} report. \
+         if you cannot go on, {stuck}. \
          If you are only waiting for background work (such as VERIFY), you may end the turn as it is (this reminder does not come again)"
     )
 }

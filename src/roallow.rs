@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::context::RoleKind;
 use crate::names;
 use crate::pretool::{self, Item, Op, StrictCmd, Word};
 
@@ -56,13 +57,19 @@ impl Fix {
         }
     }
 
-    fn how(self) -> String {
+    /// The fix (`who` is worker or reviewer; they raise a need in different forms).
+    fn how(self, who: &str) -> String {
         let rep = names::REPORTS_DIR;
         match self {
             Fix::NotListed => format!(
                 "read files with Read, search with rg or Grep, and write with Write under {rep}/; \
-                 if the task has to run or write something, set STATUS: BLOCKED and write what and why under ## QUESTION \
-                 (the lead decides whether it becomes a kind repo or machine job)"
+                 if the task has to run or write something, {} with what and why \
+                 (the lead decides whether it becomes a kind repo or machine job)",
+                if who == RoleKind::Reviewer.as_str() {
+                    pretool::reviewer_raise()
+                } else {
+                    "set STATUS: BLOCKED and write it under ## QUESTION".into()
+                }
             ),
             Fix::Wrapper => "drop the wrapper and write the command directly".into(),
             Fix::RefusedArg => format!(
@@ -98,7 +105,7 @@ impl Refusal {
             "In a scratch job the {who}'s Bash may run only the read-only allowlist ({}: {}); fix: {}.",
             self.fix.kind(),
             self.what,
-            self.fix.how()
+            self.fix.how(who)
         )
     }
 }

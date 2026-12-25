@@ -17,6 +17,3 @@ Read this in the workers and blocked phases of `bnt next` (workers waiting for p
 - Do not trust the report: `bnt land` runs VERIFY again unless bnt recorded a pass at the same clean HEAD. Look at Out of scope, Forbidden and Unchecked words in the verify result (they also show in the `Tasks:` lines of the final draft). Read the diff only when Out of scope or Forbidden lists paths, and check Unchecked words by eye
 - Write which ACCEPTANCE is not met, with concrete input and result. Do not send a rework for style or naming preferences
 - Someone else's text you copy into a rework (a review comment, a log, an issue body) goes in a file passed with `--external-file <path>` (bnt wraps it as external text after your words)
-
-## After verify
-- A task of a job with no integration branch (scratch, external) is not merged. When it is verified, close it with `bnt cleanup <task>`

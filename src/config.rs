@@ -1504,14 +1504,21 @@ impl Config {
         if removed.is_empty() {
             s.push_str("Not asked: none\n");
         } else {
-            s.push_str("Not asked (removed in the config):\n");
+            s.push_str("Not asked (removed in the config):");
+            // the same behavior for all of them (a worker or reviewer) is said once
+            let when = when_removed_for(removed[0], role);
+            let once =
+                removed.len() > 1 && removed.iter().all(|a| when_removed_for(a, role) == when);
+            if once {
+                s.push_str(&format!(" {when}"));
+            }
+            s.push('\n');
             for a in removed {
-                s.push_str(&format!(
-                    "- {}: {}. {}\n",
-                    a.id,
-                    a.what,
-                    when_removed_for(a, role)
-                ));
+                s.push_str(&format!("- {}: {}", a.id, a.what));
+                if !once {
+                    s.push_str(&format!(". {}", when_removed_for(a, role)));
+                }
+                s.push('\n');
             }
         }
         s

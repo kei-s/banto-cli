@@ -3960,13 +3960,7 @@ fn next_merge_wait_branches() {
             "",
             vec![format!("{bin} wait --pr --message")],
         ),
-        (
-            "OPEN",
-            "BEHIND",
-            true,
-            "",
-            vec![format!("{bin} sync"), "post info".into()],
-        ),
+        ("OPEN", "BEHIND", true, "", vec![format!("{bin} sync")]),
         (
             "OPEN",
             "DIRTY",

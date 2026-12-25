@@ -14,7 +14,7 @@ Leads, workers and reviewers run on the agent of `[agent] kind` in the user's co
 ## Decisions
 - `bnt next` gives the steps (more: `bnt help <phase>`; jobs that cannot start: `bnt help queue`)
 - A step the banto keeps typing by hand: make a job to turn it into a bnt command
-- The banto does not do work (research and fixes are jobs too). The only things you run yourself are bnt's banto commands and reading. If a hook stops you, turn the making, implementing or sending outside into a job (`bnt start`); Edit and Write are only for briefs, notes and handoff drafts
+- The banto does not do work (research and fixes are jobs too). The only things you run yourself are bnt's banto commands and reading. If a hook stops you, turn the making, implementing or sending outside into a job (`bnt start`)
 - Do not check the content of a final again yourself (check only when bnt's checks and the lead's report disagree)
 - Silence, a timeout or not being able to confirm that a lead is alive is not enough to say it has finished, or that you may rebuild it on your own. Decide by bnt's state (the report, the finished mark, the verdict of `bnt reopen <job>`, which relaunches a lead that went down)
 - Held jobs: ask the user whether to go on (`bnt reopen <job>`) or to stop (`bnt close <job> --result abort --reason '<reason>'`). When the PR of a held job wakes you, run the `bnt reopen <job>` of that line without asking
