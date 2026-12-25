@@ -28,8 +28,8 @@ will be decided on 2027-01-22, and that needs to know what real inputs hold.
 - Every other string, object or array leaves only its name: the paths (`transcript_path`, `cwd`, `scratchpad_dir`), the
   texts (`last_assistant_message`, `message`, `title`), the ids and the fields we do not know. They can hold personal
   data or what the agent worked on, and the ledger is no place for them.
-- The row of a StopFailure is written in the same transaction as the usage-limit mark, so the hook waits for the lock
-  once. A `quota_auto_resume_*` notification writes only its row: it does not touch a mark, tell or wake anybody.
+- The row of a StopFailure is written in the same transaction as the mark of the failed turn, so it adds no wait for the
+  lock. A `quota_auto_resume_*` notification writes only its row: it does not touch a mark, tell or wake anybody.
 - Read the rows with
   `bnt events --json | jq -c 'select(.ev == "hook-input")'`. A name that is in `fields` and not in `values` was there,
   and its value was not kept. Nothing in `bnt` acts on the rows.
