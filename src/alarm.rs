@@ -733,12 +733,22 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
     Ok(out)
 }
 
-/// The head of the meta key of every usage-limit mark (`<head><role addr>[:<job>]`).
+/// The error type (`error` of the StopFailure input) of a usage limit.
+const LIMIT_ERROR: &str = "rate_limit";
+
+/// Whether a mark with this `error` holds its agent: only a usage limit, after which Claude Code goes on by itself and
+/// before whose end a new turn only fails again. After any other error nothing goes on by itself, so a message is the
+/// retry (docs/decisions/20261225-hold-only-usage-limit.md).
+pub(crate) fn holds(error: &str) -> bool {
+    error == LIMIT_ERROR
+}
+
+/// The head of the meta key of every mark of a failed turn (`<head><role addr>[:<job>]`).
 fn limited_head() -> String {
     format!("{}:", names::AGENT_LIMITED_META)
 }
 
-/// The meta key of the usage-limit mark of `role` in `job` (None for the banto), which `hook::limited` writes and
+/// The meta key of the mark of a failed turn of `role` in `job` (None for the banto), which `hook::limited` writes and
 /// removes.
 pub(crate) fn limited_key(role: &Role, job: Option<&str>) -> String {
     match job {
@@ -747,11 +757,22 @@ pub(crate) fn limited_key(role: &Role, job: Option<&str>) -> String {
     }
 }
 
-/// Whether the agent of `role` in `job` (None for the banto) has the usage-limit mark: its turn ended on a usage limit
-/// or an API error and it has had no normal turn since. Delivery sends nothing to it while this is true, and the
-/// banto gets no ask wake (`deliver::wake_asks`) or free-slot wake (`sdk::queue_wake`).
+/// The usage-limit mark of the agent of `role` in `job` (None for the banto): the value of its mark when it [`holds`].
+/// None without a mark, or when the turn ended on another error.
+pub fn limit_mark(conn: &Connection, role: &Role, job: Option<&str>) -> Res<Option<String>> {
+    Ok(
+        ledger::meta_get(conn, &limited_key(role, job))?.filter(|v| {
+            serde_json::from_str::<serde_json::Value>(v)
+                .is_ok_and(|m| m["error"].as_str().is_some_and(holds))
+        }),
+    )
+}
+
+/// Whether the agent of `role` in `job` (None for the banto) has the usage-limit mark ([`limit_mark`]): its turn ended on
+/// a usage limit and it has had no normal turn since. Delivery sends nothing to it while this is true, and the
+/// banto gets no ask wake (`deliver::wake_asks`), tick wake (`sdk::tick_wake`) or free-slot wake (`sdk::queue_wake`).
 pub fn is_limited(conn: &Connection, role: &Role, job: Option<&str>) -> Res<bool> {
-    Ok(crate::ledger::meta_get(conn, &limited_key(role, job))?.is_some())
+    Ok(limit_mark(conn, role, job)?.is_some())
 }
 
 /// A role whose turn ended on a usage limit or an API error (the meta marks [`names::AGENT_LIMITED_META`] of
@@ -802,9 +823,16 @@ fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
             (Role::Banto, _) => format!(
                 "the banto stopped on an API error ({error}) {min} min ago and has not gone on. When the usage limit resets (or the error is fixed), type to the banto in its terminal, or start it again with {BIN} banto start --sdk"
             ),
+            (Role::Lead | Role::Worker(_) | Role::Reviewer(_), Some(job)) if holds(&error) => {
+                format!(
+                    "{} of job {job} stopped on an API error ({error}) {min} min ago and has not gone on. When the usage limit resets (or the error is fixed), type to it in its terminal; see {BIN} show {job}",
+                    role.addr()
+                )
+            }
             (Role::Lead | Role::Worker(_) | Role::Reviewer(_), Some(job)) => format!(
-                "{} of job {job} stopped on an API error ({error}) {min} min ago and has not gone on. When the usage limit resets (or the error is fixed), type to it in its terminal; see {BIN} show {job}",
-                role.addr()
+                "{} of job {job} stopped on an API error ({error}) {min} min ago and does not go on by itself. A message reaches it and starts it again (after the fix, when a person must fix the error): {}; see {BIN} show {job}",
+                role.addr(),
+                restart_hand(&role, job)
             ),
             (Role::Lead | Role::Worker(_) | Role::Reviewer(_), None) | (Role::Ui, _) => continue,
         };
@@ -818,6 +846,20 @@ fn agent_limited(l: &mut Ledger, now: i64) -> Res<Vec<Alarm>> {
         });
     }
     Ok(out)
+}
+
+/// How a message starts the agent of `role` again after an error that does not hold it ([`holds`]).
+fn restart_hand(role: &Role, job: &str) -> String {
+    let lead = format!("echo 'go on' | {BIN} post request {job}");
+    match role {
+        Role::Worker(task) => {
+            format!("its lead runs echo 'go on' | {BIN} post rework {task} (tell the lead: {lead})")
+        }
+        Role::Reviewer(task) => {
+            format!("its lead runs {BIN} reviewer {task} --again (tell the lead: {lead})")
+        }
+        Role::Lead | Role::Banto | Role::Ui => lead,
+    }
 }
 
 /// The lines of the text status (one per alarm).

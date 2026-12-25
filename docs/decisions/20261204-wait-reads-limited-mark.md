@@ -1,3 +1,5 @@
+Superseded by 20261225-hold-only-usage-limit.md (only which errors hold; the rest stays)
+
 # A lead's wait tells a usage-limited worker as limited
 
 Date: 2026-12-04. PR: #91

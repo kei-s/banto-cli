@@ -5851,9 +5851,41 @@ fn wait_returns_a_limited_worker_as_limited_once() {
     wait("0.5").fails(16);
 }
 
+/// A worker whose turn ended on another API error (an overload): nothing continues it, so the lead's bare wait returns it
+/// as stopped without a report, not as limited. `status` is what hc shows for its terminal.
+fn wait_tells_a_failed_worker_as_stopped(status: &str) {
+    let s = lab("scratch");
+    start_worker(&s, T, &brief("true", "none", "no", None)).ok();
+    s.set_status("bnt-demox-t1", status);
+    worker_turn_failed(&s, "server_error");
+    let mut c = herd(&s);
+    c.env(names::env_var("WAIT_POLL_MS"), "50")
+        .env(names::env_var(IDLE_MS), "100")
+        .args(["wait", "--timeout", "5"]);
+    let o = run(&mut c, None);
+    o.ok();
+    assert!(o.stdout.contains("without reporting"), "{}", o.stdout);
+}
+
+#[test]
+fn wait_tells_a_worker_stopped_on_another_error_as_stopped() {
+    wait_tells_a_failed_worker_as_stopped("idle");
+}
+
+/// hc has no status for its terminal: the StopFailure hook itself says that the turn ended.
+#[test]
+fn wait_tells_a_worker_without_hc_status_stopped_on_another_error() {
+    wait_tells_a_failed_worker_as_stopped("nostatus");
+}
+
 /// Runs the worker's StopFailure hook (its turn ended on a usage limit): the limited mark of worker t1.
 fn worker_limited(s: &Sandbox) {
-    let input = serde_json::json!({ "session_id": WORKER_SID, "error": "rate_limit" });
+    worker_turn_failed(s, "rate_limit");
+}
+
+/// Runs the StopFailure hook of worker t1 with the error type.
+fn worker_turn_failed(s: &Sandbox, error: &str) {
+    let input = serde_json::json!({ "session_id": WORKER_SID, "error": error });
     run(
         bound_worker(s, T, WORKER_SID).args(["hook", names::HOOK_STOP_FAILURE]),
         Some(&input.to_string()),
