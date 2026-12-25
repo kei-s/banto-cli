@@ -1313,7 +1313,12 @@ impl Watch {
                 // data_version brings the result to `check`
                 self.spawn_held_read();
                 // the permission prompts whose hook was killed before it told; `check` below wakes for the message
-                let _ = crate::permnotice::sweep(&mut self.l, &self.env, self.hc_path.as_deref());
+                let _ = crate::permnotice::sweep(
+                    &mut self.l,
+                    &self.env,
+                    self.hc_path.as_deref(),
+                    crate::permnotice::Most::PerTerminal,
+                );
             }
             if need {
                 need = false;

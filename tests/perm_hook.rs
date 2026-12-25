@@ -813,6 +813,65 @@ fn the_watcher_tells_of_a_row_that_another_command_closed() {
     assert_eq!(r.wait_told(id).0, "killed");
 }
 
+/// The user refused prompts in the terminal, and the next one keeps the terminal blocked
+#[test]
+fn refused_prompts_give_one_notice() {
+    let r = Rig::new();
+    r.screen_read(-60 * MIN_MS);
+    let mut refused = Vec::new();
+    for call in ["touch a", "touch b", "touch c"] {
+        let (h, id) = r.ask(&input(call));
+        h.signal(libc::SIGTERM);
+        h.end(&r.s);
+        assert_eq!(r.state(id), "hook-gone");
+        refused.push(id);
+    }
+    let (_h, waiting) = r.ask(&input("touch d"));
+    r.s.set_status(TERM, "blocked");
+    r.watch()
+        .wait_for(MAX)
+        .expect("the watcher wakes the banto");
+    let (_, body, _) = r.wait_told(refused[2]);
+    assert!(body.contains(&format!("p{}", refused[2])), "{body}");
+    r.s.db()
+        .execute("UPDATE messages SET read_at=1", [])
+        .unwrap();
+    r.s.assert_watch_stays_quiet(&mut r.watch(), "told before");
+    assert_eq!(r.told().0, ["killed"]);
+    assert_eq!(r.col::<Option<i64>>(waiting, "told_at"), None);
+}
+
+#[test]
+fn the_watcher_tells_of_each_terminal() {
+    let r = Rig::new();
+    r.killed(&input("touch a"));
+    let mut hook = Sandbox::hook_process();
+    r.s.open_prompt(&banto_cli::context::Role::Lead, LEAD_TERM, hook.id());
+    drop(hook.stdin.take());
+    hook.wait().unwrap();
+    r.s.set_status(TERM, "blocked");
+    r.s.set_status(LEAD_TERM, "blocked");
+    r.watch()
+        .wait_for(MAX)
+        .expect("the watcher wakes the banto");
+    assert_eq!(r.told().0, ["killed", "killed"]);
+}
+
+#[test]
+fn a_notification_covers_every_prompt_whose_hook_went() {
+    let r = Rig::new();
+    for call in ["touch a", "touch b"] {
+        r.killed(&input(call));
+    }
+    r.notify();
+    r.s.set_status(TERM, "blocked");
+    r.s.db()
+        .execute("UPDATE messages SET read_at=1", [])
+        .unwrap();
+    r.s.assert_watch_stays_quiet(&mut r.watch(), "told before");
+    assert_eq!(r.told().0, ["notification"]);
+}
+
 #[test]
 fn a_notification_gives_way_to_a_waiting_hook() {
     let r = Rig::new();

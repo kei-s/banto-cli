@@ -2236,6 +2236,39 @@ fn sdk_tick_wakes_sdk_banto_once_after_the_gate_opens() {
     assert_eq!(h.inputs().len(), 1, "{:?}", h.inputs());
 }
 
+/// One input per tick: with two terminals the second one is told in the next tick
+#[test]
+fn a_tick_tells_of_one_terminal() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let worker = banto_cli::context::Role::Worker("api".into());
+    for (role, term) in [
+        (banto_cli::context::Role::Lead, LEAD_TERM),
+        (worker, "bnt-demox-api"),
+    ] {
+        let mut hook = Sandbox::hook_process();
+        s.open_prompt(&role, term, hook.id());
+        drop(hook.stdin.take());
+        hook.wait().unwrap();
+        s.set_status(term, "blocked");
+    }
+    let told = || -> i64 {
+        s.db()
+            .query_row("SELECT count(*) FROM perms WHERE told_at > 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    for want in [1, 2, 2] {
+        let mut c = s.cmd();
+        s.with_hc(&mut c);
+        run(c.args(["sdk", "tick", TERM, "--epoch", "1"]), None).ok();
+        assert_eq!((h.inputs().len(), told()), (want, want as i64));
+    }
+}
+
 /// The tick of an Agent SDK banto tells of a permission prompt whose hook was killed, once
 #[test]
 fn a_tick_tells_of_a_prompt_whose_hook_was_killed() {

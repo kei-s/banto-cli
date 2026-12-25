@@ -1582,9 +1582,17 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     // delivers them, so the tick's one input stays the banto's)
     let lost = deliver::hand_back_lost_waits(&mut l, timefmt::now_ms(), deliver::minute_ms(env))?;
     deliver::spawn_redeliver(env, &lost, 0)?;
-    // the permission prompts whose hook was killed before it told; that notice is the tick's one input
+    // the permission prompts whose hook was killed before it told; that notice is the tick's one input, so
+    // each tick tells of one terminal, and the next tick of the next one
     let hc_path = hc::hc_path(env).ok();
-    if crate::permnotice::sweep(&mut l, env, hc_path.as_deref()).unwrap_or(false) {
+    if crate::permnotice::sweep(
+        &mut l,
+        env,
+        hc_path.as_deref(),
+        crate::permnotice::Most::One,
+    )
+    .unwrap_or(false)
+    {
         println!("Told of a permission prompt");
         return Ok(());
     }

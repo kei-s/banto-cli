@@ -20,7 +20,8 @@ use crate::error::{Fail, Res};
 use crate::ledger::{self, Ledger};
 use crate::names::BIN;
 use crate::perm::{self, ToldWhy};
-use crate::{permnotice, timefmt};
+use crate::permnotice::{self, About};
+use crate::timefmt;
 
 /// The `notification_type` of a permission prompt (Claude Code's value; also the matcher in the plugin's hooks.json).
 const PERMISSION_PROMPT: &str = "permission_prompt";
@@ -96,15 +97,14 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
         if who.quiet(tx)? {
             return Ok(None);
         }
-        let id = permnotice::post(tx, &who.job, &sender, &body, true)?;
-        // the prompt may have a row whose hook went: the notice is about that one, so nobody else tells of it
+        // the prompt may have a row whose hook went: the notice is about the newest one, and covers the others
         let row = perm::untold_lost(tx)?
             .into_iter()
             .rfind(|p| p.role == sender && p.job == who.job);
         if let Some(p) = row {
             perm::mark_told(tx, p.id, ToldWhy::Notified, timefmt::now_ms())?;
         }
-        Ok(Some(id))
+        permnotice::post(tx, &who.job, &sender, &body, About::Terminal).map(Some)
     })?;
     if let Some(id) = posted {
         deliver::deliver_posted(&mut l, env, id)?;

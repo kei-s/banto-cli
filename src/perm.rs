@@ -2,8 +2,8 @@
 //! reviewer waits on, so that the user can answer it on the screen (the `ui` role) as well as in the terminal.
 //!
 //! - This module is the only place that reads and writes the rows and the private files. Every write of a row is one of
-//!   [`open`], [`answer`], [`mark_delivered`], [`mark_ran`], [`mark_told`], [`set_deadline`] and [`close`], and puts its line in
-//!   events (none for `ran` and the deadline). The commands are in src/cli/perm.rs, the hooks in src/hook/permission.rs
+//!   [`open`], [`answer`], [`mark_delivered`], [`mark_ran`], [`mark_told`], [`mark_covered`], [`set_deadline`] and [`close`],
+//!   and puts its line in events (none for `ran`, `mark_covered` and the deadline). The commands are in src/cli/perm.rs, the hooks in src/hook/permission.rs
 //! - What an agent or a person wrote freely (the tool input, the description, the text of the terminal screen, the deny
 //!   reason) is only in the private files under `perms/` ([`names::PERMS_DIR`]): never in the ledger, the events, the
 //!   backups or `status --json`. The ledger has the name of the tool and of the command ([`summary`]) and hashes mixed
@@ -1024,6 +1024,16 @@ pub fn mark_told(conn: &Connection, id: i64, why: ToldWhy, now: i64) -> Res<Opti
     data["why"] = json!(why);
     message::event(conn, Some(&p.job), BIN, names::PERM_TELL_EVENT, &data)?;
     Ok(Some(p))
+}
+
+/// The notice of another prompt of the same terminal covers this one: it sends the user to that terminal. It is not told
+/// again, and there is no `perm-tell` event, because no message is about it.
+pub fn mark_covered(conn: &Connection, id: i64, now: i64) -> Res<()> {
+    conn.execute(
+        "UPDATE perms SET told_at=?2 WHERE id=?1 AND told_at IS NULL",
+        params![id, now],
+    )?;
+    Ok(())
 }
 
 /// When the countdown read from the terminal screen ends (None: there is none, or it stopped).

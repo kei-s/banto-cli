@@ -63,8 +63,12 @@ stays.** The notice of the Notification hook and the 30-minute alarm of that rec
 - When the hook was killed before it told, the 60-second look of the watcher (for an Agent SDK banto, its tick) tells in
   its place (`killed`), when hc says that the terminal waits for a permission. It also tells of a row that another command
   closed first, because those commands tell nobody (`PermSweepOwnOnly`). For a subagent hc cannot say it, so nobody tells.
+- A prompt refused in the terminal closes like one whose hook was killed, so such rows pile up. One look therefore sends at
+  most one notice per terminal, of the newest row. It sends the user to the terminal, where every prompt that still waits
+  is. The other rows get `told_at` with no message and no event. The tick of an Agent SDK banto gives one input, so it tells
+  of one terminal, and the next tick of the next one.
 - The notice of the Notification hook gives way while a hook of that role waits. When it does tell of a prompt that has a
-  row, it sets `told_at` too (`notification`; `PermNotifyNoMark`). One function posts both notices (`permnotice::post`).
+  row, it sets `told_at` too, in the same way (`notification`; `PermNotifyNoMark`). One function posts both notices (`permnotice::post`).
 - The text names the role, the job, the terminal and the card, and nothing that an agent wrote.
 - The alarm `agent-blocked` stays as the last fallback, and its text names the card.
 
@@ -115,8 +119,8 @@ Known limits:
 
 - An older state from hc that comes after the next prompt opened can close the row of that prompt (`PermHcLate`). The
   model assumes that this does not happen.
-- After a No in the terminal, the 60-second look may tell once of the refused prompt while another one keeps the terminal
-  blocked.
+- After a No in the terminal, the 60-second look may tell of a refused prompt while another one keeps the terminal blocked:
+  at most one notice per terminal in a look, whatever the number of refused rows.
 - When a call in parallel removes the mark of the Notification notice after the hook of a prompt ended, that notice may
   tell of the same prompt again.
 - With two prompts in one terminal, the later row may show the reason and the deadline of the first one. They are only

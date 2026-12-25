@@ -28,9 +28,21 @@ pub fn mark_key(role: &str, job: &str) -> String {
     format!("{}:{role}:{job}", names::AGENT_PROMPT_META)
 }
 
-/// Posts the notice from `role`, with the meta mark when the prompt is one of the main conversation (`main`): the
-/// Notification hook is about those. Returns the message ID.
-pub fn post(conn: &Connection, job: &str, role: &str, body: &str, main: bool) -> Res<i64> {
+/// What a notice is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    /// a prompt of a subagent
+    Subagent,
+    /// a prompt of the main conversation whose hook waits, or just stopped waiting
+    Main,
+    /// what the terminal asks, with no hook that waits for it
+    Terminal,
+}
+
+/// Posts the notice from `role`. The meta mark is set except for a subagent: the Notification hook is about the prompts of
+/// the main conversation. [`About::Terminal`] covers every prompt of the role whose hook went ([`perm::untold_lost`]): the
+/// user is sent to the terminal, so many refused prompts give one message. Returns the message ID.
+pub fn post(conn: &Connection, job: &str, role: &str, body: &str, about: About) -> Res<i64> {
     let now = timefmt::now_ms();
     let id = message::insert_message(
         conn,
@@ -50,7 +62,14 @@ pub fn post(conn: &Connection, job: &str, role: &str, body: &str, main: bool) ->
     )?
     .id();
     message::put_mark(conn, job, role, id, message::Mark::Wake)?;
-    if main {
+    if about == About::Terminal {
+        for p in perm::untold_lost(conn)? {
+            if p.job == job && p.role == role {
+                perm::mark_covered(conn, p.id, now)?;
+            }
+        }
+    }
+    if about != About::Subagent {
         let mark = json!({"at": now, "role": role, "job": job, "message": id});
         ledger::meta_put(conn, &mark_key(role, job), &mark.to_string())?;
     }
@@ -67,7 +86,7 @@ fn body(p: &Perm, why: ToldWhy) -> String {
             )
         }
         ToldWhy::Ended | ToldWhy::Killed | ToldWhy::Notified => format!(
-            "ask the user to answer it in terminal {term} (card {label} takes no answer any more)"
+            "ask the user to answer in terminal {term} (card {label} takes no answer any more)"
         ),
     };
     let soon = match why {
@@ -97,7 +116,16 @@ pub fn tell(conn: &Connection, id: i64, why: ToldWhy) -> Res<Option<i64>> {
     let Some(p) = perm::mark_told(conn, id, why, timefmt::now_ms())? else {
         return Ok(None);
     };
-    post(conn, &p.job, &p.role, &body(&p, why), p.agent_id.is_none()).map(Some)
+    let about = match why {
+        ToldWhy::Killed | ToldWhy::Notified => About::Terminal,
+        ToldWhy::Unseen | ToldWhy::Unanswered | ToldWhy::Countdown | ToldWhy::Ended => {
+            match p.agent_id {
+                Some(_) => About::Subagent,
+                None => About::Main,
+            }
+        }
+    };
+    post(conn, &p.job, &p.role, &body(&p, why), about).map(Some)
 }
 
 /// Why the banto should be told now of an open prompt whose hook waits. None: not yet, or it was told.
@@ -126,29 +154,42 @@ pub fn deliver(l: &mut Ledger, env: &Env, id: i64) -> Res<()> {
     }
 }
 
-/// The 60-second look of the terminal banto's watcher and of the Agent SDK banto's tick: runs the cleaner, then tells of
-/// each prompt whose hook went before it told ([`perm::untold_lost`]) while hc says that its terminal waits for a
-/// permission. Returns whether it told.
-pub fn sweep(l: &mut Ledger, env: &Env, hc_path: Option<&Path>) -> Res<bool> {
+/// How many notices one [`sweep`] may send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Most {
+    /// one for each terminal
+    PerTerminal,
+    /// one in all; the other terminals get theirs in later looks
+    One,
+}
+
+/// The 60-second look of the terminal banto's watcher and of the Agent SDK banto's tick: runs the cleaner, then tells of the
+/// prompts whose hook went before it told ([`perm::untold_lost`]) while hc says that their terminal waits for a
+/// permission. A terminal gets one notice, of its newest such prompt; it covers the others ([`post`]), most of which the
+/// user refused in the terminal. Returns whether it told.
+pub fn sweep(l: &mut Ledger, env: &Env, hc_path: Option<&Path>, most: Most) -> Res<bool> {
     perm::clean(l)?;
     let Some(hc_path) = hc_path else {
         return Ok(false);
     };
-    let mut waits: BTreeMap<String, bool> = BTreeMap::new();
+    // oldest first, so the last one of a terminal stays
+    let newest: BTreeMap<String, i64> = l
+        .read(|tx| perm::untold_lost(tx))?
+        .into_iter()
+        .map(|p| (p.term, p.id))
+        .collect();
     let mut told = false;
-    for p in l.read(|tx| perm::untold_lost(tx))? {
-        let still = match waits.get(&p.term) {
-            Some(w) => *w,
-            None => {
-                let agent = l.read(|tx| context::term_pid(tx, &p.term))?;
-                let w = hc::waits_for_permission(hc_path, &p.term, agent);
-                waits.insert(p.term.clone(), w);
-                w
-            }
-        };
-        if still && let Some(id) = l.write_quiet(|tx| tell(tx, p.id, ToldWhy::Killed))? {
+    for (term, id) in newest {
+        let agent = l.read(|tx| context::term_pid(tx, &term))?;
+        if !hc::waits_for_permission(hc_path, &term, agent) {
+            continue;
+        }
+        if let Some(m) = l.write_quiet(|tx| tell(tx, id, ToldWhy::Killed))? {
             told = true;
-            deliver::deliver_posted(l, env, id)?;
+            deliver::deliver_posted(l, env, m)?;
+            if most == Most::One {
+                break;
+            }
         }
     }
     Ok(told)
