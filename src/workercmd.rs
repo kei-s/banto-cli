@@ -1579,6 +1579,7 @@ pub fn cmd_wait(rest: &[String], env: &Env) -> Res<()> {
             }),
             _ => None,
         },
+        perm_settle: wait::perm_settle(env),
         pass: Vec::new(),
     };
     if let (Some(r), Some(t)) = (&job, &verify_t)

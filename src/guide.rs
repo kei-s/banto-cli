@@ -732,7 +732,7 @@ fn ledger_held(conn: &Connection, job: &str) -> Res<HeldWorkers> {
         if status.as_deref().and_then(context::TermStatus::read)
             == Some(context::TermStatus::Blocked)
         {
-            held.insert(key, Held::Permission(term));
+            held.insert(key, Held::permission(conn, term)?);
         }
     }
     Ok(held)
@@ -1334,9 +1334,25 @@ fn install_next(
 pub enum Held {
     /// it waits for a permission (hc blocked): the terminal name
     Permission(String),
+    /// the same, and the user can answer the prompt on the screen too ([`crate::perm::live_in`]): the lead has nothing to
+    /// do, so it does not change the phase
+    OnScreen { term: String, label: String },
     /// its turn ended on a usage limit (the mark of `hook::limited`, [`crate::alarm::is_limited`]); it goes on by itself
     /// when the limit ends. The mark wins over the hc state
     Limited,
+}
+
+impl Held {
+    /// Waiting for a permission in `term`.
+    fn permission(conn: &Connection, term: String) -> Res<Held> {
+        Ok(match crate::perm::live_in(conn, &term)? {
+            Some(p) => Held::OnScreen {
+                term,
+                label: p.label(),
+            },
+            None => Held::Permission(term),
+        })
+    }
 }
 
 /// Held workers and reviewers (task or `<task>-reviewer` → why).
@@ -1403,7 +1419,8 @@ fn worker_peers(
                 stopped.insert(key, WorkerStop::Dead);
             }
             Some(Peer::Blocked) => {
-                held.insert(key, Held::Permission(term));
+                let h = l.read(|tx| Held::permission(tx, term))?;
+                held.insert(key, h);
             }
             // The one judgment of a stopped worker (wait::worker_stopped_since)
             Some(p) if let Some(a) = awaited => {
@@ -2436,7 +2453,7 @@ fn blocked_next(held: &HeldWorkers) -> Option<Next> {
         .iter()
         .filter_map(|(k, h)| match h {
             Held::Permission(t) => Some((k, t)),
-            Held::Limited => None,
+            Held::OnScreen { .. } | Held::Limited => None,
         })
         .collect();
     let (key, term) = blocked.iter().next()?;
@@ -2465,6 +2482,21 @@ fn blocked_next(held: &HeldWorkers) -> Option<Next> {
     Some(n)
 }
 
+/// The lines of the workers and reviewers whose permission prompt the user can answer on the screen.
+fn on_screen_lines(held: &HeldWorkers) -> Vec<String> {
+    held.iter()
+        .filter_map(|(k, h)| match h {
+            Held::OnScreen { term, label } => {
+                let (task, who) = held_who(k);
+                Some(format!(
+                    "- {task}: the {who} is waiting for permission ({label}). The user can answer it on the screen or in terminal {term}, and {BIN} tells the banto when nobody does. Do not answer the permission prompt"
+                ))
+            }
+            Held::Permission(_) | Held::Limited => None,
+        })
+        .collect()
+}
+
 /// The task and the role word of a key of [`HeldWorkers`].
 fn held_who(key: &str) -> (&str, &str) {
     match key.strip_suffix("-reviewer") {
@@ -2481,7 +2513,7 @@ fn limited_next(held: &HeldWorkers) -> Option<Next> {
         .iter()
         .filter_map(|(k, h)| match h {
             Held::Limited => Some(k),
-            Held::Permission(_) => None,
+            Held::Permission(_) | Held::OnScreen { .. } => None,
         })
         .collect();
     if limited.is_empty() {
@@ -2523,6 +2555,7 @@ fn lead_next(
     let mut n = lead_step(conn, root, job, wave_parallel, peers, reports)?;
     let r = records::must_job_full(conn, job)?;
     n.docs = lead_docs(&n.phase, &r);
+    n.lines.extend(on_screen_lines(peers.1));
     if let Some(line) = project_records_line(&n.phase, &r, root) {
         n.lines.push(line);
     }

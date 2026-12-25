@@ -132,6 +132,21 @@ pub const HELD_PR_STALLED_MINUTES: i64 = 10;
 /// ask goes on (`askrelay::rewake`), and the alarms of status name the waiting question (spec/Wake.qnt ASK_WAKES_MAX).
 pub const ASK_WAKES_MAX: i64 = 1;
 
+/// When the hook of a permission prompt tells the banto that nobody answers it (`hook::permission`, `permnotice`). First:
+/// the screen (the `ui` role) has not read status for [`PERM_AWAY_MS`] and the prompt is [`PERM_YOUNG_MS`] old (a person at
+/// the terminal answers first, as with Claude Code's own notice). The status stream reads at least every
+/// `follow::FULL_MS`, so the first one is longer than that.
+pub const PERM_AWAY_MS: i64 = 30_000;
+pub const PERM_YOUNG_MS: i64 = 6_000;
+/// Then: the screen reads, and the prompt has no answer for this long.
+pub const PERM_LATE_MS: i64 = 5 * 60 * 1000;
+/// The same while the prompt has a countdown.
+pub const PERM_LATE_COUNTDOWN_MS: i64 = 30_000;
+
+/// How long a lead's wait sees a worker or reviewer blocked with no open prompt before it returns, while the screen may
+/// answer prompts: hc shows blocked a moment before the hook opens the row, and until the agent goes on after an answer.
+pub const PERM_SETTLE: Duration = Duration::from_secs(2);
+
 /// The default total size limit of the backups: the ledger size × this (or the config default, if smaller).
 pub const BACKUP_MAX_LEDGER_FACTOR: u64 = 20;
 

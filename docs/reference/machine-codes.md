@@ -175,7 +175,7 @@ A lead, worker or reviewer whose agent asks for a permission is one row of the l
 | `delivered_at` | number or `null` | when the hook gave the answer to the agent |
 | `ran_at` | number or `null` | when a tool with the same call ended and this prompt was the one it settled (a denied or closed prompt can have it too: the user said yes in the terminal, or the same call ran later) |
 | `closed_at`, `closed_why` | number, string or `null` | when and why it closed (below) |
-| `told_at` | number or `null` | when the banto was told of it |
+| `told_at` | number or `null` | when the banto was told of it (at most one message per prompt; none, and no event, when the message of a later prompt of the same terminal covers it; the event `perm-tell` has why: `unseen`, `unanswered`, `countdown`, `ended`, `killed` or `notification`) |
 
 `perm` of `show p<N> --json` also has `cwd`, `viewable`, and while the prompt is open `input` (the whole tool input, an object), `description` (the agent's description of the call) and `screen` (the reason text read from the terminal screen); these three are `null` when there is none and after the prompt is answered or closed. `state` is the stored one: the reads write nothing, so a prompt whose hook ended can still be `open` here and not be in `open_perms`.
 

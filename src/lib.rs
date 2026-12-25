@@ -51,6 +51,7 @@ pub mod nextcheck;
 pub mod num;
 pub mod pause;
 pub mod perm;
+pub mod permnotice;
 pub mod pretool;
 pub mod prfeedback;
 pub mod queue;

@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use banto_cli::names;
+use banto_cli::perm::ToldWhy;
 use banto_cli::sys::group_alive;
 use common::*;
 use serde_json::{Value, json};
@@ -592,6 +593,302 @@ fn a_late_end_of_a_tool_after_an_undelivered_answer_leaves_the_next_prompt() {
 #[test]
 fn a_late_end_of_a_tool_after_a_yes_in_the_terminal_leaves_the_next_prompt() {
     late_end_of_a_tool("terminal", |r, _, _| r.push(&["blocked", "working"]));
+}
+
+const MIN_MS: i64 = 60_000;
+
+impl Rig {
+    /// The `why` of every notice of a prompt to the banto, and the bodies of the worker's unread waking infos.
+    fn told(&self) -> (Vec<String>, Vec<String>) {
+        let db = self.s.db();
+        let list = |sql: &str| -> Vec<String> {
+            let mut st = db.prepare(sql).unwrap();
+            st.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        (
+            list("SELECT data->>'why' FROM events WHERE ev='perm-tell' ORDER BY seq"),
+            list(
+                "SELECT body FROM messages WHERE sender='worker:api' AND recipient='banto' AND kind='info' ORDER BY id",
+            ),
+        )
+    }
+
+    /// The screen read the status `ago` ms ago (negative: it goes on reading).
+    fn screen_read(&self, ago: i64) {
+        let at = banto_cli::timefmt::now_ms() - ago;
+        swap_in(&self.s.root(), names::UI_SEEN_FILE, &format!("{at}\n"));
+    }
+
+    /// Makes the prompt `ms` older.
+    fn age(&self, id: i64, ms: i64) {
+        self.s
+            .db()
+            .execute("UPDATE perms SET at=at-?2 WHERE id=?1", [id, ms])
+            .unwrap();
+    }
+
+    /// Waits for the one notice; its reason, its text and how old the prompt was.
+    fn wait_told(&self, id: i64) -> (String, String, i64) {
+        let told = || self.col::<Option<i64>>(id, "told_at");
+        assert!(self.s.wait_until(MAX, || told().is_some()), "not told");
+        let (why, body) = self.told();
+        assert_eq!((why.len(), body.len()), (1, 1), "{why:?} {body:?}");
+        let age = self.col::<i64>(id, "told_at - at");
+        (why[0].clone(), body[0].clone(), age)
+    }
+
+    /// The Notification hook of the worker's Claude Code.
+    fn notify(&self) {
+        self.run_hook(
+            names::HOOK_NOTIFICATION,
+            &json!({
+                "session_id": WORKER_SID, "hook_event_name": "Notification",
+                "notification_type": "permission_prompt", "message": "needs your permission",
+            }),
+        );
+    }
+
+    /// A prompt whose hook was killed, and the terminal still waits.
+    fn killed(&self, input: &Value) -> i64 {
+        let (mut h, id) = self.ask(input);
+        h.signal(libc::SIGKILL);
+        h.bg.wait_for(MAX).expect("it ends");
+        id
+    }
+
+    /// The watcher of the banto, which looks each 100 ms.
+    fn watch(&self) -> Bg {
+        let mut c = self.s.cmd();
+        self.s.with_hc(&mut c);
+        c.env("HC_TERMINAL_ID", BANTO_TERM)
+            .env(names::env_var("WATCH_SETTLE_MS"), "100")
+            .env(names::env_var("WATCH_POLL_MS"), "100")
+            .env(names::env_var("WATCH_TICK_MS"), "100")
+            .args(["hook", "watch"]);
+        let stop = json!({"session_id": BANTO_SID, "hook_event_name": "Stop"});
+        Bg::spawn(&mut c, &stop.to_string())
+    }
+}
+
+#[test]
+fn the_banto_is_told_once_when_nobody_looks_at_the_screen() {
+    let r = Rig::new();
+    r.screen_read(5 * MIN_MS);
+    let (h, id) = r.ask(&input("touch secret-file"));
+    r.age(id, 5_000);
+    let (why, body, age) = r.wait_told(id);
+    assert_eq!(why, "unseen");
+    assert!((6_000..MIN_MS).contains(&age), "{age}");
+    for part in ["worker:api", JOB, &format!("p{id}"), TERM] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert!(!body.contains("secret-file"), "{body}");
+    assert!(!body.contains("may not show"), "{body}");
+    // the screen opens again, the prompt gets old, and the wait ends without an answer
+    r.screen_read(-60 * MIN_MS);
+    r.age(id, 10 * MIN_MS);
+    r.notify();
+    r.s.write_config("[permission]\nui = false\n");
+    h.end(&r.s);
+    r.notify();
+    assert_eq!(r.told().1.len(), 1);
+}
+
+#[test]
+fn the_banto_is_told_when_the_screen_stops_reading() {
+    let r = Rig::new();
+    r.screen_read(29_000);
+    let read: i64 = std::fs::read_to_string(r.s.root().join(names::UI_SEEN_FILE))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let (_h, id) = r.ask(&input("touch a"));
+    r.age(id, MIN_MS);
+    assert_eq!(r.wait_told(id).0, "unseen");
+    let away = r.col::<i64>(id, "told_at") - read;
+    assert!(away > 30_000, "{away}");
+}
+
+#[test]
+fn the_banto_is_told_late_while_the_screen_reads() {
+    for (left, limit, want) in [
+        (None, 5 * MIN_MS, "unanswered"),
+        (Some(10 * MIN_MS), 30_000, "countdown"),
+    ] {
+        let r = Rig::new();
+        r.screen_read(-60 * MIN_MS);
+        let (_h, id) = r.ask(&input("touch a"));
+        let deadline = left.map(|l| banto_cli::timefmt::now_ms() + l);
+        r.s.db()
+            .execute(
+                "UPDATE perms SET at=at-?2, deadline_at=?3 WHERE id=?1",
+                rusqlite::params![id, limit - 1_000, deadline],
+            )
+            .unwrap();
+        let (why, _, age) = r.wait_told(id);
+        assert_eq!(why, want);
+        assert!((limit..limit + MIN_MS).contains(&age), "{want}: {age}");
+    }
+}
+
+#[test]
+fn the_banto_is_told_when_the_wait_ends_and_the_terminal_still_waits() {
+    let off = |r: &Rig| {
+        r.s.write_config("[permission]\nui = false\n");
+    };
+    type End = fn(&Rig);
+    let ends: [(&str, End); 2] = [("600000", off), ("300", |_| {})];
+    for (max, end) in ends {
+        let r = Rig::new();
+        r.screen_read(-60 * MIN_MS);
+        let (h, id) = r.ask_with(&of_child(input("touch a")), &[(names::PERM_MAX_MS, max)]);
+        end(&r);
+        h.end(&r.s);
+        let (why, body, _) = r.wait_told(id);
+        assert_eq!(why, "ended");
+        // a subagent asked
+        assert!(body.contains("may not show the prompt"), "{body}");
+    }
+}
+
+#[test]
+fn an_answered_prompt_is_not_told() {
+    let r = Rig::new();
+    r.screen_read(-60 * MIN_MS);
+    let (h, id) = r.ask(&input("touch a"));
+    r.answer(id, "--allow", None);
+    assert_eq!(h.end(&r.s), allow());
+    let mut l = banto_cli::ledger::Ledger::open(&r.s.root()).unwrap();
+    for why in [
+        ToldWhy::Unseen,
+        ToldWhy::Unanswered,
+        ToldWhy::Countdown,
+        ToldWhy::Ended,
+        ToldWhy::Killed,
+        ToldWhy::Notified,
+    ] {
+        let told = l
+            .write_quiet(|tx| banto_cli::permnotice::tell(tx, id, why))
+            .unwrap();
+        assert_eq!(told, None, "{why:?}");
+    }
+}
+
+/// The hook was killed before it told: the watcher tells once, when hc says that the terminal waits for a permission. hc
+/// cannot say it of a subagent's prompt
+#[test]
+fn the_watcher_tells_of_a_killed_hook() {
+    let r = Rig::new();
+    r.killed(&of_child(input("touch a")));
+    let id = r.killed(&input("touch b"));
+    r.s.set_status(TERM, "question");
+    let mut w = r.watch();
+    r.s.assert_watch_stays_quiet(&mut w, "a question");
+    r.s.set_status(TERM, "blocked");
+    let o = w.wait_for(MAX).expect("the watcher wakes the banto");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    let (why, body, _) = r.wait_told(id);
+    assert_eq!(why, "killed");
+    assert!(body.contains(&format!("p{id}")), "{body}");
+    r.notify();
+    assert_eq!(r.told().1.len(), 1);
+}
+
+/// The cleaner that other commands run closes the row and tells nobody
+#[test]
+fn the_watcher_tells_of_a_row_that_another_command_closed() {
+    let r = Rig::new();
+    let id = r.killed(&input("touch a"));
+    let mut l = banto_cli::ledger::Ledger::open(&r.s.root()).unwrap();
+    banto_cli::perm::clean(&mut l).unwrap();
+    assert_eq!(r.state(id), "hook-gone");
+    r.s.set_status(TERM, "blocked");
+    r.watch()
+        .wait_for(MAX)
+        .expect("the watcher wakes the banto");
+    assert_eq!(r.wait_told(id).0, "killed");
+}
+
+/// The user refused prompts in the terminal, and the next one keeps the terminal blocked
+#[test]
+fn refused_prompts_give_one_notice() {
+    let r = Rig::new();
+    r.screen_read(-60 * MIN_MS);
+    let mut refused = Vec::new();
+    for call in ["touch a", "touch b", "touch c"] {
+        let (h, id) = r.ask(&input(call));
+        h.signal(libc::SIGTERM);
+        h.end(&r.s);
+        assert_eq!(r.state(id), "hook-gone");
+        refused.push(id);
+    }
+    let (_h, waiting) = r.ask(&input("touch d"));
+    r.s.set_status(TERM, "blocked");
+    r.watch()
+        .wait_for(MAX)
+        .expect("the watcher wakes the banto");
+    let (_, body, _) = r.wait_told(refused[2]);
+    assert!(body.contains(&format!("p{}", refused[2])), "{body}");
+    r.s.db()
+        .execute("UPDATE messages SET read_at=1", [])
+        .unwrap();
+    r.s.assert_watch_stays_quiet(&mut r.watch(), "told before");
+    assert_eq!(r.told().0, ["killed"]);
+    assert_eq!(r.col::<Option<i64>>(waiting, "told_at"), None);
+}
+
+#[test]
+fn the_watcher_tells_of_each_terminal() {
+    let r = Rig::new();
+    r.killed(&input("touch a"));
+    let mut hook = Sandbox::hook_process();
+    r.s.open_prompt(&banto_cli::context::Role::Lead, LEAD_TERM, hook.id());
+    drop(hook.stdin.take());
+    hook.wait().unwrap();
+    r.s.set_status(TERM, "blocked");
+    r.s.set_status(LEAD_TERM, "blocked");
+    r.watch()
+        .wait_for(MAX)
+        .expect("the watcher wakes the banto");
+    assert_eq!(r.told().0, ["killed", "killed"]);
+}
+
+#[test]
+fn a_notification_covers_every_prompt_whose_hook_went() {
+    let r = Rig::new();
+    for call in ["touch a", "touch b"] {
+        r.killed(&input(call));
+    }
+    r.notify();
+    r.s.set_status(TERM, "blocked");
+    r.s.db()
+        .execute("UPDATE messages SET read_at=1", [])
+        .unwrap();
+    r.s.assert_watch_stays_quiet(&mut r.watch(), "told before");
+    assert_eq!(r.told().0, ["notification"]);
+}
+
+#[test]
+fn a_notification_gives_way_to_a_waiting_hook() {
+    let r = Rig::new();
+    r.screen_read(-60 * MIN_MS);
+    let (h, id) = r.ask(&input("touch a"));
+    r.notify();
+    assert_eq!(r.told().1, Vec::<String>::new());
+    drop(h);
+    // its hook is gone: the notification tells, and the watcher does not tell again
+    r.notify();
+    assert_eq!(r.wait_told(id).0, "notification");
+    r.s.set_status(TERM, "blocked");
+    r.s.db()
+        .execute("UPDATE messages SET read_at=1", [])
+        .unwrap();
+    r.s.assert_watch_stays_quiet(&mut r.watch(), "told before");
+    assert_eq!(r.told().1.len(), 1);
 }
 
 /// No transaction stays open while the hook waits: a checkpoint that needs the ledger for itself gets it

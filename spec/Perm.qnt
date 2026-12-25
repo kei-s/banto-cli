@@ -9,29 +9,28 @@
 // terminal. A prompt of a child agent that runs in the background (the hook input has an agent_id) shows neither in the
 // terminal nor in the hc status, and the turn of its parent ends while it waits, so those two never close its row.
 //
-// One agent terminal with two prompts (1 asked before 2). Actions and the Rust side they stand for. The files
-// src/hook/permission.rs and the parts of src/hook/prompt.rs and src/alarm.rs that this table names by what they do
-// are written in the same job as this model (20261213); names in () are functions of src/perm.rs:
+// One agent terminal with two prompts (1 asked before 2). Actions and the Rust side they stand for. A name without a file
+// is in src/perm.rs; "the hook" is src/hook/permission.rs:
 //
 // | action | Rust |
 // |---|---|
-// | Ask(p) | Claude Code asks; src/hook/permission.rs passes the first checks and opens the row (open) |
+// | Ask(p) | Claude Code asks; the hook (wait) passes the first checks and opens the row (open) |
 // | ScreenAnswer(p, d) | bnt perm answer (answer): first the rows that no longer wait are closed (close_stale), then open -> allowed or denied |
 // | TermYes(p), TermNo(p) | the user answers in the terminal; a no stops the hook (SIGTERM), and its row is closed by the hook or by the cleaner (Clean) |
-// | Look(p) | src/hook/permission.rs, each tick of the wait, a row without agent_id: the hc status of its terminal, blocked seen after the row opened, and then not blocked: close as terminal or auto-denied (close) |
-// | Return(p, ok) | src/hook/permission.rs: the row is answered, pretool::decide runs again (ok: it does not deny); the answer is printed, or the deny of the check and the row closes as gate |
-// | Finish(p) | src/hook/permission.rs after the output is flushed: mark delivered (mark_delivered), remove the private files (remove_files), end |
-// | GiveUp(p) | src/hook/permission.rs ends without an answer while the prompt waits: the time limit or the key turned off (close); it tells the banto if nobody did (mark_told) |
-// | HookEnds(p) | src/hook/permission.rs ends and prints nothing: its row was closed by another process, the agent is gone, or the job is held or done |
+// | Look(p) | the hook, each tick of the wait (Wait::over), a row without agent_id: the hc status of its terminal, blocked seen after the row opened, and then not blocked: close as terminal or auto-denied (stop_waiting) |
+// | Return(p, ok) | the hook (Wait::give): the row is answered, pretool::decide runs again (ok: it does not deny); the answer is printed, or the deny of the check and the row closes as gate |
+// | Finish(p) | the hook, after the output is flushed: mark delivered (mark_delivered), remove the private files (remove_files), end |
+// | GiveUp(p) | the hook ends without an answer while the prompt waits: the time limit or the key turned off (Wait::stop: stop_waiting); it tells the banto in the same write if nobody did (permnotice::tell, ToldWhy::Ended) |
+// | HookEnds(p) | the hook ends and prints nothing: its row was closed by another process, the agent is gone, or the job is held or done |
 // | HookKilled(p) | the hook gets SIGKILL: nothing is written |
-// | ToolDone(p) | bnt hook tool-done (PostToolUse, PostToolUseFailure; async, so it may come late): one row of the same session, agent_id and hash: ran (mark_ran), or closed when it was open |
+// | ToolDone(p) | bnt hook tool-done (PostToolUse, PostToolUseFailure; async, so it may come late; tool_done): one row of the same session, agent_id and hash: ran (mark_ran), or closed when it was open |
 // | Stop | the Stop and UserPromptSubmit hooks: the open rows of the session without agent_id close as turn-ended |
 // | Clean | the cleaner (clean), which any command may run: the rows that no longer wait are closed (close_stale), the files of settled rows go |
-// | Sweep | the 60-second check of the watcher: Clean, and it tells the banto of a prompt whose hook went before it told, while hc says the terminal is still blocked |
-// | Tell(p) | src/hook/permission.rs, each tick of the wait: nobody looks at the screen, or too long without an answer: one message to the banto (mark_told in the same write) |
-// | Notify(p) | src/hook/prompt.rs record (Notification): nothing while a hook waits; else the notice of today, unless the prompt was told (mark_told) |
+// | Sweep | permnotice::sweep, from the 60-second look of the watcher (src/hook.rs) and the tick of an Agent SDK banto (src/sdk.rs): Clean, and it tells the banto of the newest prompt whose hook went before it told (untold_lost, also a row that another command closed), while hc says the terminal is still blocked; the others get told_at (mark_covered) and no message |
+// | Tell(p) | the hook, each tick of the wait (permnotice::due): nobody looks at the screen, or too long without an answer: one message to the banto (permnotice::tell: mark_told and permnotice::post in one write) |
+// | Notify(p) | src/hook/prompt.rs record (Notification): nothing while a hook waits (live); else the notice of today (permnotice::post), unless the prompt was told (the mark that permnotice::post leaves); it sets told_at of the newest row whose hook went (mark_told) and of the others (mark_covered) |
 // | HcMove | hc learns the status of the agent |
-// | Watch | the screen starts or stops reading status (ui-seen, older than 30 s) |
+// | Watch | the screen starts or stops reading status (alarm::ui_seen, older than 30 s) |
 // | AgentDies, JobEnds | the agent process ends; the job is held or done |
 // | Tick | time passes (below) |
 //
@@ -110,7 +109,8 @@ module Perm {
   var ran: int -> bool
   // the first answer on the screen: "none", "allowed", "denied" ("none" again once it was delivered)
   var first: int -> str
-  // told_at is set; the messages to the banto (at most 2 are counted); the ticks the prompt waits unanswered and untold
+  // told_at is set; the messages to the banto (at most 2 are counted); the ticks the prompt waits unanswered and untold (a
+  // message about another prompt of the terminal can set told_at too)
   var told: int -> bool
   var notices: int -> int
   var age: int -> int
@@ -138,6 +138,7 @@ module Perm {
   // the rows a tool-done of p can mean: the same session, agent_id and hash
   def sameCall(p: int): Set[int] = P.filter(q => q == p or (same and isSub(q) == isSub(p)))
   pure def least(s: Set[int]): int = s.fold(3, (m, x) => if (x < m) x else m)
+  pure def newest(s: Set[int]): Set[int] = s.filter(x => s.forall(y => y <= x))
 
   // perm.rs stale, for one row: what close_stale makes of it
   def fresh(p: int): str =
@@ -159,10 +160,12 @@ module Perm {
   pure def two(n: int): int = if (n >= 2) 2 else n + 1
 
   // a message to the banto about the prompts s
-  action tellOf(s: Set[int]): bool = all {
-    told' = P.mapBy(p => told.get(p) or s.contains(p)),
+  action tellOf(s: Set[int]): bool = tellFor(s, s)
+  // the same for s, and the other prompts of covered get told_at and no message
+  action tellFor(s: Set[int], covered: Set[int]): bool = all {
+    told' = P.mapBy(p => told.get(p) or covered.contains(p)),
     notices' = P.mapBy(p => if (s.contains(p)) two(notices.get(p)) else notices.get(p)),
-    age' = P.mapBy(p => if (s.contains(p)) 0 else age.get(p)),
+    age' = P.mapBy(p => if (covered.contains(p)) 0 else age.get(p)),
   }
 
   action Ask(p: int): bool = all {
@@ -343,7 +346,7 @@ module Perm {
     keepKind, keepTell, keepHc, keepEnv, keepBad,
   }
 
-  // the prompts the sweep tells of: the hook went before it told, and hc says that the terminal is blocked
+  // the prompts the sweep covers with one message, about the newest one: the hook went before it told, and hc says that the terminal is blocked
   def sweepTells: Set[int] = P.filter(p =>
     fresh(p) == "lost" and not(isSub(p)) and hc and jobOpen
       and (not(told.get(p)) or (TELL_NO_MARK and notices.get(p) < 2))
@@ -352,7 +355,7 @@ module Perm {
   action Sweep = all {
     sweepTells != Set(),
     cleanRows,
-    tellOf(sweepTells),
+    tellFor(newest(sweepTells), sweepTells),
     ask' = ask, hook' = hook, ran' = ran, first' = first, seen' = seen,
     keepKind, keepHc, keepEnv, keepBad,
   }
@@ -371,16 +374,18 @@ module Perm {
     keepKind, keepRow, keepHc, keepEnv, keepBad,
   }
 
-  // the terminal shows a prompt of the main conversation with no hook that waits (its hook went)
+  // the terminal shows a prompt of the main conversation with no hook that waits (its hook went): one message, about the
+  // newest prompt whose hook went before anybody told, and it covers the others
   action Notify(p: int): bool = all {
     shown(p), not(isSub(p)),
     hook.get(p) == "gone",
+    val covered = P.filter(q => q == p or (fresh(q) == "lost" and not(isSub(q)) and jobOpen and not(told.get(q))))
     if (NOTIFY_NO_MARK) all {
       notices.get(p) < 2,
       told' = told, notices' = notices.set(p, two(notices.get(p))), age' = age,
     } else all {
       not(told.get(p)),
-      tellOf(Set(p)),
+      tellFor(newest(covered), covered),
     },
     ask' = ask, hook' = hook, seen' = seen,
     keepKind, keepRow, keepHc, keepEnv, keepBad,
@@ -421,7 +426,7 @@ module Perm {
 
   // a prompt that waits with no answer on its way to it, of which the banto was not told. A child's prompt counts only
   // while its hook waits (the head comment)
-  def unseen(p: int): bool = waits(p) and alive and jobOpen and notices.get(p) == 0
+  def unseen(p: int): bool = waits(p) and alive and jobOpen and not(told.get(p)) and notices.get(p) == 0
     and not(answered(p) and hook.get(p) == "wait") and (not(isSub(p)) or hook.get(p) == "wait")
 
   // what hc, the hooks and the watcher do before the next tick; each is a step that can happen now
@@ -542,8 +547,11 @@ module Perm {
     P.forall(p => hook.get(p) == "ret" implies answered(p)),
     P.forall(p => unsettled(p) implies files.get(p)),
     P.forall(p => Set("taken", "lost").contains(row.get(p)) implies hook.get(p) == "gone"),
-    // told_at is the count of the messages
-    P.forall(p => told.get(p) == (notices.get(p) > 0)),
+    // told_at is set with a message about the prompt, or with one about a later prompt of the main conversation that
+    // covers it
+    P.forall(p => notices.get(p) > 0 implies told.get(p)),
+    P.forall(p => (told.get(p) and notices.get(p) == 0) implies
+      (not(isSub(p)) and P.exists(q => q > p and not(isSub(q)) and notices.get(q) > 0))),
     // blocked is seen only for the main conversation; a prompt seen blocked is over once hc does not say blocked
     P.forall(p => seen.get(p) implies not(isSub(p))),
     P.forall(p => (seen.get(p) and not(hc)) implies not(waits(p))),
@@ -619,6 +627,13 @@ module PermBase {
       .expect(notices.get(1) == 1 and Safety)
       .then(Notify(1))
       .fail()
+
+  // the user refused a prompt in the terminal and the next hook was killed: one message, about the newer prompt
+  run sweepTellsOnceForManyTest =
+    initWith(Set(), false)
+      .then(Ask(1)).then(TermNo(1)).then(Ask(2)).then(HcMove).then(HookKilled(2))
+      .then(Sweep)
+      .expect(notices == Map(1 -> 0, 2 -> 1) and told.get(1) and sweepTells == Set() and Safety)
 
   // the screen is closed while the prompt waits: the hook tells at the next tick
   run toldWhenNobodyLooksTest =

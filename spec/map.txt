@@ -7,6 +7,7 @@
 # Messages, delivery and the waits for them
 src/message.rs spec/Mail.qnt
 src/hook/prompt.rs spec/Mail.qnt
+src/permnotice.rs spec/Mail.qnt
 src/hook/limited.rs spec/Mail.qnt
 src/messageview.rs spec/Mail.qnt
 src/cli/inbox.rs spec/Mail.qnt
@@ -78,6 +79,8 @@ sdk-host/src/host.ts spec/Handoff.qnt
 src/perm.rs spec/Perm.qnt
 src/hook/permission.rs spec/Perm.qnt
 src/hook/prompt.rs spec/Perm.qnt
+# the notices to the banto, and the sweep of the watcher and the tick
+src/permnotice.rs spec/Perm.qnt
 
 # Steps, slots, the queue of slots, the load gate and pause
 src/steps.rs spec/Slots.qnt

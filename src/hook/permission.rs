@@ -11,6 +11,8 @@
 //! - The prompt of the main conversation also ends when the terminal was seen blocked and then is not (hc), and when its
 //!   turn ends ([`turn_ended`]). The prompt of a subagent (`agent_id`) does not: it may show neither in the terminal nor in
 //!   hc, and the turn of the main conversation ends while the subagent still waits
+//! - While it waits it tells the banto once when nobody looks or answers, and when it stops waiting while the terminal
+//!   still does ([`permnotice`])
 //! - `bnt hook tool-done` ([`tool_done`]) settles the prompt of a tool that ran. A PreToolUse closes nothing: calls in
 //!   parallel would close each other's prompts
 
@@ -29,8 +31,8 @@ use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::hc::{self, EventLine, Heard, Peer};
 use crate::ledger::Ledger;
-use crate::perm::{self, ClosedWhy, Decision, Perm, PermState};
-use crate::{limits, names, pretool, sys, timefmt};
+use crate::perm::{self, ClosedWhy, Decision, Perm, PermState, ToldWhy};
+use crate::{limits, names, permnotice, pretool, sys, timefmt};
 
 use super::{WATCH_MAX_MS, env_ms, hcstatus};
 
@@ -234,7 +236,10 @@ impl Wait<'_> {
                 return Ok(());
             }
             match p.state {
-                PermState::Closed => return Ok(()),
+                PermState::Closed => {
+                    // another command may close it at the time limit first
+                    return self.tell(ToldWhy::Ended);
+                }
                 PermState::Allowed => return self.give(&p, Decision::Allow),
                 PermState::Denied => return self.give(&p, Decision::Deny),
                 PermState::Open => {}
@@ -243,6 +248,10 @@ impl Wait<'_> {
                 && self.stop(why)?
             {
                 return Ok(());
+            }
+            if let Some(why) = permnotice::due(&self.l.root, &p, now) {
+                // best-effort: the next look tries again
+                let _ = self.tell(why);
             }
             if let Some(s) = &mut self.screen {
                 s.look(&mut self.l, id)?;
@@ -259,11 +268,33 @@ impl Wait<'_> {
         self.watched.left.then(|| left_why(p, now))
     }
 
-    /// Closes the row (false when it was answered or closed in the meantime; [`perm::stop_waiting`]).
+    /// Closes the row (false when it was answered or closed in the meantime; [`perm::stop_waiting`]). The banto is told when
+    /// the terminal still waits ([`ToldWhy::Ended`] holds only then).
     fn stop(&mut self, why: ClosedWhy) -> Res<bool> {
         let id = self.id;
-        self.l
-            .write_quiet(|tx| perm::stop_waiting(tx, id, why, timefmt::now_ms()))
+        let (stopped, told) = self.l.write_quiet(|tx| {
+            if !perm::stop_waiting(tx, id, why, timefmt::now_ms())? {
+                return Ok((false, None));
+            }
+            Ok((true, permnotice::tell(tx, id, ToldWhy::Ended)?))
+        })?;
+        self.pass_on(told);
+        Ok(stopped)
+    }
+
+    /// Tells the banto of the prompt, unless it was told or `why` does not hold any more.
+    fn tell(&mut self, why: ToldWhy) -> Res<()> {
+        let id = self.id;
+        let told = self.l.write_quiet(|tx| permnotice::tell(tx, id, why))?;
+        self.pass_on(told);
+        Ok(())
+    }
+
+    /// Best-effort: the message is in the ledger, and the banto gets it at its next idle too.
+    fn pass_on(&mut self, told: Option<i64>) {
+        if let Some(id) = told {
+            let _ = permnotice::deliver(&mut self.l, self.env, id);
+        }
     }
 
     /// Gives the user's answer to the agent, unless the prompt is gone or a check of bnt stops the call.

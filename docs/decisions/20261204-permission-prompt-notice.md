@@ -1,3 +1,5 @@
+Superseded by 20261213-answer-permission-from-screen.md
+
 # Tell the banto once when an agent waits on a permission prompt
 
 Date: 2026-12-04. PR: #48
