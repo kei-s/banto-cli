@@ -189,6 +189,9 @@ scripts/test-changed test_changed
 scripts/test-changed.map none
 scripts/perf-status none
 scripts/latency none
+# the permission trial starts the real Claude Code: only a person runs it, never a test
+# (docs/contributing/permission-trial.md)
+scripts/permission-trial/* none
 # the guide reads measurement (run by hand on the real logs): tests/guide_reads.rs runs it on a fixture
 scripts/guide-reads guide_reads
 
