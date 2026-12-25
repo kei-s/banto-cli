@@ -2261,11 +2261,11 @@ fn a_tick_tells_of_one_terminal() {
             })
             .unwrap()
     };
-    for want in [1, 2, 2] {
+    for (inputs, rows) in [(1, 1), (2, 2), (2, 2)] {
         let mut c = s.cmd();
         s.with_hc(&mut c);
         run(c.args(["sdk", "tick", TERM, "--epoch", "1"]), None).ok();
-        assert_eq!((h.inputs().len(), told()), (want, want as i64));
+        assert_eq!((h.inputs().len(), told()), (inputs, rows));
     }
 }
 
