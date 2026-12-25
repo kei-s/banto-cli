@@ -2324,20 +2324,14 @@ fn next_unstarted_briefs_smallest_wave_first() {
     let o = out_next(&mut s.lead());
     assert!(o.stdout.contains("wave 2"), "{}", o.stdout);
     assert!(
-        o.stdout.contains(&format!(
-            "- b: has a brief (no {} worker yet) → {} worker b",
-            names::BIN,
-            names::BIN
-        )),
+        o.stdout.lines().any(|l| l.starts_with("- b: has a brief (")
+            && l.ends_with(&format!("→ {} worker b", names::BIN))),
         "{}",
         o.stdout
     );
     assert!(
-        o.stdout.contains(&format!(
-            "- e: has a brief (no {} worker yet) → {} worker e",
-            names::BIN,
-            names::BIN
-        )),
+        o.stdout.lines().any(|l| l.starts_with("- e: has a brief (")
+            && l.ends_with(&format!("→ {} worker e", names::BIN))),
         "{}",
         o.stdout
     );

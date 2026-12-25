@@ -431,7 +431,12 @@ fn banto_refuse(env: &Env, tool: &str, input: &Value) -> Option<String> {
         .unwrap_or_default();
     let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
     (!banto_may_write(env, path, cwd))
-        .then(|| format!("the banto may write only briefs, memos and the handoff ({path})"))
+        .then(|| {
+            format!(
+                "the banto may write only briefs, memos and the handoff ({path}). Fix: make it a job ({} start)",
+                names::BIN
+            )
+        })
 }
 
 /// The deny JSON when a file write of a worker or reviewer of a scratch job has a path outside the roots it may write
@@ -859,9 +864,15 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
     let reason = match who {
         BillWho::Worker(_, kind) => {
             let me = kind_label(kind);
+            let raise = match kind {
+                Kind::Worker => {
+                    "set the report to STATUS: BLOCKED and raise it under ## QUESTION".to_string()
+                }
+                Kind::Reviewer => reviewer_raise(),
+            };
             format!(
                 "The {me} cannot run {what} (the job has no approval --approve {k}). \
-                 Fix: if it is needed, set the report to STATUS: BLOCKED and raise it under ## QUESTION with what, why and about how many times (for billing, a rough cost) \
+                 Fix: if it is needed, {raise} with what, why and about how many times (for billing, a rough cost) \
                  (the lead asks the banto for --approve {k})",
             )
         }
@@ -873,6 +884,15 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
         ),
     };
     Ok(Gate::Stop(deny(reason)))
+}
+
+/// How a reviewer raises something it needs: `bnt report` takes only a report with a VERDICT line, and the lead stops to
+/// read it only when that is not OK (after OK, `bnt land` goes on to the merge).
+pub(crate) fn reviewer_raise() -> String {
+    format!(
+        "report `{}` and write it below that line",
+        names::VERDICT_NEEDS_FIX_LINE
+    )
 }
 
 /// Where the rule that matched comes from.
