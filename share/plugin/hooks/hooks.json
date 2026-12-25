@@ -102,7 +102,7 @@
     ],
     "Notification": [
       {
-        "matcher": "permission_prompt",
+        "matcher": "permission_prompt|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled",
         "hooks": [
           {
             "type": "command",

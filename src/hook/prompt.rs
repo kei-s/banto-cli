@@ -6,6 +6,9 @@
 //! that hook tells when nobody answers. The mark of the notice keeps a second one out; the next tool call, Stop or
 //! UserPromptSubmit of the same role ([`clear`]) removes it. For an agent that does not report its status to hc, it also
 //! writes blocked (kind permission) into the agent's pty ([`super::hcstatus::permission_prompt`]).
+//!
+//! The same hook also runs with the [`QUOTA_AUTO_RESUME`] types, which only keep their input
+//! ([`limited::keep_notification`]).
 
 use std::time::Instant;
 
@@ -23,8 +26,17 @@ use crate::perm::{self, ToldWhy};
 use crate::permnotice::{self, About};
 use crate::timefmt;
 
-/// The `notification_type` of a permission prompt (Claude Code's value; also the matcher in the plugin's hooks.json).
+use super::limited;
+
+/// The `notification_type` of a permission prompt (Claude Code's value; also in the matcher in the plugin's hooks.json).
 const PERMISSION_PROMPT: &str = "permission_prompt";
+/// The `notification_type`s of what became of a wait for a usage limit: Claude Code went on, waits for Enter, or ended
+/// the wait (its values; also in the matcher in the plugin's hooks.json).
+const QUOTA_AUTO_RESUME: [&str; 3] = [
+    "quota_auto_resume_fired",
+    "quota_auto_resume_stale",
+    "quota_auto_resume_disabled",
+];
 /// The words of the prompt when the input has none.
 const NO_MESSAGE: &str = "no message";
 /// The terminal when the binding has none.
@@ -71,8 +83,13 @@ impl Who {
 }
 
 /// Notification: a permission prompt of a bound lead, worker or reviewer posts one waking info to the banto, unless the
-/// mark says the banto was told of this prompt already. Other notifications and other sessions write nothing.
+/// mark says the banto was told of this prompt already. A [`QUOTA_AUTO_RESUME`] type only keeps its input. Other
+/// notifications and other sessions write nothing.
 pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
+    if super::input_str(input, "notification_type").is_some_and(|t| QUOTA_AUTO_RESUME.contains(&t))
+    {
+        return limited::keep_notification(env, input, deadline);
+    }
     let Ok(input) = Notification::deserialize(input) else {
         return Ok(());
     };
