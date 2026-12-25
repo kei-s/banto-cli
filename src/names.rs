@@ -344,8 +344,9 @@ pub const VERIFY_LOG_FLAG: &str = "verify-log";
 pub const WORKER_IDLE_MS: &str = "WORKER_IDLE_MS";
 
 /// The head of the meta key `<this>:<bind>` whose value is the time (ms) of the last Stop hook of a worker or reviewer
-/// that ended the turn (did not block). PreToolUse and SessionStart remove it (the turn goes on). For a terminal whose
-/// hc status is unknown, this is the sign that it stopped (`wait::worker_stopped_since`).
+/// that ended the turn (did not block), or of its StopFailure hook on an error other than a usage limit. PreToolUse and
+/// SessionStart remove it (the turn goes on). For a terminal whose hc status is unknown, this is the sign that it
+/// stopped (`wait::worker_stopped_since`).
 pub const TURN_END_META: &str = "hook_turn_end";
 
 /// The head of the meta key `<this>:<bind>` that keeps, for the agent process of `<bind>`, whether it reports its status
@@ -417,8 +418,8 @@ pub const MCP_CHECK_SUB: &str = "check";
 /// The events `ev` of the result of `bnt mcp check` (data `{"ok", "session", "transcript", "required", "servers":
 /// {name: {"state": "ok"|"failed"|"timeout", "errorCode"?, "reason"?}}, "question"}`).
 pub const MCP_CHECK_EVENT: &str = "mcp-check";
-/// The `bnt next` phase of the lead while a worker or reviewer is stopped on a usage limit (the mark
-/// [`AGENT_LIMITED_META`]): the lead waits, and `bnt land` stops with [`land_why::LIMITED`].
+/// The `bnt next` phase of the lead while a worker or reviewer is stopped on a usage limit (`alarm::is_limited`): the
+/// lead waits, and `bnt land` stops with [`land_why::LIMITED`].
 pub const LIMITED_PHASE: &str = "limited";
 
 /// The `bnt next` phases of an `--mcp` job: the MCP check is still to do ([`MCP_CHECK_PHASE`]), or waiting for an
@@ -537,7 +538,7 @@ pub const OP_WORKER_LAUNCH: &str = "worker";
 /// state, turn end, rework or relaunch) has a new time.
 pub const OP_STOP_TOLD: &str = "stop-told";
 /// The events note `op` when a lead's `bnt wait` returned for an awaiting worker or reviewer that has the usage-limit
-/// mark ([`AGENT_LIMITED_META`]; data `{"op", "term", "mark"}`, `mark` the value of the mark). The wait does not return
+/// mark (`alarm::limit_mark`; data `{"op", "term", "mark"}`, `mark` the value of the mark). The wait does not return
 /// for the same terminal and mark again; a new mark (the next limit) has a new value.
 pub const OP_LIMIT_TOLD: &str = "limit-told";
 /// The op of the events row (ev `term`) when a launch could not confirm within `trust_wait_ms` that the agent
@@ -736,7 +737,7 @@ pub const HOOK_ASK_ANSWER: &str = "ask-answer";
 /// not run it).
 pub const HOOK_USER_PROMPT: &str = "user-prompt";
 
-/// The hook that marks a role whose turn ended on a usage limit or an API error (`bnt hook <this>`; Claude Code's
+/// The hook that marks a role whose turn ended on an API error, a usage limit included (`bnt hook <this>`; Claude Code's
 /// StopFailure; people do not run it). The mark is meta [`AGENT_LIMITED_META`].
 pub const HOOK_STOP_FAILURE: &str = "stop-failure";
 
@@ -754,7 +755,8 @@ pub const HOOK_PERMISSION: &str = "permission";
 /// PostToolUseFailure, async; people do not run it).
 pub const HOOK_TOOL_DONE: &str = "tool-done";
 
-/// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on a usage limit or an API error.
+/// The head of the meta key `<this>:<role addr>[:<job>]` of a role whose turn ended on an API error, a usage limit
+/// included. Only the mark of a usage limit (`error`) holds messages and wakes (`alarm::is_limited`).
 /// The value is JSON `{"at", "role", "job", "error"}`; a later Stop or UserPromptSubmit of the same role removes it, and
 /// `alarm::collect` shows [`ALARM_AGENT_LIMITED`] while it is there.
 pub const AGENT_LIMITED_META: &str = "agent_limited";
@@ -1220,7 +1222,7 @@ pub const ALARM_ANSWER_WAIT: &str = "answer-wait";
 pub const ALARM_BANTO_DOWN: &str = "banto-down";
 /// A lead, worker or reviewer has waited on a permission prompt, or a worker's BLOCKED report on its answer, for a while.
 pub const ALARM_AGENT_BLOCKED: &str = "agent-blocked";
-/// The agent of a role stopped its turn on a usage limit or an API error, and no normal turn came after it.
+/// The agent of a role stopped its turn on an API error (a usage limit or any other), and no normal turn came after it.
 pub const ALARM_AGENT_LIMITED: &str = "agent-limited";
 /// The agent of a lead, or of a worker or reviewer that owes a report, died while its terminal stayed live (only the
 /// shell is left).

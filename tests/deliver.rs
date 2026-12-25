@@ -594,7 +594,12 @@ fn concurrent_redeliver_trace_lines_do_not_interleave() {
 
 /// Runs a hook of the lead's agent (`bnt hook <name>`) with the lead's session ID.
 fn lead_hook(s: &Sandbox, name: &str) {
-    let input = serde_json::json!({ "session_id": SID, "error": "rate_limit" });
+    lead_hook_error(s, name, "rate_limit");
+}
+
+/// [`lead_hook`] with the error type of the turn.
+fn lead_hook_error(s: &Sandbox, name: &str, error: &str) {
+    let input = serde_json::json!({ "session_id": SID, "error": error });
     run(s.lead().args(["hook", name]), Some(&input.to_string())).ok();
 }
 
@@ -614,6 +619,23 @@ fn a_limited_recipient_gets_no_send() {
     let id = request(&s, "while limited").ok().message_id();
     assert!(s.sent().is_empty(), "{:?}", s.sent());
     assert!(!was_sent(&s, id), "{:?}", deliveries(&s, id));
+}
+
+/// The lead's turn ended on another API error (an overload): nothing continues it, so a request reaches it, once.
+#[test]
+fn a_recipient_stopped_on_another_error_gets_the_message_once() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    lead_hook_error(&s, names::HOOK_STOP_FAILURE, "server_error");
+    let id = request(&s, "go on").ok().message_id();
+    run(
+        s.with_hc(s.cmd().args(["hook", "redeliver", &id.to_string()])),
+        None,
+    )
+    .ok();
+    let to: Vec<String> = s.sent().into_iter().map(|(t, _)| t).collect();
+    assert_eq!(to, vec![LEAD_TERM.to_string()]);
 }
 
 /// Once the lead's next normal turn (its Stop) clears the mark, a redelivery sends the held message once, and a second

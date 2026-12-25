@@ -428,5 +428,5 @@ Tab separated, one row per line, lines starting with `#` are headers: date, kind
 | `answer-wait` | a question or final to the banto has had no answer for `[limits] answer_wait_min` (default 240 minutes); one per message |
 | `banto-down` | messages to the banto are unread and no banto is live (none registered, or its terminal is gone, lost or closed) for 5 minutes |
 | `agent-blocked` | a lead, worker or reviewer has waited on a permission prompt, or a worker's BLOCKED or NEEDS_CONTEXT report on its answer, for `[limits] agent_blocked_min` (default 30 minutes) |
-| `agent-limited` | the banto, or a lead, worker or reviewer of a job that is not done, ended its turn on a usage limit or an API error (Claude Code's StopFailure hook) and has had no normal turn since |
+| `agent-limited` | the banto, or a lead, worker or reviewer of a job that is not done, ended its turn on an API error, a usage limit included (Claude Code's StopFailure hook), and has had no normal turn since. Only a usage limit (`rate_limit`) holds the messages to it; after another error a message reaches it and starts it again |
 | `agent-dead` | the agent of a lead of a job that is not done, or of a worker or reviewer that owes a report, is not running while its terminal stays live (only the shell is left, as after a restart with hc keep) |

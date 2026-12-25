@@ -2090,10 +2090,9 @@ fn status_alarms_agent_limited() {
         jobs.sort_by_key(Value::to_string);
         jobs
     };
-    let hook = |c: &mut std::process::Command, sid: &str, event: &str| {
+    let hook_error = |c: &mut std::process::Command, sid: &str, event: &str, error: &str| {
         let input = serde_json::json!({
-            "session_id": sid, "hook_event_name": event,
-            "error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached",
+            "session_id": sid, "hook_event_name": event, "error": error,
         });
         let name = if event == "Stop" {
             "stop"
@@ -2102,7 +2101,13 @@ fn status_alarms_agent_limited() {
         };
         run(c.args(["hook", name]), Some(&input.to_string())).ok();
     };
+    let hook = |c: &mut std::process::Command, sid: &str, event: &str| {
+        hook_error(c, sid, event, "rate_limit");
+    };
     assert_eq!(limited_jobs(&status_json(&s)), Vec::<Value>::new());
+    // an error that holds no message shows too
+    hook_error(&mut s.lead(), SID, "StopFailure", "server_error");
+    assert_eq!(limited_jobs(&status_json(&s)), vec![Value::from(JOB)]);
     hook(&mut s.lead(), SID, "StopFailure");
     hook(&mut s.banto(), BANTO_SID, "StopFailure");
     assert_eq!(
