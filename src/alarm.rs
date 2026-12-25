@@ -26,7 +26,7 @@ use crate::ledger::{self, Ledger};
 use crate::message::UNREAD_WHERE;
 use crate::names::{self, BIN};
 use crate::timefmt;
-use crate::{ask, askrelay, message};
+use crate::{ask, askrelay, message, perm};
 
 /// The margin after the verify limit (`verify::TIMEOUT_S` or the run's `timeout_s`) before it is reported.
 const VERIFY_GRACE_MS: i64 = 300 * 1000;
@@ -223,6 +223,11 @@ pub fn mark_ui_seen(root: &Path) {
     }
 }
 
+/// When the status of role ui was last read (epoch ms; None when it never was).
+pub fn ui_seen(root: &Path) -> Option<i64> {
+    read_ms(&root.join(names::UI_SEEN_FILE))
+}
+
 /// The lost SDK conversations that still matter: the job is not done (the banto has no job), and no later
 /// conversation was made with the same terminal name, role and job (old rows after a remake are not shown). Rows whose
 /// session_id is in `unwritten` count as lost too.
@@ -368,8 +373,7 @@ fn space_low(root: &Path, cfg: &Config, env: &Env) -> Vec<Alarm> {
 
 /// The status mark of the screen (role ui) is older than [`UI_STALE_MS`] (nothing when there has never been a mark).
 fn ui_stale(root: &Path, now: i64) -> Vec<Alarm> {
-    let p = root.join(names::UI_SEEN_FILE);
-    let Some(at) = read_ms(&p) else {
+    let Some(at) = ui_seen(root) else {
         return Vec::new();
     };
     if now - at < UI_STALE_MS {
@@ -637,7 +641,7 @@ fn agent_dead(l: &mut Ledger) -> Res<Vec<Alarm>> {
 /// permission prompt), or a worker's last report is BLOCKED or NEEDS_CONTEXT, nothing was sent to or from that worker
 /// after it, and its task is neither merged nor removed.
 fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
-    let (terms, reports) = l.read(|tx| {
+    let (terms, reports, open) = l.read(|tx| {
         let mut st = tx.prepare(
             "SELECT t.name, t.job, t.role, t.status_at
                FROM terms t JOIN jobs r ON r.name=t.job AND r.state<>'done'
@@ -677,7 +681,7 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok((terms, reports))
+        Ok((terms, reports, perm::waiting(tx, None, now)?))
     })?;
     let mut out = Vec::new();
     for (term, job, role, at) in terms {
@@ -688,10 +692,14 @@ fn agent_blocked(l: &mut Ledger, now: i64, wait_ms: i64) -> Res<Vec<Alarm>> {
             Role::Lead | Role::Worker(_) | Role::Reviewer(_) => {}
             Role::Banto | Role::Ui => continue,
         }
+        let screen = match open.iter().find(|p| p.term == term) {
+            Some(p) => format!(" or on the screen ({})", p.label()),
+            None => String::new(),
+        };
         out.push(Alarm {
             kind: names::ALARM_AGENT_BLOCKED,
             text: format!(
-                "{} of job {job} has waited on a permission prompt for {} min (terminal {term}). Answer it there, or see {BIN} show {job}",
+                "{} of job {job} has waited on a permission prompt for {} min (terminal {term}). Answer it there{screen}, or see {BIN} show {job}",
                 role.addr(),
                 timefmt::minutes_since(at, now)
             ),

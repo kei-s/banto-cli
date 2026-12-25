@@ -150,6 +150,9 @@ impl From<Code> for u8 {
 /// | declare-needs-answer | 5 | — | — | a `bnt done` failure (not in the post answer JSON): a declare info has no answer (a held job's may be done without one) |
 /// | usage, context, guard, too-large, full, lock, later, internal, error | 2, 3, 5, 8, 11, 14, 16, 1, other | false | false | none of the above (from the exit code) |
 ///
+/// `perm answer --json` has its own words (`posted` is true for the first two): perm-delivered and perm-recorded (0),
+/// perm-closed (7), no-perm and perm-unseen (15), perm-hash and perm-scope (5).
+///
 /// Also no-message of `show <message ID> --json` (exit 2) and no-ask, ask-open of `ask` (docs/reference/machine-codes.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -202,6 +205,20 @@ pub enum Reason {
     LeadAlive,
     /// `reopen`: hc does not answer, so bnt cannot tell whether the lead runs. exit 13
     LeadUnknown,
+    /// `perm answer`: recorded, and the waiting hook gave the answer to the agent. exit 0
+    PermDelivered,
+    /// `perm answer`: recorded; the waiting hook has not taken it yet. exit 0
+    PermRecorded,
+    /// `perm answer`: the prompt does not wait any more (`perm.closed_why` says why). exit 7
+    PermClosed,
+    /// `perm answer`, `show p<N>`: no permission prompt with that ID. exit 15
+    NoPerm,
+    /// `perm answer`: `--hash` is not the hash of the prompt, so the answer is to something else. exit 5
+    PermHash,
+    /// `perm answer`: the prompt cannot be answered for that scope. exit 5
+    PermScope,
+    /// `perm answer --allow`: bnt cannot show the whole tool input, so the user cannot have read it (deny works). exit 15
+    PermUnseen,
     // The words of failures that carry no reason, from the exit code (`Fail::reason`).
     Usage,
     Context,
@@ -253,6 +270,13 @@ impl Reason {
             Reason::NoJob => "no-job",
             Reason::LeadAlive => "lead-alive",
             Reason::LeadUnknown => "lead-unknown",
+            Reason::PermDelivered => "perm-delivered",
+            Reason::PermRecorded => "perm-recorded",
+            Reason::PermClosed => "perm-closed",
+            Reason::NoPerm => "no-perm",
+            Reason::PermHash => "perm-hash",
+            Reason::PermScope => "perm-scope",
+            Reason::PermUnseen => "perm-unseen",
             Reason::Usage => "usage",
             Reason::Context => "context",
             Reason::Guard => "guard",

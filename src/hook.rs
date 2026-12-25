@@ -1,4 +1,4 @@
-//! `bnt hook session-start|stop|watch|pre-tool|ask-answer|user-prompt|stop-failure|notification` (called by Claude Code's hooks;
+//! `bnt hook session-start|stop|watch|pre-tool|ask-answer|user-prompt|stop-failure|notification|permission|tool-done` (called by Claude Code's hooks;
 //! people do not run them), and the internal `bnt hook redeliver` (the redelivery child process).
 //!
 //! The hook rules: the entry catches panics, exits 0 and writes one `incident` line in events (nothing when it cannot).
@@ -32,6 +32,7 @@ use crate::workers;
 
 pub mod hcstatus;
 pub mod limited;
+pub mod permission;
 pub mod prompt;
 
 /// How long stop waits for the ledger lock in all (the hook returns within 100 ms).
@@ -111,6 +112,8 @@ enum Hook {
     UserPrompt,
     StopFailure,
     Notification,
+    Permission,
+    ToolDone,
     Redeliver,
     HeldPr,
 }
@@ -126,6 +129,8 @@ impl Hook {
             names::HOOK_USER_PROMPT => Self::UserPrompt,
             names::HOOK_STOP_FAILURE => Self::StopFailure,
             names::HOOK_NOTIFICATION => Self::Notification,
+            names::HOOK_PERMISSION => Self::Permission,
+            names::HOOK_TOOL_DONE => Self::ToolDone,
             "redeliver" => Self::Redeliver,
             names::HOOK_HELD_PR => Self::HeldPr,
             _ => return None,
@@ -134,7 +139,7 @@ impl Hook {
 
     /// Does one deadline made at the start bound all the lock waits of the run, its failure's incident line too? Yes for
     /// the hooks Claude Code waits for (within 100 ms). The others run longer (the watcher, a redelivery, a held PR, the
-    /// ask answer record), so the incident line of their failure waits [`STOP_BUSY_MS`] from the failure.
+    /// ask answer record, the wait for a permission answer) or beside the agent (tool-done), so the incident line of their failure waits [`STOP_BUSY_MS`] from the failure.
     fn shares_deadline(self) -> bool {
         match self {
             Self::Stop
@@ -142,9 +147,13 @@ impl Hook {
             | Self::UserPrompt
             | Self::StopFailure
             | Self::Notification => true,
-            Self::SessionStart | Self::Watch | Self::AskAnswer | Self::Redeliver | Self::HeldPr => {
-                false
-            }
+            Self::SessionStart
+            | Self::Watch
+            | Self::AskAnswer
+            | Self::Permission
+            | Self::ToolDone
+            | Self::Redeliver
+            | Self::HeldPr => false,
         }
     }
 }
@@ -225,16 +234,20 @@ fn dispatch(
         Some(Hook::Notification) => {
             prompt::record(env, &read_input(), deadline).map(|()| HookOut::silent())
         }
+        Some(Hook::Permission) => permission::wait(env, &read_input()).map(|()| HookOut::silent()),
+        Some(Hook::ToolDone) => permission::tool_done(env).map(|()| HookOut::silent()),
         Some(Hook::Redeliver) => redeliver(env, rest),
         Some(Hook::HeldPr) => held_pr(env),
         None => Err(Fail::usage(
             format!("unknown hook: {name}"),
             format!(
-                "{BIN} hook session-start|stop|watch|pre-tool|{}|{}|{}|{}",
+                "{BIN} hook session-start|stop|watch|pre-tool|{}|{}|{}|{}|{}|{}",
                 names::HOOK_ASK_ANSWER,
                 names::HOOK_USER_PROMPT,
                 names::HOOK_STOP_FAILURE,
-                names::HOOK_NOTIFICATION
+                names::HOOK_NOTIFICATION,
+                names::HOOK_PERMISSION,
+                names::HOOK_TOOL_DONE
             ),
         )),
     }
@@ -310,6 +323,8 @@ fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     let _ = limited::clear(env, input_str(input, "session_id"), deadline);
     // the agent moved on: the permission prompt mark goes (best-effort)
     let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
+    // and its open permission prompts close (best-effort)
+    let _ = permission::turn_ended(env, input_str(input, "session_id"), deadline);
     crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
         return Ok(HookOut::silent());
@@ -774,6 +789,8 @@ fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     let _ = limited::clear(env, input_str(input, "session_id"), deadline);
     // the agent moved on: the permission prompt mark goes (best-effort)
     let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
+    // and its open permission prompts close (best-effort)
+    let _ = permission::turn_ended(env, input_str(input, "session_id"), deadline);
     // The ledger decides whether this is the banto (`context::is_banto_stop`), not the absence of BANTO_ROLE: then
     // measure the context and ask for a handoff memo (src/handoff.rs), have the approval line written
     // (src/apprnotice.rs), and name unrelayed asks (src/askrelay.rs), in one block
@@ -1302,6 +1319,13 @@ impl Watch {
                 // gh can take up to its timeout, so a child reads the PRs and writes the ledger; the change of
                 // data_version brings the result to `check`
                 self.spawn_held_read();
+                // the permission prompts whose hook was killed before it told; `check` below wakes for the message
+                let _ = crate::permnotice::sweep(
+                    &mut self.l,
+                    &self.env,
+                    self.hc_path.as_deref(),
+                    crate::permnotice::Most::PerTerminal,
+                );
             }
             if need {
                 need = false;

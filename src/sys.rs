@@ -1,4 +1,4 @@
-//! Thin OS helpers shared by several modules: whether a pid or a process group is alive, a file's mtime, where an
+//! Thin OS helpers shared by several modules: whether a pid or a process group is alive, when a process started, a file's mtime, where an
 //! outside tool (ps) is, the parents of this process, the flock files under `locks/` (open, try, retry, and remove when nobody holds it), starting
 //! bnt itself as a detached child, starting and stopping a child in its own session, the stop signals of a command that
 //! has a child, and a wait for writes to a file.
@@ -30,6 +30,40 @@ pub fn pid_alive(pid: i64) -> bool {
         Ok(p) if p > 0 => signal0(p),
         _ => false,
     }
+}
+
+/// When the process `pid` started, as a number to compare with one read earlier: the system gives the pid of an ended
+/// process to another one, which started at another time (macOS: microseconds since the epoch; Linux: clock ticks since
+/// the boot). None when no such process runs (also one that ended and is not waited for yet) or it is another user's.
+/// Starts no process, so it is cheap enough for every read.
+#[cfg(target_vendor = "apple")]
+pub fn proc_started(pid: i64) -> Option<i64> {
+    let pid = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)?;
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: an all-zero proc_bsdinfo is valid, and the call writes at most `size` bytes into it
+    let (n, info) = unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let n = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
+        (n, info)
+    };
+    if n != size {
+        return None;
+    }
+    let sec = i64::try_from(info.pbi_start_tvsec).ok()?;
+    sec.checked_mul(1_000_000)?
+        .checked_add(i64::try_from(info.pbi_start_tvusec).ok()?)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+pub fn proc_started(pid: i64) -> Option<i64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // the name of the program (the second field, in parentheses) may hold spaces and parentheses
+    let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+    if matches!(rest.next()?, "Z" | "X") {
+        return None;
+    }
+    // the state was the third field; the start time is the 22nd
+    rest.nth(18)?.parse().ok()
 }
 
 /// Whether anyone is still left in the process group `pgid` (a child started in its own session)
@@ -458,6 +492,29 @@ mod tests {
         // a list read while pids changed may have a ring
         let ring = HashMap::from([(30, (20, None)), (20, (30, None))]);
         assert!(!walk_up(&ring, 30, usize::MAX).to_top);
+    }
+
+    #[test]
+    fn proc_started_tells_a_running_process_from_an_ended_one() {
+        let mut c = Command::new("/bin/cat")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = i64::from(c.id());
+        let started = proc_started(pid);
+        assert!(started.is_some());
+        assert_eq!(proc_started(pid), started);
+        // ended, first not waited for (its pid still answers a signal), then gone
+        c.kill().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while proc_started(pid).is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pid_alive(pid));
+        assert_eq!(proc_started(pid), None);
+        c.wait().unwrap();
+        assert_eq!(proc_started(pid), None);
     }
 
     #[test]

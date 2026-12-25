@@ -93,7 +93,7 @@ fn door(env: &Env) -> Option<PathBuf> {
 
 /// The pid of the agent that called the hook: the one the agent put in the hook's env (`CLAUDE_PID`; no ps), else
 /// [`crate::agent::caller_pid`]. The dev door `BANTO_DEV_CLAUDE_PID` comes first
-fn own_pid(env: &Env) -> Option<u32> {
+pub(super) fn own_pid(env: &Env) -> Option<u32> {
     if env.dev_enabled() && env.banto("DEV_CLAUDE_PID").is_some() {
         return crate::agent::caller_pid(crate::agent::running(env), env);
     }

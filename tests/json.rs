@@ -258,6 +258,8 @@ const STATUS_TOP: &[&str] = &[
     "paused",
     // open ledger asks ([] when none)
     "open_asks",
+    // permission prompts that wait ([] when none)
+    "open_perms",
     // alarms ([] when none)
     // gate waits ([] when none)
     "gate_waits",
@@ -2041,6 +2043,15 @@ fn status_alarms_agent_blocked() {
         .map(|a| a["task"].as_str().unwrap_or("-").to_string())
         .collect();
     assert_eq!(tasks, set(&["-", "b"]), "{v}");
+    // the lead's prompt can be answered on the screen
+    let id = s.open_prompt(
+        &banto_cli::context::Role::Lead,
+        LEAD_TERM,
+        std::process::id(),
+    );
+    let v = status_json(&s);
+    let text = alarm_of(&v, "agent-blocked").unwrap()["text"].to_string();
+    assert!(text.contains(&format!("on the screen (p{id})")), "{text}");
     // the task was discarded (removed_at): its report no longer rings
     s.db()
         .execute(

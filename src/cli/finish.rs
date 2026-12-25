@@ -107,6 +107,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                         .join(",")
                 );
             }
+            crate::perm::clean_or_warn(&mut l);
             for line in maybe {
                 println!("{line}");
             }

@@ -603,6 +603,37 @@ impl Sandbox {
             .collect()
     }
 
+    /// Opens a permission prompt of `role` in `term` that the process `hook` waits on; this test stands for the agent.
+    pub fn open_prompt(&self, role: &banto_cli::context::Role, term: &str, hook: u32) -> i64 {
+        let root = self.root();
+        let mut l = banto_cli::ledger::Ledger::open(&root).unwrap();
+        let now = banto_cli::timefmt::now_ms();
+        let new = banto_cli::perm::New {
+            expires_at: now + 60 * 60 * 1000,
+            job: JOB,
+            role,
+            term,
+            cwd: "/work",
+            session_id: "session-prompt",
+            agent_id: None,
+            agent_pid: Some(std::process::id()),
+            hook_pid: hook,
+            tool: "Bash",
+            input: &serde_json::json!({"command": "ls"}),
+        };
+        l.write_quiet(|tx| banto_cli::perm::open(tx, &root, &new, now))
+            .unwrap()
+    }
+
+    /// A process that stands for a waiting hook. It ends when its stdin closes, so also when the test does.
+    pub fn hook_process() -> std::process::Child {
+        Command::new("/bin/cat")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
     /// Makes the command a call of the screen (only `BANTO_ROLE=ui`) that does not come from below an agent
     /// ([`Sandbox::age_own_agents`]). The tests of the refusal itself (tests/ui_caller.rs) do not use it.
     pub fn as_ui<'a>(&self, c: &'a mut Command) -> &'a mut Command {
@@ -1482,16 +1513,21 @@ pub fn cached_sandbox(name: &str, build: impl FnOnce() -> Sandbox) -> (Sandbox, 
     copy_tree(&tpl.join("s"), &s.dir);
     let old = std::fs::read_to_string(tpl.join("dir")).unwrap();
     // the prepared banto was registered with the pid of the test process that built it, and the banto role checks the
-    // pid too, so point it at this test process (the parent of bnt)
-    s.db()
-        .execute(
-            "UPDATE meta SET value=?2 WHERE key=?1",
-            rusqlite::params![
-                format!("term_pid:{BANTO_TERM}"),
-                std::process::id().to_string()
-            ],
-        )
-        .unwrap();
+    // pid too, so point it at this test process (the parent of bnt), also in the event that recorded it
+    // ([`Sandbox::age_own_agents`] finds it by the pid)
+    let (db, me) = (s.db(), std::process::id());
+    let key = format!("term_pid:{BANTO_TERM}");
+    db.execute(
+        "UPDATE events SET data=json_set(data, '$.pid', ?2) WHERE ev='term'
+           AND json_extract(data, '$.pid')=(SELECT CAST(value AS INTEGER) FROM meta WHERE key=?1)",
+        rusqlite::params![key, me],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE meta SET value=?2 WHERE key=?1",
+        rusqlite::params![key, me.to_string()],
+    )
+    .unwrap();
     (s, old)
 }
 

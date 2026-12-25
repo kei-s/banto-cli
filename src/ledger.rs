@@ -19,7 +19,7 @@ use crate::space;
 use crate::timefmt;
 
 pub const SCHEMA_MAJOR: u32 = 1;
-pub const SCHEMA_MINOR: u32 = 12;
+pub const SCHEMA_MINOR: u32 = 13;
 
 /// How long to wait for the write lock (busy_timeout of [`Ledger::open`]).
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -41,12 +41,28 @@ pub fn schema_version() -> String {
     format!("{SCHEMA_MAJOR}.{SCHEMA_MINOR}")
 }
 
+/// The table of the permission prompts and its index, for [`SCHEMA`] and the step 1.13.
+macro_rules! perms_sql {
+    () => {
+        "CREATE TABLE perms(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  job TEXT NOT NULL, role TEXT NOT NULL, term TEXT NOT NULL, cwd TEXT NOT NULL, session_id TEXT NOT NULL, agent_id TEXT,
+  agent_pid INTEGER, hook_pid INTEGER NOT NULL, hook_started INTEGER NOT NULL,
+  tool TEXT NOT NULL, summary TEXT NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL, rule_key TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('open','allowed','denied','closed')),
+  scope TEXT, rule_id INTEGER, answered_at INTEGER, answered_from TEXT, delivered_at INTEGER, ran_at INTEGER,
+  closed_at INTEGER, closed_why TEXT, deadline_at INTEGER, told_at INTEGER);
+CREATE INDEX perms_unsettled ON perms(id) WHERE delivered_at IS NULL AND closed_at IS NULL;
+"
+    };
+}
+
 /// The form of a new ledger. Three parts of it are neither written nor read by bnt now: the table ops (the steps of an
 /// earlier finish), the table judges (the judges of the retired autopilot) and the column terms.resident. They stay,
 /// because dropping a table or a column changes the form of every ledger (a migration with a backup), and the JSON of
 /// show and status keeps the keys that came from them with fixed values (`ops: []`, `ops_pending: 0`,
 /// `resident: false`) until its next version bump. New code does not write or read them.
-const SCHEMA: &str = r#"
+const SCHEMA: &str = concat!(
+    r#"
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE jobs(
   name TEXT PRIMARY KEY, short TEXT NOT NULL, theme TEXT NOT NULL, project TEXT NOT NULL,
@@ -100,7 +116,9 @@ CREATE TABLE asks(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, job TEXT, ref INT
   woke_at INTEGER, woke_session TEXT, seen_at INTEGER, wakes INTEGER NOT NULL DEFAULT 0, conv TEXT);
 CREATE INDEX events_job_ev ON events(job, ev);
 CREATE INDEX messages_job_kind ON messages(job, kind);
-"#;
+"#,
+    perms_sql!()
+);
 
 /// The minor steps within the same major, one per version; an old ledger runs them in order to reach the current form.
 /// A change that only adds puts a new step at the end. `done` says whether the step is already done (the column or
@@ -263,6 +281,13 @@ INSERT OR IGNORE INTO term_sessions(term, session_id, role, job, at)
         sql: "ALTER TABLE asks ADD COLUMN conv TEXT",
         backup: false,
     },
+    // 1.13: the permission prompts of the agents (src/perm.rs)
+    MinorStep {
+        to: 13,
+        done: |c| has_table(c, names::PERM_TABLE),
+        sql: perms_sql!(),
+        backup: false,
+    },
 ];
 
 fn has_column(c: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
@@ -320,6 +345,7 @@ pub const TABLES: &[&str] = &[
     "judges",
     "backlog",
     names::ASK_TABLE,
+    names::PERM_TABLE,
 ];
 
 pub struct Ledger {

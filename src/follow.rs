@@ -8,7 +8,8 @@
 //! - The write of the WAL comes before its commit can be seen, and the commit itself (in shared memory) gives no event.
 //!   So after a write it looks again every [`SETTLE_STEP_MS`] for [`SETTLE_MS`]
 //! - What the WAL does not tell is checked every [`TICK_MS`]: a wake that was missed, the VERIFY slot queue, dead Agent
-//!   SDK hosts and the lines of `hc events`. A build every [`FULL_MS`] finds the rest (the alarms that begin by time alone)
+//!   SDK hosts, the hooks of permission prompts and the lines of `hc events`. A build every [`FULL_MS`] finds the rest
+//!   (the alarms that begin by time alone)
 //! - A line goes out only when the status differs in something other than the values that move with time ([`stable`])
 //! - It ends by itself: the reader closed the pipe, a signal ([`sys::catch_stop_signals`]), or an [`End`]
 
@@ -29,7 +30,7 @@ use crate::error::Res;
 use crate::hc;
 use crate::ledger::Ledger;
 use crate::workers::Stray;
-use crate::{deliver, jsonout, names, sdk, slotq, sys};
+use crate::{deliver, jsonout, names, perm, sdk, slotq, sys, timefmt};
 
 /// The key that tells the kinds of lines apart.
 pub const STREAM_KEY: &str = "stream";
@@ -322,7 +323,7 @@ pub(crate) fn run(
         if ticked.elapsed() >= times.tick {
             ticked = Instant::now();
             may_ask = true;
-            changed |= owes_ask || outside_changed(l, env, &sent)?;
+            changed |= owes_ask || outside_changed(l, env, only, &sent)?;
             // without a live stream, one `hc ls` a tick tells which terminals ended
             if asks_hc && !live.stream.live() {
                 changed |= deliver::gone_terms(l, env, None, only) != seen.gone;
@@ -379,12 +380,18 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// Whether something that is not in the ledger differs from the status `sent`: the VERIFY slot queue, or an Agent SDK
-/// host that died (it is written as lost here, as status does; our own commit does not change `data_version`).
-fn outside_changed(l: &mut Ledger, env: &Env, sent: &Value) -> Res<bool> {
+/// Whether something that is not in the ledger differs from the status `sent`: the VERIFY slot queue, the permission
+/// prompts that wait (the hook of one ended, or its time ran out), or an Agent SDK host that died (it is written as lost
+/// here, as status does; our own commit does not change `data_version`).
+fn outside_changed(l: &mut Ledger, env: &Env, only: Option<&str>, sent: &Value) -> Res<bool> {
     let mut queue = slotq::status_json(&l.root)?;
     drop_key(&mut queue, "left_ms");
     if queue != sent["verify_queue"] {
+        return Ok(true);
+    }
+    let root = l.root.clone();
+    let perms = l.read(|tx| perm::open_json(tx, &root, only, timefmt::now_ms()))?;
+    if perms != sent["open_perms"] {
         return Ok(true);
     }
     let before = l.conn.total_changes();

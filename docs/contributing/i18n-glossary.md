@@ -101,6 +101,21 @@ job. Since jobs are called jobs, "request" has only this one meaning.
 
 The message kinds are: question, info, final, answer, request, stop, report, rework.
 
+### Permission prompt
+
+The question of an agent's own permission system ("may I run this?"), not an ask of the banto and not an approval.
+
+| | |
+|---|---|
+| Do not use | approval, ask (for this) |
+| Code identifiers | `Perm`, `perm`, `perms`; `names::PERM_*` |
+| Stored values | IDs `p<N>`; states `open`, `allowed`, `denied`, `closed`; events `perm-open`, `perm-answer`, `perm-done`, `perm-close`, `perm-tell`; reasons `perm-*`, `no-perm` |
+| Ledger tables and columns | table `perms`; index `perms_unsettled` |
+| JSON keys | `open_perms`, `perms`, `perm` |
+| Screen words | permission prompt |
+| Config | `[permission] ui` (`BANTO_PERMISSION_UI`) |
+| Files and modules | `src/perm.rs`, `src/cli/perm.rs`, `src/hook/permission.rs`, `tests/perm.rs`, `tests/perm_hook.rs`; state folder `perms/`; hooks `permission`, `tool-done` |
+
 ### Decision
 
 | | |

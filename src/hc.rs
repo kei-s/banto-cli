@@ -527,8 +527,25 @@ pub fn get_state(path: &Path, term: &str, agent: Option<u32>) -> Option<(Peer, A
     get_state_within(path, term, agent, GET_TIMEOUT)
 }
 
-/// [`get_peer`] with the wait passed in (unit tests use it; production uses [`GET_TIMEOUT`]).
-fn get_peer_within(path: &Path, term: &str, agent: Option<u32>, timeout: Duration) -> Option<Peer> {
+/// Whether the terminal waits for a permission: blocked, and not on a question of the agent. False when hc does not
+/// answer.
+pub fn waits_for_permission(path: &Path, term: &str, agent: Option<u32>) -> bool {
+    call(path, &["get", term, "--json"], GET_TIMEOUT)
+        .ok()
+        .filter(|c| c.code == Some(0))
+        .and_then(|c| c.json())
+        .is_some_and(|v| {
+            peer_of_terminal(&v, agent) == Peer::Blocked && v["status"]["kind"] != "question"
+        })
+}
+
+/// [`get_peer`] with the wait passed in (for a caller that has less time than [`GET_TIMEOUT`]).
+pub fn get_peer_within(
+    path: &Path,
+    term: &str,
+    agent: Option<u32>,
+    timeout: Duration,
+) -> Option<Peer> {
     get_state_within(path, term, agent, timeout).map(|(p, _)| p)
 }
 

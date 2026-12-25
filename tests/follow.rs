@@ -15,9 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use banto_cli::names;
+use banto_cli::context::Role;
+use banto_cli::ledger::Ledger;
 use banto_cli::sys::group_alive;
 use banto_cli::timefmt::now_ms;
+use banto_cli::{names, perm};
 use common::*;
 use serde_json::{Value, json};
 
@@ -309,6 +311,53 @@ fn the_slot_queue_and_a_dead_host_give_a_line() {
     let v = f.status(|v| conv(v)["state"] != "idle");
     assert_eq!(conv(&v)["state"], "lost", "{v}");
     assert!(alarm(&v, "sdk-lost").is_some(), "{v}");
+}
+
+/// A permission prompt gives a line when it appears and when its hook ends, which writes nothing; a prompt that waits
+/// gives none in between
+#[test]
+fn a_permission_prompt_gives_a_line_when_it_comes_and_goes() {
+    let s = Sandbox::seeded();
+    let mut hook = Command::new("/bin/cat")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let times = [
+        (names::FOLLOW_TICK_MS_VAR, 50),
+        (names::FOLLOW_HEARTBEAT_MS_VAR, 300),
+    ];
+    let f = Follow::start(&mut ui(&s), &["--no-hc"], &times);
+    assert_eq!(f.line()["open_perms"], json!([]));
+    let new = perm::New {
+        expires_at: now_ms() + 60 * MIN_MS,
+        job: JOB,
+        role: &Role::Lead,
+        term: LEAD_TERM,
+        cwd: "/work",
+        session_id: SID,
+        agent_id: None,
+        agent_pid: None,
+        hook_pid: hook.id(),
+        tool: "Bash",
+        input: &json!({"command": "ls"}),
+    };
+    let root = s.root();
+    Ledger::open(&root)
+        .unwrap()
+        .write_quiet(|tx| perm::open(tx, &root, &new, now_ms()))
+        .unwrap();
+    let v = f.status(|v| v["open_perms"] != json!([]));
+    assert_eq!(v["open_perms"][0]["summary"], "Bash: ls", "{v}");
+    // many ticks pass before the second heartbeat
+    for _ in 0..2 {
+        let v = f.line();
+        assert_eq!(v["stream"], "heartbeat", "{v}");
+    }
+    drop(hook.stdin.take());
+    hook.wait().unwrap();
+    let v = f.status(|_| true);
+    assert_eq!(v["open_perms"], json!([]), "{v}");
 }
 
 /// The writes of a burst are put together, and the last state goes out

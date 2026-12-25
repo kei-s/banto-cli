@@ -12,6 +12,22 @@ The keys, their meaning and their defaults are not copied here:
 - `bnt help ask-rules` (the always-ask kinds that `[ask]` can remove)
 - `bnt doctor` (the values it read, and NG with a line number for an unknown key)
 
+## Permission prompts
+
+`[permission] ui` (`BANTO_PERMISSION_UI`; true or false, default false) says whether the user may answer the permission
+prompts of leads, workers and reviewers on the screen (the `ui` role) too. With false they are answered only in the
+terminal. With true the terminal still shows the prompt, and the first answer counts. It works for roles on Claude Code in
+a terminal.
+
+To turn it on, write `ui = true` under `[permission]` in the config file. No agent has to be started again: the hook reads
+the key at each prompt (an agent that ran before a `bnt` with this hook was installed has to be). To turn it off, write `ui = false`. The prompts that wait then leave the screen (`open_perms`) within
+about a second and stay in their terminals; the banto is told once of each one that it was not told of.
+
+While a prompt can be answered on the screen, the banto is told of it only when nobody looks or answers: after 6 seconds
+when the screen has not read status for 30 seconds, else after 5 minutes (30 seconds when the prompt has a countdown). The
+lead's `bnt wait` and `bnt land` do not return for it. Why:
+[decision record](../decisions/20261213-answer-permission-from-screen.md).
+
 ## The agent
 
 `[agent]` says what the roles run on:
