@@ -45,6 +45,18 @@ impl Repo {
         h
     }
 
+    /// Record an integration verify at `head` that ended with rc 0 but ran with uncommitted changes (not a pass)
+    fn verify_integration_dirty(&self, head: &str) {
+        self.s
+            .db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'lead', 'note',
+                   json_object('op', 'verify-done', 'task', '_integration', 'rc', 0, 'head', ?3, 'dirty', 1))",
+                rusqlite::params![banto_cli::timefmt::now_ms(), JOB, head],
+            )
+            .unwrap();
+    }
+
     fn base_head(&self) -> String {
         self.git(&self.repo(), &["rev-parse", "refs/heads/main"])
     }
@@ -628,6 +640,18 @@ fn merge_to_base_without_ask_needs_no_approval() {
     r.verify_integration();
     r.bnt(&["merge", "--to-base"]).ok();
     assert_ne!(r.base_head(), before);
+}
+
+/// With main-merge removed, the integration verify is the only gate: a run with uncommitted changes does not pass it
+#[test]
+fn merge_to_base_without_ask_refuses_a_dirty_verify() {
+    let r = Repo::local();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.merged_task("t1");
+    let before = r.base_head();
+    r.verify_integration_dirty(&r.git(&r.repo(), &["rev-parse", INT]));
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    assert_eq!(r.base_head(), before);
 }
 
 /// It refuses when the integration verify has not passed, or when the integration changed after the approval (the approval is tied to the checked integration head)
@@ -2398,14 +2422,80 @@ fn automerge_refuses_approval_before_any_pr() {
     assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
 }
 
+/// With main-merge removed from the always-ask list, the integration verify stands in for the approval: at a PR head it
+/// has not passed at (a run with uncommitted changes is no pass), nothing is turned on or merged, on either path
 #[test]
-fn automerge_without_ask_uses_current_head() {
+fn automerge_without_ask_refuses_unverified_head() {
+    for allows_auto in [false, true] {
+        let r = Repo::new();
+        r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+        r.with_pr();
+        r.gh_ready();
+        let head = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+        if !allows_auto {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+            set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        }
+        r.verify_integration_dirty(&head);
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(o.stderr.contains(&head[..10]), "{}", o.stderr);
+        assert!(o.stderr.contains("verify --integration"), "{}", o.stderr);
+        assert!(
+            !r.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+            "{:?}",
+            r.gh_calls()
+        );
+        assert_eq!(r.job_col("pr_head"), None);
+    }
+}
+
+#[test]
+fn automerge_without_ask_uses_verified_head() {
     let r = Repo::new();
     r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
     r.with_pr();
     r.gh_ready();
+    let head = r.verify_integration();
     r.bnt(&["automerge", "enable"]).ok();
-    assert!(r.job_col("pr_head").is_some());
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+}
+
+/// A pass at an older head does not count for a head pushed to the PR after it, and an approval in the ledger does not
+/// replace the check. When the PR head is not the integration head either, the fix is bnt sync
+#[test]
+fn automerge_without_ask_refuses_head_pushed_after_the_verify() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.with_pr();
+    r.gh_ready();
+    let old = r.verify_integration();
+    r.merged_task("t2");
+    let body = r.s.dir.join("pr-body.md").display().to_string();
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .ok();
+    let pushed = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+    assert_ne!(pushed, old);
+    r.pr_json(&pushed);
+    r.approve("merge");
+    let refused = |fix: &str| {
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(o.stderr.contains(&pushed[..10]), "{}", o.stderr);
+        assert!(o.stderr.contains(fix), "{}", o.stderr);
+        assert!(
+            !r.gh_calls().iter().any(|c| c.starts_with("pr merge")),
+            "{:?}",
+            r.gh_calls()
+        );
+        assert_eq!(r.job_col("pr_head"), None);
+    };
+    refused("verify --integration");
+    r.merged_task("t3");
+    refused("bnt sync");
 }
 
 #[test]

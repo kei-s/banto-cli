@@ -131,6 +131,7 @@ Approval ApprovalAllPrNone pass
 Approval ApprovalAllPrPr pass
 Approval ApprovalAllPrMerge pass
 Approval ApprovalQuestions pass
+Approval ApprovalNoAsk pass
 Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
 Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
 Approval ApprovalNoCarryCheck invariant:MergeBoundToHead
@@ -154,6 +155,7 @@ Approval ApprovalAllowSkipsChecks invariant:AllowKeepsOtherChecks
 Approval ApprovalRetryNoReread invariant:NoOutsideOpWithoutApproval
 Approval ApprovalRetryNoRecheck invariant:DelegatedCarryInScope
 Approval ApprovalPermApproves invariant:PermIsNoApproval
+Approval ApprovalNoAskUnverified invariant:UnaskedMergeIsVerified
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
