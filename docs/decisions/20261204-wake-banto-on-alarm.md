@@ -1,3 +1,5 @@
+Superseded by 20261226-rewake-on-repeated-error.md (only when `agent-limited` wakes again and when its mark is dropped; the rest stays)
+
 # Alarms wake the banto once while they stay
 
 Date: 2026-12-04. PR: #92
