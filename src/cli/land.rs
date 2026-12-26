@@ -17,6 +17,8 @@
 //!   the serial path (automerge enable) go on; conflict, failed required checks, closed, auto-merge off and new reviews or
 //!   comments stop. With auto-merge on it reads the PR once and does not wait: nothing changed stops with `hold` (the
 //!   lead hands the wait over with `bnt finish hold`, which closes the lead's terminal and frees its slot)
+//! - A merge step that a reader of the JSON version holds ([`Reason::Readers`]) stops with `readers`; land does not poll
+//!   the reader
 //! - It stops with `Stopped: <why>` (exit 17) where the lead must decide, and with `Not yet: ` (exit 16) at its limit
 
 use std::path::{Path, PathBuf};
@@ -32,7 +34,6 @@ use crate::guide::{self, Act, Next, Reports, Step};
 use crate::ledger::Ledger;
 use crate::message::MessageKind;
 use crate::names::{self, BIN, NEXT_MARK, NOT_YET_MARK, RAN_MARK, STOPPED_MARK, land_why};
-use crate::readers::{Outcome, ReaderResult};
 use crate::records;
 use crate::slotq;
 use crate::sync;
@@ -304,12 +305,17 @@ impl Land<'_> {
                 Act::Integrate { local } => return self.integrate(l, local),
                 Act::Enable => {
                     came = None;
-                    self.enable(l)?;
+                    if let Some(end) = self.enable(l)? {
+                        return Ok(end);
+                    }
                     did = Some(Act::Enable);
                 }
                 Act::ToBase => {
                     came = None;
-                    let o = flow::merge_to_base(l, self.env, &self.ctx)?;
+                    let o = match flow::merge_to_base(l, self.env, &self.ctx) {
+                        Ok(o) => o,
+                        Err(f) => return held_by_readers(f),
+                    };
                     let what = match (&o.merge, o.already) {
                         (Some(m), false) => format!("merge commit {}", flow::short(m)),
                         _ => format!("already in {}", o.base),
@@ -652,9 +658,13 @@ impl Land<'_> {
         Ok(None)
     }
 
-    /// `bnt automerge enable` (its gates: the merge approval and the approved head).
-    fn enable(&mut self, l: &mut Ledger) -> Res<()> {
-        let o = flow::automerge_enable(l, self.env, &self.ctx, None)?;
+    /// `bnt automerge enable` (its gates: the merge approval, the approved head and the checks right before a merge).
+    /// Some(End) when a reader of the JSON version holds it.
+    fn enable(&mut self, l: &mut Ledger) -> Res<Option<End>> {
+        let o = match flow::automerge_enable(l, self.env, &self.ctx, None) {
+            Ok(o) => o,
+            Err(f) => return held_by_readers(f).map(Some),
+        };
         self.log_line(&o.line);
         let what = match (&o.way, o.merged) {
             (flow::Way::Auto, _) => format!(
@@ -677,7 +687,7 @@ impl Land<'_> {
             ),
         };
         self.ran(&format!("{BIN} automerge enable ({what})"));
-        Ok(())
+        Ok(None)
     }
 
     /// A change of the PR that is not a wait: behind runs sync, mergeable on the serial path runs automerge enable (None:
@@ -686,10 +696,7 @@ impl Land<'_> {
         let stop = |why, msg: &str| Ok(Some(End::Stop(Stop::new(why, msg))));
         match c {
             PrChange::Behind => self.sync(l),
-            PrChange::Ready => {
-                self.enable(l)?;
-                Ok(None)
-            }
+            PrChange::Ready => self.enable(l),
             PrChange::Dirty => stop(
                 land_why::PR_CONFLICT,
                 "the PR conflicts with the base (DIRTY)",
@@ -745,7 +752,7 @@ impl Land<'_> {
         )
     }
 
-    /// Everything merged: the integration verify, the readers, then (with a remote) sync and the PR, then the draft.
+    /// Everything merged: the integration verify, then (with a remote) sync and the PR, then the draft.
     fn integrate(&mut self, l: &mut Ledger, local: bool) -> Res<End> {
         if let Some(end) = self.verify(l, INTEGRATION)? {
             return Ok(end);
@@ -758,9 +765,6 @@ impl Land<'_> {
             .is_some_and(verify::Done::passed)
         {
             return self.integration_failed(l, "the integration verify failed");
-        }
-        if let Some(s) = self.readers(l)? {
-            return Ok(End::Stop(s));
         }
         // no remote: no sync or PR (bnt merge --to-base after the approval)
         if local {
@@ -797,38 +801,6 @@ impl Land<'_> {
         Ok(End::Stop(s))
     }
 
-    /// The readers of the JSON version at the integration head: Some(Stop) when one does not read the new version, or
-    /// when it cannot be compared (the final refuses the first until the lead updates the reader or gives a reason; the
-    /// lead must see the second). None when there are no readers, the version did not change, or all read it.
-    fn readers(&self, l: &mut Ledger) -> Res<Option<Stop>> {
-        let job = &self.job;
-        let r = l.read(|tx| records::must_job_full(tx, job))?;
-        let cfg = Config::load(self.env);
-        let readers = cfg.contract_readers(&r.project);
-        if readers.is_empty() {
-            return Ok(None);
-        }
-        let o = match flow::integration_wt(&self.root, &r, false) {
-            Err(f) => Outcome::Unknown(format!("no integration worktree: {}", f.msg)),
-            Ok(iwt) => match workers::tree_state(&iwt) {
-                None => Outcome::Unknown(format!("cannot read the head of {}", iwt.display())),
-                Some((head, _)) => {
-                    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-                    crate::readers::check(self.env, readers, &iwt, base, &head)
-                }
-            },
-        };
-        let msg = match &o {
-            Outcome::Quiet => return Ok(None),
-            Outcome::Checked(c) if !c.results.iter().any(ReaderResult::failing) => return Ok(None),
-            Outcome::Checked(_) => "a reader of the JSON version does not read the new version",
-            Outcome::Unknown(_) => "the readers of the JSON version cannot be compared",
-        };
-        let mut s = Stop::new(land_why::READERS, msg);
-        s.lines = crate::readers::summary_lines(&o);
-        Ok(Some(s))
-    }
-
     /// `bnt sync` with no wait for its VERIFY: land watches the VERIFY child and the messages, then runs sync again (it
     /// pushes or finds it caught up). None when it ended.
     fn sync(&mut self, l: &mut Ledger) -> Res<Option<End>> {
@@ -858,6 +830,9 @@ impl Land<'_> {
                     let mut s = Stop::new(land_why::SYNC_CONFLICT, f.msg);
                     s.next = Some(f.fix);
                     return Ok(Some(End::Stop(s)));
+                }
+                Err(f) if f.reason == Some(Reason::Readers) => {
+                    return held_by_readers(f).map(Some);
                 }
                 Err(f) => f,
             };
@@ -927,6 +902,11 @@ impl Land<'_> {
                 verify::log_path(&self.root, &job, INTEGRATION).display()
             ));
         }
+        let readers = crate::readers::final_lines(&crate::readers::check_job(
+            self.env,
+            &Config::load(self.env),
+            &r,
+        ));
         out.push("Tasks:".into());
         let tasks = l.read(|tx| records::list_tasks(tx, &job))?;
         for t in &tasks {
@@ -980,6 +960,10 @@ impl Land<'_> {
             if let Some(line) = l.read(|tx| check_item(tx, &job, task))? {
                 out.push(line);
             }
+        }
+        if let Some((head, items)) = readers.split_first() {
+            out.push(format!("- {head}"));
+            out.extend(items.iter().map(|x| format!("  {x}")));
         }
         out.push(crate::decisions::HISTORY_HEAD.into());
         if let Some(id) = l.read(|tx| last_answer_to_lead(tx, &job))? {
@@ -1203,6 +1187,22 @@ impl Land<'_> {
         }
         res
     }
+}
+
+/// The stop of a merge step that a reader of the JSON version holds ([`Reason::Readers`]); any other failure stays one.
+fn held_by_readers(f: Fail) -> Res<End> {
+    if f.reason != Some(Reason::Readers) {
+        return Err(f);
+    }
+    let mut lines = f.msg.lines().map(str::to_string);
+    let mut s = Stop::new(land_why::READERS, lines.next().unwrap_or_default());
+    s.lines = lines.collect();
+    s.next = Some(format!(
+        "ask the banto with cat question.md | {BIN} post question to have each reader above updated by a job in its repository. After the answer, {} (the merge approval stays valid)",
+        wait::bg_form(names::LAND_CMD)
+    ));
+    s.then = Then::Next;
+    Ok(End::Stop(s))
 }
 
 /// The stop before the PR when no `--title` and `--file` were given: the title and body follow the target repository's

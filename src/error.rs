@@ -185,6 +185,9 @@ pub enum Reason {
     SyncConflict,
     /// `bnt merge <task>`: merging the task into the integration branch conflicted (exit 13; it was aborted).
     MergeConflict,
+    /// `bnt automerge enable`, `bnt sync`, `bnt merge --to-base`: a reader of the JSON version does not read the new
+    /// version, so the merge waits (exit 16)
+    Readers,
     /// `post answer --approve`: no approval route was found (no button answer naming the job, or the `--said` words are
     /// not the user's words or do not name the job). exit 15
     NoApprovalPath,
@@ -261,6 +264,7 @@ impl Reason {
             Reason::AskOpen => "ask-open",
             Reason::SyncConflict => "sync-conflict",
             Reason::MergeConflict => "merge-conflict",
+            Reason::Readers => "readers",
             Reason::NoApprovalPath => "no-approval-path",
             Reason::OutsideDelegation => "outside-delegation",
             Reason::UiGrant => "ui-grant",

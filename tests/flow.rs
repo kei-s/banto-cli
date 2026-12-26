@@ -2498,6 +2498,270 @@ fn automerge_without_ask_refuses_head_pushed_after_the_verify() {
     refused("bnt sync");
 }
 
+/// Auto-merge is on at a verified head and the PR head moves to an unverified one outside bnt: the refusal turns
+/// auto-merge off, since nothing allowed the new head
+#[test]
+fn automerge_without_ask_turns_off_when_the_head_moved_to_an_unverified_one() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    r.bnt(&["automerge", "enable"]).ok();
+    r.pr_json("1234567890abcdef1234567890abcdef12345678");
+    let o = r.bnt(&["automerge", "enable"]);
+    o.fails(5);
+    assert!(o.stderr.contains("was disabled"), "{}", o.stderr);
+    let off = r
+        .gh_calls()
+        .iter()
+        .filter(|c| *c == "pr merge 7 --disable-auto")
+        .count();
+    assert_eq!(off, 1, "{:?}", r.gh_calls());
+    assert_eq!(r.job_col("pr_head"), None);
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "disable", "{ev}");
+    assert_eq!(ev["why"], "unverified-head", "{ev}");
+}
+
+// ---------------------------------------------------------------- the checks right before a merge
+
+impl Repo {
+    /// The reader `screen` of the job's project in the config, at version 2 (`more`: the rest of the config)
+    fn reader_config(&self, more: &str) {
+        self.set_reader("2");
+        self.s.write_config(&format!(
+            "schema = 1\n{more}\n[projects.demo]\ncontract_readers = [\n  {{ name = \"screen\", repo = \"{}\", file = \"version.go\", pattern = \"const JSONVersion = {{v}}\" }},\n]\n",
+            self.dir().join("reader").display()
+        ));
+        self.s
+            .db()
+            .execute("UPDATE jobs SET project='demo' WHERE name=?1", [JOB])
+            .unwrap();
+    }
+
+    fn set_reader(&self, v: &str) {
+        let d = self.dir().join("reader");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("version.go"), format!("const JSONVersion = {v}\n")).unwrap();
+    }
+
+    /// The line that names the reader, its file and `what` it reads
+    fn reader_line(&self, what: &str) -> String {
+        let file = self.dir().join("reader/version.go");
+        format!("- screen ({}): {what}", file.display())
+    }
+
+    /// A merged task that brings the JSON version 3 (main has no version file)
+    fn raise_json_version(&self) {
+        self.wt_file_task("t1", "src/jsonout.rs", "pub const JSON_VERSION: i64 = 3;\n");
+    }
+
+    /// A merged task with `text` in `file`, whose folder may be new
+    fn wt_file_task(&self, task: &str, file: &str, text: &str) {
+        let h = self.task(task, "note.txt", "x\n");
+        let wt = self.wt(task);
+        let path = wt.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        self.git(&wt, &["add", "."]);
+        self.git(&wt, &["commit", "-q", "-m", "change"]);
+        let head = self.git(&wt, &["rev-parse", "HEAD"]);
+        assert_ne!(head, h);
+        self.verified(task, 0, &head);
+        self.bnt(&["merge", task]).ok();
+    }
+
+    /// The PR of the merged tasks, approved with `--approve merge`; its head
+    fn approved_pr(&self) -> String {
+        let body = self.s.dir.join("pr-body.md");
+        std::fs::write(&body, "## Summary\ntest\n").unwrap();
+        self.approve("pr");
+        self.bnt(&[
+            "pr",
+            "create",
+            "--title",
+            "Title",
+            "--file",
+            &body.display().to_string(),
+        ])
+        .ok();
+        self.gh_ready();
+        self.approve("merge");
+        self.git(&self.repo(), &["rev-parse", INT])
+    }
+
+    fn refusals(&self) -> i64 {
+        self.s
+            .db()
+            .query_row(
+                "SELECT count(*) FROM events WHERE job=?1 AND ev='automerge' AND json_extract(data, '$.op')='refuse'",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap()
+    }
+}
+
+fn assert_no_merge_call(r: &Repo) {
+    let calls = r.gh_calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("pr merge")),
+        "{calls:?}"
+    );
+}
+
+/// A reader of the JSON version is behind, or its file cannot be read: the merge waits (exit 16) with the approval still
+/// valid, on the auto-merge and the serial path. Once the reader is updated, the same command goes on at the same head
+#[test]
+fn automerge_waits_until_the_reader_reads_the_new_version() {
+    for serial in [false, true] {
+        let r = Repo::new();
+        r.reader_config("");
+        r.raise_json_version();
+        let head = r.approved_pr();
+        if serial {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+            set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        }
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(16);
+        assert!(
+            o.stderr.contains(&r.reader_line("reads 2, not 3")),
+            "{}",
+            o.stderr
+        );
+        assert!(o.stderr.contains("post question"), "{}", o.stderr);
+        std::fs::remove_file(r.dir().join("reader/version.go")).unwrap();
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(16);
+        assert!(
+            o.stderr.contains(&r.reader_line("unreadable")),
+            "{}",
+            o.stderr
+        );
+        assert_no_merge_call(&r);
+        assert_eq!(r.job_col("pr_head"), None);
+        assert_eq!(r.refusals(), 0);
+        r.set_reader("3");
+        r.bnt(&["automerge", "enable"]).ok();
+        let auto = if serial { "" } else { "--auto " };
+        assert!(
+            r.gh_calls().contains(&format!(
+                "pr merge 7 {auto}--match-head-commit {head} --squash"
+            )),
+            "{:?}",
+            r.gh_calls()
+        );
+    }
+}
+
+/// Without the ask, the readers still hold the merge, and an auto-merge that is on goes off
+#[test]
+fn automerge_without_ask_waits_for_the_reader_and_turns_off() {
+    let r = Repo::new();
+    r.reader_config("[ask]\nremove = [\"main-merge\"]\n");
+    r.raise_json_version();
+    r.set_reader("3");
+    r.approved_pr();
+    r.verify_integration();
+    r.bnt(&["automerge", "enable"]).ok();
+    r.set_reader("2");
+    r.bnt(&["automerge", "enable"]).fails(16);
+    assert!(
+        r.gh_calls()
+            .contains(&"pr merge 7 --disable-auto".to_string()),
+        "{:?}",
+        r.gh_calls()
+    );
+    assert_eq!(r.job_col("pr_head"), None);
+    assert_eq!(r.last_automerge()["why"], "readers");
+}
+
+/// When git cannot tell the versions (the base is not a ref), the merge goes on with a warning
+#[test]
+fn automerge_goes_on_with_a_warning_when_the_versions_cannot_be_compared() {
+    let r = Repo::new();
+    r.reader_config("");
+    r.raise_json_version();
+    r.approved_pr();
+    r.s.db()
+        .execute("UPDATE jobs SET base='no-such-base' WHERE name=?1", [JOB])
+        .unwrap();
+    let o = r.bnt(&["automerge", "enable"]);
+    o.ok();
+    assert!(
+        o.stderr.contains("Warning: readers: cannot compare"),
+        "{}",
+        o.stderr
+    );
+}
+
+/// merge --to-base waits for the reader too, and goes on with the same approval once it is updated
+#[test]
+fn merge_to_base_waits_until_the_reader_reads_the_new_version() {
+    let r = Repo::local();
+    r.reader_config("");
+    r.raise_json_version();
+    r.verify_integration();
+    r.approve("merge");
+    let before = r.base_head();
+    let o = r.bnt(&["merge", "--to-base"]);
+    o.fails(16);
+    assert!(
+        o.stderr.contains(&r.reader_line("reads 2, not 3")),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(r.base_head(), before);
+    r.set_reader("3");
+    r.bnt(&["merge", "--to-base"]).ok();
+    assert_ne!(r.base_head(), before);
+}
+
+/// A new feature that the config does not reach, with no decision posted: refused (exit 5). A decision that names it, in
+/// a final the lead posted, lets the same command through; one the lead withdrew does not
+#[test]
+fn automerge_refuses_an_unreached_feature_without_a_posted_decision() {
+    let r = Repo::new();
+    r.wt_file_task(
+        "t1",
+        names::REACH_TABLE_FILE,
+        "pub const FEATURES: &[Feature] = &[\n    Feature {\n        id: \"new-thing\",\n        name: \"new thing\",\n        flag: false,\n        need: \"[new] on = true\",\n    },\n];\n",
+    );
+    r.approved_pr();
+    let post = |kind: &str| {
+        r.s.insert_message(
+            kind,
+            "lead",
+            "banto",
+            "## Decision 1: new thing\n- Decide: whether to set [new] on = true to use new thing in production\n- Options: set it / leave it off\n- Recommend: leave it off\n- Why: a trial comes first\n- If not chosen: it stays off\n- Approval: none\n\n## Work\n- a thing\n\n## Checks\n- the tests\n\n## History\nnone\n",
+        )
+    };
+    let refused = || {
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(
+            o.stderr.contains("new thing") && o.stderr.contains("post question"),
+            "{}",
+            o.stderr
+        );
+        assert_no_merge_call(&r);
+    };
+    refused();
+    let id = post("question");
+    r.s.db()
+        .execute("UPDATE messages SET superseded=1 WHERE id=?1", [id])
+        .unwrap();
+    refused();
+    post("final");
+    r.bnt(&["automerge", "enable"]).ok();
+    assert!(r.job_col("pr_head").is_some());
+}
+
 #[test]
 fn automerge_needs_pr() {
     let r = Repo::new();
@@ -4692,36 +4956,63 @@ fn land_returns_at_once_while_a_delivery_pushes() {
     assert_eq!(read_at(&r, id), None);
 }
 
-/// The readers of the JSON version cannot be compared (the base of the job is not a ref): land stops before sync and
-/// the PR, and shows why
+/// `bnt land` with a reader behind: before the approval it ends with the draft, which has the reader's line; after it, the
+/// merge step stops with `readers`, on the PR path and with merge --to-base
 #[test]
-fn land_stops_when_the_readers_cannot_be_compared() {
-    let r = Repo::new();
-    r.s.write_config(&format!(
-        "schema = 1\n[ask]\nremove = [\"pr-create\"]\n\n[projects.demo]\ncontract_readers = [\n  {{ name = \"screen\", repo = \"{}\", file = \"version.go\", pattern = \"const JSONVersion = {{v}}\" }},\n]\n",
-        r.dir().join("no-reader").display()
-    ));
-    r.merged_task("t1");
-    r.s.db()
-        .execute(
-            "UPDATE jobs SET project='demo', base='no-such-base' WHERE name=?1",
-            [JOB],
-        )
-        .unwrap();
-    let o = run(&mut land(&r, &["--timeout", "90"]), None);
-    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
-    assert!(
-        o.stdout.lines().any(|x| x == "Stopped: readers"),
-        "{}",
-        o.stdout
-    );
-    assert!(o.stdout.contains("Readers: cannot compare"), "{}", o.stdout);
-    assert!(
-        !r.gh_calls().iter().any(|c| c.starts_with("pr create")),
-        "{:?}",
-        r.gh_calls()
-    );
-    assert_eq!(r.job_col("pr_url"), None);
+fn land_stops_at_the_merge_while_a_reader_is_behind() {
+    for local in [false, true] {
+        let r = if local { Repo::local() } else { Repo::new() };
+        r.reader_config("[ask]\nremove = [\"pr-create\"]\n");
+        r.raise_json_version();
+        r.gh_ready();
+        let body = r.s.dir.join("pr-body.md");
+        std::fs::write(&body, "## Summary\ntest\n").unwrap();
+        let args = [
+            "--timeout",
+            "90",
+            "--title",
+            "Title",
+            "--file",
+            &body.display().to_string(),
+        ];
+        let o = run(&mut land_pr(&r, &args), None);
+        assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+        assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+        assert!(o.stdout.contains(&r.reader_line("reads 2")), "{}", o.stdout);
+        let head = r.git(&r.repo(), &["rev-parse", INT]);
+        r.approve_at("merge", &head);
+        read_all(&r);
+        let before = r.base_head();
+        let o = run(&mut land_pr(&r, &args), None);
+        assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+        assert!(
+            o.stdout.lines().any(|x| x == "Stopped: readers"),
+            "{}",
+            o.stdout
+        );
+        assert!(o.stdout.contains(&r.reader_line("reads 2")), "{}", o.stdout);
+        let next = o
+            .stdout
+            .lines()
+            .find(|l| l.starts_with(names::NEXT_MARK))
+            .unwrap_or_default();
+        assert!(
+            next.contains("post question") && next.contains(names::LAND_CMD),
+            "{}",
+            o.stdout
+        );
+        assert_no_merge_call(&r);
+        assert_eq!(r.base_head(), before);
+        // the reader is updated: the same land goes on with the same approval
+        r.set_reader("3");
+        read_all(&r);
+        run(&mut land_pr(&r, &args), None);
+        if local {
+            assert_ne!(r.base_head(), before);
+        } else {
+            assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+        }
+    }
 }
 
 /// `bnt land` that reads the PR every 50 ms (`wait --pr` and the PR wait of land)

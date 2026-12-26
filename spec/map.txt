@@ -64,6 +64,7 @@ src/flow.rs spec/Approval.qnt
 src/sync.rs spec/Approval.qnt
 src/cli/selfinstall.rs spec/Approval.qnt
 src/cli/land.rs spec/Approval.qnt
+src/readers.rs spec/Approval.qnt
 
 # The banto's handoff to a new conversation
 src/handoff.rs spec/Handoff.qnt

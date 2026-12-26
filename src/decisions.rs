@@ -22,8 +22,8 @@
 //! … (required for final, optional for question; after the decisions)
 //! ```
 //!
-//! Optional `## Readers` and `## Next candidates` go between `## Checks` and `## History`. [`sections`] reads the
-//! list sections for `show <message ID> --json`.
+//! An optional `## Next candidates` goes between `## Checks` and `## History`. [`sections`] reads the list sections for
+//! `show <message ID> --json`.
 //!
 //! The Japanese words are read the same way (`## 判断点 N: 題`, `## 経緯・試験詳細`, `- 決めること:`, `- 選択肢:`,
 //! `- 推奨:`, `- 理由:`, `- 選ばない場合:`, `- 要る承認:`, `- 戻し方:`, `- 未確認:`, `なし` for none). The decisions JSON in the ledger does not
@@ -40,7 +40,7 @@ pub const HISTORY_HEAD: &str = "## History";
 pub const MAX_OPTIONS: usize = 3;
 
 /// The fix for the format, in one line.
-pub const FORMAT_FIX: &str = "Format: under \"## Decision N: title\" write \"- Decide:\", \"- Options: A / B\", \"- Recommend:\", \"- Why:\" and \"- If not chosen:\" (optionally \"- Approval: merge, install\" when an approval is needed, \"- Approval: none\" when not, \"- Undo:\" and \"- Unverified:\"), then \"## Work\" and \"## Checks\" (each a list of \"- \" items; required for final), optional \"## Readers\" and \"## Next candidates\", and end with \"## History\"";
+pub const FORMAT_FIX: &str = "Format: under \"## Decision N: title\" write \"- Decide:\", \"- Options: A / B\", \"- Recommend:\", \"- Why:\" and \"- If not chosen:\" (optionally \"- Approval: merge, install\" when an approval is needed, \"- Approval: none\" when not, \"- Undo:\" and \"- Unverified:\"), then \"## Work\" and \"## Checks\" (each a list of \"- \" items; required for final), optional \"## Next candidates\", and end with \"## History\"";
 
 /// How the optional "- Approval:" of a decision says that no approval is needed, in Japanese.
 pub const APPROVE_NONE_JA: &str = "なし";
@@ -51,6 +51,15 @@ pub const APPROVE_NONE: &str = "none";
 /// [`HISTORY_HEAD_JA`]).
 pub fn is_history_head(t: &str) -> bool {
     t == HISTORY_HEAD_JA || t == HISTORY_HEAD
+}
+
+/// The headings of the readers section that finals had until docs/decisions/20261227-checks-right-before-merge.md. Read
+/// only so that a stored final still parses.
+const READERS_HEAD_JA: &str = "## 読み手";
+const READERS_HEAD: &str = "## Readers";
+
+fn is_readers_head(t: &str) -> bool {
+    t == READERS_HEAD_JA || t == READERS_HEAD
 }
 
 /// Whether a line (without surrounding spaces) is the heading of the work or the checks section.
@@ -534,12 +543,12 @@ pub fn parse(body: &str, require_history: bool) -> Result<Vec<Decision>, ParseEr
         if history {
             continue;
         }
-        if crate::readers::is_section_head(line.trim())
+        if is_readers_head(line.trim())
             || crate::backlog::is_cands_head(line.trim())
             || is_work_or_checks_head(line.trim())
         {
-            // the readers, next candidates, work and checks sections ([`sections`] reads their content) close a decision
-            // and are skipped up to the next heading, like the preface
+            // the readers (of old finals), next candidates, work and checks sections ([`sections`] reads their content)
+            // close a decision and are skipped up to the next heading, like the preface
             if let Some(d) = cur.take() {
                 decisions.push(finish(d)?);
             }
@@ -815,7 +824,7 @@ mod tests {
         let (head, tail) = OK.split_once(HISTORY_HEAD_JA).unwrap();
         let body = format!(
             "{head}{}\n- screen: 後で直す\n\n{HISTORY_HEAD_JA}{tail}",
-            crate::readers::SECTION_HEAD_JA
+            READERS_HEAD_JA
         );
         assert_eq!(parse(&body, true).unwrap(), parse(OK, true).unwrap());
         // an unknown heading inside a decision is still refused

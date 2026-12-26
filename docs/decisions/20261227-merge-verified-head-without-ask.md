@@ -18,7 +18,11 @@ it counted a run with rc 0 and uncommitted changes as a pass, and without the as
 - Without the ask, `bnt merge --to-base` goes by `sync::verified_at` too, with the refusal it had.
 - A merge approval that is in the ledger anyway does not replace the check.
 - The refusal names the head and the next command: `bnt verify --integration` when the PR is at the integration head,
-  else `bnt sync`. Auto-merge that is already on stays on: the user approved that merge. The refusal says so.
+  else `bnt sync`.
+- When auto-merge is already on at the PR head, the refusal leaves it on and says so: that head was let through before.
+  When it was turned on at another head (the PR head moved outside `bnt`), nothing let the new head through, so the
+  refusal turns auto-merge off, as with the ask for a changed head: `gh pr merge --disable-auto`, `pr_head` cleared, and
+  a disable event with the why `unverified-head`. A serial wait has nothing to turn off on GitHub.
 - `bnt sync` gets no second check: it turns auto-merge on again only at the head its own VERIFY passed at.
 - With the ask (the default) nothing changes.
 - `spec/Approval.qnt`: `ASKS_MERGE`, the property `UnaskedMergeIsVerified`, the instance `ApprovalNoAsk` and the broken
@@ -29,7 +33,7 @@ it counted a run with rc 0 and uncommitted changes as a pass, and without the as
 - The check with the ask too: the user approves a head the final shows, and that path should not change here.
 - Run the verify inside `automerge enable`: `bnt verify --integration` and `bnt sync` already do it, with the slots and
   the waits.
-- Turn auto-merge off on this refusal, as for a changed head: it was turned on with an approval.
+- Turn auto-merge off on every refusal, also at the head it was turned on at: it was turned on with an approval.
 
 ## Unverified
 

@@ -536,6 +536,60 @@ fn sync_without_merge_ask_writes_the_approved_head_as_from() {
     }
 }
 
+/// A reader of the JSON version is behind when sync wants to turn auto-merge on again: the head is pushed, auto-merge
+/// stays off (the ledger says why), and the approval stays valid, so automerge enable carries it once the reader is updated
+#[test]
+fn sync_leaves_auto_merge_off_while_a_reader_is_behind() {
+    let r = Repo::new();
+    let reader = r.dir().join("reader");
+    let set_reader = |v: &str| {
+        std::fs::create_dir_all(&reader).unwrap();
+        std::fs::write(
+            reader.join("version.go"),
+            format!("const JSONVersion = {v}\n"),
+        )
+        .unwrap();
+    };
+    set_reader("3");
+    r.s.write_config(&format!(
+        "schema = 1\n\n[projects.demo]\ncontract_readers = [\n  {{ name = \"screen\", repo = \"{}\", file = \"version.go\", pattern = \"const JSONVersion = {{v}}\" }},\n]\n",
+        reader.display()
+    ));
+    r.s.db()
+        .execute("UPDATE jobs SET project='demo' WHERE name=?1", [JOB])
+        .unwrap();
+    let repo = r.repo();
+    r.git(&repo, &["checkout", "-q", INT]);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(
+        repo.join("src/jsonout.rs"),
+        "pub const JSON_VERSION: i64 = 3;\n",
+    )
+    .unwrap();
+    r.git(&repo, &["add", "."]);
+    r.git(&repo, &["commit", "-q", "-m", "json 3"]);
+    r.git(&repo, &["checkout", "-q", "main"]);
+    r.automerge_on();
+    set_reader("2");
+    r.advance_base("b.txt", "base\n");
+    r.clear_calls();
+    let o = r.bnt(&["sync"]);
+    o.fails(16);
+    assert!(o.stderr.contains("reads 2, not 3"), "{}", o.stderr);
+    let head = r.int_head();
+    assert_eq!(r.remote_int().as_deref(), Some(head.as_str()));
+    assert_eq!(r.enables(&head), 0);
+    assert_eq!(r.pr_head(), None);
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "disable", "{ev}");
+    assert_eq!(ev["why"], "readers", "{ev}");
+    set_reader("3");
+    r.pr_json(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+    assert_eq!(r.pr_head().as_deref(), Some(head.as_str()));
+}
+
 /// A conflict is exit 13 with no disable and no push (pr_head and auto-merge stay). A head the worker resolved cannot be
 /// carried over, so after disable → push it does not enable, clears pr_head and asks final again
 #[test]

@@ -227,7 +227,7 @@ The state of the terminal and the end of the turn close only a prompt without `a
 | `13` | `External` | an external command failed |
 | `14` | `Lock` | could not take a lock |
 | `15` | `Unanswerable` | not an answerable message, or this answer cannot answer it or cannot be read as an approval (see `no-message`, `not-answerable`, `needs-approval`, `answer-needs-approval`, `no-approval-path`, `outside-delegation`, `ui-grant`, `no-perm`, `perm-unseen`) |
-| `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing; a wait for messages (`bnt wait`, `bnt land`) began while a delivery was sending messages to this recipient: it returns at once, the messages are not lost, read them with `bnt inbox`) |
+| `16` | `Later` | not done now; nothing needs a human. Run the same command again later (no free VERIFY slot or someone ahead in the slot queue for `verify`, `verify --integration`, `sync`, `slot`; a verify still running when the caller returns; `wait` ran out with nothing; a wait for messages (`bnt wait`, `bnt land`) began while a delivery was sending messages to this recipient: it returns at once, the messages are not lost, read them with `bnt inbox`; a merge step while a reader of the JSON version is behind: reason `readers`, and the lead asks the banto to have the reader updated) |
 | `17` | `Stopped` | `bnt land` stopped where the lead must decide: the output has `Stopped: <why>`, the grounds, numbered options and the next step |
 
 ## Reason words
@@ -274,6 +274,7 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `wait-choice` | 5 | `post answer` | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer); nothing posted |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
 | `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
+| `readers` | 16 | `bnt automerge enable`, `bnt sync`, `bnt merge --to-base` | a reader of the JSON version (`contract_readers` of the config) does not read the new version, or its file cannot be read; nothing was merged, auto-merge is off and the merge approval stays valid |
 | `no-job` | 2 | any command that takes a job (`reopen --json` for the UI) | no job has that name, or no open job has that short name |
 | `lead-alive` | 4 | `reopen` | the lead's agent runs (its terminal is live and its SDK conversation has not ended); nothing changed |
 | `lead-unknown` | 13 | `reopen` | hc does not answer, so bnt cannot tell whether the lead runs; nothing changed |
@@ -313,7 +314,7 @@ The other exception is `show a<N>` (a ledger question): it reads only but exits 
 | `later-wave` | before the approval | a task has no worker yet |
 | `gate-wait` | before the approval | `bnt worker` was refused at the gate (load or free space) |
 | `integration-failed` | any | the integration verify or the VERIFY of sync failed |
-| `readers` | before the approval | a reader of the JSON version does not read the new version, or cannot be compared |
+| `readers` | after the approval | a merge step is held: a reader of the JSON version does not read the new version, or its file cannot be read |
 | `sync-conflict` | any | merging the base in with sync conflicted |
 | `sync-max` | any | sync ran its limit in one land |
 | `message` | any | a message to the lead that is not a report arrived |

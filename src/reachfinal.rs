@@ -1,9 +1,10 @@
-//! The reach check of features at post final.
+//! The reach check of features, at post final and right before a merge.
 //!
 //! The diff of the job's integration branch (from the merge-base of `origin/<base>`, else `<base>`, and head, to head;
 //! the refs are chosen as in [`crate::readers::job_head`] and [`crate::readers::base_ref`]) decides the features touched.
 //! For each one the current config does not reach, the final body must have a decision on the config needed to use it in
-//! production (with the feature's name in Decide). Without it, exit 2.
+//! production (with the feature's name in Decide). Without it, exit 2. Right before a merge
+//! ([`crate::flow::merge_checks`]) the decision may be in any final or question of the lead; without it, exit 5.
 //!
 //! - touched features: (a) an id in the feature table of head ([`names::REACH_TABLE_FILE`]) that is not in the table at
 //!   the merge-base, (b) a feature whose `defaults` in the head table holds a default-false bool constant added to
@@ -23,6 +24,7 @@
 use std::path::Path;
 
 use crate::config::Config;
+use crate::decisions::Decision;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::names::{self, BIN};
@@ -325,53 +327,91 @@ fn item(t: &Touched) -> String {
     )
 }
 
-/// The check of post final: exit 2 when a touched feature that is not reached has no decision, or a constant has no row
-/// in the table. When it passes, returns the lines to print.
-pub fn gate_final(o: &Outcome, body: &str) -> Res<Vec<String>> {
-    let (unreachable, unmapped) = match o {
-        Outcome::Quiet => return Ok(Vec::new()),
-        Outcome::Unknown(why) => {
-            return Ok(vec![format!(
-                "Reach: cannot compare ({why}). If you added a feature that the config turns off, check that it runs with the production config"
-            )]);
+/// Where the check stands: what it refuses.
+#[derive(Debug, Clone, Copy)]
+enum At<'a> {
+    /// `bnt post final` (exit 2)
+    Final,
+    /// right before a merge (exit 5); the command to run again
+    Merge(&'a str),
+}
+
+impl At<'_> {
+    fn code(self) -> Code {
+        match self {
+            At::Final => Code::Usage,
+            At::Merge(_) => Code::Guard,
         }
-        Outcome::Checked {
-            unreachable,
-            unmapped,
-        } => (unreachable, unmapped),
-    };
+    }
+
+    fn not_done(self) -> &'static str {
+        match self {
+            At::Final => "final not posted",
+            At::Merge(_) => "not merging",
+        }
+    }
+}
+
+fn unknown_line(why: &str) -> String {
+    format!(
+        "Reach: cannot compare ({why}). If you added a feature that the config turns off, check that it runs with the production config"
+    )
+}
+
+fn covered(t: &Touched, decisions: &[Decision]) -> bool {
+    decisions.iter().any(|p| p.decide.contains(&t.row.label))
+}
+
+/// Refuses a constant with no row in the table, and a touched feature that is not reached and has no decision.
+fn gate(
+    unreachable: &[Touched],
+    unmapped: &[String],
+    decisions: &[Decision],
+    at: At<'_>,
+) -> Res<()> {
     if !unmapped.is_empty() {
+        let again = match at {
+            At::Final => format!("run {BIN} post final again"),
+            At::Merge(cmd) => format!("run {cmd} again"),
+        };
         return Err(Fail::new(
-            Code::Usage,
+            at.code(),
             format!(
-                "added constants with default false to {}, but the feature table {} has no row for them (final not posted): {}",
+                "added constants with default false to {}, but the feature table {} has no row for them ({}): {}",
                 names::REACH_CONFIG_FILE,
                 names::REACH_TABLE_FILE,
+                at.not_done(),
                 unmapped.join(", ")
             ),
             format!(
-                "put a constant that turns a feature off in the defaults of its table row, or a tuning that turns nothing off in EXCLUDED, then run {BIN} post final again"
+                "put a constant that turns a feature off in the defaults of its table row, or a tuning that turns nothing off in EXCLUDED, then {again}"
             ),
         ));
     }
-    // a format it cannot read is left to the format check that comes later
-    let Ok(decisions) = crate::decisions::parse(body, false) else {
-        return Ok(Vec::new());
-    };
-    let covered = |t: &Touched| decisions.iter().any(|p| p.decide.contains(&t.row.label));
-    let left: Vec<&Touched> = unreachable.iter().filter(|t| !covered(t)).collect();
+    let left: Vec<&Touched> = unreachable
+        .iter()
+        .filter(|t| !covered(t, decisions))
+        .collect();
     if !left.is_empty() {
-        let mut msg = vec![
-            "Reach: added features that do not run with the current config, but no decision on the production config (final not posted)"
-                .to_string(),
-        ];
+        let mut msg = vec![format!(
+            "Reach: added features that do not run with the current config, but no decision on the production config ({})",
+            at.not_done()
+        )];
         msg.extend(left.iter().map(|t| item(t)));
         let examples: Vec<String> = left.iter().map(|t| example(t)).collect();
+        let how = match at {
+            At::Final => format!(
+                "add a decision per feature with the feature name in Decide, then run {BIN} post final again"
+            ),
+            At::Merge(cmd) => format!(
+                "with {BIN} post question, post a decision per feature with the feature name in Decide, then run {cmd} again after the answer"
+            ),
+        };
         return Err(Fail::new(
-            Code::Usage,
+            at.code(),
             msg.join("\n"),
             format!(
-                "add a decision per feature with the feature name in Decide, then run {BIN} post final again (this time: {}). Example:\n{}",
+                "{how} (this time: {}). Example:\n{}",
                 left.iter()
                     .map(|t| t.row.label.as_str())
                     .collect::<Vec<_>>()
@@ -380,10 +420,48 @@ pub fn gate_final(o: &Outcome, body: &str) -> Res<Vec<String>> {
             ),
         ));
     }
+    Ok(())
+}
+
+/// The check of post final: exit 2 when a touched feature that is not reached has no decision, or a constant has no row
+/// in the table. When it passes, returns the lines to print.
+pub fn gate_final(o: &Outcome, body: &str) -> Res<Vec<String>> {
+    let (unreachable, unmapped) = match o {
+        Outcome::Quiet => return Ok(Vec::new()),
+        Outcome::Unknown(why) => return Ok(vec![unknown_line(why)]),
+        Outcome::Checked {
+            unreachable,
+            unmapped,
+        } => (unreachable, unmapped),
+    };
+    // a format it cannot read is left to the format check that comes later
+    let Ok(decisions) = crate::decisions::parse(body, false) else {
+        return gate(&[], unmapped, &[], At::Final).map(|()| Vec::new());
+    };
+    gate(unreachable, unmapped, &decisions, At::Final)?;
     Ok(unreachable
         .iter()
         .map(|t| format!("Reach: passed by a decision {}", item(t)))
         .collect())
+}
+
+/// The check right before a merge: as [`gate_final`], with the decisions of every final and question the lead posted
+/// (`bodies`), and exit 5. When the diff cannot be read, the warning line to print.
+pub fn gate_merge(o: &Outcome, bodies: &[String], again: &str) -> Res<Option<String>> {
+    let (unreachable, unmapped) = match o {
+        Outcome::Quiet => return Ok(None),
+        Outcome::Unknown(why) => return Ok(Some(format!("Warning: {}", unknown_line(why)))),
+        Outcome::Checked {
+            unreachable,
+            unmapped,
+        } => (unreachable, unmapped),
+    };
+    let decisions: Vec<Decision> = bodies
+        .iter()
+        .filter_map(|b| crate::decisions::parse(b, false).ok())
+        .flatten()
+        .collect();
+    gate(unreachable, unmapped, &decisions, At::Merge(again)).map(|()| None)
 }
 
 #[cfg(test)]
