@@ -374,7 +374,7 @@ targets. {BIN} next phase installed. Do not ask for the install approval):
             "\
 1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0). Fill in its decisions and post it:
    cat final.md | {BIN} post final (what goes in it: {decision_doc}. For the PR, {BIN} help pr)
-   Order of the body: the decisions, \"{work}\", \"{checks}\", optional \"{readers}\", optional \"{cands}\", \"{history}\".
+   Order of the body: the decisions, \"{work}\", \"{checks}\", optional \"{cands}\", \"{history}\".
    \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each
    A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
    Next candidates go in a \"{cands}\" section after the decisions and before \"{history}\" (optional, up to {cmax}. If none, \"- {cand_none}\"):
@@ -387,7 +387,6 @@ targets. {BIN} next phase installed. Do not ask for the install approval):
 4. If it stopped halfway (closing), run the same {BIN} finish again (continues)
 5. hold keeps the worktrees; done deletes the merged ones (branches stay). What stays is shown with a command to delete it by hand
 ",
-            readers = crate::readers::SECTION_HEAD,
             work = names::WORK_HEAD,
             checks = names::CHECKS_HEAD,
             cands = names::NEXT_CANDS_HEAD,

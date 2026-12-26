@@ -1320,7 +1320,7 @@ pub mod land_why {
     pub const GATE_WAIT: &str = "gate-wait";
     /// the integration verify failed (also the VERIFY of sync)
     pub const INTEGRATION_FAILED: &str = "integration-failed";
-    /// the integration verify found readers of the JSON version that do not read the new version
+    /// a merge step after the approval is held: a reader of the JSON version does not read the new version
     pub const READERS: &str = "readers";
     /// merging the base in with sync conflicted
     pub const SYNC_CONFLICT: &str = "sync-conflict";

@@ -136,7 +136,7 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | Meaning | the lead's one command for the fixed steps before the merge approval (verify, reviewer, merge, cleanup, the integration verify, sync, the PR, the final draft) |
 | Code identifiers | `names::LAND_CMD`, `names::land_why`, `src/cli/land.rs`; exit code `Code::Stopped` |
 | Screen words | `bnt land`; `Ran: <step> (<result>)`, `Stopped: <why>` (exit 17), `Not yet: <what>` (exit 16) |
-| Stored values | the why words of `Stopped:` (`names::land_why`): `rework`, `rework-max`, `worker-asks`, `worker-stopped`, `blocked`, `reviewer-fix`, `reviewer-unread`, `reviewer-launched`, `merge-conflict`, `later-wave`, `gate-wait`, `integration-failed`, `readers`, `sync-conflict`, `sync-max`, `pr-text`, `message`, `phase`, `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off`, `pr-feedback`, `hold`; reason `merge-conflict` |
+| Stored values | the why words of `Stopped:` (`names::land_why`): `rework`, `rework-max`, `worker-asks`, `worker-stopped`, `blocked`, `reviewer-fix`, `reviewer-unread`, `reviewer-launched`, `merge-conflict`, `later-wave`, `gate-wait`, `integration-failed`, `readers`, `sync-conflict`, `sync-max`, `pr-text`, `message`, `phase`, `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off`, `pr-feedback`, `hold`; reasons `merge-conflict`, `readers` |
 | Files and modules | `reports/land.log` in the job's folder |
 
 ### Other words
@@ -168,7 +168,6 @@ The core reads these Japanese forms too:
 |---|---|---|
 | decisions (`src/decisions.rs`) | `## 判断点 N:`, `## 経緯・試験詳細`, `- 決めること:`, `- 選択肢:`, `- 推奨:`, `- 理由:`, `- 選ばない場合:` (and `- 選ばない場合の影響:`), `- 要る承認:`, `なし`; option labels `案A`, `A案` | `## Decision N:`, `## History`, `- Decide:`, `- Options:`, `- Recommend:`, `- Why:`, `- If not chosen:`, `- Approval:`, `none`; `A` |
 | next candidates (`src/backlog.rs`) | `- 理由:`, `- 依頼文:`, `- なし` | `- Why:`, `- Job:`, `- none` |
-| readers section of a final (`src/readers.rs`) | `## 読み手` | `## Readers` |
 | handoff note headings (`src/handoff.rs`) | `話の続き`, `保留中`, `ユーザーの好み` | `Where we left off`, `On hold`, `User preferences` |
 | empty words of a report (`src/reportdoc.rs`) | `なし`, `無し`, `（なし）`, `特になし` | `none`, `(none)`, `n/a`, `-` |
 | report summary headings (`src/workers.rs`) | `未確認`, `前提`, `懸念`, `推測` | the English headings next to them |

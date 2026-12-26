@@ -146,7 +146,7 @@ fn post_from_lead(
     )?;
     let body = read_body()?;
     let job = ctx.job_name()?.to_string();
-    // the next candidates section and the readers check (final only)
+    // the next candidates section, the reach check and the lines of the readers (final only)
     let (cands, mut notes) = if kind == PostKind::Final {
         final_precheck(&mut l, env, &job, &body)?
     } else {
@@ -243,9 +243,9 @@ fn post_from_banto(
     Ok((l, r))
 }
 
-/// The checks before `bnt post final` posts: the next candidates section (a format error is exit 2), the JSON version
-/// readers, and the reach of features (a feature added that the current config does not reach needs a decision). The
-/// last two only while the job is active. git runs outside the ledger transaction. Posting again (awaiting_final) and
+/// The checks before `bnt post final` posts: the next candidates section (a format error is exit 2), and the
+/// reach of features (a feature added that the current config does not reach needs a decision). The readers of the JSON
+/// version are only shown: they hold the merge, not the final. The last two only while the job is active. git runs outside the ledger transaction. Posting again (awaiting_final) and
 /// states that cannot post are left to `message::post_as_lead` in [`lead_post_tx`]. Returns the candidates and the lines
 /// to print.
 fn final_precheck(
@@ -267,7 +267,7 @@ fn final_precheck(
     {
         let cfg = crate::config::Config::load(env);
         let o = crate::readers::check_job(env, &cfg, &rq);
-        notes = crate::readers::gate_final(&o, body)?;
+        notes = crate::readers::final_lines(&o);
         let o = crate::reachfinal::check_job(env, &cfg, &rq);
         notes.extend(crate::reachfinal::gate_final(&o, body)?);
     }
