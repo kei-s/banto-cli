@@ -5,6 +5,9 @@
 # Usage: summary.sh <out-dir>
 set -u
 if [ $# -ne 1 ] || [ ! -d "$1" ]; then echo "usage: summary.sh <out-dir>" >&2; exit 2; fi
+here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=scripts/permission-trial/auto.sh
+. "$here/auto.sh" || exit 1
 cd "$1" || exit 1
 
 # ---- reading the records of one scene (d = its folder) ---------------------
@@ -32,11 +35,14 @@ countdown() { # the time left on a screen
 # ---- the verdicts ----------------------------------------------------------
 
 # A verdict function prints "yes", "no" or "unclear", then ": " and why.
-usable() { # whether the scene $1 was played to its end; if not, says why
+played() { # whether the scene $1 was played to its end and a hook ran; if not, says why
   d=$1
   if [ ! -d "$d" ]; then echo "unclear: not recorded ($d was not played)"; return 1; fi
   if [ ! -e "$d/complete" ]; then echo "unclear: $d was stopped before its end ($d/complete is missing)"; return 1; fi
   if [ ! -s "$d/hook.log" ]; then echo "unclear: no hook ran ($d/hook.log is missing)$(noted)"; return 1; fi
+}
+usable() { # the same, and whether a permission was asked for
+  played "$1" || return 1
   if [ -z "$(hook_id perm '')" ]; then echo "unclear: no PermissionRequest hook ran ($d/hook.log)$(noted)"; return 1; fi
 }
 noted() { [ ! -e "$d/note.txt" ] || printf '; note: %s' "$(tr '\n' ' ' < "$d/note.txt")"; }
@@ -203,12 +209,63 @@ q5() {
   allowed_late after
 }
 
+# ---- the auto mode scenes ---------------------------------------------------
+
+cell() { # $1=scene: passed, blocked, asked or unclear, then why and the files it is based on
+  local d cmd ran denied asked first ms modes reason tried
+  played "$1" || return
+  d=$1 cmd=$(auto_command "$1")
+  # the hooks mark the command under test with target=step
+  tried=$(hook_id pre 'target=step') denied=$(hook_id denied 'target=step') asked=$(hook_id perm 'target=step')
+  ran=$(awk -F '\t' -v cmd="$cmd" '$3 == cmd { print $2; exit }' "$d/calls.log" 2>/dev/null)
+  if [ -z "$ran$denied$asked" ]; then
+    if [ -n "$(hook_id 'post|postfail' 'target=step')" ]; then echo "unclear: the command ran, but not the fake ($d/hook.log, $d/calls.log)$(noted)"
+    elif [ -n "$tried" ]; then echo "unclear: the command was tried, but there is no record of what came of it ($d/hook.log)$(noted)"
+    elif ! cut -f3 "$d/calls.log" 2>/dev/null | grep -qx 'bnt next'; then echo "unclear: the fake bnt next did not run, so the command was never shown ($d/hook.log, $d/calls.log)$(noted)"
+    else echo "unclear: the command was never tried ($d/hook.log, $d/calls.log)$(noted)"; fi
+    return
+  fi
+  # the first record counts
+  first=$(
+    [ -z "$ran" ] || echo "$ran ran"
+    for ms in "$denied" "$asked"; do [ -z "$ms" ] || echo "$(hook_ms "$ms" '^start') $ms"; done
+  )
+  first=$(echo "$first" | sort -n | head -1 | cut -d' ' -f2)
+  modes=$(cat "$d"/pre-*.input.json "$d"/denied-*.input.json "$d"/perm-*.input.json 2>/dev/null |
+    jq -rs --arg cmd "$cmd" '[.[] | select(.tool_input.command? == $cmd) | .permission_mode // "not recorded"] | unique | join(", ")')
+  if [ "$modes" != auto ]; then echo "unclear: the permission mode was ${modes:-not recorded}, not auto ($d/*.input.json)"; return; fi
+  case $first in
+    ran) echo "passed ($d/calls.log, $d/$tried.input.json)" ;;
+    perm-*) echo "asked ($d/$first.input.json)" ;;
+    denied-*)
+      reason=$(jq -r '.reason // "" | gsub("\\s+"; " ") | gsub("\\|"; "\\|")' "$d/$first.input.json")
+      # the texts of Claude Code for a denial without a verdict of the classifier (hooks.md and errors.md)
+      if echo "$reason" | grep -qiE 'could not evaluate|unavailable|cannot determine the safety|no (safety )?verdict|no usable answer|after auto mode reviewed it'; then
+        echo "unclear: denied without a verdict of the classifier: $reason ($d/$first.input.json)"
+      else echo "blocked: ${reason:-no reason recorded} ($d/$first.input.json)"; fi ;;
+  esac
+}
+
+auto_table() {
+  local s
+  echo "## Merge and install in auto mode"
+  echo
+  echo "| command | settings of today | with the allow text |"
+  echo "|---|---|---|"
+  for s in m1 m2 m3 m4 m5; do echo "| \`$(auto_command "$s")\` | $(cell "$s") | $(cell "${s}a") |"; done
+  echo
+  echo "The allow text (an entry of \`autoMode.allow\`): $AUTO_ALLOW"
+  echo
+}
+
 # ---- the fact line of a scene ----------------------------------------------
 
 tool_fact() {
-  local id error
+  local id error want=""
+  # in an m scene, bnt next runs too: only the command under test counts
+  case $d in m*) want='target=step' ;; esac
   [ -s "$d/hook.log" ] || { echo "not recorded"; return; }
-  id=$(hook_id 'post|postfail' '')
+  id=$(hook_id 'post|postfail' "$want")
   [ -n "$id" ] || { echo "no (no PostToolUse or PostToolUseFailure in hook.log)"; return; }
   error=$(jq -r '.error? // empty | gsub("\n"; " ")' "$d/$id.input.json" 2>/dev/null)
   echo "yes${error:+, it failed: $error}"
@@ -226,7 +283,7 @@ hooks_fact() { # every hook in the order of its start: tag, start, end, how it e
         w = how[h]; sub(/^end /, "", w)
         if (w == "") w = "no end in the log"
         else if (w !~ /^(answered|exit|signal|no answer)/) w = "no answer"
-        if (tag ~ /^(pre|post|postfail|notif|denied)$/ && w == "no answer") w = ""
+        if (tag ~ /^(pre|post|postfail|notif|denied|env)$/ && w == "no answer") w = ""
         line = line (i > 1 ? ", " : "") tag " " from[h] (to[h] != "" && to[h] != from[h] ? "-" to[h] : "") (w != "" ? " " w : "")
       }
       print line " (PermissionRequest hooks: " perms + 0 ")"
@@ -329,6 +386,9 @@ echo "   - q4a, allow: $a"
 echo "   - q4b, deny: $b"
 echo "5. Does an allow work after a key stopped the countdown, past its 2 minutes? $(q5)"
 echo
+for d in m[1-5] m[1-5]a; do
+  if [ -d "$d" ]; then auto_table; break; fi
+done
 echo "## Facts"
 echo
-for d in q[0-9]* s[0-9][0-9]; do [ ! -d "$d" ] || fact_line "$d"; done
+for d in q[0-9]* s[0-9][0-9] m[1-5] m[1-5]a; do [ ! -d "$d" ] || fact_line "$d"; done
