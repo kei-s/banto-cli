@@ -1,3 +1,5 @@
+Superseded by 20261227-checks-right-before-merge.md (only the optional `## Readers` section of a final; the rest stays)
+
 # A final carries Work and Checks, and show gives its sections as data
 
 Date: 2026-12-07. PR: #117

@@ -47,7 +47,8 @@ src/timefmt.rs robust json message guide stats
 src/launch.rs lifecycle worker sdk codex
 # the feature table: doctor, the final check and the test marks
 src/reach.rs config cli delegate reach_marks reach_final
-src/reachfinal.rs reach_final
+# the check right before a merge (readers.rs too): merge and automerge (flow), the turning on again in sync (sync)
+src/reachfinal.rs reach_final flow sync
 # message.rs: post answer checks the approval kinds and the PR head of a merge approval (the finals of flow and sync)
 src/message.rs message json hooks config cli lifecycle flow sync spec_mail
 src/decisions.rs message json hooks config cli lifecycle
@@ -100,7 +101,7 @@ src/follow.rs follow json
 # alarm.rs: agent-dead is stored by a wait of tests/worker.rs (a worker whose agent died in its live terminal); hooks:
 # the terminal watcher that wakes the banto on an alarm
 src/alarm.rs json sdk cli worker hooks
-src/readers.rs worker
+src/readers.rs worker flow sync
 src/loadgate.rs lifecycle worker robust hooks
 src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks
