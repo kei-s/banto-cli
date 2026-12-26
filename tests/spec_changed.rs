@@ -271,6 +271,22 @@ fn a_changed_expect_line_picks_that_line() {
     assert_eq!(r.listed(), listed(&["Mail (spec/expect.txt)"], &[]));
 }
 
+/// An instance that moves to another file is a change of both files: its line is listed once, with the first why
+#[test]
+fn an_instance_moved_to_another_file_is_listed_once() {
+    let r = Repo::new();
+    let two = "module SlotsTwo {\n  import Slots(N = 2).*\n}\n";
+    r.write("spec/Slots.qnt", &SLOTS.replace(two, ""));
+    r.write("spec/SlotsMore.qnt", two);
+    assert_eq!(
+        r.listed(),
+        listed(
+            &["Slots (spec/Slots.qnt)", "SlotsMore (spec/SlotsMore.qnt)"],
+            &["Slots SlotsTwo pass (spec/Slots.qnt: inside SlotsTwo)"]
+        )
+    );
+}
+
 /// A change no model maps to picks nothing, and a run then exits 0 without quint; on GitHub Actions a run checks nothing
 /// even when a model is picked
 #[test]

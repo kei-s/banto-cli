@@ -85,7 +85,7 @@ trap 'rm -rf "${work}"' EXIT INT TERM
 models=""
 mwhy=""
 pick_model() {
-  case " ${models} " in *" $1 "*) return ;; esac
+  case " ${models} " in *" $1 "*) return 0 ;; esac
   models="${models}${models:+ }$1"
   mwhy="${mwhy}  $1 ($2)
 "
@@ -93,7 +93,7 @@ pick_model() {
 lines=""
 lwhy=""
 pick_line() {
-  case " ${lines} " in *" $1 "*) return ;; esac
+  case " ${lines} " in *" $1 "*) return 0 ;; esac
   lines="${lines}${lines:+ }$1"
   lwhy="${lwhy}$1 $2
 "
