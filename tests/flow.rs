@@ -45,6 +45,18 @@ impl Repo {
         h
     }
 
+    /// Record an integration verify at `head` that ended with rc 0 but ran with uncommitted changes (not a pass)
+    fn verify_integration_dirty(&self, head: &str) {
+        self.s
+            .db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'lead', 'note',
+                   json_object('op', 'verify-done', 'task', '_integration', 'rc', 0, 'head', ?3, 'dirty', 1))",
+                rusqlite::params![banto_cli::timefmt::now_ms(), JOB, head],
+            )
+            .unwrap();
+    }
+
     fn base_head(&self) -> String {
         self.git(&self.repo(), &["rev-parse", "refs/heads/main"])
     }
@@ -628,6 +640,18 @@ fn merge_to_base_without_ask_needs_no_approval() {
     r.verify_integration();
     r.bnt(&["merge", "--to-base"]).ok();
     assert_ne!(r.base_head(), before);
+}
+
+/// With main-merge removed, the integration verify is the only gate: a run with uncommitted changes does not pass it
+#[test]
+fn merge_to_base_without_ask_refuses_a_dirty_verify() {
+    let r = Repo::local();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.merged_task("t1");
+    let before = r.base_head();
+    r.verify_integration_dirty(&r.git(&r.repo(), &["rev-parse", INT]));
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    assert_eq!(r.base_head(), before);
 }
 
 /// It refuses when the integration verify has not passed, or when the integration changed after the approval (the approval is tied to the checked integration head)
@@ -2415,13 +2439,7 @@ fn automerge_without_ask_refuses_unverified_head() {
             );
             set_pr(&r, &head, "OPEN", "CLEAN", false, "");
         }
-        r.s.db()
-            .execute(
-                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'lead', 'note',
-                   json_object('op', 'verify-done', 'task', '_integration', 'rc', 0, 'head', ?3, 'dirty', 1))",
-                rusqlite::params![banto_cli::timefmt::now_ms(), JOB, head],
-            )
-            .unwrap();
+        r.verify_integration_dirty(&head);
         let o = r.bnt(&["automerge", "enable"]);
         o.fails(5);
         assert!(o.stderr.contains(&head[..10]), "{}", o.stderr);

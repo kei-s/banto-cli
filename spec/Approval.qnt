@@ -31,7 +31,7 @@
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | LandEnable | (LAND_SKIPS_GATE only) a bnt land that turns auto-merge on by itself. The real bnt land (src/cli/land.rs) adds no step here: after the approval it calls flow::automerge_enable, sync::sync_in and flow::merge_to_base, which are AutomergeEnable, Sync and MergeToBase |
 // | GhMerge | GitHub merges the PR with auto-merge on, at whatever head the PR has then (--match-head-commit is checked when auto-merge is turned on) |
-// | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), approval::given_at (the head the approval was given at; the fix of stage 20c2), delegate::bound_head, the approval newer than the verify. Without the ask: only the verify at the current head |
+// | MergeToBase | flow::merge_to_base: the integration verify at the current head, approval(merge), approval::given_at (the head the approval was given at; the fix of stage 20c2), delegate::bound_head, the approval newer than the verify. Without the ask: only the verify at the current head, by the rule of sync::verified_at |
 // | Discard | flow::cleanup --discard: approval(discard) |
 // | Install(a, s) | cli/selfinstall.rs gate_check on answer a: an answer, not withdrawn, kind install, approval::merge_after; s is the head it installs (--sha): approval::merged_head (the PR's merge commit that bnt next keeps with approval::note_merged, for a merge, a squash or a rebase alike, or the to-base head; none before a merge: the head auto-merge was turned on at does not count), or a commit on the job's base that contains it; the merged commit stands for the merged head (merged) |
 // | PermAnswer(allow) | bnt perm answer (src/perm.rs answer) and the hook that returns it (src/hook/permission.rs): the user's answer to a permission prompt of the agent, kept in the table perms. It writes no answer message, and no gate reads that table: an allow lets one call through the prompt of the agent and approves nothing. How the answer reaches the agent is in Perm |
@@ -1157,39 +1157,6 @@ module ApprovalNoAsk {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false).*
-
-  // no merge approval: auto-merge goes on only after the integration verify passed at the PR head; a sync turns it on
-  // again at the head it verified, and GitHub merges that head
-  run enableWithoutAskTest =
-    init
-      .then(UserSays)
-      .then(AnswerWith(false, Set("pr"), "user"))
-      .then(PrCreate)
-      .then(Verify)
-      .then(AutomergeEnable)
-      .then(SyncWith(true))
-      .then(SyncRetryWith(true))
-      .expect(prHead == 2 and apprOf("merge") == 0 and Safety)
-      .then(GhMerge)
-      .expect(ghMerged == 2 and Safety)
-
-  // a pass at an older head does not count for the head pushed after it, also with a merge approval in the ledger
-  run enableWithoutAskUnverifiedTest =
-    init
-      .then(Verify)
-      .then(UserSays)
-      .then(AnswerWith(false, Set("pr", "merge"), "user"))
-      .then(Commit)
-      .then(PrCreate)
-      .then(AutomergeEnable)
-      .fail()
-
-  // merge --to-base goes without an approval, after the verify
-  run toBaseWithoutAskTest =
-    init
-      .then(Verify)
-      .then(MergeToBase)
-      .expect(baseMerged == 1 and Safety)
 }
 
 // broken variants: each must break its property

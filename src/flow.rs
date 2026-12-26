@@ -729,8 +729,16 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
         })?;
         return Ok(done(None, wt, true));
     }
-    // the integration verify (the one that passed at the current integration head)
-    let Some(verified_at) = l.read(|tx| integration_verified_at(tx, &job, &head))? else {
+    // the integration verify (the one that passed at the current integration head). Without the approval it is the only
+    // gate, so a run with uncommitted changes or a timeout is no pass then
+    let needs = Config::load(env).asks_id(ASK_MERGE);
+    let passed = l.read(|tx| {
+        if !needs && !crate::sync::verified_at(tx, &job, &head)? {
+            return Ok(None);
+        }
+        integration_verified_at(tx, &job, &head)
+    })?;
+    let Some(verified_at) = passed else {
         return Err(Fail::new(
             Code::Guard,
             format!(
@@ -742,7 +750,6 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             ),
         ));
     };
-    let needs = Config::load(env).asks_id(ASK_MERGE);
     let approval = l
         .read(|tx| crate::approval::approval(tx, &job, "merge"))?
         .map(|a| a.id);
@@ -2923,7 +2930,7 @@ fn ask_merge_again() -> String {
 
 /// The refusal of `bnt automerge enable` when the config needs no approval and the integration verify has not passed at
 /// the PR head. `bnt verify --integration` checks the integration head, so it helps only when the PR is at that head.
-fn unverified_head(r: &JobFull, n: u64, head: &str) -> Fail {
+fn unverified_head(r: &JobFull, n: u64, head: &str, was_on: bool) -> Fail {
     let fix = if integration_head(r).is_some_and(|h| same_sha(&h, head)) {
         format!("run {BIN} verify --integration; once it passes, {BIN} automerge enable")
     } else {
@@ -2934,8 +2941,13 @@ fn unverified_head(r: &JobFull, n: u64, head: &str) -> Fail {
     Fail::new(
         Code::Guard,
         format!(
-            "the integration verify has not passed at the head {} of PR {n}. Auto-merge is not enabled",
-            short(head)
+            "the integration verify has not passed at the head {} of PR {n}. Auto-merge {}",
+            short(head),
+            if was_on {
+                "was already on and is left as it is"
+            } else {
+                "is not enabled"
+            }
         ),
         fix,
     )
@@ -3052,7 +3064,7 @@ pub fn automerge_enable(
     // When they differ, do not turn it on (turn it off when on) and ask again. When the config needs no approval, turn it
     // on at the current head, and only where the integration verify passed at it
     if !needs && !l.read(|tx| crate::sync::verified_at(tx, &job, &head))? {
-        return Err(unverified_head(&r, n, &head));
+        return Err(unverified_head(&r, n, &head, was_on));
     }
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let mut carried: Option<crate::sync::Carry> = None;

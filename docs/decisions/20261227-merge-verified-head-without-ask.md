@@ -6,7 +6,8 @@ Date: 2026-12-27. PR: #<n>
 
 When main-merge is removed from the always-ask list, `bnt automerge enable` asked for no approval. The check of the head
 was a part of the approval, so it went away too: auto-merge was turned on at whatever head the PR had, and nothing looked
-at whether the integration verify had passed. `bnt merge --to-base` always looks at it.
+at whether the integration verify had passed. `bnt merge --to-base` looks at it, but
+it counted a run with rc 0 and uncommitted changes as a pass, and without the ask that was its only gate.
 
 ## Decision
 
@@ -14,9 +15,10 @@ at whether the integration verify had passed. `bnt merge --to-base` always looks
   from GitHub, the head it gives to `--match-head-commit`. The check comes before the choice of the way, so it holds for
   auto-merge and the serial path. A timeout, a run with uncommitted changes and a pass at another head do not count.
 - The rule is `sync::verified_at`, which the carry of an approval already used. There is no second query.
+- Without the ask, `bnt merge --to-base` goes by `sync::verified_at` too, with the refusal it had.
 - A merge approval that is in the ledger anyway does not replace the check.
 - The refusal names the head and the next command: `bnt verify --integration` when the PR is at the integration head,
-  else `bnt sync`.
+  else `bnt sync`. Auto-merge that is already on stays on: the user approved that merge. The refusal says so.
 - `bnt sync` gets no second check: it turns auto-merge on again only at the head its own VERIFY passed at.
 - With the ask (the default) nothing changes.
 - `spec/Approval.qnt`: `ASKS_MERGE`, the property `UnaskedMergeIsVerified`, the instance `ApprovalNoAsk` and the broken
@@ -27,8 +29,7 @@ at whether the integration verify had passed. `bnt merge --to-base` always looks
 - The check with the ask too: the user approves a head the final shows, and that path should not change here.
 - Run the verify inside `automerge enable`: `bnt verify --integration` and `bnt sync` already do it, with the slots and
   the waits.
-- Turn auto-merge off on this refusal, as for a changed head: while it is on, `bnt` stops a plain push and
-  `bnt pr create` at another head, and sync verifies what it pushes.
+- Turn auto-merge off on this refusal, as for a changed head: it was turned on with an approval.
 
 ## Unverified
 
