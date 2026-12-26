@@ -47,7 +47,8 @@ pub enum WakeReason {
     Queue(WakeCand),
     /// Held jobs' PRs changed ([`heldpr::wake`]; the reader `bnt hook held-pr` writes what it read)
     HeldPr(HeldWake),
-    /// Alarms that wake the banto and were not woken for while they stay ([`alarm::wake`])
+    /// Alarms that wake the banto and were not woken for while they stay (agent-limited: for this failed turn, under
+    /// the cap of its agent; [`alarm::wake`])
     Alarm(AlarmWake),
     /// Backlog holds whose after: jobs finished and whose until: time came, not woken for yet ([`backlog::wake`])
     Backlog(BacklogWake),
@@ -265,7 +266,7 @@ pub fn queue(l: &mut Ledger, env: &Env) -> Option<WakeCand> {
 
 /// Writes the mark of `r`, so the same reason does not wake the banto again: a `sent` delivery for each waker, the
 /// stale notice's message, one rewake of each ask at `now`, the woken queue pair, the held PR reason of this hold
-/// (events by `actor`), the alarms' kind and subject, the backlog holds and the ended queue holds (events by `actor`), or the removal of the kick mark. Only after the wake was given
+/// (events by `actor`), the alarms' kind and subject (agent-limited: also the failed turn and `now`), the backlog holds and the ended queue holds (events by `actor`), or the removal of the kick mark. Only after the wake was given
 /// (the watcher: just before exit 2; the SDK tick: after Posted). False for the kick when its mark was already
 /// gone (another watcher used it): then the kick does not wake; and for the backlog holds when none is still released
 /// and not woken for ([`backlog::mark_woken`] reads them again), and the same for the ended queue holds
@@ -280,7 +281,7 @@ pub fn mark(conn: &Connection, r: &WakeReason, now: i64, actor: &str) -> Res<boo
         WakeReason::Rewake(r) => askrelay::mark_rewoken(conn, &r.asks, now)?,
         WakeReason::Queue(c) => queue::mark_woken(conn, c)?,
         WakeReason::HeldPr(h) => heldpr::mark_woken(conn, &h.items, actor)?,
-        WakeReason::Alarm(a) => alarm::mark_woken(conn, a)?,
+        WakeReason::Alarm(a) => alarm::mark_woken(conn, a, now)?,
         WakeReason::Backlog(b) => return Ok(backlog::mark_woken(conn, b, actor)?.is_some()),
         WakeReason::QueueEnded(q) => return Ok(queue::mark_end_woken(conn, q, actor)?.is_some()),
         WakeReason::Kick { session, .. } => return del_kick(conn, session),

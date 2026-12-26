@@ -127,6 +127,12 @@ pub const HELD_PR_WAKES_MAX: u32 = 3;
 /// tells the banto that it was not merged (`heldpr::STALLED`). GitHub normally merges within seconds.
 pub const HELD_PR_STALLED_MINUTES: i64 = 10;
 
+/// The most times the failed turns of one agent (the alarm agent-limited) wake the banto in any
+/// [`FAILED_TURN_WAKE_WINDOW_MS`] (`alarm::wake`; spec/Wake.qnt ALARM_CAP). A long overload fails every retry; the window
+/// bounds the rate and never silences an agent for good.
+pub const FAILED_TURN_WAKES_MAX: usize = 3;
+pub const FAILED_TURN_WAKE_WINDOW_MS: i64 = 30 * 60 * 1000;
+
 /// The most times one answered ask that the banto has not read wakes the SDK banto, over all its conversations
 /// (`ask::to_wake`; the wake at the answer counts). Past it the ask stays in the banto's inbox, the rewake of an unrelayed
 /// ask goes on (`askrelay::rewake`), and the alarms of status name the waiting question (spec/Wake.qnt ASK_WAKES_MAX).

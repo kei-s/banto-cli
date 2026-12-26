@@ -2974,6 +2974,82 @@ fn sdk_tick_wakes_again_when_the_alarm_comes_back() {
     assert!(texts[1].contains(JOB), "{texts:?}");
 }
 
+/// Moves the wakes in the ledger's list of woken alarms `min` minutes into the past.
+fn age_alarm_wakes(s: &Sandbox, min: i64) {
+    let db = s.db();
+    let list: String = db
+        .query_row(
+            "SELECT value FROM meta WHERE key=?1",
+            [names::WOKEN_ALARMS_META],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    for w in list.as_array_mut().unwrap() {
+        w["woken_at"] = (w["woken_at"].as_i64().unwrap() - min * 60_000).into();
+    }
+    db.execute(
+        "UPDATE meta SET value=?2 WHERE key=?1",
+        rusqlite::params![names::WOKEN_ALARMS_META, list.to_string()],
+    )
+    .unwrap();
+}
+
+/// The lead goes on and fails again and again: its fourth failure within 30 minutes does not wake the banto, also when
+/// ticks saw the alarm gone between the failures. The third wake says so. The failure is woken for once when the 30
+/// minutes have passed, and never again. Another agent's failure wakes meanwhile
+#[test]
+fn sdk_tick_holds_the_fourth_failure_until_the_window_has_passed() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    for n in 1..=3 {
+        s.lead_turn_end(true);
+        tick(&s);
+        let texts = texts_after(&h, before);
+        assert_eq!(texts.len(), n, "{texts:?}");
+        assert_eq!(texts[n - 1].contains("do not retry"), n == 3, "{texts:?}");
+        s.lead_turn_end(false);
+        tick(&s);
+    }
+    s.lead_turn_end(true);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 3, "{:?}", h.inputs());
+
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, wave, verify, review) VALUES (?1, 'a', 1, 'true', 0)",
+            [JOB],
+        )
+        .unwrap();
+    s.bind(JOB, "worker", Some("a"), "bind-a", Some("sid-a"));
+    let input = serde_json::json!({
+        "session_id": "sid-a", "hook_event_name": "StopFailure", "error": "server_error",
+    });
+    let mut c = s.worker("a", "bind-a", "sid-a");
+    c.args(["hook", names::HOOK_STOP_FAILURE]);
+    run(&mut c, Some(&input.to_string())).ok();
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    assert!(texts[3].contains("worker:a"), "{texts:?}");
+    assert!(!texts[3].contains("lead of job"), "{texts:?}");
+
+    age_alarm_wakes(&s, 29);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 4, "{:?}", h.inputs());
+    age_alarm_wakes(&s, 1);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 5, "{texts:?}");
+    assert!(texts[4].contains("lead of job"), "{texts:?}");
+    age_alarm_wakes(&s, 31);
+    tick(&s);
+    tick(&s);
+    assert_eq!(texts_after(&h, before).len(), 5, "{:?}", h.inputs());
+}
+
 /// The same alarm kind and task for a second agent (the reviewer of task a on its usage limit while the worker's alarm
 /// stays) is a new subject: it wakes the banto once more
 #[test]

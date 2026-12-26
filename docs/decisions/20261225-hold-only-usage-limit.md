@@ -1,3 +1,5 @@
+Superseded by 20261226-rewake-on-repeated-error.md (only the statement under Unverified that a second failure before the next look at the alarms does not wake the banto; the rest stays)
+
 # Only a usage limit holds messages and wakes
 
 Date: 2026-12-25. PR: #<n>

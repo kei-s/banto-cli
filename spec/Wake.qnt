@@ -46,8 +46,9 @@
 // |   | times in a run); it records it (bnt queue add, bnt backlog add) and writes the ID, or removes the item |
 // | BantoTurn | a turn the banto starts by itself (the user types; UserPromptSubmit: hook::limited::clear) |
 // | BantoDie | the banto's conversation ends |
-// | BantoLimit, BantoResume | the banto stops at its usage limit (or an API error; bnt hook stop-failure, |
-// |   | hook::limited::record writes the mark) and goes on later (Claude Code's continue or a person) |
+// | BantoLimit, BantoResume | the banto stops at its usage limit (bnt hook stop-failure, |
+// |   | hook::limited::record writes the mark) and goes on later (Claude Code's continue or a person); after another |
+// |   | API error the mark holds nothing (alarm::holds), so that stop is left out |
 // | BantoNew | a new conversation of the banto starts (handoff::is_banto_session gives the new session) |
 // | HostQueue | an input reaches the SDK host while the banto works (the user's POST /input, a POST /run result, a |
 // |   | post of bnt that raced the start of the turn): host.ts input / runCommand push it to the outbox |
@@ -62,7 +63,12 @@
 // |   | verify-stuck, space-low, ledger-check, agent-blocked, agent-limited, and agent-dead (alarm::agent_dead: a lead, |
 // |   | or a worker or reviewer that owes a report, whose agent died while its terminal stayed live; terms.status dead, |
 // |   | stored by the watcher from hc's foreground line, a wait, next or a delivery) |
-// | AlarmDrop | wake::due drops the mark (meta alarm_woken) of an alarm that is gone |
+// |   | with ALARM_CAP > 0 the alarm is agent-limited of one agent: AlarmUp is a new failed turn (hook::limited::record), |
+// |   | also while the last failure stands, and AlarmClear is its next normal turn (hook::limited::clear) |
+// | AlarmDrop | wake::due drops the mark (meta alarm_woken) of an alarm that is gone; with ALARM_CAP > 0 only once its |
+// |   | wake is older than limits::FAILED_TURN_WAKE_WINDOW_MS |
+// | AlarmFree | time passes: the oldest wake of the agent leaves the window, which frees a place (alarm::wake counts the |
+// |   | entries of alarm_woken again; the timed re-read of the watcher and the tick look without a ledger change) |
 // | BHold, BUnhold | bnt backlog hold / unhold of an open item (backlog::set_hold; unhold only before the release) |
 // | BJobEnd(o) | the hold's after: job ends with outcome o, success or failure (finish done with failure or abort, or |
 // |   | a cancelled q<ID>, is "failure"): queue::check_spec with queue::AfterRule::Ended puts it in done or ended |
@@ -117,6 +123,9 @@
 //   agent-dead, and the wait that must see it, are in spec/Mail.qnt (PartyDie). Its mark is dropped only at a read of the wake check that sees it
 //   gone (AlarmDrop), so an alarm that goes away and comes back with no read between is one episode: it does not wake
 //   again.
+// - agent-limited (ALARM_CAP > 0; docs/decisions/20261226-rewake-on-repeated-error.md) wakes once for each failed turn
+//   and at most ALARM_CAP times in a window. The time is abstract: a step frees the place of the oldest wake
+//   (AlarmFree). It is one agent: the entries of alarm_woken are counted per agent, so agents do not share a place.
 // - The backlog hold (BHOLDS > 0) is one item; a new hold replaces the last one (its own release and wake). The jobs
 //   it waits for are one job, whose end is one step (BJobEnd); a hold with only until: is a job that ends with
 //   success. The time is in BRelease, which the wake check owes once the job ended (it is a read of wake::due).
@@ -203,6 +212,14 @@ module Wake {
   const NO_ALARM_MARK: bool
   // the tick never gives the alarm (only the terminal watcher does)
   const SDK_SKIPS_ALARM: bool
+  // the most wakes for the failed turns of one agent in a window (limits::FAILED_TURN_WAKES_MAX); 0: the alarm is of
+  // another kind, which wakes once while it stays
+  const ALARM_CAP: int
+  // the broken variant of the wake for each failed turn: "none"; "no-time" (the mark does not name the failure, and it
+  // goes when the alarm is gone: the code before docs/decisions/20261226-rewake-on-repeated-error.md); "no-cap" (the
+  // wakes are not counted); "drop-count" (the count goes with the mark of an alarm that is gone); "drop-standing" (the
+  // mark goes with the window also while its failure stands)
+  const ALARM_FAULT: str
   // the ask wakes and the free-slot wake do not read the banto's usage-limit mark (the code before
   // docs/decisions/20261205-hold-wakes-while-limited.md): the idle SDK host of a limited banto takes them
   const WAKE_WHILE_LIMITED: bool
@@ -352,6 +369,10 @@ module Wake {
   var agiven: int
   var aups: int
   var aAge: int
+  // with ALARM_CAP > 0: the wakes in the window that the ledger counts (entries of alarm_woken); history: the wakes
+  // given in the window. In that case amark and agiven are of the last failure
+  var acnt: int
+  var awin: int
   // the banto's usage-limit mark (meta agent_limited:banto): written when its turn ends on the limit, removed by its
   // next normal turn; history: a wake was given to the SDK banto while the mark was there
   var lmark: bool
@@ -408,8 +429,12 @@ module Wake {
     (hold == "held" or HELD_NO_LIVE_CHECK) and heldRead(r) and not(hwoken.get(r)) and hwakes < HELD_MAX)
   def timedDue(x: str): bool =
     Flags.contains(x) and (if (isFlag(x)) raised.get(x) and not(rmark.get(x)) else heldItems != Set())
-  // the alarm is up and its mark is not in the ledger (wake::due: alarm::wakers less the alarm woken meta)
-  def alarmDue: bool = alm and not(amark)
+  // the alarm is up and its mark is not in the ledger, and the agent is under its cap (alarm::wake)
+  def alarmDue: bool = alm and not(amark) and (ALARM_CAP == 0 or acnt < ALARM_CAP or ALARM_FAULT == "no-cap")
+  // the alarm is owed a wake: it is up, the banto was not woken for it, and the window has a free place
+  def alarmWaits: bool = alm and agiven == 0 and (ALARM_CAP == 0 or awin < ALARM_CAP)
+  // one more wake in the window (counted up to one past the cap)
+  def plusWake(n: int): int = if (ALARM_CAP == 0) n else min(n + 1, ALARM_CAP + 1)
   // the backlog hold is released and not woken for (backlog::wake)
   def backlogDue: bool =
     (bstate == "released" or (BACKLOG_EARLY and bstate == "held") or (BACKLOG_AFTER_UNHOLD and bstate == "off"))
@@ -420,7 +445,10 @@ module Wake {
   def qendOwed: bool = qstate == "held" and qjob == "failure" and qgiven == 0
   // the alarm is gone but its mark is still there: the next read of the wake check drops it (wake::due), when one
   // runs (the watcher of an idle terminal banto, the tick of an idle SDK host: wake::due reads before the mark)
-  def alarmDropDue: bool = not(alm) and amark and
+  // With ALARM_CAP > 0 the mark stays until its wake left the window
+  def alarmDropDue: bool = amark and
+    (if (ALARM_CAP == 0 or ALARM_FAULT == "no-time" or ALARM_FAULT == "drop-count") not(alm)
+     else awin == 0 and (not(alm) or ALARM_FAULT == "drop-standing")) and
     ((surf == "term" and watcher != "off") or tickOn)
   // the ask wake of a new conversation is due (to_wake)
   def askWakeDue(a: int): bool =
@@ -481,7 +509,7 @@ module Wake {
     bw' = bw, bt' = bt, bwin' = bwin,
   }
   action keepQend = all { qstate' = qstate, qjob' = qjob, qmark' = qmark, qholds' = qholds, qgiven' = qgiven, qbad' = qbad }
-  action keepAlarmNoQ = all { alm' = alm, amark' = amark, agiven' = agiven, aups' = aups }
+  action keepAlarmNoQ = all { alm' = alm, amark' = amark, agiven' = agiven, aups' = aups, acnt' = acnt, awin' = awin }
   // the alarm and the queue hold (the queue hold's wake is marked where the alarm's is)
   action keepAlarmOnly = all { keepAlarmNoQ, keepQend }
   // the alarm and the backlog hold
@@ -584,6 +612,8 @@ module Wake {
       heldMark(give.contains("held") and HOLDS > 0, give.contains("held") and HOLDS > 0),
       amark' = (amark or (give.contains("alarm") and not(NO_ALARM_MARK))),
       agiven' = if (give.contains("alarm")) min(agiven + 1, 2) else agiven,
+      acnt' = if (give.contains("alarm")) plusWake(acnt) else acnt,
+      awin' = if (give.contains("alarm")) plusWake(awin) else awin,
       bw' = if (not(give.contains("backlog"))) bw else if (others == Set()) "read" else "readw",
       qmark' = (qmark or (give.contains("qend") and not(QEND_NO_MARK))),
       qgiven' = if (give.contains("qend")) min(qgiven + 1, 2) else qgiven,
@@ -649,6 +679,8 @@ module Wake {
       rgiven' = if (Flags.contains(x) and isFlag(x) and posted) rgiven.set(x, rgiven.get(x) + 1) else rgiven,
       amark' = (amark or (x == "alarm" and markIt and not(NO_ALARM_MARK))),
       agiven' = if (x == "alarm" and posted) min(agiven + 1, 2) else agiven,
+      acnt' = if (x == "alarm" and markIt) plusWake(acnt) else acnt,
+      awin' = if (x == "alarm" and posted) plusWake(awin) else awin,
       bt' = if (x == "backlog" and posted) "posted" else bt,
       bgiven' = if (x == "backlog" and posted) min(bgiven + 1, 2) else bgiven,
       bbad' = (bbad or (x == "backlog" and posted and bstate != "released")),
@@ -889,7 +921,7 @@ module Wake {
     lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain, endNext,
   }
 
-  // the banto stops at its usage limit (or an API error): it takes no wake until it goes on
+  // the banto stops at its usage limit: it takes no wake until it goes on
   action BantoLimit: bool = all {
     banto.in(Set("idle", "working")),
     limits < LIMITS,
@@ -1014,13 +1046,16 @@ module Wake {
     keepAlarm,
   }
 
-  // the alarm appears (a check of alarm::wakers finds it: a lead on its usage limit, a stuck verify, low space, ...)
+  // the alarm appears (a check of alarm::wakers finds it: a lead on its usage limit, a stuck verify, low space, ...).
+  // With ALARM_CAP > 0 it is a new failed turn, also while the last one stands: no mark names it yet
   action AlarmUp: bool = all {
-    not(alm),
+    not(alm) or ALARM_CAP > 0,
     aups < ALARMS,
     alm' = true,
     aups' = aups + 1,
-    amark' = amark, agiven' = agiven,
+    amark' = (amark and (ALARM_CAP == 0 or ALARM_FAULT == "no-time")),
+    agiven' = if (ALARM_CAP == 0) agiven else 0,
+    acnt' = acnt, awin' = awin,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
@@ -1029,20 +1064,34 @@ module Wake {
   action AlarmClear: bool = all {
     alm,
     alm' = false,
-    amark' = amark, agiven' = agiven, aups' = aups,
+    amark' = amark, agiven' = agiven, aups' = aups, acnt' = acnt, awin' = awin,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
 
   // a read of the wake check drops the mark of an alarm that is gone (wake::due), so its next appearance wakes again
+  // (ALARM_CAP > 0: agiven stays while the failure stands, as only drop-standing drops the mark then)
   action AlarmDrop: bool = all {
     alarmDropDue,
     amark' = false,
-    agiven' = 0,
+    agiven' = if (alm) agiven else 0,
+    acnt' = if (ALARM_FAULT == "drop-count") 0 else acnt,
+    awin' = awin,
     alm' = alm, aups' = aups,
     banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
+
+  // time passes: the oldest wake for this agent's failures leaves the window (the ledger's entries are the newest ones)
+  action AlarmFree: bool = all {
+    awin > 0,
+    awin' = awin - 1,
+    acnt' = min(acnt, awin - 1),
+    alm' = alm, amark' = amark, agiven' = agiven, aups' = aups,
+    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepHist, keepHeld, keepBack, keepQend,
+  }
+
   // bnt backlog hold: a new hold of the open item (none, unheld, or a released one replaced), not woken for
   action BHold: bool = all {
     bstate != "held",
@@ -1166,6 +1215,7 @@ module Wake {
     or (sdkIdle and hq and (not(hlim) or HOST_PASS_WHILE_LIMITED))
     or (hold == "held" and prMerged and not(MERGE_WAKES_ONLY))
     or alarmDropDue
+    or awin > 0
     or A.exists(a => alarmOwed(a))
     or releaseDue
     or bw != "none"
@@ -1232,6 +1282,8 @@ module Wake {
     agiven' = 0,
     aups' = 0,
     aAge' = 0,
+    acnt' = 0,
+    awin' = 0,
     lmark' = false,
     wokeLimited' = false,
     hq' = false,
@@ -1256,7 +1308,7 @@ module Wake {
   action tick: bool = all {
     askAge' = A.mapBy(a => if (K_ASK >= 0 and ask.get(a) == "answered" and able) min(askAge.get(a) + 1, K_ASK + 1) else askAge.get(a)),
     alarmAge' = A.mapBy(a => if (K_ALARM >= 0 and alarmCause(a) and not(alarmShown.get(a))) min(alarmAge.get(a) + 1, K_ALARM + 1) else 0),
-    aAge' = if (K_AWAKE >= 0 and alarmDue and able) min(aAge + 1, K_AWAKE + 1) else 0,
+    aAge' = if (K_AWAKE >= 0 and alarmWaits and able) min(aAge + 1, K_AWAKE + 1) else 0,
     bAge' = if (K_BACK >= 0 and backlogOwed and able) min(bAge + 1, K_BACK + 1) else 0,
     qAge' = if (K_QEND >= 0 and qendOwed and able) min(qAge + 1, K_QEND + 1) else 0,
   }
@@ -1282,7 +1334,7 @@ module Wake {
           BantoResume, BantoNew,
           HostQueue, HostPassQueued,
           Hold, PrChange, PrMerge, CloseMerged,
-          AlarmUp, AlarmClear, AlarmDrop,
+          AlarmUp, AlarmClear, AlarmDrop, AlarmFree,
           BHold, BUnhold, BJobEnd(o), BRelease,
           QHold, QUnhold, QJobEnd(o), QStart,
           WatchBMark, WatchBExit, WatchBDie, TickBMark, TickBDie,
@@ -1358,10 +1410,14 @@ module Wake {
   // a queue hold whose after: job ended without success is woken for within K_QEND steps while the banto can work (and
   // the run does not stop before)
   val QueueEndWokenWithinK = K_QEND < 0 or (qAge <= K_QEND and not(qendOwed and able and Stuck))
-  // an alarm wakes the banto at most once while it stays (until its mark is dropped after it went away)
+  // an alarm wakes the banto at most once while it stays (until its mark is dropped after it went away); with
+  // ALARM_CAP > 0, at most once for each failed turn
   val AlarmWakeOncePerEpisode = agiven <= 1
-  // an alarm is woken for within K_AWAKE steps while the banto can work (and the run does not stop before)
-  val AlarmWokenWithinK = K_AWAKE < 0 or (aAge <= K_AWAKE and not(alarmDue and able and Stuck))
+  // the failed turns of one agent wake the banto at most ALARM_CAP times in a window
+  val AlarmWakesWithinCap = ALARM_CAP == 0 or awin <= ALARM_CAP
+  // an alarm is woken for within K_AWAKE steps while the banto can work (and the run does not stop before); with
+  // ALARM_CAP > 0 the steps count while the window has a free place
+  val AlarmWokenWithinK = K_AWAKE < 0 or (aAge <= K_AWAKE and not(alarmWaits and able and Stuck))
 
   // no ask wake, tick wake or free-slot wake reaches the banto while it has the usage-limit mark
   val NoWakeWhileLimited = not(wokeLimited)
@@ -1383,7 +1439,7 @@ module Wake {
 
   val Safety = OneWakePerMessage and WokenIsReceived and BothSurfacesAgree and NoWakeForRelayed
     and EveryAnsweredAskNamed and NoLostAskAnswer and AskWakesBounded and HeldWakeOncePerEpisode and StopBlocksOncePerAsk
-    and AlarmWakeOncePerEpisode and NoWakeWhileLimited and NoHostPassWhileLimited
+    and AlarmWakeOncePerEpisode and AlarmWakesWithinCap and NoWakeWhileLimited and NoHostPassWhileLimited
     and NextStepsBlocked and NextBlockOncePerTurn and BacklogWakeOncePerHold and BacklogWakeOnlyReleased
     and BacklogWakeNotLost and QueueEndWakeOncePerHold and QueueEndNeverStarts
   val Bounded = AnsweredAskRelayedWithinK and UnrelayedIsAlarmed and UnrelayedIsAlarmedWithinK and MergedHeldCloses
@@ -1432,6 +1488,8 @@ module Wake {
     agiven.in(0.to(2)),
     aups.in(0.to(ALARMS)),
     aAge.in(0.to(if (K_AWAKE < 0) 0 else K_AWAKE + 1)),
+    acnt.in(0.to(if (ALARM_CAP == 0) 0 else ALARM_CAP + 1)),
+    awin.in(0.to(if (ALARM_CAP == 0) 0 else ALARM_CAP + 1)),
     lmark.in(Set(false, true)),
     wokeLimited.in(Set(false, true)),
     hq.in(Set(false, true)),
@@ -1534,6 +1592,7 @@ module WakeBase {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 2, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 1, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1732,6 +1791,7 @@ module WakeAll {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1751,6 +1811,7 @@ module WakeFreeSlot {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1769,6 +1830,7 @@ module WakeLimited {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1787,6 +1849,104 @@ module WakeAlarm {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 2, K_AWAKE = 20, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// every state with one message, one ask (one rewake, one turn without its relay; WakeAlarm has the rest) and an agent
+// whose turn fails five times (agent-limited), with at most three wakes in a window
+module WakeFail {
+  import Wake(M = Set(1), A = Set(1), MISS = 1, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 5, K_AWAKE = 20, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 3, ALARM_FAULT = "none",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeFail where the mark does not name the failure: a failure after a "go on" is never woken for while the old mark is
+// there
+module WakeFailNoTime {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 2, K_AWAKE = 20, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 3, ALARM_FAULT = "no-time",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeFail with no cap: a fourth failure in the window wakes the banto
+module WakeFailNoCap {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 4, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 3, ALARM_FAULT = "no-cap",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeFail where the count goes with the mark: a "go on" and a read of the wake check free every place
+module WakeFailDropCount {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 4, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 3, ALARM_FAULT = "drop-count",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+}
+
+// WakeFail where the mark goes with the window while its failure stands: the same failure wakes twice
+module WakeFailDropStanding {
+  import Wake(M = Set(1), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 3, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 3, ALARM_FAULT = "drop-standing",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1805,6 +1965,7 @@ module WakeHeld {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1823,6 +1984,7 @@ module WakeBacklog {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1841,6 +2003,7 @@ module WakeQueueEnd {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1859,6 +2022,7 @@ module WakeNoUnreadMark {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1876,6 +2040,7 @@ module WakeMarkBeforePost {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1893,6 +2058,7 @@ module WakeSdkSkipsHeld {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1911,6 +2077,7 @@ module WakeNoRewake {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1930,6 +2097,7 @@ module WakeNoStopBlock {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1947,6 +2115,7 @@ module WakeRelayedRewake {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1965,6 +2134,7 @@ module WakeHeldNoLiveCheck {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -1983,6 +2153,7 @@ module WakeHeldMarkDeferred {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2001,6 +2172,7 @@ module WakeHeldNoMark {
     HELD_NO_MARK = true, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2019,6 +2191,7 @@ module WakeNoUnrelayedAlarm {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2037,6 +2210,7 @@ module WakeNoUnrelayedAlarmUntimed {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = true, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2056,6 +2230,7 @@ module WakeStopEveryTurn {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = true,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2074,6 +2249,7 @@ module WakeNextNoCheck {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 1, NEXT_NO_CHECK = true, NEXT_EVERY_STOP = false,
@@ -2093,6 +2269,7 @@ module WakeNextEveryStop {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 1, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = true,
@@ -2111,6 +2288,7 @@ module WakeRewakeNamesDue {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = true, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2129,6 +2307,7 @@ module WakeAskWakeEachConversation {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = true, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2148,6 +2327,7 @@ module WakeMergeWakesOnly {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = true, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2166,6 +2346,7 @@ module WakeAnswerBeforeRelay {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = true,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2184,6 +2365,7 @@ module WakeAlarmNoMark {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = true, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2202,6 +2384,7 @@ module WakeAlarmNoTick {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = 20, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = true,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2221,6 +2404,7 @@ module WakeLimitedFree {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2240,6 +2424,7 @@ module WakeWakeWhileLimited {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = true, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2258,6 +2443,7 @@ module WakeLimitMarkStays {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2277,6 +2463,7 @@ module WakeLimitedTick {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2296,6 +2483,7 @@ module WakeTickWhileLimited {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = true, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2314,6 +2502,7 @@ module WakeTickLimitMarkStays {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 1, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = true,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2332,6 +2521,7 @@ module WakeLimitedQueue {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2349,6 +2539,7 @@ module WakeHostPassWhileLimited {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = true, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2366,6 +2557,7 @@ module WakeHostHoldStays {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 1, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = true,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2384,6 +2576,7 @@ module WakeBacklogNoMark {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2402,6 +2595,7 @@ module WakeBacklogEarly {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2420,6 +2614,7 @@ module WakeBacklogSuccessOnly {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2438,6 +2633,7 @@ module WakeBacklogAfterUnhold {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2457,6 +2653,7 @@ module WakeBacklogMove {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2475,6 +2672,7 @@ module WakeBacklogNoReread {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2494,6 +2692,7 @@ module WakeBacklogRereadWokenOnly {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2512,6 +2711,7 @@ module WakeBacklogMarkAtSee {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2530,6 +2730,7 @@ module WakeQueueEndNoWake {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2548,6 +2749,7 @@ module WakeQueueEndNoMark {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
@@ -2566,6 +2768,7 @@ module WakeQueueEndStartAny {
     HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
     REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
     ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
     WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
     TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
     NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
