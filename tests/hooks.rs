@@ -1658,6 +1658,33 @@ fn watch_wakes_once_for_a_new_alarm() {
     assert_watch_stays_quiet(&s, &mut w, "the same alarm stays");
 }
 
+/// The banto tells the stopped lead to go on and its turn fails again, with no wake check between: the next watcher
+/// wakes the banto for the second failure, and the one after it stays quiet
+#[test]
+fn watch_wakes_again_when_the_retried_turn_fails() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let woken = |why: &str| {
+        let o = watch(&s).wait_for(Duration::from_secs(5)).expect(why);
+        assert_eq!(o.code, 2, "{why}: {}", o.stderr);
+        assert!(o.stderr.contains(JOB), "{why}: {}", o.stderr);
+    };
+    s.lead_turn_end(true);
+    woken("the first failure");
+    let go_on = serde_json::json!({
+        "session_id": SID, "hook_event_name": "UserPromptSubmit", "prompt": "go on",
+    });
+    run(
+        s.lead().args(["hook", names::HOOK_USER_PROMPT]),
+        Some(&go_on.to_string()),
+    )
+    .ok();
+    s.lead_turn_end(true);
+    woken("the second failure");
+    let mut w = watch(&s);
+    assert_watch_stays_quiet(&s, &mut w, "the same failure stays");
+}
+
 fn post_info(s: &Sandbox, body: &str) {
     run(s.lead().args(["post", "info"]), Some(body)).ok();
 }

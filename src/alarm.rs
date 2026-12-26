@@ -9,8 +9,8 @@
 //! - the endless waits ([`answer_wait`], [`banto_down`], [`agent_blocked`], [`agent_limited`], [`agent_dead`]) read only
 //!   rows the ledger already has (agent-limited reads the meta marks of `hook::limited`; agent-dead reads the `dead`
 //!   that the watcher, a wait or a delivery stored from hc)
-//! - some alarms wake the banto, once while they stay ([`wakes`], [`wake`], [`mark_woken`]; the reason
-//!   `wake::WakeReason::Alarm`)
+//! - some alarms wake the banto, once while they stay, and agent-limited once for each failed turn, with a cap
+//!   ([`wakes`], [`wake`], [`mark_woken`]; the reason `wake::WakeReason::Alarm`)
 
 use std::fs;
 use std::path::Path;
@@ -23,6 +23,7 @@ use crate::context::{Role, TermStatus};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::{self, Ledger};
+use crate::limits::{FAILED_TURN_WAKE_WINDOW_MS, FAILED_TURN_WAKES_MAX};
 use crate::message::UNREAD_WHERE;
 use crate::names::{self, BIN};
 use crate::timefmt;
@@ -96,18 +97,50 @@ pub fn collect(l: &mut Ledger, env: &Env, lost: &crate::sdk::LostScan) -> Vec<Al
     out
 }
 
-/// The kind and subject of an alarm: what the mark of its wake names ([`names::WOKEN_ALARMS_META`]).
+/// What the mark of an alarm's wake names: its kind and subject, and for agent-limited the failed turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlarmKey {
     kind: String,
     job: Option<String>,
     task: Option<String>,
     agent: Option<String>,
+    /// When the turn failed (only agent-limited: the other kinds wake once while they stay, and some have no stable
+    /// start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_at: Option<i64>,
+}
+
+impl AlarmKey {
+    /// Whether `o` is the same kind and subject, whichever turn failed.
+    fn same_subject(&self, o: &AlarmKey) -> bool {
+        (&self.kind, &self.job, &self.task, &self.agent) == (&o.kind, &o.job, &o.task, &o.agent)
+    }
+}
+
+/// One entry of [`names::WOKEN_ALARMS_META`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Woken {
+    #[serde(flatten)]
+    key: AlarmKey,
+    /// When the wake was given (only agent-limited: its wakes are counted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    woken_at: Option<i64>,
+}
+
+impl Woken {
+    /// Whether the wake counts for the cap of its agent at `now` ([`FAILED_TURN_WAKES_MAX`]).
+    fn counts(&self, now: i64) -> bool {
+        self.woken_at
+            .is_some_and(|at| now - at < FAILED_TURN_WAKE_WINDOW_MS)
+    }
 }
 
 impl Alarm {
     fn key(&self) -> AlarmKey {
         AlarmKey {
+            failed_at: self
+                .since
+                .filter(|_| self.kind == names::ALARM_AGENT_LIMITED),
             kind: self.kind.to_string(),
             job: self.job.clone(),
             task: self.task.clone(),
@@ -147,18 +180,24 @@ pub fn wakes(a: &Alarm) -> bool {
 /// The alarms that wake the banto now ([`wakes`]) and were not woken for ([`mark_woken`]), one per kind and subject.
 /// It first drops the marks of alarms that are gone (only those it read before it collected), so the same kind and
 /// subject wakes again when it comes back; when that write fails, the next read tries again.
+///
+/// agent-limited wakes for each failed turn, at most [`FAILED_TURN_WAKES_MAX`] times per agent in any
+/// [`FAILED_TURN_WAKE_WINDOW_MS`]: its marks stay that long also when the alarm is gone, and a failure over the cap
+/// is due at the first read after a place is free, while it stands.
 pub fn wake(l: &mut Ledger, env: &Env) -> Res<Option<AlarmWake>> {
+    let now = timefmt::now_ms();
     let marks = l.read(|tx| woken(tx))?;
     let alarms: Vec<Alarm> = collect(l, env, &crate::sdk::LostScan::default())
         .into_iter()
         .filter(wakes)
         .collect();
     let live: Vec<AlarmKey> = alarms.iter().map(Alarm::key).collect();
-    if marks.iter().any(|k| !live.contains(k)) {
+    let keep = |m: &Woken| live.contains(&m.key) || m.counts(now);
+    if !marks.iter().all(keep) {
         let _ = l.write_quiet(|tx| {
-            let kept: Vec<AlarmKey> = woken(tx)?
+            let kept: Vec<Woken> = woken(tx)?
                 .into_iter()
-                .filter(|k| live.contains(k) || !marks.contains(k))
+                .filter(|m| keep(m) || !marks.contains(m))
                 .collect();
             put_woken(tx, &kept)
         });
@@ -167,36 +206,54 @@ pub fn wake(l: &mut Ledger, env: &Env) -> Res<Option<AlarmWake>> {
     let mut lines = Vec::new();
     for a in &alarms {
         let k = a.key();
-        if marks.contains(&k) || keys.contains(&k) {
+        if marks.iter().any(|m| m.key == k) || keys.contains(&k) {
+            continue;
+        }
+        // 0 for every kind but agent-limited
+        let given = marks
+            .iter()
+            .filter(|m| m.counts(now) && m.key.same_subject(&k))
+            .count();
+        if given >= FAILED_TURN_WAKES_MAX {
             continue;
         }
         keys.push(k);
         lines.extend(self::lines(std::slice::from_ref(a)));
+        if given + 1 == FAILED_TURN_WAKES_MAX {
+            let min = FAILED_TURN_WAKE_WINDOW_MS / 60_000;
+            lines.push(format!(
+                "This is wake {FAILED_TURN_WAKES_MAX} for this agent within {min} min: you are not told of its next failure for up to {min} min, so do not retry at once"
+            ));
+        }
     }
     // one wake text, marked like every text bnt passes to the banto (not recorded as the user's words)
     let lines = vec![crate::deliver::marked(&lines.join("\n"))];
     Ok((!keys.is_empty()).then_some(AlarmWake { keys, lines }))
 }
 
-/// Writes the marks of `w`, so its alarms do not wake the banto again while they stay. Only after the wake was given.
-pub fn mark_woken(conn: &Connection, w: &AlarmWake) -> Res<()> {
+/// Writes the marks of `w`, given at `now`, so its alarms do not wake the banto again while they stay (agent-limited:
+/// for the same failed turn). Only after the wake was given.
+pub fn mark_woken(conn: &Connection, w: &AlarmWake, now: i64) -> Res<()> {
     let mut marks = woken(conn)?;
     for k in &w.keys {
-        if !marks.contains(k) {
-            marks.push(k.clone());
+        if !marks.iter().any(|m| m.key == *k) {
+            marks.push(Woken {
+                key: k.clone(),
+                woken_at: k.failed_at.map(|_| now),
+            });
         }
     }
     put_woken(conn, &marks)
 }
 
 /// The marks of the alarms woken for ([`names::WOKEN_ALARMS_META`]; none when unreadable).
-fn woken(conn: &Connection) -> Res<Vec<AlarmKey>> {
+fn woken(conn: &Connection) -> Res<Vec<Woken>> {
     Ok(ledger::meta_get(conn, names::WOKEN_ALARMS_META)?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default())
 }
 
-fn put_woken(conn: &Connection, marks: &[AlarmKey]) -> Res<()> {
+fn put_woken(conn: &Connection, marks: &[Woken]) -> Res<()> {
     if marks.is_empty() {
         ledger::meta_del(conn, names::WOKEN_ALARMS_META)?;
         return Ok(());
