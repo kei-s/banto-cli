@@ -2921,6 +2921,26 @@ fn ask_merge_again() -> String {
     )
 }
 
+/// The refusal of `bnt automerge enable` when the config needs no approval and the integration verify has not passed at
+/// the PR head. `bnt verify --integration` checks the integration head, so it helps only when the PR is at that head.
+fn unverified_head(r: &JobFull, n: u64, head: &str) -> Fail {
+    let fix = if integration_head(r).is_some_and(|h| same_sha(&h, head)) {
+        format!("run {BIN} verify --integration; once it passes, {BIN} automerge enable")
+    } else {
+        format!(
+            "the PR is not at the integration head: {BIN} sync (it verifies the integration head and pushes it), then {BIN} automerge enable"
+        )
+    };
+    Fail::new(
+        Code::Guard,
+        format!(
+            "the integration verify has not passed at the head {} of PR {n}. Auto-merge is not enabled",
+            short(head)
+        ),
+        fix,
+    )
+}
+
 /// The look of `bnt automerge enable` before another try: why it must stop, if it must. `approval` is the merge approval
 /// it rests on (None when the config needs none), `was_on` whether auto-merge was on when the command began. The ledger
 /// is read last, right before the try.
@@ -3030,7 +3050,10 @@ pub fn automerge_enable(
     }
     // match the approved head (the head pushed by the last pr create before the approval message) with the current PR head.
     // When they differ, do not turn it on (turn it off when on) and ask again. When the config needs no approval, turn it
-    // on at the current head
+    // on at the current head, and only where the integration verify passed at it
+    if !needs && !l.read(|tx| crate::sync::verified_at(tx, &job, &head))? {
+        return Err(unverified_head(&r, n, &head));
+    }
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let mut carried: Option<crate::sync::Carry> = None;
     let mut carried_delegated = false;
@@ -3188,7 +3211,7 @@ pub fn automerge_enable(
     })
 }
 
-/// The serial path (a repo that does not allow auto-merge): called after the approval and head gates passed. When
+/// The serial path (a repo that does not allow auto-merge): called after the approval, head and verify gates passed. When
 /// GitHub shows the PR mergeable now ([`PrChange::Ready`] of [`PrView::change_in`]), it merges with
 /// `gh pr merge --match-head-commit <head>` (GitHub checks the head too); otherwise it writes pr_head in the ledger and
 /// returns (`bnt wait --pr` returns [`PrChange::Ready`], and `bnt next` runs this enable again; the approval and head

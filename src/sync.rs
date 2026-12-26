@@ -1115,7 +1115,7 @@ fn synced_at(tx: &Connection, job: &str, head: &str) -> Res<bool> {
 }
 
 /// Whether the integration VERIFY passed at that head (a timeout or a run with uncommitted changes is not a pass).
-fn verified_at(tx: &Connection, job: &str, head: &str) -> Res<bool> {
+pub(crate) fn verified_at(tx: &Connection, job: &str, head: &str) -> Res<bool> {
     Ok(tx
         .query_row(
             "SELECT 1 FROM events WHERE job=?1 AND ev='note' AND json_extract(data, '$.op')='verify-done'
