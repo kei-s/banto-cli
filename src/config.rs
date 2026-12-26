@@ -361,11 +361,13 @@ const DELEGATE_KEYS: &[&str] = &["name", "approve", "repos", "jobs", "until", "w
 /// The keys of `[[guard]]` (all required except why).
 const GUARD_KEYS: &[&str] = &["category", "tools", "match", "why"];
 
-/// A reader of the JSON version (one of `[projects.<name>] contract_readers`). Only from config.toml (an array of tables
-/// cannot be written as one word in a `BANTO_<key>` variable, so env is not read).
+/// A reader of the JSON version (one of `[projects.<name>] contract_readers`). `bnt verify --integration` and
+/// `bnt post final` show whether it reads the new version; right before a merge, one that does not holds the merge
+/// ([`crate::flow::merge_checks`]). Only from config.toml (an array of tables cannot be written as one word in a
+/// `BANTO_<key>` variable, so env is not read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractReader {
-    /// the name (used in `- <name>: <reason>` under "## Readers" of a final; the last part of repo when left out)
+    /// the name (shown in the lines about the reader; the last part of repo when left out)
     pub name: String,
     /// the reader's repo (absolute or starting with `~/`, as written; [`ContractReader::repo_path`] expands it)
     pub repo: String,
@@ -1768,7 +1770,7 @@ schema = {SCHEMA}
 # {mcp_wait} = {mcp_wait_def}            # limit of waiting for loading (seconds). Still loading after it counts as unavailable (timed out) ({env}{mcp_wait_var})
 
 # A section per project (the name in {BIN} start --project). Not settable by environment variables (an array of tables)
-# When {contract}'s JSON_VERSION changes on the job branch, post final and verify --integration compare it with the readers' versions
+# When {contract}'s JSON_VERSION changes on the job branch, it is compared with the versions of contract_readers: verify --integration and post final show the result, and right before the merge a reader that does not read the new version holds the merge
 # verify_full is one line that runs all tests. If set, the integration verify runs it once and passes {env}VERIFY_FULL_DONE=1 to the following task VERIFYs.
 # After the integration verify passes, sync runs only the task VERIFYs ({env}VERIFY_SCOPE=sync. The PR's CI runs everything)
 # [projects.example]
