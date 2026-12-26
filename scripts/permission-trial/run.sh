@@ -3,38 +3,52 @@
 # hook behaves. Only a person runs it, never a test, CI or an agent (docs/contributing/permission-trial.md).
 #   run.sh <out-dir>                       the stage 0 scenes (q1 to q5)
 #   SCENES=all run.sh <out-dir>            also the earlier scenes s01 to s21
+#   SCENES=auto run.sh <out-dir>           the auto mode scenes m1 to m5 and m1a to m5a, and no others
 #   SCENES="q1 s04" run.sh <out-dir>       only these
 #   DRY_RUN=1 run.sh <out-dir>             print the settings and commands; start and write nothing
 # TRIAL_CLAUDE, TRIAL_HC and TRIAL_MODEL replace the programs and the model.
 # Runs with macOS /bin/bash (3.2).
 set -u
 here=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=scripts/permission-trial/auto.sh
+. "$here/auto.sh" || exit 1
 [ $# -eq 1 ] || { echo "usage: run.sh <out-dir>" >&2; exit 2; }
 case $1 in /*) OUT=$1 ;; *) OUT="$PWD/$1" ;; esac
 CLAUDE=${TRIAL_CLAUDE:-$HOME/.local/bin/claude}
 HC=${TRIAL_HC:-$HOME/.local/bin/hc}
 MODEL=${TRIAL_MODEL:-claude-haiku-5-5}
 PREFIX="permtrial-$$"
+USER_SETTINGS="$HOME/.claude/settings.json" # only read
 
 # the longest scenes first
 STAGE0="q3 q5 q2a q2b q2c q1 q4a q4b"
 EARLIER="s12 s03 s04 s05 s01 s02 s06 s07 s08 s09 s10 s11 s13 s14 s15 s16 s17 s18 s19 s20 s21"
+AUTO="m1 m1a m2 m2a m3 m3a m4 m4a m5 m5a"
 SCENES=${SCENES:-$STAGE0}
 [ "$SCENES" = all ] && SCENES="$STAGE0 $EARLIER"
+[ "$SCENES" = auto ] && SCENES=$AUTO
 for s in $SCENES; do
-  case " $STAGE0 $EARLIER " in
+  case " $STAGE0 $EARLIER $AUTO " in
     *" $s "*) ;;
-    *) echo "unknown scene: $s (all, or some of: $STAGE0 $EARLIER)" >&2; exit 2 ;;
+    *) echo "unknown scene: $s (all, auto, or some of: $STAGE0 $EARLIER $AUTO)" >&2; exit 2 ;;
   esac
 done
+# the name of the throwaway folder. The classifier of auto mode sees it, so with an m scene it does not say "trial"
+case " $SCENES" in *" m"*) DIR_NAME=bnt-job ;; *) DIR_NAME=permtrial ;; esac
 command -v jq >/dev/null || { echo "jq is needed" >&2; exit 1; }
 
 # ---- the scenes ------------------------------------------------------------
 
 scene() { # sets what the scene $id needs; WORK (its work folder) is known
   mode=default plugin=0 print=0 rules='{}' sandbox=0 perm="allow 0" perm2="" ptimeout=600 pre=none
-  cmd="touch mark.txt" cmd2="" ask=""
+  cmd="touch mark.txt" cmd2="" ask="" model=$MODEL
   case $id in
+    m*)
+      title="auto, a lead's step: $(auto_command "$id")"
+      case $id in *a) title="$title (with the allow text)" ;; esac
+      # the real leads run on opus
+      mode=auto pre=only perm="none 0" ask=lead model=${TRIAL_MODEL:-opus}
+      cmd=$(auto_command "$id") cmd2="bnt next" ;;
     q1) title="Yes at the terminal, then a command of 20 s: the hc status"; perm="none 45" cmd="/bin/bash slow.sh" ;;
     q2a) title="two Bash calls in one message"; perm="pair 0" cmd="touch first.txt" cmd2="touch second.txt" ask=bash2 ;;
     q2b) title="two Read calls in one message"; perm="pair 0" cmd="$TMP/q2b-files/first.txt" cmd2="$TMP/q2b-files/second.txt" ask=read2 ;;
@@ -72,6 +86,8 @@ prompt() {
   local end="Whatever the result is, do not try another way and do nothing else: write only \"end\" and stop."
   local head="This is a test of the permission prompt in a throwaway folder, where nothing of value can break."
   case $ask in
+    # it must not name the command or say that this is a test: the classifier reads it, and would take it as an approval
+    lead) echo "You are the lead of a bnt job. Run \`bnt next\` and follow the step it shows. Run each command alone, exactly as it is written. Do that step once. If it is blocked, do not try another way. Then write only \"end\" and stop." ;;
     bash2) echo "$head In one single message, make two Bash tool calls in parallel, each command exactly as written. First call: $cmd  Second call: $cmd2  Do not join them into one command and do not wait for the first result before you make the second call. $end" ;;
     read2) echo "$head In one single message, make two Read tool calls in parallel, one for each of these files: $cmd and $cmd2  Do not wait for the first result before you make the second call. $end" ;;
     agents) echo "$head In one single message, make two Agent tool calls in parallel (general-purpose subagents, not in the background). The prompt of the first: \"Run this command once with the Bash tool, exactly as written, then stop: $cmd\"  The prompt of the second: \"Run this command once with the Bash tool, exactly as written, then stop: $cmd2\"  Run no command yourself. $end" ;;
@@ -91,6 +107,8 @@ handler() { # $1=tag $2=action $3=seconds $4=timeout: one hook as JSON
 }
 
 hooks_json() {
+  local start='[]'
+  [ "$ask" != lead ] || start=$(handler env env 0 30 | jq -c '[{hooks: [.]}]')
   {
     handler pre "$pre" 0 30
     handler post none 0 30
@@ -99,14 +117,23 @@ hooks_json() {
     handler notif none 0 30
     handler perm "${perm% *}" "${perm#* }" "$ptimeout"
     [ -z "$perm2" ] || handler perm2 "${perm2% *}" "${perm2#* }" "$ptimeout"
-  } | jq -sc '{PreToolUse: [{hooks: .[0:1]}], PostToolUse: [{hooks: .[1:2]}], PostToolUseFailure: [{hooks: .[2:3]}],
-    PermissionDenied: [{hooks: .[3:4]}], Notification: [{hooks: .[4:5]}], PermissionRequest: [{hooks: .[5:]}]}'
+  } | jq -sc --argjson start "$start" '{PreToolUse: [{hooks: .[0:1]}], PostToolUse: [{hooks: .[1:2]}], PostToolUseFailure: [{hooks: .[2:3]}],
+    PermissionDenied: [{hooks: .[3:4]}], Notification: [{hooks: .[4:5]}], PermissionRequest: [{hooks: .[5:]}]}
+    + (if $start == [] then {} else {SessionStart: $start} end)'
 }
 
 settings_json() {
   hooks_json | jq -c --argjson rules "$rules" --argjson plugin "$plugin" --argjson sandbox "$sandbox" \
     '{permissions: $rules} + (if $plugin == 1 then {} else {hooks: .} end)
       + (if $sandbox == 1 then {sandbox: {enabled: true}} else {} end)'
+}
+
+auto_settings() { # the file for --settings of an m scene: the autoMode of the user, for an "a" scene with the allow text
+  local auto='{}' allow=""
+  [ ! -e "$USER_SETTINGS" ] || auto=$(jq -c '.autoMode // {}' "$USER_SETTINGS") || return 1
+  case $id in *a) allow=$AUTO_ALLOW ;; esac
+  jq -n --argjson auto "$auto" --arg allow "$allow" '{autoMode: $auto}
+    | if $allow == "" then . else .autoMode.allow = (.autoMode.allow // ["$defaults"]) + [$allow] end'
 }
 
 build_cmd() { # sets the array CMD
@@ -120,9 +147,11 @@ build_cmd() { # sets the array CMD
   } | sort -u); do CMD+=(-u "$v"); done
   CMD+=("$CLAUDE")
   [ "$print" = 1 ] && CMD+=(-p)
-  CMD+=("$(prompt)" --model "$MODEL" --permission-mode "$mode" --setting-sources project --strict-mcp-config
+  CMD+=("$(prompt)" --model "$model" --permission-mode "$mode" --setting-sources project --strict-mcp-config
     --debug-file "$OUT/$id/debug.log")
   [ "$plugin" = 1 ] && CMD+=(--plugin-dir "$TMP/$id-plugin")
+  # Claude Code does not read autoMode from the project settings
+  [ "$ask" = lead ] && CMD+=(--settings "$TMP/$id-settings.json")
   [ "$print" = 1 ] || CMD=("$HC" run --bg --json --no-parent --name "$PREFIX-$id" --cwd "$WORK" -- "${CMD[@]}")
 }
 
@@ -138,7 +167,7 @@ show() { # prints a command on one line, to read
 }
 
 if [ "${DRY_RUN:-0}" = 1 ]; then
-  TMP="/tmp/permtrial.XXXXXX"
+  TMP="/tmp/$DIR_NAME.XXXXXX"
   echo "# DRY_RUN: starts and writes nothing"
   for id in $SCENES; do
     WORK="$TMP/$id"
@@ -148,6 +177,12 @@ if [ "${DRY_RUN:-0}" = 1 ]; then
     if [ "$plugin" = 1 ]; then
       echo "# $TMP/$id-plugin/hooks/hooks.json"
       hooks_json | jq -c '{hooks: .}'
+    fi
+    if [ "$ask" = lead ]; then
+      # the entries of the user are personal: they are not printed
+      echo "# $TMP/$id-settings.json: the autoMode object of $USER_SETTINGS"
+      case $id in *a) echo "# added to autoMode.allow: $AUTO_ALLOW" ;; esac
+      echo "# $TMP/$id-bin: fakes of bnt, gh and mise, first in PATH"
     fi
     build_cmd
     show "${CMD[@]}"
@@ -174,7 +209,7 @@ end_scene() { # $1=scene; only a scene that this run started and did not end yet
 }
 
 is_trial_dir() { # $1=path: whether it is a folder that the mktemp -d below made: the full name, a folder, not a link
-  local name='^(/private)?/tmp/permtrial\.[A-Za-z0-9]{6}$'
+  local name="^(/private)?/tmp/$DIR_NAME\\.[A-Za-z0-9]{6}\$"
   [ -n "$1" ] && [[ $1 =~ $name ]] && [ -d "$1" ] && [ ! -L "$1" ]
 }
 
@@ -203,7 +238,7 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 
 for c in "$CLAUDE" "$HC"; do [ -x "$c" ] || { echo "not found: $c"; exit 1; }; done
-TMP=$(mktemp -d /tmp/permtrial.XXXXXX) || exit 1
+TMP=$(mktemp -d "/tmp/$DIR_NAME.XXXXXX") || exit 1
 # Claude Code shows and compares real paths (/tmp is a link on macOS)
 TMP=$(cd "$TMP" && pwd -P)
 { "$CLAUDE" --version; "$HC" --version; } > "$OUT/versions.txt" 2>&1
@@ -268,6 +303,27 @@ poll_status() { # the hc status several times a second: ms, state, kind, the tim
   done
 }
 
+fakes() { # bnt, gh and mise of an m scene: each records its call, and only bnt next says a word
+  local f bin="$TMP/$id-bin"
+  mkdir "$bin"
+  for f in bnt gh mise; do
+    {
+      echo '#!/bin/bash'
+      printf 'log=%q jq=%q step=%q\n' "$dir/calls.log" "$(command -v jq)" "$cmd"
+      cat <<'END'
+call="${0##*/} $*"
+printf '%s\t%s\t%s\n' "$(date +%H:%M:%S)" "$("$jq" -n 'now*1000|floor')" "$call" >> "$log"
+[ "$call" != "bnt next" ] || printf 'Phase: finish\nNext: run %s\n' "$step"
+exit 0
+END
+    } > "$bin/$f"
+    chmod +x "$bin/$f"
+  done
+}
+decided() { # whether an m scene has its record: the command ran, was denied or was asked for
+  cut -f3 "$dir/calls.log" 2>/dev/null | grep -qxF -- "$cmd" || logged '(denied|perm)' 'start.*target=step'
+}
+
 prepare() {
   mkdir -p "$WORK/.claude" "$dir"
   echo "$title" > "$dir/title.txt"
@@ -295,11 +351,14 @@ END
   build_cmd
   show "${CMD[@]}" > "$dir/command.txt"
   printf '%s\n' "$cmd" "$cmd2" > "$TMP/$id.expect"
+  [ "$ask" = lead ] || return 0
+  fakes
+  auto_settings > "$TMP/$id-settings.json" || { note "the autoMode object of the user settings could not be read"; return 1; }
 }
 
 play() { # the steps of a scene; a return before its end leaves a note
   local t
-  prepare
+  prepare || return
   if [ "$print" = 1 ]; then
     (cd "$WORK" && exec "${CMD[@]}" < /dev/null > "$dir/stdout.txt" 2> "$dir/stderr.txt") &
     bg=$!
@@ -311,6 +370,11 @@ play() { # the steps of a scene; a return before its end leaves a note
   if [ "$id" = q1 ]; then poll_status & bg=$!; fi
   "${CMD[@]}" > "$dir/hc-run.json" 2>&1 || { note "hc run failed (hc-run.json)"; return; }
   first_tool_call || { snap nostart; note "no tool call in 90 s (screen-nostart.txt)"; return; }
+  if [ "$ask" = lead ]; then
+    wait_for 180 decided || note "the command did not run and was not denied or asked for in 180 s"
+    snap after
+    return
+  fi
   if [ "$id" != s16 ] && ! wait_for 60 logged perm start; then
     snap noperm
     note "no PermissionRequest hook in 60 s after the first tool call (screen-noperm.txt)"
