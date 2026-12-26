@@ -31,6 +31,7 @@ use crate::wake::{self, WakeReason};
 use crate::workers;
 
 pub mod hcstatus;
+mod inputlog;
 pub mod limited;
 pub mod permission;
 pub mod prompt;

@@ -842,7 +842,12 @@ mod tests {
             ("Stop", "", "stop"),
             ("Stop", "", "watch"),
             ("StopFailure", "", "stop-failure"),
-            ("Notification", "permission_prompt", "notification"),
+            (
+                "Notification",
+                "permission_prompt|quota_auto_resume_fired|quota_auto_resume_stale|\
+                 quota_auto_resume_disabled",
+                "notification",
+            ),
         ]
         .iter()
         .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))

@@ -6,9 +6,13 @@
 //! next normal turn of the same role, its Stop or its UserPromptSubmit ([`clear`]), removes it. `alarm::collect` shows
 //! `agent-limited` while it is there. Only the mark of a usage limit holds the messages to that role
 //! ([`crate::alarm::is_limited`]); after another error a message reaches it and is the retry.
+//!
+//! The write of the mark also keeps what the input held ([`inputlog`]). A `quota_auto_resume_*` Notification of the same
+//! roles keeps only that row ([`keep_notification`]); it leaves the mark as it is.
 
 use std::time::Instant;
 
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,7 +21,10 @@ use crate::context::{self, Binding, Role};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::{self, Ledger};
+use crate::names;
 use crate::timefmt;
+
+use super::inputlog;
 
 /// The error type when the input has none.
 const UNKNOWN_ERROR: &str = "unknown";
@@ -40,13 +47,20 @@ impl Who {
     fn key(&self) -> String {
         alarm::limited_key(&self.role, self.job.as_deref())
     }
+
+    /// Keeps what the input of `bnt hook <hook>` held.
+    fn keep(&self, conn: &Connection, hook: &str, input: &Value) -> Res<()> {
+        inputlog::put(conn, self.job.as_deref(), &self.role.addr(), hook, input)
+    }
 }
 
-/// StopFailure: marks the role of this agent as stopped on `error` (nothing for an agent with no role). When the error
-/// does not hold the agent ([`alarm::holds`]), its turn ended like at a Stop that does not block ([`super::turn_ended`]),
-/// so that delivery and a lead's wait see it stopped also when hc has no status of its own for it.
+/// StopFailure: marks the role of this agent as stopped on `error` and keeps the input, in one write (nothing for an
+/// agent with no role). When the error does not hold the agent ([`alarm::holds`]), its turn ended like at a Stop that
+/// does not block ([`super::turn_ended`]), so that delivery and a lead's wait see it stopped also when hc has no status
+/// of its own for it.
 pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
-    let input = StopFailure::deserialize(input).unwrap_or(StopFailure {
+    let raw = input;
+    let input = StopFailure::deserialize(raw).unwrap_or(StopFailure {
         session_id: None,
         error: None,
     });
@@ -64,11 +78,22 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
         "error": error,
     })
     .to_string();
-    l.write_quiet(|tx| ledger::meta_put(tx, &who.key(), &value))?;
+    l.write_quiet(|tx| {
+        ledger::meta_put(tx, &who.key(), &value)?;
+        who.keep(tx, names::HOOK_STOP_FAILURE, raw)
+    })?;
     if let Some(bind) = env.banto("BIND").filter(|_| !alarm::holds(&error)) {
         super::turn_ended(env, &mut l, &who.role, bind);
     }
     Ok(())
+}
+
+/// A `quota_auto_resume_*` Notification: keeps the input and does nothing else (nothing for an agent with no role).
+pub fn keep_notification(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
+    let Some((mut l, who)) = open(env, super::input_str(input, "session_id"), deadline)? else {
+        return Ok(());
+    };
+    l.write_quiet(|tx| who.keep(tx, names::HOOK_NOTIFICATION, input))
 }
 
 /// A normal turn (Stop, UserPromptSubmit): removes the mark of this agent's role if there is one (read first; most

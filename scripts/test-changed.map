@@ -58,10 +58,12 @@ src/hook.rs hooks config robust sdk perm_hook
 # the hooks that wait for and settle a permission prompt; flow: an allowed permission is not a merge approval
 src/hook/permission.rs perm_hook flow
 # the notices of a permission prompt to the banto: the hooks, the watcher's look and the SDK banto's tick
-src/hook/prompt.rs json perm_hook
+src/hook/prompt.rs json perm_hook hooks
 src/permnotice.rs perm_hook json sdk
 # the held-PR wake (the watcher and sdk tick both call it); the merge-wait of bnt next reads its last wake (flow)
 src/heldpr.rs hooks sdk flow
+# inputlog.rs: the kept inputs of StopFailure and Notification
+src/hook/inputlog.rs hooks
 src/hook/* hooks config robust sdk
 src/sdk.rs sdk json ledger deliver
 src/mcpcheck.rs worker guide message
