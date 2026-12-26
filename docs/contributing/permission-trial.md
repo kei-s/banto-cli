@@ -40,8 +40,8 @@ the file `done` is in the out dir. It holds `finished`, or `stopped` when the ru
 scenes take about 12 minutes: 8 conversations with Haiku, at most 4 at once. `q3` alone needs 11 of them.
 
 - `SCENES=auto` plays only the auto mode scenes.
-- `SCENES=all` (without the auto mode scenes), or a list such as `SCENES="q1 s04"`, chooses other scenes. Set it inside the terminal, so write
-  `-- /usr/bin/env SCENES=all /bin/bash …` in the command above.
+- `SCENES=all` (without the auto mode scenes), or a list such as `SCENES="q1 s04"`, chooses other
+  scenes. Set it inside the terminal, so write `-- /usr/bin/env SCENES=all /bin/bash …` in the command above.
 - `DRY_RUN=1 bash scripts/permission-trial/run.sh /tmp/out` prints the settings and commands. It starts and writes
   nothing.
 - `TRIAL_MODEL` is another model; `TRIAL_CLAUDE` and `TRIAL_HC` are other programs (fakes, to try the script itself).
@@ -116,14 +116,15 @@ When a command was denied or asked for first and ran later, the first one counts
 
 It makes:
 
-- one folder `/tmp/permtrial.XXXXXX` (`/tmp/bnt-job.XXXXXX` when an auto mode scene is played) with the work folders and the settings of the scenes. It is removed at the end.
+- one folder `/tmp/permtrial.XXXXXX` (`/tmp/bnt-job.XXXXXX` when an auto mode scene is played) with the work
+  folders and the settings of the scenes. It is removed at the end.
 - the out dir with the records. It stays.
 - hc terminals named `permtrial-<pid>-<scene>`. It presses keys only in these and ends only these.
 
 The hooks are only in the settings of the throwaway folders. Claude Code starts with `--setting-sources project` and
 without the `BANTO_*` variables, so your own settings and the jobs of `bnt` are not touched. The commands are `touch`,
-`rmdir`, a script that waits 20 s, Read calls, and the fakes of the auto mode scenes. `rmdir` gets only a throwaway folder that is not empty, so it removes
-nothing even when it is allowed. The hook answers only for the commands of its scene.
+`rmdir`, a script that waits 20 s, Read calls, and the fakes of the auto mode scenes. `rmdir` gets only a
+throwaway folder that is not empty, so it removes nothing even when it is allowed. The hook answers only for the commands of its scene.
 
 It leaves behind, besides the out dir:
 
