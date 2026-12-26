@@ -97,8 +97,9 @@ src/guide.rs guide worker flow release
 src/jsonout.rs json lifecycle cli follow
 # follow.rs: the stream of bnt status --json --follow; cli/show.rs builds the status for it and for status (json)
 src/follow.rs follow json
-# alarm.rs: agent-dead is stored by a wait of tests/worker.rs (a worker whose agent died in its live terminal)
-src/alarm.rs json sdk cli worker
+# alarm.rs: agent-dead is stored by a wait of tests/worker.rs (a worker whose agent died in its live terminal); hooks:
+# the terminal watcher that wakes the banto on an alarm
+src/alarm.rs json sdk cli worker hooks
 src/readers.rs worker
 src/loadgate.rs lifecycle worker robust hooks
 src/space.rs lifecycle worker robust hooks
