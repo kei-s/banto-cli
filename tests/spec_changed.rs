@@ -1,6 +1,6 @@
 //! scripts/spec-changed on a throwaway repository with two models: which models and which lines of spec/expect.txt a
 //! change picks (--list), that a run with nothing to check, or on GitHub Actions, exits 0 without quint (the PATH
-//! has none), and that --all runs quint for every model on GitHub Actions too.
+//! has none), and which quint calls --all makes for every model, on GitHub Actions too.
 
 // clippy's allow-*-in-tests covers only #[test] functions; the helpers of a test binary are test code too
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -31,6 +31,12 @@ module SlotsTwo {
 // a broken variant
 module SlotsNoFlock {
   import Slots(N = 1).*
+}
+";
+
+/// MailWait: an instance of the model Mail in a file of its own, with no MailWaitBase
+const MAIL_WAIT: &str = "module MailLeadWait {
+  import Mail(N = 1).* from \"./Mail\"
 }
 ";
 
@@ -114,6 +120,54 @@ impl Repo {
             c.env(k, v);
         }
         c.output().unwrap()
+    }
+
+    /// Commits a file on main and starts the branch work again from there
+    fn commit_on_main(&self, file: &str, text: &str) {
+        self.git(&["checkout", "-q", "main"]);
+        self.write(file, text);
+        self.git(&["add", "."]);
+        self.git(&["commit", "-q", "-m", "m"]);
+        self.git(&["checkout", "-q", "-B", "work"]);
+    }
+
+    /// The calls of quint (its arguments, one line each) that --all makes on GitHub Actions: a fake quint records them
+    fn quint_calls_of_all(&self) -> String {
+        let bin = self.s.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = self.s.dir.join("quint.log");
+        let quint = bin.join("quint");
+        std::fs::write(
+            &quint,
+            format!("#!/bin/sh\necho \"$*\" >>'{}'\n", log.display()),
+        )
+        .unwrap();
+        let mut perm = std::fs::metadata(&quint).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        std::fs::set_permissions(&quint, perm).unwrap();
+        let path = format!("{}:{}", bin.display(), self.path);
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/spec-changed");
+        let o = Command::new("sh")
+            .env_clear()
+            .env("HOME", &self.s.dir)
+            .env("PATH", &path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GITHUB_ACTIONS", "true")
+            .env("QUINT_HOME", self.s.dir.join("quint"))
+            .current_dir(self.repo())
+            .arg(script)
+            .arg("--all")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).to_string();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{out}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(!out.contains("skipped"), "{out}");
+        std::fs::read_to_string(&log).unwrap_or_default()
     }
 
     /// What --list prints against main
@@ -255,45 +309,10 @@ fn a_tooling_change_checks_every_model() {
     assert_ne!(o.status.code(), Some(0), "quint ran with no quint on PATH");
 }
 
-/// --all (mise run spec) runs the spec steps of every model on GitHub Actions too: a fake quint records its calls
+/// --all (mise run spec) runs the spec steps of every model on GitHub Actions too
 #[test]
 fn all_runs_every_model_on_github() {
-    let r = Repo::new();
-    let bin = r.s.dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let log = r.s.dir.join("quint.log");
-    let quint = bin.join("quint");
-    std::fs::write(
-        &quint,
-        format!("#!/bin/sh\necho \"$*\" >>'{}'\n", log.display()),
-    )
-    .unwrap();
-    let mut perm = std::fs::metadata(&quint).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
-    std::fs::set_permissions(&quint, perm).unwrap();
-    let path = format!("{}:{}", bin.display(), r.path);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/spec-changed");
-    let o = Command::new("sh")
-        .env_clear()
-        .env("HOME", &r.s.dir)
-        .env("PATH", &path)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GITHUB_ACTIONS", "true")
-        .env("QUINT_HOME", r.s.dir.join("quint"))
-        .current_dir(r.repo())
-        .arg(script)
-        .arg("--all")
-        .output()
-        .unwrap();
-    let out = String::from_utf8_lossy(&o.stdout).to_string();
-    assert_eq!(
-        o.status.code(),
-        Some(0),
-        "{out}{}",
-        String::from_utf8_lossy(&o.stderr)
-    );
-    assert!(!out.contains("skipped"), "{out}");
-    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    let calls = Repo::new().quint_calls_of_all();
     let typechecks: Vec<&str> = calls
         .lines()
         .filter(|l| l.starts_with("typecheck "))
@@ -301,5 +320,39 @@ fn all_runs_every_model_on_github() {
     assert_eq!(
         typechecks,
         ["typecheck spec/Mail.qnt", "typecheck spec/Slots.qnt"]
+    );
+}
+
+/// A file with only instances of another file's model has no <file>Base module: quint test and quint run have nothing to
+/// run there, so it is only typechecked
+#[test]
+fn a_file_with_no_base_module_is_only_typechecked() {
+    let r = Repo::new();
+    r.write("spec/MailWait.qnt", MAIL_WAIT);
+    let calls = r.quint_calls_of_all();
+    let of = |file: &str| -> Vec<&str> {
+        calls
+            .lines()
+            .filter(|l| l.ends_with(file))
+            .map(|l| l.split(' ').next().unwrap())
+            .collect()
+    };
+    assert_eq!(of("spec/MailWait.qnt"), ["typecheck"], "{calls}");
+    assert_eq!(
+        of("spec/Slots.qnt"),
+        ["typecheck", "test", "run"],
+        "{calls}"
+    );
+}
+
+/// A change to a model file also picks the files that import it, whose instances it can break
+#[test]
+fn a_change_to_an_imported_file_picks_the_files_that_import_it() {
+    let r = Repo::new();
+    r.commit_on_main("spec/MailWait.qnt", MAIL_WAIT);
+    r.commit("spec/Mail.qnt", "module Mail {\n  const N: int\n}\n");
+    assert_eq!(
+        r.listed().models,
+        ["Mail (spec/Mail.qnt)", "MailWait (imports spec/Mail.qnt)"]
     );
 }
