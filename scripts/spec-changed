@@ -9,7 +9,8 @@
 #   untracked files
 # - the models: a model gets the steps of mise run spec for its file (quint typecheck, quint test and quint run) when
 #   a changed file that a glob of spec/map.txt matches, a changed spec/<model>.qnt or a changed line of spec/expect.txt
-#   names it
+#   names it; a changed spec/<model>.qnt also picks the files that import it (from "./<model>"). A file with no
+#   <model>Base module (only instances of another file's model, such as MailWait) is only typechecked
 # - the lines of spec/expect.txt, checked by one scripts/spec-verify of their instances:
 #   1. a changed line (old or new) of spec/expect.txt picks that line
 #   2. a changed spec/<model>.qnt: each changed line (old side and new side) belongs to the module it is in, or to the
@@ -84,7 +85,7 @@ trap 'rm -rf "${work}"' EXIT INT TERM
 models=""
 mwhy=""
 pick_model() {
-  case " ${models} " in *" $1 "*) return ;; esac
+  case " ${models} " in *" $1 "*) return 0 ;; esac
   models="${models}${models:+ }$1"
   mwhy="${mwhy}  $1 ($2)
 "
@@ -92,7 +93,7 @@ pick_model() {
 lines=""
 lwhy=""
 pick_line() {
-  case " ${lines} " in *" $1 "*) return ;; esac
+  case " ${lines} " in *" $1 "*) return 0 ;; esac
   lines="${lines}${lines:+ }$1"
   lwhy="${lwhy}$1 $2
 "
@@ -142,6 +143,10 @@ for f in ${changed}; do
       m="${f#spec/}"
       m="${m%.qnt}"
       pick_model "${m}" "${f}"
+      for g in $(grep -l "from \"\./${m}\"" spec/*.qnt || :); do
+        g="${g#spec/}"
+        pick_model "${g%.qnt}" "imports ${f}"
+      done
       # rule 2: the modules the change is in, from the old file and the new one
       git show "${mb}:${f}" >"${work}/old" 2>/dev/null || : >"${work}/old"
       if [ -f "${f}" ]; then cp "${f}" "${work}/new"; else : >"${work}/new"; fi
@@ -231,10 +236,16 @@ for m in ${steps}; do
   f="spec/${m}.qnt"
   # a model whose file the change deleted has nothing to check
   [ -f "${f}" ] || continue
-  echo "spec-changed: ${m}: quint typecheck, test and run"
-  quint typecheck "${f}"
-  quint test --main="${m}Base" "${f}"
-  quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "${f}"
+  # a file of instances of another file's model has no *Base module: nothing for quint test and quint run
+  if grep -q "^module ${m}Base " "${f}"; then
+    echo "spec-changed: ${m}: quint typecheck, test and run"
+    quint typecheck "${f}"
+    quint test --main="${m}Base" "${f}"
+    quint run --main="${m}Base" --invariant=Ind --max-steps=30 --max-samples=2000 --seed=1 --verbosity=1 "${f}"
+  else
+    echo "spec-changed: ${m}: quint typecheck (no ${m}Base module)"
+    quint typecheck "${f}"
+  fi
   # the fixture of tests/spec_joblife.rs (the table of nextOf) must be what the model gives now
   if [ "${m}" = JobLife ]; then
     sh "${top}/scripts/joblife-table" --check
