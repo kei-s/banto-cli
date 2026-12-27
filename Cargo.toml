@@ -40,6 +40,11 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # The personal config is TOML that people write by hand with comments; only the parser is needed (no serializer).
 toml = { version = "1", default-features = false, features = ["std", "parse"] }
+# src/exceptions reads GitHub Actions workflows as YAML. Its event parser does not recurse, so deep nesting cannot
+# overflow the stack, and scalars stay text (`on` is not a boolean). `encoding` (input that is not UTF-8) is not needed.
+yaml-rust2 = { version = "0.13.2", default-features = false }
+# src/exceptions reads OpenTofu and Terraform files as HCL. Its parser refuses expressions nested too deep.
+hcl-rs = "0.20.2"
 
 [dev-dependencies]
 # tests/spec_slots.rs replays traces of SlotsTrace in spec/Slots.qnt (`quint run --mbt`) against src/slotq.rs and
