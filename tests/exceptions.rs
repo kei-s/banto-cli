@@ -751,6 +751,7 @@ fn claude_settings() -> Vec<Case> {
     let mode = |m: &str| format!(r#"{{"permissions": {{"defaultMode": "{m}"}}}}"#);
     let rule = r#"{"permissions": {"allow": ["Bash(rm *)"]}}"#;
     let ban = r#"{"permissions": {"deny": ["Bash(rm *)"]}}"#;
+    let hooks_off = r#"{"disableAllHooks": true}"#;
     vec![
         c(
             "an allow rule at home",
@@ -894,6 +895,45 @@ fn claude_settings() -> Vec<Case> {
             CLAUDE,
             "{}",
             r#"{"enabledMcpjsonServers": ["a"]}"#,
+            &[P],
+        ),
+        c(
+            "all hooks turned off",
+            PUBLIC,
+            CLAUDE,
+            "{}",
+            hooks_off,
+            &[P],
+        ),
+        case(
+            "a new settings file that turns all hooks off",
+            PUBLIC,
+            vec![],
+            f(CLAUDE, hooks_off),
+            &[P],
+        ),
+        c(
+            "all hooks turned on again",
+            PUBLIC,
+            CLAUDE,
+            hooks_off,
+            "{}",
+            &[],
+        ),
+        c(
+            "all hooks that stay off",
+            PUBLIC,
+            CLAUDE,
+            hooks_off,
+            r#"{"disableAllHooks": true, "model": "a"}"#,
+            &[],
+        ),
+        c(
+            "a hook switch that is not a boolean",
+            PUBLIC,
+            CLAUDE,
+            "{}",
+            r#"{"disableAllHooks": "true"}"#,
             &[P],
         ),
         c("not JSON", PUBLIC, CLAUDE, "{}", "{", &[P]),
