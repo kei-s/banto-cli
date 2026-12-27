@@ -3,7 +3,8 @@
 //!
 //! - A digest is one events row ([`names::DIGEST_EVENT`], [`Digest`]) with its items, so its numbers and letters stay. The
 //!   first look of a day with nothing to list writes a row without items, and nothing is said
-//! - Two hooks at once: the look and the row are one write transaction, so only one of them makes the digest
+//! - Two hooks at once: the look and the row are one write transaction, so only one of them makes the digest. The time that
+//!   decides is taken in it, after the lock: one taken before is older than a row that the other hook wrote meanwhile
 //! - The hook writes [`names::DIGEST_TOLD_EVENT`] after it printed. A digest without it (the hook was stopped in between)
 //!   counts as never made after [`TELL_MS`]: the next message of the user gets its items again, in a new digest
 //! - A merge without an approval is one whose merge step names a go row ([`mergeask::note_go`]) with no approval of the user in it
@@ -399,18 +400,14 @@ fn collect(conn: &Connection, from: From, now: i64) -> Res<Digest> {
     Ok(d)
 }
 
-/// The user talks to the banto: the digest that is due, as its seq (for [`told`]) and the text for the banto. None when
-/// none is due or nothing is to list.
-pub fn at_prompt(env: &Env, deadline: Instant) -> Res<Option<(i64, String)>> {
-    let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
-        return Ok(None);
-    };
-    l.wait_until(deadline)?;
-    let now = timefmt::now_ms();
-    if l.read(|tx| due(tx, now))?.is_none() {
+/// Writes the row of the digest that is due and returns its seq and data. None when none is due or nothing is to list.
+fn make(l: &mut Ledger, clock: impl Fn() -> i64) -> Res<Option<(i64, Digest)>> {
+    // only spares most messages the write lock; the look in the write transaction decides
+    if l.read(|tx| due(tx, clock()))?.is_none() {
         return Ok(None);
     }
-    let made = l.write_quiet(|tx| {
+    l.write_quiet(|tx| {
+        let now = clock();
         let Some(from) = due(tx, now)? else {
             return Ok(None);
         };
@@ -418,8 +415,17 @@ pub fn at_prompt(env: &Env, deadline: Instant) -> Res<Option<(i64, String)>> {
         let actor = format!("hook:{}", names::HOOK_USER_PROMPT);
         let seq = message::event(tx, None, &actor, names::DIGEST_EVENT, &json!(d))?;
         Ok((!d.empty()).then_some((seq, d)))
-    })?;
-    Ok(made.map(|(seq, d)| {
+    })
+}
+
+/// The user talks to the banto: the digest that is due, as its seq (for [`told`]) and the text for the banto. None when
+/// none is due or nothing is to list.
+pub fn at_prompt(env: &Env, deadline: Instant) -> Res<Option<(i64, String)>> {
+    let Some(mut l) = Ledger::open_existing(&env.state_root()?)? else {
+        return Ok(None);
+    };
+    l.wait_until(deadline)?;
+    Ok(make(&mut l, timefmt::now_ms)?.map(|(seq, d)| {
         let mut lines = vec!["The digest of today (what was done without asking the user):".to_string()];
         lines.extend(d.lines(SHOWN));
         lines.push(format!(
@@ -468,7 +474,55 @@ pub fn cmd_digest(rest: &[String], env: &Env) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::letters;
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+    use crate::testdir::TestDir;
+
+    /// Another hook makes the digest right after this one read the clock, whenever the ledger lets it: one digest
+    #[test]
+    fn a_hook_that_waited_for_the_other_makes_no_second_digest() {
+        let dir = TestDir::new("digest");
+        let mut l = Ledger::open(&dir).unwrap();
+        l.write_quiet(|tx| {
+            tx.execute(
+                "INSERT INTO jobs(name, short, theme, project, kind, model, state, created_at)
+                 VALUES ('j', 'j', 'j', 'p', 'scratch', 'm', 'active', 0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO messages(job, kind, sender, recipient, body, created_at)
+                 VALUES ('j', 'info', 'lead', 'banto', 'Use tabs', ?1)",
+                [timefmt::now_ms()],
+            )?;
+            let id = tx.last_insert_rowid();
+            message::event(
+                tx,
+                Some("j"),
+                "lead",
+                names::DECIDED_INFO_EVENT,
+                &json!({"message": id}),
+            )
+        })
+        .unwrap();
+
+        let other = RefCell::new(Ledger::open(&dir).unwrap());
+        other.borrow_mut().wait_until(Instant::now()).unwrap();
+        let by_other = Cell::new(0);
+        let mine = make(&mut l, || {
+            let now = timefmt::now_ms();
+            while timefmt::now_ms() <= now {
+                std::hint::spin_loop();
+            }
+            // an error is the lock that this hook holds
+            if let Ok(Some(_)) = make(&mut other.borrow_mut(), timefmt::now_ms) {
+                by_other.set(by_other.get() + 1);
+            }
+            now
+        })
+        .unwrap();
+        assert_eq!((by_other.get(), mine.is_some()), (1, false));
+    }
 
     #[test]
     fn letters_go_on_after_z() {
