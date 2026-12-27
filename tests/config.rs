@@ -640,3 +640,32 @@ fn unknown_agent_kind_is_exit_2_from_env_and_ng_from_config() {
     let v: Value = serde_json::from_str(o.stdout.trim()).expect(&o.stdout);
     assert_eq!(v["agent_kind"], "claude");
 }
+
+/// While the user is asked about everything, each list shows every item as asked although the config removes some: the
+/// start of a session, the banto's inbox, help ask-rules and doctor
+#[test]
+fn go_off_puts_the_removed_items_back_on_every_list() {
+    let s = Sandbox::seeded();
+    s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\", \"other-decisions\"]\n");
+    let texts = || {
+        s.insert_message("question", "lead", "banto", "a question");
+        let start = serde_json::json!({"session_id": SID, "hook_event_name": "SessionStart", "source": "startup"});
+        [
+            run(
+                s.lead().args(["hook", "session-start"]),
+                Some(&start.to_string()),
+            ),
+            run(s.banto().arg("inbox"), None),
+            run(s.lead().args(["help", names::HELP_ASK_RULES]), None),
+            run(s.lead().args(["doctor"]), None),
+        ]
+        .map(|o| o.stdout)
+    };
+    for t in texts() {
+        assert!(!t.contains("Not asked: none"), "{t}");
+    }
+    run(s.banto().args(["go", "off"]), None).ok();
+    for t in texts() {
+        assert!(t.contains("Not asked: none"), "{t}");
+    }
+}

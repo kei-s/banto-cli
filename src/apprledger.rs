@@ -51,6 +51,22 @@ pub struct Records {
     pub prompts: Vec<PromptRecord>,
 }
 
+impl Records {
+    /// What the user typed that has the words `said` in it.
+    pub fn typed(&self, said: &str) -> Option<&PromptRecord> {
+        self.prompts.iter().find(|p| p.prompt.contains(said))
+    }
+}
+
+/// [`since`] for the banto's session. Empty when there is none, or when `session` (the session of the agent that runs
+/// the command; None when it is not known) is another one.
+pub fn of_banto(conn: &Connection, session: Option<&str>, after_ms: i64) -> Res<Records> {
+    match context::banto_session(conn)? {
+        Some(sid) if session.is_none_or(|s| s == sid) => since(conn, &sid, after_ms),
+        _ => Ok(Records::default()),
+    }
+}
+
 /// The button answers and the user's words of session `sid` after `after_ms` (milliseconds), in seq order.
 pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
     let mut st = conn.prepare(

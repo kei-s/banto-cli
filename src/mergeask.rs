@@ -1,7 +1,8 @@
-//! Whether a merge needs the user's approval: the one function [`judge`]. It does when the config asks for it
-//! (main-merge on the always-ask list), and in every repository when the change hits an exception: its content
-//! ([`crate::exceptions`]), an `[[ask]]` of the default branch's `bnt.toml`, or a change of `bnt.toml` that does more
-//! than add an `[[ask]]` ([`crate::repofile`]). What cannot be read is a hit.
+//! Whether a merge needs the user's approval: the one function [`judge`]. It does when main-merge is on the always-ask
+//! list that counts ([`Asks`]: the config's, or every item while the user is asked about everything), and in every
+//! repository when the change hits an exception: its content ([`crate::exceptions`]), an `[[ask]]` of the default
+//! branch's `bnt.toml`, or a change of `bnt.toml` that does more than add an `[[ask]]` ([`crate::repofile`]). What
+//! cannot be read is a hit.
 //!
 //! A merge step that goes on because no approval is needed leaves a row in the ledger that says so ([`note_go`]).
 //!
@@ -14,6 +15,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use crate::askall::{self, Asks};
 use crate::config::Config;
 use crate::decisions::Decision;
 use crate::env::Env;
@@ -35,7 +37,8 @@ const SHOWN: usize = 3;
 /// The `why` of the automerge events when a hit stopped auto-merge.
 pub const WHY: &str = "exception";
 
-/// The event of a merge step that went on without an approval ([`note_go`]).
+/// The event of a merge step that went on without an approval ([`note_go`]), and with an op of the state of `bnt go`
+/// ([`askall`]).
 pub const EV_GO: &str = "go";
 
 /// The name of the hit for a change, or a part of it, that git cannot show.
@@ -66,9 +69,12 @@ impl Hit {
 /// The answer of [`judge`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergeAsk {
-    by_config: bool,
+    /// main-merge is on the always-ask list that counts
+    by_list: bool,
+    /// the user is asked about everything ([`Asks::everything`])
+    everything: Option<String>,
     hits: Vec<Hit>,
-    /// None when the change was not judged (the config asks anyway, or there is no head)
+    /// None when the change was not judged (the list asks anyway, or there is no head)
     against: Option<Against>,
 }
 
@@ -86,7 +92,7 @@ struct Against {
 pub enum At {
     /// what the user is shown or answers, before the merge: every hit, from the refs that are there
     Look,
-    /// right before a merge: the default branch is fetched first. When the config asks anyway, the hits matter only to a
+    /// right before a merge: the default branch is fetched first. When the list asks anyway, the hits matter only to a
     /// delegated approval, so without one git is not called
     Merge { delegated: bool },
 }
@@ -95,17 +101,17 @@ pub enum At {
 /// here, so the caller holds no ledger transaction. `visibility` is asked only when it can change the answer.
 pub fn judge(
     env: &Env,
-    cfg: &Config,
+    asks: &Asks,
     r: &JobFull,
     dir: &Path,
     head: &str,
     at: At,
     visibility: impl FnMut() -> Visibility,
 ) -> MergeAsk {
-    let by_config = cfg.asks_id(ASK_MERGE);
+    let by_list = asks.has(ASK_MERGE);
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let (hits, against) = match at {
-        At::Merge { delegated: false } if by_config => (Vec::new(), None),
+        At::Merge { delegated: false } if by_list => (Vec::new(), None),
         At::Merge { .. } => {
             fetch_default(dir, base);
             hits(dir, base, head, settings_scope(env, r), visibility)
@@ -113,20 +119,22 @@ pub fn judge(
         At::Look => hits(dir, base, head, settings_scope(env, r), visibility),
     };
     MergeAsk {
-        by_config,
+        by_list,
+        everything: asks.everything(),
         hits,
         against,
     }
 }
 
 /// [`judge`] for what the user is shown or answers: at the head of the job's integration branch. Without one there is no
-/// change to judge, so only the config counts.
+/// change to judge, so only the list counts.
 pub fn look(l: &mut Ledger, env: &Env, cfg: &Config, r: &JobFull) -> Res<MergeAsk> {
+    let asks = l.read(|tx| Asks::read(tx, cfg, Some(&r.name)))?;
     let (Ok((repo, _)), Some(head)) = (flow::git_target(r), flow::integration_head(r)) else {
-        return Ok(MergeAsk::of_config(cfg));
+        return Ok(MergeAsk::without_head(&asks));
     };
     let known = l.read(|tx| flow::known_visibility(tx, &r.name))?;
-    Ok(judge(env, cfg, r, &repo, &head, At::Look, || known))
+    Ok(judge(env, &asks, r, &repo, &head, At::Look, || known))
 }
 
 fn hits(
@@ -316,10 +324,11 @@ fn fetch_default(dir: &Path, base: &str) {
 }
 
 impl MergeAsk {
-    /// The answer when there is no head to judge: what the config asks.
-    pub fn of_config(cfg: &Config) -> MergeAsk {
+    /// The answer when there is no head to judge: what the list asks.
+    pub fn without_head(asks: &Asks) -> MergeAsk {
         MergeAsk {
-            by_config: cfg.asks_id(ASK_MERGE),
+            by_list: asks.has(ASK_MERGE),
+            everything: asks.everything(),
             hits: Vec::new(),
             against: None,
         }
@@ -327,7 +336,13 @@ impl MergeAsk {
 
     /// Whether the merge needs the user's approval.
     pub fn needed(&self) -> bool {
-        self.by_config || !self.hits.is_empty()
+        self.by_list || !self.hits.is_empty()
+    }
+
+    /// Whether only the user approves the merge, so that a delegated approval does not pass: there is a hit, or the user
+    /// is asked about everything.
+    pub fn user_only(&self) -> bool {
+        !self.hits.is_empty() || self.everything.is_some()
     }
 
     pub fn hits(&self) -> &[Hit] {
@@ -361,6 +376,11 @@ impl MergeAsk {
 
     /// How to ask for the approval, and the command `again` to run after it.
     fn ask_fix(&self, again: &str) -> String {
+        if self.hits.is_empty() {
+            return format!(
+                "ask with {BIN} post question, or a final, that has \"- Approval: merge\". Run {again} again after the --approve merge answer"
+            );
+        }
         format!(
             "ask with {BIN} post question, or a final, that has \"- Approval: merge\" and names each exception in that decision ({}). Run {again} again after the --approve merge answer. Do not copy the reasons into a PR, a commit or a GitHub comment",
             self.names()
@@ -393,14 +413,28 @@ impl MergeAsk {
         }
     }
 
-    /// Why the delegated approval `id` does not pass, when there is a hit: only the user approves an exception.
+    /// Why the delegated approval `id` does not pass ([`MergeAsk::user_only`]).
     pub fn delegated_why(&self, id: i64) -> Option<String> {
-        (!self.hits.is_empty()).then(|| {
-            format!(
+        if !self.hits.is_empty() {
+            return Some(format!(
                 "the delegated approval (message {id}) does not pass a change that hits an exception:\n{}\n",
                 self.lines()
+            ));
+        }
+        self.everything.as_ref().map(|off| {
+            format!(
+                "the delegated approval (message {id}) does not pass while the user is asked about everything ({off}). "
             )
         })
+    }
+
+    /// The `why` of the event when [`MergeAsk::delegated_why`] stopped auto-merge.
+    pub fn delegated_code(&self) -> &'static str {
+        if self.hits.is_empty() {
+            askall::WHY
+        } else {
+            WHY
+        }
     }
 
     /// [`MergeAsk::ask_fix`] for a delegated approval that did not pass.
@@ -450,18 +484,30 @@ impl MergeAsk {
 }
 
 /// Writes the go row of a merge step at `head` (events [`EV_GO`]: why nobody was asked) and names it in `step`, the data
-/// of the event of that step. The caller writes both in one transaction. Nothing when the merge needs the approval: the
+/// of the event of that step. The caller writes both in one transaction. No row when the merge needs the approval: the
 /// approval carries it.
+///
+/// It reads the state of `bnt go` again: when the user is asked about everything by now and the step does not rest on an
+/// approval of the user (`by_user`, still the newest one), no row is written and the state is returned in words ([`askall::everything`]). The
+/// step must not go on then, and undoes what it turned on.
+#[must_use = "Some means that the merge step must stop"]
 pub fn note_go(
     tx: &Connection,
     job: &str,
     ask: &MergeAsk,
     head: &str,
     pr: Option<u64>,
+    by_user: Option<i64>,
     step: &mut Value,
-) -> Res<()> {
+) -> Res<Option<String>> {
+    if let Some(off) = askall::everything(tx, job)? {
+        let newest = crate::approval::approval(tx, job, "merge")?.map(|a| a.id);
+        if by_user.is_none() || by_user != newest {
+            return Ok(Some(off));
+        }
+    }
     if ask.needed() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(against) = &ask.against else {
         return Err(Fail::internal(format!(
@@ -471,7 +517,7 @@ pub fn note_go(
     };
     let go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
     step["go"] = json!(message::event(tx, Some(job), "lead", EV_GO, &go)?);
-    Ok(())
+    Ok(None)
 }
 
 /// Whether the decision asks for the merge approval.

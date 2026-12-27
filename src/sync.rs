@@ -29,6 +29,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
@@ -297,17 +298,18 @@ fn reenable(
     let job = r.name.as_str();
     let was = l.read(|tx| flow::pr_head(tx, job))?;
     let cfg = Config::load(env);
-    let (merge, head_of_approval, known) = l.read(|tx| {
+    let (merge, head_of_approval, known, asks) = l.read(|tx| {
         let m = crate::approval::approval(tx, job, "merge")?;
         let h = m.as_ref().map(|a| a.head(tx, job)).transpose()?;
-        Ok((m, h, flow::known_visibility(tx, job)?))
+        let known = flow::known_visibility(tx, job)?;
+        Ok((m, h, known, Asks::read(tx, &cfg, Some(job))?))
     })?;
     let at = mergeask::At::Merge {
         delegated: head_of_approval
             .as_ref()
             .is_some_and(crate::approval::Head::delegated),
     };
-    let ask = mergeask::judge(env, &cfg, r, iwt, head, at, || known);
+    let ask = mergeask::judge(env, &asks, r, iwt, head, at, || known);
     let needs = ask.needed();
     let again = format!("{BIN} automerge enable");
     let pushed_off = format!(
@@ -343,8 +345,7 @@ fn reenable(
             (Some(ap), None) => Err(format!(
                 "no PR head pushed before the approval (message {ap}) in the ledger"
             )),
-            // only the user approves an exception
-            (Some(ap), Some(_)) if delegated && !ask.hits().is_empty() => {
+            (Some(ap), Some(_)) if delegated && ask.user_only() => {
                 Err(ask.delegated_why(ap).unwrap_or_default())
             }
             (Some(_), Some(a)) if same_sha(a, head) => Ok(None),
@@ -423,10 +424,24 @@ fn reenable(
     let mut data = json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
                    "method": method, "pr": n, "carried": c.as_ref().map(Carry::json),
                    "retries": retries});
-    l.write(|tx| {
-        mergeask::note_go(tx, job, &ask, head, Some(n), &mut data)?;
-        flow::put_pr_head(tx, job, Some(head), &data)
+    let by_user = if needs {
+        rests_on.filter(|_| !delegated)
+    } else {
+        flow::user_covers(l, r, head)?
+    };
+    let barred = l.write(|tx| {
+        let barred = mergeask::note_go(tx, job, &ask, head, Some(n), by_user, &mut data)?;
+        // also when it must go off again: it is on on GitHub now
+        flow::put_pr_head(tx, job, Some(head), &data)?;
+        Ok(barred)
     })?;
+    if let Some(everything) = barred {
+        let f = flow::undo_ask_all(l, env, r, n, "sync", &everything);
+        if f.code != Code::Guard {
+            return Err(f);
+        }
+        return Ok(AutoSync::Refused { why: f.msg });
+    }
     // GitHub turned it on though gh failed: the ledger has it as on, and the error still fails sync
     if let Some(f) = despite {
         return Err(flow::enabled_despite(&f, head));

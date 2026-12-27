@@ -187,7 +187,7 @@ pub const UI: &str = RoleKind::Ui.as_str();
 /// What the ui role may run (for the refusal text).
 fn ui_only() -> String {
     format!(
-        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, {BIN} perm answer, pause, resume, {BIN} reopen <job> (a lead that does not run) and {BIN} backlog keep, drop, hold and unhold"
+        "the {UI} role can run only {BIN} post answer (without --approve and --wait-ok), {BIN} ask answer, {BIN} perm answer, pause, resume, {BIN} go off, {BIN} reopen <job> (a lead that does not run) and {BIN} backlog keep, drop, hold and unhold"
     )
 }
 
@@ -205,6 +205,7 @@ pub enum Role {
     /// - `perm answer` (the answer to a permission prompt of an agent, never an approval; only ui may run it;
     ///   `src/perm.rs`)
     /// - `pause`, `resume` (pausing new starts)
+    /// - `go off` (asking about everything; not `go on`; `src/askall.rs`)
     /// - `reopen <job>` of an open job whose lead does not run, without a request (`lifecycle::ui_may_reopen`)
     /// - `backlog keep`, `drop`, `hold`, `unhold` (not `close` or `add`; `src/backlog.rs`)
     Ui,

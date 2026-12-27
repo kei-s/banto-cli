@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
 
-use crate::context::{self, Ctx, Role};
+use crate::context::{Ctx, Role};
 use crate::decisions;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::jobstate::{self, Columns, JobEvent, Read, Refusal, Rule, Transition};
@@ -1457,11 +1457,58 @@ impl JobIds {
     }
 }
 
+/// From when on the user's words count ([`typed_words`]).
+pub struct After {
+    /// epoch ms
+    pub at: i64,
+    /// the same in words, for the refusal ("after message 12 was posted")
+    pub what: String,
+}
+
+/// The `--said` match of `post answer --via text` and `bnt go on`: `said` is part of something the user typed in the
+/// banto's session after `after`, and names the job `job` when there is one. `session` is the session of the agent that
+/// runs the command. Returns the seq of that record; without a match, exit 15 (`no-approval-path`) with `fix`.
+pub fn typed_words(
+    conn: &Connection,
+    said: &str,
+    session: Option<&str>,
+    after: &After,
+    job: Option<&str>,
+    fix: &str,
+) -> Res<i64> {
+    let recs = crate::apprledger::of_banto(conn, session, after.at)?;
+    let Some(p) = recs.typed(said) else {
+        return Err(no_path(
+            format!(
+                "the --said words are not in what the user said {} (the {} records)",
+                after.what,
+                names::USER_PROMPT_EVENT
+            ),
+            format!(
+                "copy the user's typed words as is into --said. If you reworded them, copy again; if there are none, {fix}"
+            ),
+        ));
+    };
+    if let Some(job) = job {
+        let ids = JobIds::load(conn, job)?;
+        if !ids.named_in(said) {
+            return Err(no_path(
+                format!(
+                    "the --said words do not name the job ({}). A reply like \"ok\" is not read as approval",
+                    ids.list().join(", ")
+                ),
+                fix.to_string(),
+            ));
+        }
+    }
+    Ok(p.seq)
+}
+
 /// Decides the approval route by matching the ledger. The records that count are those in the banto's session
 /// ([`context::banto_session`]; none when the session that ran the answer differs) after the post of the message being
 /// answered. Returns (route, the id of the events used for the match).
 /// - delegated: matched by [`crate::delegate`] (passes here)
-/// - text: `--said` is part of something the user said (user-prompt) and names the job
+/// - text: `--said` is part of something the user said (user-prompt) and names the job ([`typed_words`])
 /// - button and no `--via`: the question text or the chosen answer of a button answer (ask-answer) names the job
 ///
 /// When nothing matches, exit 15 (`no-approval-path`).
@@ -1474,39 +1521,18 @@ fn decide_via(
     if g.via == Some(VIA_DELEGATED) {
         return Ok((VIA_DELEGATED, None));
     }
-    let ids = JobIds::load(conn, job)?;
-    let me = context::banto_session(conn)?;
-    let recs = match me {
-        Some(sid) if g.session.is_none_or(|s| s == sid) => {
-            crate::apprledger::since(conn, &sid, orig.created_at)?
-        }
-        _ => crate::apprledger::Records::default(),
-    };
     let id = orig.id;
     if g.via == Some(VIA_TEXT) {
         let said = g.said.map(str::trim).unwrap_or_default();
-        let Some(p) = recs.prompts.iter().find(|p| p.prompt.contains(said)) else {
-            return Err(no_path(
-                format!(
-                    "the --said words are not in what the user said after message {id} was posted (the {} records)",
-                    names::USER_PROMPT_EVENT
-                ),
-                "copy the user's typed words as is into --said. If you reworded them, copy again; if there are none, "
-                    .to_string()
-                    + g.ask_fix,
-            ));
+        let after = After {
+            at: orig.created_at,
+            what: format!("after message {id} was posted"),
         };
-        if !ids.named_in(said) {
-            return Err(no_path(
-                format!(
-                    "the --said words do not name the job ({}). A reply like \"ok\" is not read as approval",
-                    ids.list().join(", ")
-                ),
-                g.ask_fix.to_string(),
-            ));
-        }
-        return Ok((VIA_TEXT, Some(p.seq)));
+        let seq = typed_words(conn, said, g.session, &after, Some(job), g.ask_fix)?;
+        return Ok((VIA_TEXT, Some(seq)));
     }
+    let ids = JobIds::load(conn, job)?;
+    let recs = crate::apprledger::of_banto(conn, g.session, orig.created_at)?;
     // button answers (in the banto's session) and ledger asks the ui answered (not filtered by session; an ask whose ref is
     // another message does not count)
     let ledger = crate::apprledger::answered_asks(conn, job, id, orig.created_at)?;

@@ -14,6 +14,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::approval;
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::{self, Ctx, Role};
 use crate::ctx::{full_only, open_ctx};
@@ -509,7 +510,7 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
         return Err(Fail::context(
             "no next step for the UI (ui)",
             format!(
-                "the {} role can only write {BIN} post answer (without --approve and --wait-ok), ask answer, perm answer, pause, resume, {BIN} reopen <job> of a lead that does not run and {BIN} backlog keep, drop, hold and unhold. For the whole picture, {BIN} status --json",
+                "the {} role can only write {BIN} post answer (without --approve and --wait-ok), ask answer, perm answer, pause, resume, {BIN} go off, {BIN} reopen <job> of a lead that does not run and {BIN} backlog keep, drop, hold and unhold. For the whole picture, {BIN} status --json",
                 context::UI
             ),
         ));
@@ -749,6 +750,7 @@ pub fn lead_inputs(
         Some(a) => Ok(a.head(tx, job)?.delegated()),
         None => Ok(false),
     })?;
+    let asks = l.read(|tx| Asks::read(tx, cfg, Some(job)))?;
     let install = Install {
         merged,
         banto: banto_repo,
@@ -758,12 +760,12 @@ pub fn lead_inputs(
                 .as_ref()
                 .is_none_or(|v| v.state != crate::ext::gh::PrState::Merged)
         }),
-        ask: cfg.asks_id(ASK_DEPLOY),
+        ask: asks.has(ASK_DEPLOY),
         history,
         skip,
-        local: local_repo(env, cfg, &r, delegated),
+        local: local_repo(env, &asks, &r, delegated),
         unasked: match head {
-            None => unasked_pr(l, env, cfg, &r)?,
+            None => unasked_pr(l, env, cfg, &asks, &r)?,
             Some(_) => None,
         },
     };
@@ -1539,6 +1541,7 @@ fn banto_next(conn: &Connection, limit: u32) -> Res<Next> {
     }
     let q = queue::pick_next(conn, limit)?;
     // while new starts are paused, start is not suggested
+    lines.extend(crate::askall::notice(conn)?);
     let paused = crate::pause::notice(conn, now)?;
     if let Some(x) = &paused {
         lines.push(x.clone());
@@ -2534,7 +2537,7 @@ fn lead_next(
 
 /// When the repo of a job with an integration branch (kind repo or machine, under git) has no remote, its integration
 /// head ([`Install::local`]). `delegated`: the merge approval that is there was given by delegation.
-fn local_repo(env: &Env, cfg: &Config, r: &JobFull, delegated: bool) -> Option<LocalRepo> {
+fn local_repo(env: &Env, asks: &Asks, r: &JobFull, delegated: bool) -> Option<LocalRepo> {
     let (Some(repo), Some(int)) = (r.repo.as_deref().map(Path::new), r.branch.as_deref()) else {
         return None;
     };
@@ -2549,9 +2552,9 @@ fn local_repo(env: &Env, cfg: &Config, r: &JobFull, delegated: bool) -> Option<L
         // as `bnt merge --to-base` judges it
         Some(h) => {
             let at = mergeask::At::Merge { delegated };
-            mergeask::judge(env, cfg, r, repo, h, at, || Visibility::Other)
+            mergeask::judge(env, asks, r, repo, h, at, || Visibility::Other)
         }
-        None => MergeAsk::of_config(cfg),
+        None => MergeAsk::without_head(asks),
     };
     Some(LocalRepo { int_head, ask })
 }
@@ -2562,10 +2565,11 @@ fn unasked_pr(
     l: &mut crate::ledger::Ledger,
     env: &Env,
     cfg: &Config,
+    asks: &Asks,
     r: &JobFull,
 ) -> Res<Option<Unasked>> {
-    // with the ask of the config the approval decides, so git is not called
-    if r.state != JobState::Active || r.pr_url.is_none() || cfg.asks_id(flow::ASK_MERGE) {
+    // when every merge is asked about, the approval decides, so git is not called
+    if r.state != JobState::Active || r.pr_url.is_none() || asks.has(flow::ASK_MERGE) {
         return Ok(None);
     }
     let (Ok((repo, int)), Some(head)) = (flow::git_target(r), flow::integration_head(r)) else {
@@ -2605,9 +2609,10 @@ fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) 
     let merged = flow::base_merged(conn, &r.name)?
         .filter(|(_, h)| head.is_some_and(|now| crate::ext::git::same_sha(h, now)));
     let line = format!("No remote: no PR, sync or automerge ({BIN} help merge, step 7)");
-    // a delegated approval does not pass a hit: bnt merge --to-base refuses it, so the user is asked
+    // a delegated approval does not pass a merge that only the user approves: bnt merge --to-base refuses it, so the
+    // user is asked
     let approved = match approval::approval(conn, &r.name, "merge")? {
-        Some(a) if !local.ask.hits().is_empty() && a.head(conn, &r.name)?.delegated() => None,
+        Some(a) if local.ask.user_only() && a.head(conn, &r.name)?.delegated() => None,
         a => a.map(|a| a.id),
     };
     let go = if local.ask.needed() {

@@ -435,7 +435,7 @@ impl Repo {
 
     /// Runs sync, and `c` while its first (failing) enable is under way
     fn sync_with(&self, c: &mut Command) -> Out {
-        self.while_enable_fails(self.lead().args(["sync"]), || {
+        self.during_enable(self.lead().args(["sync"]), || {
             run(c, None).ok();
         })
     }
@@ -1418,7 +1418,7 @@ fn enable_does_not_try_again_after_the_delegation_ended() {
     let (_, head) = r.resolved_by_worker_with("1\nbase\nmine\n", true);
     r.clear_calls();
     r.gh_file("merge-auto-fail", &format!("{BASE_MODIFIED}\n"));
-    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
         r.s.write_config("");
     });
     o.fails(5);
@@ -1453,7 +1453,7 @@ impl Repo {
 fn sync_does_not_try_again_after_the_delegation_ended() {
     let r = Repo::new();
     let approval = r.delegated_behind_with_enable_error();
-    let o = r.while_enable_fails(r.lead().args(["sync"]), || {
+    let o = r.during_enable(r.lead().args(["sync"]), || {
         r.s.write_config("");
     });
     o.ok();
@@ -1912,4 +1912,51 @@ fn sync_returned_hint_is_wait_integration_and_waits() {
         "{}",
         o.stdout
     );
+}
+
+/// The user says to ask about everything while sync turns auto-merge on again at the pushed head: without an approval of
+/// the user it goes off again, and with one it stays on, whether or not the config asks
+#[test]
+fn go_off_while_sync_turns_auto_merge_on_again() {
+    for (approved, asked) in [(false, false), (true, true), (true, false)] {
+        let r = Repo::new();
+        r.automerge_on();
+        r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+        if !approved {
+            r.s.db()
+                .execute(
+                    "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
+                    [JOB],
+                )
+                .unwrap();
+        }
+        if asked {
+            r.s.write_config("");
+        }
+        r.advance_base("b.txt", "base\n");
+        r.clear_calls();
+        let o = r.during_enable(r.lead().args(["sync"]), || {
+            let mut c = r.s.banto();
+            c.env("PATH", path_with_git())
+                .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+                .args(["go", "off"]);
+            run(&mut c, None).ok();
+        });
+        o.ok();
+        let head = r.int_head();
+        assert_eq!(r.enables(&head), 1);
+        if approved {
+            assert_eq!(r.pr_head(), Some(head));
+        } else {
+            assert_eq!(r.pr_head(), None);
+            assert!(o.stdout.contains("turned off again"), "{}", o.stdout);
+            let ev = r.last_automerge();
+            assert_eq!(ev["why"], "ask-all", "{ev}");
+            let last = r
+                .gh_calls()
+                .into_iter()
+                .rfind(|c| c.starts_with("pr merge"));
+            assert_eq!(last.as_deref(), Some("pr merge 7 --disable-auto"));
+        }
+    }
 }

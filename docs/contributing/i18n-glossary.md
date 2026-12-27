@@ -138,6 +138,16 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null); the event of the step (`automerge` or `merge`) has its seq in `go` |
 | Files and modules | `src/mergeask.rs` |
 
+### Asking about everything
+
+| | |
+|---|---|
+| Meaning | the state in which every item of the always-ask list counts as asked, whatever the config removes: for all jobs or for one job |
+| Code identifiers | `askall::Asks`, `askall::Off`, `askall::in_force` |
+| Stored values | `events.ev` = `go` with `op` = `off` (`reason`) or `on` (`said`, `prompt`: the seq of the `user-prompt` event); `job` is null for all jobs; `why` = `ask-all` in the `automerge` events it causes |
+| Screen words | "Asking about everything"; the commands are `bnt go off` and `bnt go on` |
+| Files and modules | `src/askall.rs` |
+
 ### Land
 
 | | |

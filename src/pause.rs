@@ -117,10 +117,8 @@ fn resume(conn: &Connection, by: &str) -> Res<bool> {
     Ok(true)
 }
 
-pub fn cmd_pause(rest: &[String], env: &Env) -> Res<()> {
-    let usage = format!("{BIN} pause [--reason R] (banto, UI)");
-    let a = Args::parse(rest, &["reason"], &[], &usage)?;
-    no_args(&a.pos, &usage)?;
+/// The `--reason` of `bnt pause` and `bnt go off` (None when absent or empty; too long is exit 8).
+pub(crate) fn reason_of(a: &Args) -> Res<Option<String>> {
     let reason = a
         .val("reason")
         .map(str::trim)
@@ -139,6 +137,14 @@ pub fn cmd_pause(rest: &[String], env: &Env) -> Res<()> {
             "shorten the reason",
         ));
     }
+    Ok(reason)
+}
+
+pub fn cmd_pause(rest: &[String], env: &Env) -> Res<()> {
+    let usage = format!("{BIN} pause [--reason R] (banto, UI)");
+    let a = Args::parse(rest, &["reason"], &[], &usage)?;
+    no_args(&a.pos, &usage)?;
+    let reason = reason_of(&a)?;
     let (mut l, ctx) = open_ctx(env)?;
     let prev = l.write(|tx| {
         let role = ctx.require_role(
