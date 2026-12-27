@@ -281,7 +281,7 @@ fn base_unasked(conn: &Connection, job: &str, seq: i64, d: &Value) -> Res<bool> 
         params![job, EV_MERGE, seq, head],
         |r| r.get(0),
     )?;
-    if known {
+    if known || base_approved(conn, job, d)? {
         return Ok(false);
     }
     let go = match d["go"].as_i64() {
@@ -296,6 +296,17 @@ fn base_unasked(conn: &Connection, job: &str, seq: i64, d: &Value) -> Res<bool> 
         go => go,
     };
     go.map_or(Ok(false), |go| unasked(conn, go))
+}
+
+/// Whether the user approved the merge into the base `d` at its head though nobody had to ask (its go row does not say so:
+/// this merge step does not rest on such an approval).
+fn base_approved(conn: &Connection, job: &str, d: &Value) -> Res<bool> {
+    let (Some(ap), Some(head)) = (d["approve"].as_i64(), d["head"].as_str()) else {
+        return Ok(false);
+    };
+    Ok(crate::delegate::delegated_head(conn, job, ap)?.is_none()
+        && crate::approval::given_at(conn, job, ap)?
+            .is_some_and(|at| crate::ext::git::same_sha(&at, head)))
 }
 
 /// Whether the go row `seq` has no approval of the user.

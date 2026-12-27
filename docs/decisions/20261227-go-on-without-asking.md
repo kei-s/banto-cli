@@ -44,7 +44,8 @@ The digest (`src/digest.rs`):
   the changes merged without an approval (1, 2, 3, …), the decided infos (A, B, C, …) and how many questions went to the
   user. `bnt digest` shows the last one again. At most 10 of each, then a count and the command.
 - A change counts when the ledger knows its merge, and once per PR (or once per head without a PR). It is unasked when the
-  step that last turned the merge on names a `go` row without `by_user`.
+  step that last turned the merge on names a `go` row without `by_user`. For a merge into the base, an approval of the
+  user that was given at the merged head counts too.
 - A digest is an events row with its items, so the numbers do not move. The first look of a day with nothing to list
   writes a row too and says nothing; what comes later that day is in the next day's digest.
 - Two hooks at once: the look and the row are one write transaction. A hook that is stopped before it printed: the hook
