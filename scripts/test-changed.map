@@ -24,6 +24,8 @@ src/bundle.rs self_install
 src/cli/land.rs flow pretool
 # bnt branch-rule: its scenarios (a throwaway repository, a fake gh) are in tests/branch_rule.rs
 src/cli/branchrule.rs branch_rule cli
+# bnt finish: what a hold or a success would leave (a merge, unfinished tasks) is tested in tests/flow.rs
+src/cli/finish.rs flow cli lifecycle message json hooks
 src/cli/show.rs cli lifecycle message json hooks follow perm
 src/cli/perm.rs perm
 src/cli/* cli lifecycle message json hooks

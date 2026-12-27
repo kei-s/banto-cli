@@ -6558,6 +6558,146 @@ fn finish_hold_after_go_off_needs_the_question_for_the_merge() {
     }
 }
 
+impl Repo {
+    /// gh cannot turn auto-merge off (or on) until [`Repo::merges_work`]
+    fn merges_fail(&self) {
+        self.gh_file("merge-fail", "");
+    }
+
+    fn merges_work(&self) {
+        std::fs::remove_file(self.s.dir.join("gh/merge-fail")).unwrap();
+    }
+
+    fn hold(&self) -> Out {
+        self.bnt(&["finish", "hold", "--result", "success"])
+    }
+
+    /// finish hold is refused, and its fix names `fix`
+    fn hold_refused(&self, fix: &str) {
+        let o = self.hold();
+        o.fails(5);
+        assert!(o.stderr.contains(fix), "{fix}: {}", o.stderr);
+        assert_eq!(self.s.state(JOB), "active");
+    }
+
+    /// Auto-merge is still on after go off: hold is refused, with a question for the merge too. Turned off by `off`,
+    /// hold is refused until the lead asks for the merge
+    fn hold_needs_off_then_question(&self, off: &[&str], code: i32) {
+        self.bnt(&["inbox"]).ok();
+        self.hold_refused("automerge disable");
+        let q = self.ask_merge("whether to merge").message_id();
+        self.hold_refused("automerge disable");
+        self.bnt(&["withdraw", &q.to_string()]).ok();
+
+        self.merges_work();
+        assert_eq!(self.bnt(off).code, code);
+        assert_eq!(self.job_col("pr_head"), None);
+        self.hold_refused("post question");
+        self.ask_merge("whether to merge").ok();
+        self.hold().ok();
+        assert_eq!(self.s.state(JOB), "held");
+    }
+}
+
+/// gh failed in the sweep of go off, for all jobs or this one
+#[test]
+fn finish_hold_waits_for_the_auto_merge_that_go_off_left_on() {
+    for off in [&["off"][..], &["off", "--job", JOB]] {
+        let (r, _) = Repo::unasked_auto_merge();
+        r.merges_fail();
+        r.go(off).fails(13);
+        r.hold_needs_off_then_question(&["automerge", "disable"], 0);
+    }
+}
+
+/// The same when enable turns it off because its delegated approval does not pass any more
+#[test]
+fn finish_hold_needs_the_question_after_enable_turned_a_left_auto_merge_off() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.approve_delegated(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    r.hold_needs_off_then_question(&["automerge", "enable"], 5);
+}
+
+/// go off came during a merge step, and gh failed when the step turned auto-merge off again
+#[test]
+fn finish_hold_waits_for_the_auto_merge_that_a_stopped_step_left_on() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    // the enable that waits in gh has looked at merge-fail already
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.go(&["off"]).ok();
+        r.merges_fail();
+    });
+    o.fails(13);
+    assert_eq!(r.last_automerge()["stopped"], "ask-all");
+    r.hold_needs_off_then_question(&["automerge", "disable"], 0);
+}
+
+/// The user approved the merge: the job is held with auto-merge on, and also after the lead turned it off
+#[test]
+fn finish_hold_after_go_off_passes_with_the_approval_of_the_user() {
+    for disabled in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        r.approve("merge");
+        r.bnt(&["automerge", "enable"]).ok();
+        r.go(&["off", "--job", JOB]).ok();
+        if disabled {
+            r.bnt(&["automerge", "disable"]).ok();
+        }
+        r.bnt(&["inbox"]).ok();
+        r.hold().ok();
+        assert_eq!(r.job_col("pr_head").is_some(), !disabled);
+        assert_eq!(r.s.state(JOB), "held");
+    }
+}
+
+/// go on: the config allows the auto-merge that stayed on again
+#[test]
+fn finish_hold_passes_after_go_on_with_the_auto_merge_left_on() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    r.s.record_prompt("go on without asking");
+    r.go(&["on", "--said", "go on without asking"]).ok();
+    r.bnt(&["inbox"]).ok();
+    r.hold().ok();
+}
+
+/// GitHub merged the PR that go off could not turn off: the command of the refusal leads to next, which goes on from
+/// the merge, and the ledger knows it then
+#[test]
+fn finish_hold_refusal_leads_on_to_a_merge_that_go_off_came_too_late_for() {
+    let (r, head) = Repo::unasked_auto_merge();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    r.bnt(&["inbox"]).ok();
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.hold_refused("automerge disable");
+    let o = r.bnt(&["automerge", "disable"]);
+    o.ok();
+    has_line(&o, &["PR 7", "MERGED"]);
+    assert!(next_line(&o).contains(" next"), "{}", o.stdout);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+    let ev = r.last_automerge();
+    assert_eq!(
+        (&ev["op"], &ev["merge"]),
+        (&"merged".into(), &"c".repeat(40).into())
+    );
+    r.hold().ok();
+}
+
 /// The banto answered a declaration "hold and end" after go off took the auto-merge off: next names the question for
 /// the merge first, and finish hold once it was asked
 #[test]

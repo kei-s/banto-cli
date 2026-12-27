@@ -69,7 +69,12 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     // final was answered
     let mut cands = Vec::new();
     let mut work = None;
-    if end == End::Done {
+    if end == End::Hold {
+        let r = l.read(|tx| records::must_job_full(tx, &job))?;
+        if !r.state.is_closed() {
+            work = flow::hold_left_on(&mut l, &r)?;
+        }
+    } else {
         cands = crate::backlog::parse_cands(&body).map_err(|m| {
             Fail::usage(
                 format!("next candidates format error: {m}"),
