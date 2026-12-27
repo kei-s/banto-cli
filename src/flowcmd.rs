@@ -419,7 +419,12 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
         }
         AutomergeArgs::Disable => {
             let (mut l, ctx) = open_ctx(env)?;
-            let n = flow::automerge_disable(&mut l, env, &ctx)?;
+            let (n, closed) = flow::automerge_disable(&mut l, env, &ctx)?;
+            if let Some(state) = closed {
+                println!("PR {n} is already {state}: nothing to turn off");
+                println!("{NEXT_MARK}{BIN} next");
+                return Ok(());
+            }
             println!("Disabled auto-merge (and the serial wait): PR {n}");
             println!("{NEXT_MARK}tell the banto why ({BIN} post info or the finish body)");
             Ok(())
