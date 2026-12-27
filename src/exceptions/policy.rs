@@ -28,8 +28,7 @@ pub(super) enum Grant {
     Allow(Rule),
     /// Who a rule trusts.
     Trust {
-        kind: String,
-        id: String,
+        who: Principal,
         condition: String,
     },
     /// A named policy that is attached to someone.
@@ -43,7 +42,8 @@ pub(super) enum Grant {
 /// Something that holds rights back.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Ban {
-    Deny(Rule),
+    /// What is denied, and to whom (None in a rule that is attached to the one it holds back).
+    Deny(Rule, Option<Principal>),
     /// An action that an Allow with `NotAction` leaves out.
     LeftOut(String),
     /// The upper limit of the rights of a role or user.
@@ -55,6 +55,42 @@ pub(super) struct Rule {
     action: String,
     resource: String,
     conditional: bool,
+}
+
+/// Who a rule is about.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Principal {
+    /// `AWS`, `Service`, …
+    pub kind: String,
+    pub id: String,
+}
+
+/// The kinds under which the ID `*` means everyone.
+const EVERYONE_KINDS: [&str; 2] = ["AWS", "*"];
+
+impl Principal {
+    pub fn new(kind: &str, id: String) -> Principal {
+        Principal {
+            kind: kind.to_string(),
+            id,
+        }
+    }
+
+    /// Everyone but the listed ones (`NotPrincipal`).
+    pub fn all_but(ids: String) -> Principal {
+        Principal::new("everyone except", ids)
+    }
+
+    fn covers(&self, other: &Principal, budget: &Budget) -> bool {
+        (self.id == "*" && EVERYONE_KINDS.contains(&self.kind.as_str()))
+            || (self.kind == other.kind && fits(&self.id, &other.id, budget))
+    }
+}
+
+impl fmt::Display for Principal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.kind, self.id)
+    }
 }
 
 impl fmt::Display for Rule {
@@ -74,7 +110,7 @@ impl fmt::Display for Grant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Grant::Allow(r) => write!(f, "allows {r}"),
-            Grant::Trust { kind, id, .. } => write!(f, "trusts {kind} {id}"),
+            Grant::Trust { who, .. } => write!(f, "trusts {who}"),
             Grant::Attached(name) => write!(f, "attaches the policy {name}"),
             Grant::LeftOut(a) => write!(f, "a deny rule leaves out {a}"),
             Grant::Unread(t) => write!(f, "cannot read the policy {t}"),
@@ -85,7 +121,8 @@ impl fmt::Display for Grant {
 impl fmt::Display for Ban {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Ban::Deny(r) => write!(f, "no longer denies {r}"),
+            Ban::Deny(r, None) => write!(f, "no longer denies {r}"),
+            Ban::Deny(r, Some(who)) => write!(f, "no longer denies {r} to {who}"),
             Ban::LeftOut(a) => write!(f, "an allow rule no longer leaves out {a}"),
             Ban::Boundary(b) => write!(f, "removes the permissions boundary {b}"),
         }
@@ -95,8 +132,7 @@ impl fmt::Display for Ban {
 impl Rule {
     /// Whether this rule reaches everything that `other` does.
     fn covers(&self, other: &Rule, budget: &Budget) -> bool {
-        budget.spend(1)
-            && (!self.conditional || other.conditional)
+        (!self.conditional || other.conditional)
             && fits(&self.action, &other.action, budget)
             && fits(&self.resource, &other.resource, budget)
     }
@@ -104,20 +140,18 @@ impl Rule {
 
 impl Grant {
     pub fn covers(&self, other: &Grant, budget: &Budget) -> bool {
+        if !budget.spend(8) {
+            return false;
+        }
         match (self, other) {
             (Grant::Allow(a), Grant::Allow(b)) => a.covers(b, budget),
             (
+                Grant::Trust { who, condition },
                 Grant::Trust {
-                    kind,
-                    id,
-                    condition,
-                },
-                Grant::Trust {
-                    kind: k,
-                    id: i,
+                    who: w,
                     condition: c,
                 },
-            ) => (condition.is_empty() || condition == c) && kind == k && fits(id, i, budget),
+            ) => (condition.is_empty() || condition == c) && who.covers(w, budget),
             (Grant::LeftOut(a), Grant::LeftOut(b)) => fits(a, b, budget),
             _ => false,
         }
@@ -142,8 +176,18 @@ impl Grant {
 
 impl Ban {
     pub fn covers(&self, other: &Ban, budget: &Budget) -> bool {
+        if !budget.spend(8) {
+            return false;
+        }
         match (self, other) {
-            (Ban::Deny(a), Ban::Deny(b)) => a.covers(b, budget),
+            (Ban::Deny(a, who), Ban::Deny(b, w)) => {
+                let everyone_of_b = match (who, w) {
+                    (Some(who), Some(w)) => who.covers(w, budget),
+                    (None, None) => true,
+                    (Some(_), None) | (None, Some(_)) => false,
+                };
+                everyone_of_b && a.covers(b, budget)
+            }
             _ => false,
         }
     }
@@ -182,8 +226,7 @@ pub(super) struct Statement {
     pub not_actions: Vec<String>,
     pub resources: Vec<String>,
     pub not_resources: Vec<String>,
-    /// Kind (`AWS`, `Service`, …) and ID.
-    pub principals: Vec<(String, String)>,
+    pub principals: Vec<Principal>,
     /// Empty when there is none.
     pub condition: String,
 }
@@ -208,13 +251,13 @@ impl Statement {
             None | Some(Value::Null) => {}
             Some(Value::Object(kinds)) => {
                 for (kind, ids) in kinds {
-                    principals.extend(list(Some(ids)).into_iter().map(|i| (kind.clone(), i)));
+                    principals.extend(list(Some(ids)).into_iter().map(|i| Principal::new(kind, i)));
                 }
             }
-            Some(other) => principals.push(("anyone".to_string(), plain(other))),
+            Some(other) => principals.push(Principal::new("*", plain(other))),
         }
         if let Some(p) = s.get("NotPrincipal") {
-            principals.push(("everyone except".to_string(), plain(p)));
+            principals.push(Principal::all_but(plain(p)));
         }
         Ok(Statement {
             effect: s.get("Effect").map(plain).unwrap_or_default(),
@@ -259,8 +302,15 @@ impl Statement {
                     resource: resource.clone(),
                     conditional: !self.condition.is_empty(),
                 };
-                if deny {
-                    bans.push(Ban::Deny(rule));
+                if deny && self.principals.is_empty() {
+                    bans.push(Ban::Deny(rule, None));
+                } else if deny {
+                    for who in &self.principals {
+                        if !budget.spend(rule.action.len() + rule.resource.len() + who.id.len()) {
+                            return (grants, bans);
+                        }
+                        bans.push(Ban::Deny(rule.clone(), Some(who.clone())));
+                    }
                 } else {
                     grants.push(Grant::Allow(rule));
                 }
@@ -270,14 +320,10 @@ impl Statement {
             grants.extend(self.not_actions.into_iter().map(Grant::LeftOut));
         } else {
             bans.extend(self.not_actions.into_iter().map(Ban::LeftOut));
-            for (kind, id) in self.principals {
-                if kind != "Service" {
+            for who in self.principals {
+                if who.kind != "Service" {
                     let condition = self.condition.clone();
-                    grants.push(Grant::Trust {
-                        kind,
-                        id,
-                        condition,
-                    });
+                    grants.push(Grant::Trust { who, condition });
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! What the cloud files of a repository give, hold back, keep and lock. Every `*.tf` file and policy file of the tree is
 //! read before and after, so moving a block to another file changes nothing.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hcl::expr::{Expression, TraversalOperator};
@@ -9,12 +10,15 @@ use serde_json::Value;
 
 use super::cost::costs;
 use super::hcl_value::{Budget, Names, Reader, list, plain};
-use super::policy::{Ban, Grant, Statement};
+use super::policy::{Ban, Grant, Principal, Statement};
 use super::tree::Files;
 use super::{Hit, Kind, MAX_FILE};
 
 /// The work that reading one tree, and comparing the two, may take (nodes and bytes).
 const MAX_WORK: usize = 32 << 20;
+
+/// How many `moved` blocks in a row are followed.
+const MAX_MOVES: usize = 64;
 
 /// The arguments that attach a named policy.
 const ATTACHES: [&str; 4] = [
@@ -55,8 +59,23 @@ impl<K: Ord> Tally<K> {
         seen.count += 1;
     }
 
+    /// Puts what was counted under another key here, on top of what is there.
+    fn merge(&mut self, key: K, more: Seen) {
+        match self.0.entry(key) {
+            Entry::Occupied(mut e) => e.get_mut().count += more.count,
+            Entry::Vacant(e) => {
+                e.insert(more);
+            }
+        }
+    }
+
     fn count(&self, key: &K) -> usize {
         self.0.get(key).map_or(0, |s| s.count)
+    }
+
+    /// A file that holds it (empty when it is not there).
+    fn path(&self, key: &K) -> &str {
+        self.0.get(key).map_or("", |s| &s.path)
     }
 
     /// What is there more often than in `other`, with a file that holds it.
@@ -77,6 +96,9 @@ enum Flag {
     Lock,
 }
 
+/// How long a lock holds: the days, and the text it is written as. A time that the files do not show has the most days.
+type Period = (u64, String);
+
 /// One tree. A resource is named by its address (`aws_s3_bucket.logs`, `module.network`).
 #[derive(Default)]
 struct Side {
@@ -85,19 +107,33 @@ struct Side {
     bans: Tally<Ban>,
     resources: Tally<String>,
     flags: Tally<(Flag, String)>,
+    /// How long the locks of a resource hold.
+    periods: BTreeMap<String, Vec<Period>>,
+    /// The named policies that each resource attaches, with the file.
+    attached: Vec<(String, Grant, String)>,
     /// `removed` blocks that leave the real resource as it is.
-    released: BTreeSet<String>,
+    released: Tally<String>,
     /// `moved` blocks: from, to.
     moved: BTreeMap<String, String>,
     /// `import` blocks: the resource is there already, it only comes under management.
-    imported: BTreeSet<String>,
+    imported: Tally<String>,
 }
 
 pub(super) fn hits(old: &Files, new: &Files) -> Vec<Hit> {
     let budgets = [Budget::new(MAX_WORK), Budget::new(MAX_WORK)];
     let mut a = Side::read(old, &budgets[0]);
-    let b = Side::read(new, &budgets[1]);
+    let mut b = Side::read(new, &budgets[1]);
     a.follow_moves(&b);
+    // a resource that this change only takes under management; a finished import excuses nothing
+    let imports: BTreeSet<String> = b
+        .resources
+        .more_than(&a.resources)
+        .filter(|(r, _)| a.resources.count(r) == 0 && a.imported.count(r) == 0)
+        .filter(|(r, _)| b.imported.count(r) >= b.resources.count(r))
+        .map(|(r, _)| r.clone())
+        .collect();
+    a.grant_attached(&BTreeSet::new());
+    b.grant_attached(&imports);
     let mut out: Vec<Hit> = b
         .unreadable
         .iter()
@@ -108,7 +144,8 @@ pub(super) fn hits(old: &Files, new: &Files) -> Vec<Hit> {
     let compare = Budget::new(MAX_WORK);
     more_rights(&a, &b, &compare, &mut out);
     for (r, path) in a.resources.more_than(&b.resources) {
-        if !b.released.contains(r) {
+        let lost = a.resources.count(r) - b.resources.count(r);
+        if b.released.count(r) < a.released.count(r) + lost {
             let why = format!("{r} goes away");
             out.push(Hit::new(Kind::DataLoss, path, &why));
         }
@@ -124,6 +161,14 @@ pub(super) fn hits(old: &Files, new: &Files) -> Vec<Hit> {
         };
         out.push(Hit::new(kind, path, &format!("{r} {why}")));
     }
+    for (r, periods) in &b.periods {
+        let before = a.periods.get(r).map_or(&[][..], |p| p);
+        // a lock that was not there before is a hit already
+        if periods.iter().zip(before).any(|(p, old)| longer(p, old)) {
+            let why = format!("{r} is locked for longer");
+            out.push(Hit::new(Kind::Lock, b.resources.path(r), &why));
+        }
+    }
     for ((flag, r), path) in a.flags.more_than(&b.flags) {
         if *flag == Flag::PreventDestroy && b.resources.count(r) > 0 {
             let why = format!("{r} can now be destroyed (prevent_destroy is gone)");
@@ -132,7 +177,7 @@ pub(super) fn hits(old: &Files, new: &Files) -> Vec<Hit> {
     }
     for (r, path) in b.resources.more_than(&a.resources) {
         let kind = r.split('.').next().unwrap_or_default();
-        if kind != "module" && !b.imported.contains(r) && costs(kind) {
+        if kind != "module" && !imports.contains(r) && costs(kind) {
             let why = format!("{r} can cost money while nobody uses it");
             out.push(Hit::new(Kind::Cost, path, &why));
         }
@@ -190,9 +235,9 @@ impl Side {
                     Err(_) => side.unreadable.push(path.clone()),
                 }
             } else {
-                match hcl::parse(text) {
-                    Ok(body) => bodies.push((path, body)),
-                    Err(_) => side.unreadable.push(path.clone()),
+                match budget.spend_parse(text).then(|| hcl::parse(text)) {
+                    Some(Ok(body)) => bodies.push((path, body)),
+                    Some(Err(_)) | None => side.unreadable.push(path.clone()),
                 }
             }
         }
@@ -218,12 +263,6 @@ impl Side {
                 }
             }
         }
-        // an import can stand in another file than its resource
-        for (_, body) in &bodies {
-            let imports = body.blocks().filter(|b| b.identifier() == "import");
-            side.imported
-                .extend(imports.filter_map(|b| address(attribute(b.body(), "to")?)));
-        }
         for (path, body) in &bodies {
             let reader = Reader {
                 names: &names[folder(path)],
@@ -234,7 +273,19 @@ impl Side {
                 side.top(block, path, &reader);
             }
         }
+        for periods in side.periods.values_mut() {
+            periods.sort_unstable_by(|x, y| y.cmp(x));
+        }
         side
+    }
+
+    /// Counts the attached policies as rights, but not those of the resources in `except`.
+    fn grant_attached(&mut self, except: &BTreeSet<String>) {
+        for (r, grant, path) in std::mem::take(&mut self.attached) {
+            if !except.contains(&r) {
+                self.grants.add(grant, &path);
+            }
+        }
     }
 
     /// A block at the top of a file.
@@ -250,14 +301,19 @@ impl Side {
                 }
                 None
             }
+            ("import", _) => {
+                if let Some(to) = attribute(body, "to").and_then(address) {
+                    self.imported.add(to, path);
+                }
+                None
+            }
             ("removed", _) => {
                 let keeps = body.blocks().any(|b| {
                     b.identifier() == "lifecycle"
                         && attribute(b.body(), "destroy") == Some(&Expression::Bool(false))
                 });
-                if keeps {
-                    self.released
-                        .extend(attribute(body, "from").and_then(address));
+                if let Some(from) = attribute(body, "from").and_then(address).filter(|_| keeps) {
+                    self.released.add(from, path);
                 }
                 None
             }
@@ -288,6 +344,8 @@ impl Side {
         {
             self.statement(statement(body, &reader), path, reader.budget);
         }
+        let mut locked = false;
+        let mut period: Period = (0, String::new());
         for a in body.attributes() {
             let value = reader.value(a.expr());
             self.documents(&value, path, reader.budget);
@@ -295,16 +353,26 @@ impl Side {
                 self.bans.add(Ban::Boundary(plain(&value)), path);
             }
             let Some(r) = resource else { continue };
-            if let Some(flag) = flag(a.key(), &value) {
+            if let Some(flag) = flag(r, a.key(), &value) {
                 self.flags.add((flag, r.to_string()), path);
+                locked |= flag == Flag::Lock;
             }
-            if is_top && ATTACHES.contains(&a.key()) && !self.imported.contains(r) {
+            if let Some(days_each) = days_each(a.key()) {
+                let text = plain(&value);
+                let days = text.parse::<u64>().ok();
+                let days = days.map_or(u64::MAX, |n| n.saturating_mul(days_each));
+                period.0 = period.0.saturating_add(days);
+                period.1.push_str(&format!("{} {text} ", a.key()));
+            }
+            if is_top && ATTACHES.contains(&a.key()) {
                 for p in list(Some(&value)) {
-                    // the name of the policy, without the account
-                    let name = p.rsplit('/').next().unwrap_or(&p).to_string();
-                    self.grants.add(Grant::Attached(name), path);
+                    let grant = Grant::Attached(policy_name(&p).to_string());
+                    self.attached.push((r.to_string(), grant, path.to_string()));
                 }
             }
+        }
+        if let Some(r) = resource.filter(|_| locked) {
+            self.periods.entry(r.to_string()).or_default().push(period);
         }
         for inner in body.blocks() {
             self.block(inner, path, &reader, resource, false);
@@ -351,8 +419,8 @@ impl Side {
     fn follow_moves(&mut self, new: &Side) {
         let end = |from: &str| {
             let mut at = from;
-            // a chain of moves; the count stops a circle
-            for _ in 0..new.moved.len() {
+            // a chain of moves; the limit stops a circle
+            for _ in 0..MAX_MOVES {
                 let Some(next) = new.moved.get(at) else { break };
                 at = next;
             }
@@ -361,16 +429,23 @@ impl Side {
         let resources = std::mem::take(&mut self.resources);
         let out_of_modules: Vec<String> = new
             .moved
-            .keys()
-            .filter(|from| in_module(&resources, from))
-            .filter_map(|from| end(from))
+            .iter()
+            // a move that was done before took nothing out in this change
+            .filter(|(from, to)| self.moved.get(*from) != Some(*to))
+            .filter(|(from, _)| in_module(&resources, from))
+            .filter_map(|(from, _)| end(from))
             .collect();
         for (r, seen) in resources.0 {
-            self.resources.0.insert(end(&r).unwrap_or(r), seen);
+            self.resources.merge(end(&r).unwrap_or(r), seen);
         }
         for ((flag, r), seen) in std::mem::take(&mut self.flags).0 {
             let key = (flag, end(&r).unwrap_or(r));
-            self.flags.0.insert(key, seen);
+            self.flags.merge(key, seen);
+        }
+        for (r, periods) in std::mem::take(&mut self.periods) {
+            let all = self.periods.entry(end(&r).unwrap_or(r)).or_default();
+            all.extend(periods);
+            all.sort_unstable_by(|x, y| y.cmp(x));
         }
         for r in out_of_modules {
             self.resources.add(r, "*.tf");
@@ -419,29 +494,38 @@ fn address(e: &Expression) -> Option<String> {
 }
 
 /// A `statement` block of a policy document.
-fn statement(body: &Body, reader: &Reader) -> Statement {
+fn statement<'a>(body: &'a Body, reader: &Reader<'a>) -> Statement {
     let get = |b: &Body, key| attribute(b, key).map(|e| reader.value(e));
     let all = |key| list(get(body, key).as_ref());
     let mut principals = Vec::new();
     let mut conditions = Vec::new();
-    for b in body.blocks() {
-        match b.identifier() {
+    let mut part = |kind: &str, body: &Body, reader: &Reader| {
+        let get = |key| attribute(body, key).map(|e| reader.value(e));
+        let ids = list(get("identifiers").as_ref());
+        match kind {
             "principals" => {
-                let kind = get(b.body(), "type").as_ref().map(plain);
-                let ids = list(get(b.body(), "identifiers").as_ref());
-                let kind = kind.unwrap_or_default();
-                principals.extend(ids.into_iter().map(|i| (kind.clone(), i)));
+                let kind = get("type").as_ref().map(plain).unwrap_or_default();
+                principals.extend(ids.into_iter().map(|i| Principal::new(&kind, i)));
             }
-            "not_principals" => {
-                let ids = list(get(b.body(), "identifiers").as_ref());
-                principals.push(("everyone except".to_string(), ids.join(", ")));
-            }
+            "not_principals" => principals.push(Principal::all_but(ids.join(", "))),
             "condition" => conditions.extend(
-                b.body()
-                    .attributes()
+                body.attributes()
                     .map(|a| format!("{} {}", a.key(), plain(&reader.value(a.expr())))),
             ),
             _ => {}
+        }
+    };
+    for b in body.blocks() {
+        match (b.identifier(), b.labels()) {
+            // `dynamic "principals"` makes such blocks from its `content`
+            ("dynamic", [kind, ..]) => {
+                let mut reader = reader.clone();
+                reader.each.extend(attribute(b.body(), "for_each"));
+                for content in b.body().blocks().filter(|c| c.identifier() == "content") {
+                    part(kind.as_str(), content.body(), &reader);
+                }
+            }
+            (kind, _) => part(kind, b.body(), reader),
         }
     }
     let effect = get(body, "effect").as_ref().map(plain);
@@ -456,8 +540,36 @@ fn statement(body: &Body, reader: &Reader) -> Statement {
     }
 }
 
-/// The flag that an argument of a resource sets.
-fn flag(key: &str, value: &Value) -> Option<Flag> {
+/// The name in the ARN of a policy, without the account. Any other text stays whole: in an expression that the files do
+/// not resolve, a part could hide a change of the rest.
+fn policy_name(arn: &str) -> &str {
+    let one = |c: char| c.is_ascii_alphanumeric() || ":/._+=,@-".contains(c);
+    if arn.starts_with("arn:") && arn.chars().all(one) {
+        arn.rsplit('/').next().unwrap_or(arn)
+    } else {
+        arn
+    }
+}
+
+/// How many days one unit of an argument is that says how long a lock holds.
+fn days_each(key: &str) -> Option<u64> {
+    match key {
+        "days" | "min_retention_days" => Some(1),
+        "years" => Some(365),
+        // a date is never a number, so every other date counts as longer
+        "object_lock_retain_until_date" => Some(1),
+        _ => None,
+    }
+}
+
+/// Whether `new` holds longer than `old`. When one of them is not known, any other text counts.
+fn longer(new: &Period, old: &Period) -> bool {
+    let unknown = new.0 == u64::MAX || old.0 == u64::MAX;
+    new.0 > old.0 || (unknown && new.1 != old.1)
+}
+
+/// The flag that an argument of the resource or module `address` sets.
+fn flag(address: &str, key: &str, value: &Value) -> Option<Flag> {
     let text = plain(value);
     // a value that the files do not show counts as on
     let on = !matches!(text.as_str(), "false" | "null" | "Disabled");
@@ -466,6 +578,9 @@ fn flag(key: &str, value: &Value) -> Option<Flag> {
         "prevent_destroy" if text == "true" => Some(Flag::PreventDestroy),
         "object_lock_enabled" | "complete_lock" | "changeable_for_days" if on => Some(Flag::Lock),
         "mode" | "object_lock_mode" if text == "COMPLIANCE" => Some(Flag::Lock),
+        // the other mode of S3 can be lifted
+        "mode" if address.starts_with("aws_s3_") && text != "GOVERNANCE" => Some(Flag::Lock),
+        "object_lock_mode" if on && text != "GOVERNANCE" => Some(Flag::Lock),
         _ => None,
     }
 }

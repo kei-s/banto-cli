@@ -28,6 +28,13 @@ impl Budget {
         left.is_some()
     }
 
+    /// Pays for parsing `text` as HCL. The parser compares each key of an object with all the others, and each item of
+    /// an object has a `=` or a `:`.
+    pub fn spend_parse(&self, text: &str) -> bool {
+        let signs = text.bytes().filter(|b| matches!(b, b'=' | b':')).count();
+        self.spend(text.len() * 4 + signs * signs / 8)
+    }
+
     pub fn is_spent(&self) -> bool {
         self.0.get() == 0
     }
@@ -67,6 +74,9 @@ impl Reader<'_> {
                 .collect(),
             Expression::Parenthesis(inner) => self.at(inner, depth),
             Expression::TemplateExpr(t) => {
+                if !self.budget.spend_parse(&t.to_string()) {
+                    return Value::Null;
+                }
                 let parsed = Template::from_expr(t).ok();
                 parsed
                     .and_then(|t| self.template(&t, depth))

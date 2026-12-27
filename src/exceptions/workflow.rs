@@ -18,7 +18,9 @@ enum Power {
         job: String,
     },
     /// A job without `permissions` gets the default of the repository.
-    DefaultPermissions,
+    DefaultPermissions {
+        job: String,
+    },
     Secret(String),
     AllSecrets,
     Trigger(&'static str),
@@ -29,13 +31,30 @@ impl fmt::Display for Power {
         match self {
             Power::Write { job, scope } => write!(f, "job {job} can write {scope}"),
             Power::WriteAll { job } => write!(f, "job {job} can write everything"),
-            Power::DefaultPermissions => {
-                f.write_str("no permissions are set, so the default of the repository applies")
-            }
+            Power::DefaultPermissions { job } => write!(
+                f,
+                "job {job} sets no permissions, so the default of the repository applies"
+            ),
             Power::Secret(name) => write!(f, "reads the secret {name}"),
             Power::AllSecrets => f.write_str("reads every secret"),
             Power::Trigger(t) => write!(f, "runs on {t}, with the rights of the base repository"),
         }
+    }
+}
+
+/// What a workflow file says.
+#[derive(Default)]
+struct Workflow {
+    jobs: BTreeSet<String>,
+    powers: BTreeSet<Power>,
+}
+
+impl Workflow {
+    /// Whether `job` had its permissions set here, so that the default is a change for it. A job that is new is
+    /// measured by the others: it is a change when all of them had theirs set.
+    fn set_permissions_of(&self, job: &str) -> bool {
+        let default = |p: &Power| matches!(p, Power::DefaultPermissions { .. });
+        self.jobs.contains(job) || !self.powers.iter().any(default)
     }
 }
 
@@ -56,28 +75,35 @@ pub(super) fn hits(
     new: Option<&str>,
     visibility: Visibility,
 ) -> Vec<Hit> {
-    let Some(now) = powers(new.unwrap_or_default(), visibility) else {
+    let Some(now) = read(new.unwrap_or_default(), visibility) else {
         return vec![Hit::cannot_read(path)];
     };
     let old = old.unwrap_or_default();
     // what the old file could do is not known when it cannot be read: everything counts as new
-    let before = powers(old, visibility).unwrap_or_default();
-    now.difference(&before)
-        // a new file without `permissions` takes nothing away
-        .filter(|p| **p != Power::DefaultPermissions || !old.trim().is_empty())
+    let before = read(old, visibility).unwrap_or_default();
+    now.powers
+        .difference(&before.powers)
+        .filter(|p| match p {
+            // a new file without `permissions` takes nothing away
+            Power::DefaultPermissions { job } => {
+                !old.trim().is_empty() && before.set_permissions_of(job)
+            }
+            _ => true,
+        })
         .map(|p| Hit::new(Kind::Permission, path, &p.to_string()))
         .collect()
 }
 
 /// None when the file cannot be read as a workflow.
-fn powers(text: &str, visibility: Visibility) -> Option<BTreeSet<Power>> {
+fn read(text: &str, visibility: Visibility) -> Option<Workflow> {
     if text.len() > MAX_FILE {
         return None;
     }
-    let mut out = BTreeSet::new();
+    let mut workflow = Workflow::default();
+    let out = &mut workflow.powers;
     let doc = yaml::parse(text)?;
     let all = match &doc {
-        Yaml::Null => return Some(out),
+        Yaml::Null => return Some(workflow),
         Yaml::Map(_) => &doc,
         Yaml::Text(_) | Yaml::List(_) => return None,
     };
@@ -95,13 +121,14 @@ fn powers(text: &str, visibility: Visibility) -> Option<BTreeSet<Power>> {
     for (name, job) in jobs {
         let Yaml::Map(_) = job else { return None };
         let own = job.get("permissions").or_else(|| all.get("permissions"));
-        permissions(name, own, visibility, &mut out)?;
+        permissions(name, own, visibility, out)?;
+        workflow.jobs.insert(name.clone());
         if matches!(job.get("secrets"), Some(Yaml::Text(s)) if s.eq_ignore_ascii_case("inherit")) {
             out.insert(Power::AllSecrets);
         }
     }
-    doc.each_text(&mut |t| secrets(t, &mut out));
-    Some(out)
+    doc.each_text(&mut |t| secrets(t, out));
+    Some(workflow)
 }
 
 /// The names in `on:`, in each of its forms (one name, a list, a map).
@@ -130,7 +157,7 @@ fn permissions(
     let job = job.to_string();
     match p {
         None | Some(Yaml::Null) => {
-            out.insert(Power::DefaultPermissions);
+            out.insert(Power::DefaultPermissions { job });
         }
         Some(Yaml::Text(t)) if t == "read-all" => {}
         Some(Yaml::Text(_)) => {

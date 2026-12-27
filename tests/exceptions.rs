@@ -158,12 +158,22 @@ fn hook(event: &str) -> String {
 const SERVER: &str = "resource \"aws_instance\" \"a\" {\n  ami = \"x\"\n}\n";
 const TOPIC: &str = "resource \"aws_sns_topic\" \"a\" {\n  name = \"x\"\n}\n";
 const ADMIN: &str = "resource \"aws_iam_group_policy_attachment\" \"a\" {\n  policy_arn = \"arn:aws:iam::aws:policy/AdministratorAccess\"\n}\n";
+const ADMIN_ARN: &str = "arn:aws:iam::aws:policy/AdministratorAccess";
+const READ_ONLY: &str = "arn:aws:iam::aws:policy/ReadOnlyAccess";
 const NONE: &str = "permissions: {}\n";
 
 fn workflows() -> Vec<Case> {
     use Kind::Permission as P;
     let was = || wf(NONE, "");
     let c = |name, new, want: &[Kind]| case(name, PUBLIC, was(), new, want);
+    let jobs = |a: &str, b: &str| {
+        f(
+            WF,
+            format!("on: push\njobs:\n  a: {{runs-on: x{a}}}\n  b: {{runs-on: x{b}}}\n"),
+        )
+    };
+    let own = ", permissions: {}";
+    let one = |a: &str| f(WF, format!("on: push\njobs:\n  a: {{runs-on: x{a}}}\n"));
     let nested = format!("a: {}b", "- ".repeat(100_000));
     let bomb: String = (1..40)
         .map(|i| format!("a{i}: &a{i} [*a{0}, *a{0}, *a{0}]\n", i - 1))
@@ -232,6 +242,34 @@ fn workflows() -> Vec<Case> {
             &[P],
         ),
         case(
+            "one job loses its permissions, another never had them",
+            PUBLIC,
+            jobs("", own),
+            jobs("", ""),
+            &[P],
+        ),
+        case(
+            "a new job without permissions beside one that has them",
+            PUBLIC,
+            one(own),
+            jobs(own, ""),
+            &[P],
+        ),
+        case(
+            "a new job without permissions beside one without",
+            PUBLIC,
+            one(""),
+            jobs("", ""),
+            &[],
+        ),
+        case(
+            "a new workflow without permissions",
+            PUBLIC,
+            vec![],
+            one(""),
+            &[],
+        ),
+        case(
             "issues: write in an own private repository",
             PRIVATE,
             was(),
@@ -267,14 +305,27 @@ fn cloud_rights() -> Vec<Case> {
         files.push(("names.tf", format!("locals {{\n  acts = {v}\n}}\n")));
         files
     };
-    let each = |v: &str| {
+    let attach = |more: &str, arn: &str| {
         f(
             TF,
             format!(
-                "resource \"aws_iam_role_policy_attachment\" \"a\" {{\n  for_each = toset({v})\n  policy_arn = each.value\n}}\n"
+                "resource \"aws_iam_role_policy_attachment\" \"a\" {{\n{more}\n  policy_arn = {arn}\n}}\n"
             ),
         )
     };
+    let each = |v: &str| attach(&format!("  for_each = {v}"), "each.value");
+    let either = |v: &str| attach("", &format!("var.x ? \"{v}\" : \"{READ_ONLY}\""));
+    let imported = |arn: &str| {
+        let mut files = attach("", &format!("\"{arn}\""));
+        files[0].1 += "import {\n  to = aws_iam_role_policy_attachment.a\n  id = \"x\"\n}\n";
+        files
+    };
+    let dynamic = |id: &str| {
+        policy(&format!(
+            "actions = [\"sts:AssumeRole\"]\ndynamic \"principals\" {{\n for_each = [1]\n content {{\n type = \"AWS\"\n identifiers = [{id}]\n }}\n}}"
+        ))
+    };
+    let deny_who = |who: &str| deny(r#""s3:PutObject""#, &format!(r#", "Principal": {who}"#));
     let grow: String = (1..9)
         .map(|i| format!("  l{i} = [{}]\n", format!("local.l{},", i - 1).repeat(100)))
         .collect();
@@ -320,9 +371,53 @@ fn cloud_rights() -> Vec<Case> {
         ),
         c("a named policy", vec![], f(TF, ADMIN), &[P]),
         c(
-            "a named policy by for_each",
-            each(r#"["a/Small"]"#),
-            each(r#"["a/Small", "a/AdministratorAccess"]"#),
+            "a named policy added first in for_each",
+            each(&format!("toset([\"{READ_ONLY}\"])")),
+            each(&format!("toset([\"{ADMIN_ARN}\", \"{READ_ONLY}\"])")),
+            &[P],
+        ),
+        c(
+            "a named policy added first in a map",
+            each(&format!("{{ ro = \"{READ_ONLY}\" }}")),
+            each(&format!(
+                "{{ admin = \"{ADMIN_ARN}\", ro = \"{READ_ONLY}\" }}"
+            )),
+            &[P],
+        ),
+        c(
+            "a named policy in the first branch",
+            either("arn:aws:iam::aws:policy/Small"),
+            either(ADMIN_ARN),
+            &[P],
+        ),
+        c(
+            "another named policy after an import",
+            imported(READ_ONLY),
+            imported(ADMIN_ARN),
+            &[P],
+        ),
+        c(
+            "a finished import removed",
+            imported(READ_ONLY),
+            attach("", &format!("\"{READ_ONLY}\"")),
+            &[],
+        ),
+        c(
+            "a deny for fewer principals",
+            deny_who(r#""*""#),
+            deny_who(r#"{"AWS": "arn:x:user/b"}"#),
+            &[P],
+        ),
+        c(
+            "a deny for more principals",
+            deny_who(r#"{"AWS": "arn:x:user/b"}"#),
+            deny_who(r#""*""#),
+            &[],
+        ),
+        c(
+            "trust in everyone by a dynamic block",
+            dynamic("var.me"),
+            dynamic(r#""*""#),
             &[P],
         ),
         c(
@@ -401,6 +496,16 @@ fn cloud_resources() -> Vec<Case> {
             ),
         )
     };
+    let retention = |mode: &str, days: u32| {
+        f(
+            TF,
+            format!(
+                "resource \"aws_s3_bucket_object_lock_configuration\" \"b\" {{\n  rule {{\n    default_retention {{\n      mode = {mode}\n      days = {days}\n    }}\n  }}\n}}\n"
+            ),
+        )
+    };
+    let (compliance, governance) = (r#""COMPLIANCE""#, r#""GOVERNANCE""#);
+    let other = SERVER.replace("\"a\"", "\"b\"");
     let moved = "moved {\n  from = aws_instance.a\n  to = aws_instance.b\n}\n";
     vec![
         c("a server", vec![], f(TF, SERVER), &[Cost]),
@@ -452,6 +557,30 @@ fn cloud_resources() -> Vec<Case> {
             "a moved resource",
             f(TF, SERVER),
             f(TF, format!("{moved}{}", SERVER.replace("\"a\"", "\"b\""))),
+            &[],
+        ),
+        c(
+            "moved onto a resource that was there",
+            f(TF, format!("{SERVER}{other}")),
+            f(TF, format!("{moved}{other}")),
+            &[DataLoss],
+        ),
+        c(
+            "a lock mode that is not known",
+            retention(governance, 1),
+            retention("var.mode", 1),
+            &[Lock],
+        ),
+        c(
+            "a longer lock",
+            retention(compliance, 1),
+            retention(compliance, 3650),
+            &[Lock],
+        ),
+        c(
+            "a longer retention that can be lifted",
+            retention(governance, 1),
+            retention(governance, 3650),
             &[],
         ),
     ]

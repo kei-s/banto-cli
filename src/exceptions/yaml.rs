@@ -1,6 +1,6 @@
 //! YAML as plain text values, with limits that keep a hostile file from using up the stack or the memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yaml_rust2::Event;
 use yaml_rust2::parser::Parser;
@@ -25,6 +25,8 @@ struct Open {
     anchor: usize,
     /// The key that waits for its value (only in a map).
     key: Option<String>,
+    /// The keys so far (only in a map).
+    keys: HashSet<String>,
     value: Yaml,
 }
 
@@ -90,6 +92,7 @@ impl Open {
         Open {
             anchor,
             key: None,
+            keys: HashSet::new(),
             value,
         }
     }
@@ -97,9 +100,9 @@ impl Open {
     fn add(&mut self, v: Yaml) -> Option<()> {
         match (&mut self.value, self.key.take()) {
             (Yaml::Map(m), Some(k)) => m.push((k, v)),
-            (Yaml::Map(m), None) => {
+            (Yaml::Map(_), None) => {
                 let Yaml::Text(k) = v else { return None };
-                if k == "<<" || m.iter().any(|(old, _)| *old == k) {
+                if k == "<<" || !self.keys.insert(k.clone()) {
                     return None;
                 }
                 self.key = Some(k);
