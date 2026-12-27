@@ -23,6 +23,7 @@ pub mod deliver;
 pub mod env;
 pub mod error;
 pub mod events;
+pub mod exceptions;
 pub mod ext;
 pub mod external;
 pub mod flow;

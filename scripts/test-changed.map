@@ -109,6 +109,9 @@ src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks
 src/events.rs guide message
 src/sha.rs worker
+# the exceptions that the content of a change hits (rights, deletion, cost, locks)
+src/exceptions.rs exceptions
+src/exceptions/* exceptions
 # the Claude Code settings and plugin: bnt self install calls it, doctor shows the difference
 src/agent/claude/settings.rs ledger release config
 # the conversation log of Claude Code: bnt mcp check and the button answers of the approval ledger
