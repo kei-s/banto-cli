@@ -8,7 +8,7 @@ For people who build bnt: which rules bnt stops with a mechanism and which it on
 
 ## Declaring a wider scope
 - When you will touch paths or shared things outside the job's declaration, add them with `bnt declare` (bnt tells the banto; do not post the info by hand)
-- An overlap that bnt only shows does not stop you: go on, and the job that goes into main later merges the other in with `bnt sync`. If declare refuses (exit 12), ask the banto with a question
+- An overlap that bnt only shows does not stop you: go on, and the job that goes into main later merges the other in with `bnt sync`. If declare refuses (exit 12), ask the banto with `bnt post question --why banto`
 
 ## Go on without asking (no info needed)
 - Merging into and merging in from the integration branch (the `branch` that `bnt show <job> --json` prints), and an ordinary push to the same PR
@@ -18,4 +18,4 @@ For people who build bnt: which rules bnt stops with a mechanism and which it on
 - Questions that a command answers (look it up yourself)
 
 ## Things that need the user's hand
-- Work only the user can do, such as authentication, issuing a token or signing a billing contract, goes out with a question as a request, not as a decision (write numbered steps: the URL to open, the buttons to press, the values to enter, and what to send back)
+- Work only the user can do, such as authentication, issuing a token or signing a billing contract, goes out with `bnt post question --why hand` as a request, not as a decision (write numbered steps: the URL to open, the buttons to press, the values to enter, and what to send back)

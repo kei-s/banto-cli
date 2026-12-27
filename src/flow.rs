@@ -38,6 +38,8 @@ pub const INTEGRATION_DIR: &str = "_integration";
 pub const ASK_PR: &str = "pr-create";
 pub const ASK_MERGE: &str = "main-merge";
 pub const ASK_DISCARD: &str = "data-delete";
+/// Every decision that is no other item: while it is not asked, `bnt post` takes only a question or final with a reason.
+pub const ASK_OTHER: &str = "other-decisions";
 
 pub(crate) const EV_MERGE: &str = "merge";
 pub const EV_CLEANUP: &str = "cleanup";
@@ -873,7 +875,7 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
         ));
     }
     let again = format!("{BIN} merge --to-base");
-    merge_checks(l, env, &r, &repo, &head, &again)?;
+    merge_checks(l, env, &r, &repo, &head, &ask, &again)?;
     let mut data = json!({"to_base": true, "base": base, "branch": int, "head": head,
                    "approve": approval, "wt": wt.display().to_string(), "already": false});
     // the go comes before the merge, which nothing can undo
@@ -1249,7 +1251,8 @@ fn cleanup_rows(
                             remote.stdout.trim()
                         ),
                         format!(
-                            "ask the banto with {BIN} post question whether to remove it (cleanup does not remove remote branches)"
+                            "ask the banto with {} whether to remove it (cleanup does not remove remote branches)",
+                            message::ask_banto()
                         ),
                     ));
                 }
@@ -1594,6 +1597,137 @@ fn sweep_worktrees(
         }
     }
     Ok(())
+}
+
+/// Work that a finish would leave with nobody to end it: why the finish is refused, and the next step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfinished {
+    pub msg: String,
+    pub fix: String,
+}
+
+/// The work of job `r` that is not finished, which `bnt finish done --result success` would call done: a task that is
+/// neither merged nor cleaned up (a discard is a cleanup too), or commits of the integration branch that are not in the
+/// base. An answered final settled it ([`message::final_answered`]). git and gh run here, so the caller holds no
+/// ledger transaction.
+pub fn unfinished(l: &mut Ledger, env: &Env, r: &JobFull) -> Res<Option<Unfinished>> {
+    let (answered, tasks) = l.read(|tx| {
+        Ok((
+            message::final_answered(tx, &r.name)?,
+            records::list_tasks(tx, &r.name)?,
+        ))
+    })?;
+    if answered {
+        return Ok(None);
+    }
+    let stop = "if the work stops here, close with --result failure or abort";
+    let open: Vec<&str> = tasks
+        .iter()
+        .filter(|t| t.merged_at.is_none() && t.removed_at.is_none())
+        .map(|t| t.task.as_str())
+        .collect();
+    if !open.is_empty() {
+        let step = if r.branch.is_none() && !is_nogit_machine(r) {
+            format!("check each and clean it up ({BIN} cleanup <task>)")
+        } else {
+            "merge or discard each".to_string()
+        };
+        return Ok(Some(Unfinished {
+            msg: format!(
+                "tasks that are not finished: {}. The job does not close with success",
+                open.join(", ")
+            ),
+            fix: format!("{step}; {BIN} next gives the step. {stop}"),
+        }));
+    }
+    let Some(why) = not_in_base(l, env, r)? else {
+        return Ok(None);
+    };
+    Ok(Some(Unfinished {
+        msg: format!("{why}. The job does not close with success"),
+        fix: format!("{BIN} next gives the step to the merge. {stop}"),
+    }))
+}
+
+/// Why the commits of the integration branch of `r` do not count as merged; None when they are in the base (here or on
+/// the remote), the PR is merged, or there is no integration branch.
+fn not_in_base(l: &mut Ledger, env: &Env, r: &JobFull) -> Res<Option<String>> {
+    let (Ok((repo, int)), Some(head)) = (git_target(r), integration_head(r)) else {
+        return Ok(None);
+    };
+    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    for at in [
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/{}/{base}", crate::sync::REMOTE),
+    ] {
+        if let Some(b) = rev(&repo, &at)?
+            && is_ancestor(&repo, &head, &b)?
+        {
+            return Ok(None);
+        }
+    }
+    let pr = match r.pr_url.as_deref().and_then(pr_number) {
+        None => "it has no PR".to_string(),
+        Some(n) => {
+            if l.read(|tx| crate::approval::known_merged(tx, &r.name, n))? {
+                return Ok(None);
+            }
+            match gh_bin(env).and_then(|gh| pr_state(&gh, &repo, n)) {
+                Ok((PrState::Merged, _)) => return Ok(None),
+                Ok((state, _)) => format!("PR #{n} is {state}"),
+                Err(f) => format!("cannot read the state of PR #{n}: {}", f.msg),
+            }
+        }
+    };
+    Ok(Some(format!(
+        "the integration branch {int} has commits that are not in {base} ({pr})"
+    )))
+}
+
+/// The merge that `bnt finish hold` would leave with nobody to ask for it: `bnt go off` turned the auto-merge of the job
+/// off, nothing turned it on again (a refused enable or another disable changes nothing), and the lead has not asked for
+/// the merge since. The fix works in every phase of an active job, after `bnt go on` too (where only `--why` lets the
+/// question through).
+pub(crate) fn merge_unasked(conn: &Connection, job: &str) -> Res<Option<Unfinished>> {
+    let last: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT at, op='disable' FROM
+               (SELECT seq, at, json_extract(data, '$.op') AS op, json_extract(data, '$.why') AS why FROM events
+                WHERE job=?1 AND ev=?2)
+             WHERE op NOT IN ('refuse', 'disable') OR (op='disable' AND why=?3) ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE, askall::WHY],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )
+        .optional()?;
+    let Some((at, true)) = last else {
+        return Ok(None);
+    };
+    let asked = conn
+        .prepare(
+            "SELECT decisions FROM messages WHERE job=?1 AND sender='lead' AND kind IN ('question', 'final')
+               AND superseded=0 AND created_at>=?2 AND decisions IS NOT NULL",
+        )?
+        .query_map(params![job, at], |x| x.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for d in asked {
+        let d: Vec<crate::decisions::Decision> = serde_json::from_str(&d)?;
+        if d.iter().any(mergeask::asks_merge) {
+            return Ok(None);
+        }
+    }
+    let why = if askall::in_force(conn, Some(job))?.is_empty() {
+        format!(" --why {}", message::QuestionWhy::Hand.as_str())
+    } else {
+        String::new()
+    };
+    Ok(Some(Unfinished {
+        msg: format!(
+            "{BIN} go off turned the auto-merge of this job off, and nobody asked the user for the merge since. A held job would wait for good"
+        ),
+        fix: format!(
+            "ask the user for the merge with cat decision.md | {BIN} post question{why} (one decision with \"- Approval: merge\"). After the answer, {BIN} next"
+        ),
+    }))
 }
 
 /// Whether the integration worktree may be removed (the PR is MERGED or CLOSED, it was put into the base with
@@ -3037,7 +3171,8 @@ fn unverified_head(r: &JobFull, n: u64, head: &str, auto: &str) -> Fail {
     )
 }
 
-/// The checks right before every merge, whether or not the config asks for the approval: the readers of the JSON version
+/// The checks right before every merge, whether or not the config asks for the approval: no open question holds it
+/// ([`mergeask::question_gate`], exit 5), the readers of the JSON version
 /// read the new version ([`crate::readers::gate_merge`], exit 16) and each new feature is reached by the config or
 /// decided on ([`crate::reachfinal::gate_merge`], exit 5). `head` is what gets merged, `dir` a git dir that has it, and
 /// `again` the command to run once it can pass. A comparison that cannot be made prints a warning and goes on. git runs
@@ -3048,17 +3183,20 @@ pub(crate) fn merge_checks(
     r: &JobFull,
     dir: &Path,
     head: &str,
+    ask: &mergeask::MergeAsk,
     again: &str,
 ) -> Res<()> {
+    mergeask::question_gate(l, r, ask, head, again)?;
     let cfg = Config::load(env);
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let readers = crate::readers::check(env, cfg.contract_readers(&r.project), dir, base, head);
     let reach = crate::reachfinal::check(&cfg, env, dir, base, head);
     let (decided, asked) = l.read(|tx| {
-        Ok((
-            lead_decision_bodies(tx, &r.name)?,
-            Asks::read(tx, &cfg, Some(&r.name))?.has(ASK_MERGE),
-        ))
+        Ok((lead_decision_bodies(tx, &r.name)?, {
+            // a question about a feature passes only while other-decisions is asked too
+            let asks = Asks::read(tx, &cfg, Some(&r.name))?;
+            asks.has(ASK_MERGE) && asks.has(ASK_OTHER)
+        }))
     })?;
     let warnings = [
         crate::readers::gate_merge(&readers, again)?,
@@ -3072,10 +3210,10 @@ pub(crate) fn merge_checks(
 
 /// The `why` of the disable event when [`merge_checks`] refused.
 pub(crate) fn checks_why(f: &Fail) -> &'static str {
-    if f.reason == Some(Reason::Readers) {
-        "readers"
-    } else {
-        "reach"
+    match f.reason {
+        Some(Reason::Readers) => "readers",
+        Some(Reason::OpenQuestion) => "question",
+        _ => "reach",
     }
 }
 
@@ -3350,7 +3488,7 @@ pub fn automerge_enable(
         }
     }
     // the merge waits, so an auto-merge that is on goes off; the approval stays valid
-    if let Err(mut f) = merge_checks(l, env, &r, &iwt, &head, &again) {
+    if let Err(mut f) = merge_checks(l, env, &r, &iwt, &head, &ask, &again) {
         if was_on {
             off(l, checks_why(&f))?;
             f.msg.push_str("\nAuto-merge was disabled");
@@ -3413,6 +3551,9 @@ pub fn automerge_enable(
                 format!("{why}, seen while waiting to try again. Auto-merge is not enabled"),
                 ask_merge_again(),
             )));
+        }
+        if let Err(f) = mergeask::question_gate(l, &r, &ask, &head, &again) {
+            return Ok(Some(f));
         }
         enable_stopped(l, &gh, &iwt, &job, n, &head, rests_on, was_on)
     };

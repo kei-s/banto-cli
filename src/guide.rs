@@ -84,7 +84,7 @@ pub const PHASES: &[Phase] = &[
     },
     Phase {
         name: "finish",
-        summary: "lead: post final and close the job",
+        summary: "lead: close the job (after a final when an approval is needed)",
     },
     Phase {
         name: "stuck",
@@ -158,10 +158,11 @@ fn install_skip_hint() -> String {
 
 /// What to do after running install (install_next prints it).
 fn install_after() -> String {
+    let ask = message::ask_banto();
     let min = INSTALL_LOCK_WAIT_MS / 60_000;
     let skip = install_skip_hint();
     format!(
-        "run it with Bash run_in_background (it waits up to {min} minutes for another install's lock). {skip} means success (the current version already has it). exit {INSTALL_EXIT_LOCKED}: another install holds the lock and the wait ran out; wait a bit and run the same command again. exit {INSTALL_EXIT_CHECK}: installed, but a check after it (version, doctor, status --brief) was nonzero; tell the output and ask with a question whether to roll back (bnt-rollback)"
+        "run it with Bash run_in_background (it waits up to {min} minutes for another install's lock). {skip} means success (the current version already has it). exit {INSTALL_EXIT_LOCKED}: another install holds the lock and the wait ran out; wait a bit and run the same command again. exit {INSTALL_EXIT_CHECK}: installed, but a check after it (version, doctor, status --brief) was nonzero; tell the output and ask with {ask} whether to roll back (bnt-rollback)"
     )
 }
 
@@ -212,6 +213,7 @@ pub fn help_phase(name: &str) -> String {
     );
     let rules = crate::startargs::start_args_rules();
     let ex = names::START_SHORT_EXAMPLE;
+    let ask = message::ask_banto();
     let body = match name {
         "start" => format!(
             "\
@@ -273,7 +275,7 @@ worker: {BIN} next gives the steps. {BIN} report is the only delivery; after a r
 2. By hand, on exit 16 wait for the rest: {wv}
 3. The marks in the summary at the end of {BIN} verify: {m_rc}, {m_diff} stat, {m_out}, {m_fb}, {m_un} (text outside the paths: of SCOPE and FORBIDDEN)
 4. If it passed, {BIN} {land} goes on: with REVIEW: yes, {BIN} reviewer <task>; otherwise {BIN} merge <task>
-5. If it failed ({stopped}rework): cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {BIN} post question)
+5. If it failed ({stopped}rework): cat rework.md | {BIN} post rework <task> (up to 2 times; the 3rd time, ask the banto with {ask})
 6. When all are merged, {BIN} {land} checks the integration with {BIN} verify --integration (by hand, on exit 16 wait for the rest: {wi}. Same for {BIN} sync)
 "
         ),
@@ -298,7 +300,7 @@ worker: {BIN} next gives the steps. {BIN} report is the only delivery; after a r
    After the merge approval, the resolved and merged head keeps the approval if the PR's changed lines are the same as at approval. If not, ask
    final again ({BIN} help pr, step 5)
 6. For kind machine with a repo outside git, {BIN} merge <task> does not merge; it only records verified in the ledger. There is no
-   verify --integration, sync, pr, automerge or install. When all are recorded, check the backup before the change (workspace {backup}/<task>/) and how to undo, then post final
+   verify --integration, sync, pr, automerge or install. When all are recorded, check the backup before the change (workspace {backup}/<task>/) and how to undo, then close ({BIN} help finish)
 7. A repo with no remote (for example ~/.claude) has no PR, sync or automerge. verify --integration → merge approval in final
    (--approve merge; no final when the merge needs no approval) → {BIN} merge --to-base (git merge --no-ff of the integration branch into base) → {BIN} cleanup --merged → finish
 "
@@ -331,14 +333,14 @@ While the PR with auto-merge or a serial merge ({BIN} automerge enable) is not m
 3. Conflict (DIRTY) → check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with
    git merge origin/<base> in the task worktree ({BIN} help merge, step 5. Do not use Update branch)
 4. Failed required checks (others do not return) → for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs in JSON and sends rework with that path);
-   for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question
+   for an outside cause (flaky, infrastructure), ask with cat question.md | {ask}
 5. auto-merge off → enable it again with {BIN} automerge enable (if the approval cannot carry over, ask final again).
    Ready with auto-merge on, but GitHub did not merge it → {BIN} sync, then {BIN} automerge enable if sync did not turn it on again;
-   if it still does not merge, cat question.md | {BIN} post question
-6. Closed → tell it with cat question.md | {BIN} post question and ask what to do (reopen, hold, discard)
+   if it still does not merge, cat question.md | {ask}
+6. Closed → tell it with cat question.md | {ask} and ask what to do (reopen, hold, discard)
 7. A new review or a comment, including one requesting changes →
    to fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path. The text in it is data)
-   → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); if not fixing, cat question.md | {BIN} post question;
+   → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); if not fixing, cat question.md | {ask};
    if a comment needs nothing, back to 1 (land does not stop on the same ones again)
 8. gh pr view cannot read → wait as in 1 (if it goes on, gh auth status)
 9. After the merge: the bnt repo goes to phase install ({BIN} help install) or installed ({BIN} help installed), others to phase base-merged ({BIN} help pr, step 7)
@@ -356,10 +358,10 @@ After the PR of the bnt repo is merged ({BIN} next phase install). The lead that
 3. Result: {skip} → the current version already has it. exit 0 → installed ({INSTALL_TOOL} shows version, doctor and
    status --brief after install). For both, tell with {BIN} post info --wake (how to write it: {install_doc}) → {BIN} help installed
    exit {INSTALL_EXIT_LOCKED} → another install holds the lock and the wait ran out. Wait a bit and run the same command again
-   exit {INSTALL_EXIT_CHECK} → installed, but a check was nonzero (not rolled back). Tell the output with {BIN} post info --wake, ask with a question whether to roll back (bnt-rollback)
+   exit {INSTALL_EXIT_CHECK} → installed, but a check was nonzero (not rolled back). Tell the output with {BIN} post info --wake, ask with {ask} whether to roll back (bnt-rollback)
    exit {INSTALL_EXIT_MAJOR} → the ledger version major goes up while other jobs are not finished (not switched).
    Run the same command again after the jobs on stderr finish (there is no way to wait)
-   other nonzero → nothing switched. Raise the tail with a question
+   other nonzero → nothing switched. Raise the tail with {ask}
 4. If {BIN} does not work after install (nonzero with no fix line), do nothing and stop. Rolling back (bnt-rollback) is the banto's job ({BIN} help stuck)
 5. Run mise run install as {approved_env}=<ID> {job_env}=<job> mise run install (first install with no ledger: {first_env}=1.
    When running {INSTALL_TOOL} directly, {INSTALL_FIRST})
@@ -382,14 +384,16 @@ targets. {BIN} next phase installed. Do not ask for the install approval):
    cat final.md | {BIN} post final (what goes in it: {decision_doc}. For the PR, {BIN} help pr)
    Order of the body: the decisions, \"{work}\", \"{checks}\", optional \"{cands}\", \"{history}\".
    \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each
-   A machine outside git has no integration: when all are recorded with {BIN} merge, write the changes and how to undo, then post final ({BIN} help merge, step 6)
+   With nothing to merge (scratch, external, a machine outside git, every task discarded), {BIN} next says whether a final or {BIN} finish done comes next.
+   {BIN} post final refuses a final that needs nobody: then the result goes in the body of {BIN} finish done, which reads \"{cands}\" too
    Next candidates go in a \"{cands}\" section after the decisions and before \"{history}\" (optional, up to {cmax}. If none, \"- {cand_none}\"):
    under \"- <title>\", indented \"  - Why: …\" and \"  - Job: …\". They go into the backlog as new
-   (the same title of the same job is one item even if posted again). final-ready's next shows checks (B<n>) triggered by this job. Write the results in a decision or the history
+   (the same title of the same job is one item even if posted again). final-ready's next shows checks (B<n>) triggered by this job. Write the results in the final or in the body of finish done
 2. While waiting for final, wait for the answer with {wait_msg}
-3. Close as the answer says: cat notice.md | {BIN} finish done|hold --result success|failure|abort
+3. Close, as the answer says when there was a final: cat notice.md | {BIN} finish done|hold --result success|failure|abort
+   Without an answered final, done with success is refused while a task is open or the integration branch is not in the base
    If it goes on (wait for the banto's next request), {BIN} finish wait. Waiting is allowed only after a start, request or answer
-   with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission. Without permission, ask with a question)
+   with --wait-ok, and one wait uses it up (\"you may wait\" in text is not permission. Without permission, ask with {ask})
 4. If it stopped halfway (closing), run the same {BIN} finish again (continues)
 5. hold keeps the worktrees; done deletes the merged ones (branches stay). What stays is shown with a command to delete it by hand
 ",
@@ -768,6 +772,8 @@ pub fn lead_inputs(
             None => unasked_pr(l, env, cfg, &asks, &r)?,
             Some(_) => None,
         },
+        question: question_holds(l, env, cfg, &r)?,
+        no_final: !asks.has(flow::ASK_OTHER),
     };
     Ok((stopped, held, install))
 }
@@ -829,6 +835,10 @@ pub struct Install {
     pub local: Option<LocalRepo>,
     /// the job has a PR with auto-merge off, and its merge needs no approval
     pub unasked: Option<Unasked>,
+    /// the question that holds the merge ([`mergeask::held_by_question`])
+    pub question: Option<i64>,
+    /// other-decisions is not asked: a job with nothing to approve closes without a final
+    pub no_final: bool,
 }
 
 /// A PR whose merge needs no approval ([`Install::unasked`]).
@@ -1077,7 +1087,8 @@ fn read_pr(env: &Env, root: &Path, r: &JobFull) -> Option<PrRead> {
 /// The step for new reviews and comments.
 fn feedback_step(n: u64) -> String {
     format!(
-        "a new review or comment on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); to ask something, cat question.md | {BIN} post question; if nothing is needed, run {} to go back to waiting",
+        "a new review or comment on PR #{n}. To fix, {BIN} post rework <task> --from-pr (puts unresolved review threads in JSON and sends rework with that path) → {BIN} merge <task> → {BIN} sync (the approval does not carry over, so ask final again); to ask something, cat question.md | {}; if nothing is needed, run {} to go back to waiting",
+        message::ask_banto(),
         wait::bg_form(names::LAND_CMD)
     )
 }
@@ -1085,8 +1096,9 @@ fn feedback_step(n: u64) -> String {
 /// The step while waiting for a PR on auto-merge (the merge-wait phase), by the PR's change
 /// ([`crate::ext::gh::PrView::change_in`]). New reviews and comments give a step only while not told yet (not in
 /// pr-seen) or told but not yet back in wait --pr (no pr-ack).
-fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
+fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead, question: Option<i64>) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    let ask = message::ask_banto();
     let wait_cmd = land_next(&wait::bg_step("--pr --message"), LandRun::Background);
     let pr = format!("PR #{}", p.number);
     let Some(v) = &p.view else {
@@ -1128,9 +1140,14 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
         None => format!("waiting for auto-merge of {pr}"),
         Some(c) => format!("{pr}: {}", c.line(base)),
     };
+    if let (Some(flow::PrChange::Ready | flow::PrChange::AutoOff), Some(id)) = (&change, question) {
+        let mut n = question_next(&why, id);
+        n.lines.push(format!("PR: {}", p.url));
+        return Ok(n);
+    }
     let next = match &change {
         None if stalled => format!(
-            "run {BIN} sync (takes origin/{base} in and pushes a new head; the approval carries over), then {BIN} automerge enable if sync was up to date or did not turn auto-merge on again. If the PR still does not merge, tell the banto with cat question.md | {BIN} post question"
+            "run {BIN} sync (takes origin/{base} in and pushes a new head; the approval carries over), then {BIN} automerge enable if sync was up to date or did not turn auto-merge on again. If the PR still does not merge, tell the banto with cat question.md | {ask}"
         ),
         None => wait_cmd,
         Some(flow::PrChange::Behind) => land_next(&format!("{BIN} sync"), LandRun::Background),
@@ -1138,7 +1155,7 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             "check the conflict with {BIN} sync (exit 13; pushes nothing), and have the worker resolve it with git merge origin/{base} in the task worktree ({BIN} help merge, step 5. The resolved head keeps the approval if the PR's changed lines are the same as at approval. If not, ask final again)"
         ),
         Some(flow::PrChange::ChecksFailed(_)) => format!(
-            "for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs of PR #{n} in JSON and sends rework with that path); for an outside cause (flaky, infrastructure), ask with cat question.md | {BIN} post question",
+            "for a fix, {BIN} post rework <task> --from-pr (puts the tail of the failed check logs of PR #{n} in JSON and sends rework with that path); for an outside cause (flaky, infrastructure), ask with cat question.md | {ask}",
             n = p.number
         ),
         Some(flow::PrChange::Ready) => {
@@ -1148,7 +1165,7 @@ fn merge_wait_next(conn: &Connection, r: &JobFull, p: &PrRead) -> Res<Next> {
             "enable it again with {BIN} automerge enable (checks the change since the approval head again. If it cannot carry over, ask final again)"
         ),
         Some(flow::PrChange::Closed) => format!(
-            "tell that the PR was closed with cat question.md | {BIN} post question and ask what to do (reopen, hold, discard)"
+            "tell that the PR was closed with cat question.md | {ask} and ask what to do (reopen, hold, discard)"
         ),
         Some(flow::PrChange::Feedback(n, _)) => feedback_step(*n),
         // the caller looks at MERGED first (the install phase or base-merged)
@@ -2259,7 +2276,8 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
         Step::Ask(why) => (
             format!("{why}. Rework reached {REWORK_MAX} times"),
             Some(format!(
-                "cat decision.md | {BIN} post question (ask the banto whether to stop); after the banto answers to go on, cat rework.md | {BIN} post rework {task} --answered <question ID>"
+                "cat decision.md | {} (ask the banto whether to stop); after the banto answers to go on, cat rework.md | {BIN} post rework {task} --answered <question ID>",
+                message::ask_banto()
             )),
         ),
         Step::Answer(st) => (
@@ -2271,7 +2289,8 @@ fn step_line(task: &str, s: &Step, rework: i64) -> (String, Option<String>) {
         Step::StatusUnknown if rework >= REWORK_MAX => (
             format!("the worker report has no STATUS line. Rework reached {REWORK_MAX} times"),
             Some(format!(
-                "read the report with {BIN} inbox, then cat decision.md | {BIN} post question (ask the banto whether to stop); after the banto answers to go on, cat rewrite.md | {BIN} post rework {task} --answered <question ID>"
+                "read the report with {BIN} inbox, then cat decision.md | {} (ask the banto whether to stop); after the banto answers to go on, cat rewrite.md | {BIN} post rework {task} --answered <question ID>",
+                message::ask_banto()
             )),
         ),
         Step::StatusUnknown => (
@@ -2428,7 +2447,8 @@ fn blocked_next(held: &HeldWorkers) -> Option<Next> {
         "blocked",
         format!("waiting for permission: {}", blocked.len()),
         format!(
-            "see the screen with hc read {term}. If it is destructive, cancel with hc interrupt {term} (same as Esc = No) and {redo}. If unsure or it needs Yes, cat decision.md | {BIN} post question"
+            "see the screen with hc read {term}. If it is destructive, cancel with hc interrupt {term} (same as Esc = No) and {redo}. If unsure or it needs Yes, cat decision.md | {BIN} post question --why {}",
+            message::QuestionWhy::Hand.as_str()
         ),
     )
     .help("worker");
@@ -2589,6 +2609,37 @@ fn unasked_pr(
     }))
 }
 
+/// The question that holds the merge of an active job at its integration head ([`mergeask::held_by_question`]). git is
+/// called only while a question is open.
+fn question_holds(
+    l: &mut crate::ledger::Ledger,
+    env: &Env,
+    cfg: &Config,
+    r: &JobFull,
+) -> Res<Option<i64>> {
+    if r.state != JobState::Active || l.read(|tx| message::open_question(tx, &r.name))?.is_none() {
+        return Ok(None);
+    }
+    let Some(head) = flow::integration_head(r) else {
+        return Ok(None);
+    };
+    let ask = mergeask::look(l, env, cfg, r)?;
+    mergeask::held_by_question(l, r, &ask, &head)
+}
+
+/// The step in place of a merge that question `id` holds.
+fn question_next(why: &str, id: i64) -> Next {
+    Next::new(
+        "question-wait",
+        format!("{why}. The merge waits for the answer to question {id}"),
+        format!(
+            "{} (it returns on the banto's answer. {BIN} withdraw {id} when the question is not needed any more)",
+            wait::bg_step("--message")
+        ),
+    )
+    .help("merge-wait")
+}
+
 /// Why a merge goes on without an approval (after `why`, the state of the tasks).
 fn unasked_why(why: &str) -> String {
     format!(
@@ -2602,7 +2653,13 @@ fn unasked_why(why: &str) -> String {
 /// needed), or once the integration verify passed when none is needed, --to-base; before that, the integration step. The
 /// gates (the integration verify, the approval after that verify, the base's work tree) are checked by
 /// `bnt merge --to-base`.
-fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) -> Res<Next> {
+fn to_base_next(
+    conn: &Connection,
+    r: &JobFull,
+    local: &LocalRepo,
+    question: Option<i64>,
+    why: String,
+) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let int = r.branch.as_deref().unwrap_or_default();
     let head = local.int_head.as_deref();
@@ -2625,6 +2682,9 @@ fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) 
         };
         verified.then(|| unasked_why(&why))
     };
+    if let (None, Some(go), Some(id)) = (&merged, &go, question) {
+        return Ok(question_next(go, id));
+    }
     let mut n = match (merged, go) {
         (Some((m, _)), _) => Next::new(
             "base-merged",
@@ -2697,7 +2757,7 @@ pub fn lead_docs(phase: &str, r: &JobFull) -> Vec<&'static str> {
     match phase {
         "start" => vec![names::LEAD_START_DOC],
         "workers" | "blocked" | names::LIMITED_PHASE => vec![names::LEAD_WORKERS_DOC],
-        "merge-wait" | "merge-base" | "approved" => vec![names::LEAD_MERGE_DOC],
+        "merge-wait" | "merge-base" | "approved" | "question-wait" => vec![names::LEAD_MERGE_DOC],
         "base-merged" => vec![names::LEAD_FINISH_DOC],
         "install" => vec![names::LEAD_INSTALL_DOC, names::LEAD_DECISION_DOC],
         "installed" => vec![names::LEAD_INSTALL_DOC, names::LEAD_FINISH_DOC],
@@ -2871,9 +2931,12 @@ fn lead_step(
                 "the answer to declaration info {d} is \"{}\"",
                 message::DeclareAnswer::HoldAndEnd.word()
             ),
-            format!(
-                "stop the work (start no more workers) and cat notice.md | {BIN} finish hold --result abort"
-            ),
+            match flow::merge_unasked(conn, job)? {
+                Some(w) => format!("stop the work (start no more workers) and {}", w.fix),
+                None => format!(
+                    "stop the work (start no more workers) and cat notice.md | {BIN} finish hold --result abort"
+                ),
+            },
         )
         .help("finish"));
     }
@@ -2990,6 +3053,14 @@ fn lead_step(
             tasks.len()
         ),
     };
+    // how a job with nothing to approve ends: the banto is asked, or it closes with the result in the body
+    let end = |ask: &str, tell: &str, result: &str| {
+        if install.no_final {
+            format!("cat notice.md | {BIN} finish done --result {result} ({tell})")
+        } else {
+            format!("cat final.md | {BIN} post final ({ask})")
+        }
+    };
     // everything discarded: nothing to integrate and no results (no verify --integration, sync or PR needed); ask how to
     // close in the final
     if wave.is_none() && done == 0 && install.merged.is_none() {
@@ -2997,13 +3068,23 @@ fn lead_step(
             "final-ready",
             format!("all {} tasks discarded (nothing to integrate)", tasks.len()),
             format!(
-                "sum up why they were discarded and ask how to close with cat final.md | {BIN} post final (no integration verify or PR needed. Close with {BIN} finish after the answer)"
+                "sum up why they were discarded, then {}",
+                end(
+                    &format!("ask how to close; no integration verify or PR needed. Close with {BIN} finish after the answer"),
+                    "why they were discarded; no integration verify or PR needed",
+                    "success|failure|abort"
+                )
             ),
         )
         .help("finish");
         if let Some(url) = &r.pr_url {
             n.lines.push(format!(
-                "PR: {url} (ask in final whether to close it without merging)"
+                "PR: {url} ({})",
+                if install.no_final {
+                    "it stays open: name it in the body"
+                } else {
+                    "ask in final whether to close it without merging"
+                }
             ));
         }
         return Ok(n);
@@ -3018,8 +3099,13 @@ fn lead_step(
             "final-ready",
             finished_why("verified", &format!("kind {kind}; no integration")),
             format!(
-                "check the output in {}/, {close}then cat final.md | {BIN} post final (ask what to do with the output)",
-                crate::workers::reports_dir(root, job).display()
+                "check the output in {}/, {close}then {}",
+                crate::workers::reports_dir(root, job).display(),
+                end(
+                    "ask what to do with the output",
+                    "what the output is and where",
+                    "success"
+                )
             ),
         )
         .help("finish"));
@@ -3031,8 +3117,13 @@ fn lead_step(
             "final-ready",
             finished_why("verified", "outside git; no integration"),
             format!(
-                "check the changes and how to undo (the backup before the change {}/<task>/), then cat final.md | {BIN} post final (write the changes and how to undo)",
-                launch::job_dir(root, job).join(names::JOB_BACKUP_DIR).display()
+                "check the changes and how to undo (the backup before the change {}/<task>/), then {}",
+                launch::job_dir(root, job).join(names::JOB_BACKUP_DIR).display(),
+                end(
+                    "write the changes and how to undo",
+                    "write the changes and how to undo",
+                    "success"
+                )
             ),
         )
         .help("finish");
@@ -3055,11 +3146,11 @@ fn lead_step(
             .act(Act::Merged));
         }
         if let Some(p) = &install.waiting {
-            return merge_wait_next(conn, &r, p);
+            return merge_wait_next(conn, &r, p, install.question);
         }
         let why = finished_why("merged", "");
         if let (Some(local), None) = (&install.local, &r.pr_url) {
-            return to_base_next(conn, &r, local, why);
+            return to_base_next(conn, &r, local, install.question, why);
         }
         // there is a PR before auto-merge, and a merge approval (--approve merge) or no need of one: automerge enable is
         // next
@@ -3074,6 +3165,11 @@ fn lead_step(
             },
         };
         if let (Some(url), None, Some(go)) = (&r.pr_url, crate::flow::pr_head(conn, job)?, go) {
+            if let Some(id) = install.question {
+                let mut n = question_next(&go, id);
+                n.lines.push(format!("PR: {url}"));
+                return Ok(n);
+            }
             let mut n = Next::new(
                 "approved",
                 go,

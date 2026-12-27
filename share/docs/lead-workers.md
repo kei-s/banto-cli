@@ -7,7 +7,7 @@ Read this in the workers and blocked phases of `bnt next` (workers waiting for p
 - When a message you sent is no longer needed (you post the question again, and so on), withdraw it with `bnt withdraw <ID> --reason '<reason>'`
 
 ## When a worker asks (STATUS: BLOCKED, NEEDS_CONTEXT)
-- If you can find out, answer. If it hits always-ask, or you cannot decide whether it does, ask the banto with a question and pass the answer on with `bnt post rework <task>`
+- If you can find out, answer. If it hits always-ask, or you cannot decide whether it does, ask with `bnt post question` and pass the answer on with `bnt post rework <task>`
 
 ## A worker stopped without reporting
 - Choose among the steps `bnt next` shows from the worker's screen and the task's state. If the screen is only waiting for background work such as VERIFY, wait

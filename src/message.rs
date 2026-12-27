@@ -136,6 +136,95 @@ pub fn is_bundled_info(conn: &Connection, m: &MessageRow) -> Res<bool> {
         && !wakes_banto(conn, m.id, m.kind, &m.body)?)
 }
 
+/// Why a question reaches the banto though no approval that is needed is asked for (`bnt post question --why <word>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionWhy {
+    /// work that only the user can do
+    Hand,
+    /// the request can be read in more than one way (before the first worker, once per job)
+    Start,
+    /// the banto settles it without the user
+    Banto,
+}
+
+impl QuestionWhy {
+    pub const ALL: [QuestionWhy; 3] = [QuestionWhy::Hand, QuestionWhy::Start, QuestionWhy::Banto];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QuestionWhy::Hand => "hand",
+            QuestionWhy::Start => "start",
+            QuestionWhy::Banto => "banto",
+        }
+    }
+
+    /// What it is for (the usage line and the refusals).
+    pub const fn what(self) -> &'static str {
+        match self {
+            QuestionWhy::Hand => "work only the user can do, such as signing in or issuing a token",
+            QuestionWhy::Start => {
+                "the request can be read in two or more ways and the visible result differs; before the first worker, once per job"
+            }
+            QuestionWhy::Banto => {
+                "the banto settles it: the order with other jobs, a job in another repository, a shared thing, the rework limit, a state bnt cannot get out of"
+            }
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<QuestionWhy> {
+        QuestionWhy::ALL.into_iter().find(|w| w.as_str() == word)
+    }
+
+    /// The reason kept with message `id`.
+    pub fn of(conn: &Connection, id: i64) -> Res<Option<QuestionWhy>> {
+        let word: Option<String> = conn
+            .query_row(
+                "SELECT json_extract(data, '$.why') FROM events WHERE ev=?1 AND json_extract(data, '$.message')=?2",
+                params![names::QUESTION_WHY_EVENT, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(word.as_deref().and_then(QuestionWhy::parse))
+    }
+
+    /// Whether a question of the job had this reason, except message `but` (a withdrawn question counts).
+    pub fn used(self, conn: &Connection, job: &str, but: i64) -> Res<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.why')=?3
+               AND json_extract(data, '$.message')<>?4)",
+            params![job, names::QUESTION_WHY_EVENT, self.as_str(), but],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+/// The command by which a lead asks the banto to settle something. The reason passes whatever the config asks about.
+pub fn ask_banto() -> String {
+    format!("{BIN} post question --why {}", QuestionWhy::Banto.as_str())
+}
+
+/// Whether the banto answered a final of the job (an answer that is not withdrawn).
+pub fn final_answered(conn: &Connection, job: &str) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages a JOIN messages f ON f.id=a.ref
+           WHERE a.job=?1 AND a.kind='answer' AND a.superseded=0 AND f.kind='final')",
+        params![job],
+        |r| r.get(0),
+    )?)
+}
+
+/// The oldest question of the job that waits for its answer (not answered, not withdrawn).
+pub fn open_question(conn: &Connection, job: &str) -> Res<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM messages WHERE job=?1 AND kind='question' AND recipient='banto' AND done_at IS NULL
+               AND superseded=0 ORDER BY id LIMIT 1",
+            params![job],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// A mark on a message: one events row (data `{"message": <id>, …}`), written in the same transaction as the post and at
 /// most once per message ([`put_mark`]; not again when dedup returned to the same message).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +235,8 @@ pub enum Mark {
     Declare,
     /// a decided info (`bnt post info --decided`); `defer` for one that may be read later (`--defer`)
     Decided { defer: bool },
+    /// the reason of a question (`bnt post question --why`)
+    Why(QuestionWhy),
 }
 
 /// The kind of a mark, without its data: what a reader asks for ([`has_mark`]). Each kind is one events `ev`.
@@ -157,6 +248,8 @@ pub enum MarkKind {
     Declare,
     /// [`Mark::Decided`] ([`DECIDED_INFO_EVENT`])
     Decided,
+    /// [`Mark::Why`] ([`names::QUESTION_WHY_EVENT`])
+    Why,
     /// the question of `bnt ask-delete` ([`names::ASK_DELETE_EVENT`]; written with its paths by `askdel`)
     AskDelete,
 }
@@ -168,6 +261,7 @@ impl MarkKind {
             MarkKind::Wake => WAKE_INFO_EVENT,
             MarkKind::Declare => DECLARE_INFO_EVENT,
             MarkKind::Decided => DECIDED_INFO_EVENT,
+            MarkKind::Why => names::QUESTION_WHY_EVENT,
             MarkKind::AskDelete => names::ASK_DELETE_EVENT,
         }
     }
@@ -178,6 +272,7 @@ impl MarkKind {
             MarkKind::Wake,
             MarkKind::Declare,
             MarkKind::Decided,
+            MarkKind::Why,
             MarkKind::AskDelete,
         ]
         .into_iter()
@@ -191,6 +286,7 @@ impl Mark {
             Mark::Wake => MarkKind::Wake,
             Mark::Declare => MarkKind::Declare,
             Mark::Decided { .. } => MarkKind::Decided,
+            Mark::Why(_) => MarkKind::Why,
         }
     }
 
@@ -198,6 +294,7 @@ impl Mark {
         match self {
             Mark::Wake | Mark::Declare => json!({"message": id}),
             Mark::Decided { defer } => json!({"message": id, "defer": defer}),
+            Mark::Why(why) => json!({"message": id, "why": why.as_str()}),
         }
     }
 }
@@ -378,8 +475,8 @@ impl MessageMarks {
                     Some(MarkKind::Wake) => m.wake = true,
                     Some(MarkKind::Declare) => m.declare = true,
                     Some(MarkKind::Decided) => m.decided = true,
-                    // not read by this query (ask-delete is not in its ev list)
-                    Some(MarkKind::AskDelete) => {}
+                    // not read by this query (they are not in its ev list)
+                    Some(MarkKind::Why | MarkKind::AskDelete) => {}
                     None => {
                         if m.code.is_none() {
                             m.code = Some(code);
@@ -1082,6 +1179,7 @@ pub fn post_as_lead(
                 }
                 Err(
                     r @ (Refusal::Closed
+                    | Refusal::Unfinished
                     | Refusal::NoWaitOk
                     | Refusal::Live
                     | Refusal::LiveUnknown
@@ -2512,6 +2610,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
             | Refusal::Unread
             | Refusal::NoWaitOk
             | Refusal::Live
+            | Refusal::Unfinished
             | Refusal::LiveUnknown
             | Refusal::NoJob),
         ) => return Err(r.bug()),
@@ -2806,6 +2905,7 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
                 | Refusal::Unread
                 | Refusal::NoWaitOk
                 | Refusal::Live
+                | Refusal::Unfinished
                 | Refusal::LiveUnknown
                 | Refusal::NoJob),
             ) => return Err(r.bug()),

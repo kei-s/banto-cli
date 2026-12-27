@@ -373,7 +373,7 @@ fn reenable(
         Err(why) => return refuse(l, why),
     };
     // the approval stands: bnt automerge enable carries it once the checks pass
-    if let Err(mut f) = flow::merge_checks(l, env, r, iwt, head, &again) {
+    if let Err(mut f) = flow::merge_checks(l, env, r, iwt, head, &ask, &again) {
         auto_off(l, job, n, flow::checks_why(&f))?;
         f.msg.push_str(&pushed_off);
         return Err(f);
@@ -394,6 +394,11 @@ fn reenable(
         };
         if let Some(why) = stopped_meanwhile(l, job, n, rests_on)? {
             return Ok(Some(AutoSync::Refused { why }));
+        }
+        if let Err(mut f) = mergeask::question_gate(l, r, &ask, head, &again) {
+            auto_off(l, job, n, flow::checks_why(&f))?;
+            f.msg.push_str(&pushed_off);
+            return Err(f);
         }
         covered.err().map(|why| refuse(l, why)).transpose()
     };

@@ -3,10 +3,12 @@
 use crate::ctx::{Args, open_ctx, read_body_opt};
 use crate::env::Env;
 use crate::error::{Fail, Res};
+use crate::flow;
 use crate::flowcmd;
 use crate::hc;
 use crate::jobstate::End;
 use crate::lifecycle::{self, Begin, Outcome, Route};
+use crate::message;
 use crate::names::{self, BIN};
 use crate::records;
 
@@ -63,8 +65,32 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
         );
         return Ok(());
     };
+    // what the body does besides telling the result, as that of a final: its next candidates, and the MCP line when no
+    // final was answered
+    let mut cands = Vec::new();
+    let mut work = None;
+    if end == End::Done {
+        cands = crate::backlog::parse_cands(&body).map_err(|m| {
+            Fail::usage(
+                format!("next candidates format error: {m}"),
+                crate::backlog::cands_fix(),
+            )
+        })?;
+        let (r, answered) = l.read(|tx| {
+            Ok((
+                records::must_job_full(tx, &job)?,
+                message::final_answered(tx, &job)?,
+            ))
+        })?;
+        if !answered && !r.state.is_closed() {
+            records::mcp_cli_final(&mut l, &job, &body, "finish done")?;
+        }
+        if result == Outcome::Success && !r.state.is_closed() {
+            work = flow::unfinished(&mut l, env, &r)?;
+        }
+    }
     // (1)
-    let begin = l.write(|tx| lifecycle::finish_begin(tx, &ctx, end, result))?;
+    let begin = l.write(|tx| lifecycle::finish_begin(tx, &ctx, end, result, work))?;
     let hc_path = hc::check(&mut l, env).ok().map(|i| i.path);
     match &begin {
         Begin::Closed { state } => {
@@ -89,8 +115,12 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                 }
             }
             // (3)
-            let (info, closed, maybe) =
-                l.write(|tx| lifecycle::finish_close(tx, &ctx, end, result, &body))?;
+            let lifecycle::Closed {
+                info,
+                closed,
+                maybe,
+                added,
+            } = l.write(|tx| lifecycle::finish_close(tx, &ctx, end, result, &body, &cands))?;
             println!(
                 "Closed: {job} ({}, {}). Info {info} to the banto",
                 route_word(route),
@@ -106,6 +136,9 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                         .collect::<Vec<_>>()
                         .join(",")
                 );
+            }
+            if !added.is_empty() {
+                println!("{}", crate::backlog::added_line(&added));
             }
             crate::perm::clean_or_warn(&mut l);
             for line in maybe {

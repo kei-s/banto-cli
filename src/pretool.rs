@@ -898,7 +898,8 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
         _ => format!(
             "The lead cannot run {what} (the job has no approval --approve {k}). \
              Fix: ask the banto with {bin} post question (what, why and about how many times; for billing, a rough cost. \
-             It passes when an answer with --approve {k} on an option comes)",
+             Add --why {hand} when {k} is not in the always-ask list. It passes when an answer with --approve {k} on an option comes)",
+            hand = crate::message::QuestionWhy::Hand.as_str(),
             bin = names::BIN,
         ),
     };
@@ -1316,8 +1317,8 @@ fn check_hc_press(cmd: &str) -> Option<Hit> {
                 BIN = names::BIN
             ),
             fix: Some(format!(
-                "Fix: if neither is enough, ask the banto with {BIN} post question",
-                BIN = names::BIN
+                "Fix: if neither is enough, ask the banto with {}",
+                crate::message::ask_banto()
             )),
         })
     })
@@ -1348,7 +1349,8 @@ fn fix_push() -> String {
 
 fn fix_publish() -> String {
     format!(
-        "Fix: no {BIN} command does this. If it is needed, ask the banto with {BIN} post question",
+        "Fix: no {BIN} command does this. If it is needed, ask the banto with {}",
+        crate::message::ask_banto(),
         BIN = names::BIN
     )
 }

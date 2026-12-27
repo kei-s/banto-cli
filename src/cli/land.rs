@@ -36,7 +36,7 @@ use crate::flow::{self, PrChange};
 use crate::guide::{self, Act, Next, Reports, Step};
 use crate::ledger::Ledger;
 use crate::mergeask;
-use crate::message::MessageKind;
+use crate::message::{self, MessageKind};
 use crate::names::{self, BIN, NEXT_MARK, NOT_YET_MARK, RAN_MARK, STOPPED_MARK, land_why};
 use crate::records;
 use crate::slotq;
@@ -1193,7 +1193,8 @@ impl Land<'_> {
                     }
                 }
                 out.push(format!(
-                    "2) ask the banto with cat question.md | {BIN} post question"
+                    "2) ask the banto with cat question.md | {}",
+                    message::ask_banto()
                 ));
                 next = Some(s.next);
                 Err(Fail::new(
@@ -1242,7 +1243,8 @@ fn held_by_readers(f: Fail) -> Res<End> {
     let mut s = Stop::new(land_why::READERS, lines.next().unwrap_or_default());
     s.lines = lines.collect();
     s.next = Some(format!(
-        "ask the banto with cat question.md | {BIN} post question to have each reader above updated by a job in its repository. After the answer, {} (the merge approval stays valid)",
+        "ask the banto with cat question.md | {} to have each reader above updated by a job in its repository. After the answer, {} (the merge approval stays valid)",
+        message::ask_banto(),
         wait::bg_form(names::LAND_CMD)
     ));
     s.then = Then::Next;

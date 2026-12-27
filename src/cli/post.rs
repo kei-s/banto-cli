@@ -2,16 +2,19 @@
 
 use std::path::Path;
 
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::Role;
 use crate::ctx::{Args, no_args, open_ctx, read_body};
+use crate::decisions::Decision;
 use crate::deliver::{self, Delivery};
 use crate::env::Env;
-use crate::error::{Fail, Res};
+use crate::error::{Code, Fail, Res};
 use crate::external::{append_external, load_external_file};
+use crate::flow;
 use crate::ledger::Ledger;
 use crate::mergeask;
-use crate::message::{self, MessageKind, Posted};
+use crate::message::{self, MessageKind, Posted, QuestionWhy};
 use crate::messageview::print_post;
 use crate::names::{self, BIN};
 use crate::records;
@@ -65,7 +68,8 @@ impl PostKind {
 
 pub(super) fn cmd_post(rest: &[String], env: &Env) -> Res<()> {
     let usage = format!(
-        "{BIN} post question|final | info [--wake] [--declare|--decided [--defer]] | answer <ID> [--choice 1=2] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait (required for a final)] [--json] | request <job> [--wait-ok] [--external-file <path>] | stop <job> (body on stdin. --external-file: text the user pasted, wrapped as external text and appended after the body)",
+        "{BIN} post question [--why {why}] | final | info [--wake] [--declare|--decided [--defer]] | answer <ID> [--choice 1=2] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait (required for a final)] [--json] | request <job> [--wait-ok] [--external-file <path>] | stop <job> (body on stdin. --external-file: text the user pasted, wrapped as external text and appended after the body)",
+        why = why_words(),
         ap = message::APPROVE_USAGE
     );
     let Some((word, rest)) = rest.split_first() else {
@@ -111,6 +115,11 @@ fn only(a: &Args, kind: PostKind, allowed: &[&str], usage: &str) -> Res<()> {
     }
 }
 
+/// `hand|start|banto`.
+fn why_words() -> String {
+    QuestionWhy::ALL.map(QuestionWhy::as_str).join("|")
+}
+
 /// `post question|info|final`: the lead posts to the banto.
 fn post_from_lead(
     kind: PostKind,
@@ -120,7 +129,7 @@ fn post_from_lead(
 ) -> Res<(Ledger, message::PostResult)> {
     let a = Args::parse(
         rest,
-        &["choice", "approve", names::EXTERNAL_FILE_FLAG],
+        &["choice", "approve", "why", names::EXTERNAL_FILE_FLAG],
         &["wait-ok", "wake", "declare", "decided", "defer"],
         usage,
     )?;
@@ -136,9 +145,12 @@ fn post_from_lead(
                 usage,
             ));
         }
+    } else if kind == PostKind::Question {
+        only(&a, kind, &["why"], usage)?;
     } else {
         only(&a, kind, &[], usage)?;
     }
+    let why = a.val("why").map(parse_why).transpose()?;
     no_args(&a.pos, usage)?;
     let (mut l, ctx) = open_ctx(env)?;
     ctx.require_role(
@@ -147,15 +159,17 @@ fn post_from_lead(
     )?;
     let body = read_body()?;
     let job = ctx.job_name()?.to_string();
+    let reason = if matches!(kind, PostKind::Final | PostKind::Question) {
+        check_decisions(&mut l, env, &job, kind, &body, why)?
+    } else {
+        Reason::NotAsked
+    };
     // the next candidates section, the reach check and the lines of the readers (final only)
     let (cands, mut notes) = if kind == PostKind::Final {
         final_precheck(&mut l, env, &job, &body)?
     } else {
         (Vec::new(), Vec::new())
     };
-    if matches!(kind, PostKind::Final | PostKind::Question) {
-        check_exceptions_named(&mut l, env, &job, kind, &body)?;
-    }
     // wrap the lines of the body that copy outside text that bnt printed (the checks above read the writer's own text)
     let (body, wrapped) = crate::external::rewrap_for(&l.root, &job, &body);
     let wake = a.has("wake");
@@ -185,6 +199,15 @@ fn post_from_lead(
         if decided {
             message::put_mark(tx, &out.0.job, &by, id, message::Mark::Decided { defer })?;
         }
+        if let Some(why) = why {
+            if reason == Reason::Why
+                && why == QuestionWhy::Start
+                && matches!(out.0.posted, Posted::New(_))
+            {
+                start_question(tx, &out.0.job, id)?;
+            }
+            message::put_mark(tx, &out.0.job, &by, id, message::Mark::Why(why))?;
+        }
         Ok(out)
     })?;
     let (mut r, added) = r;
@@ -198,8 +221,7 @@ fn post_from_lead(
         );
     }
     if !added.is_empty() {
-        let ids: Vec<String> = added.iter().map(|i| crate::backlog::fmt_id(*i)).collect();
-        notes.push(format!("Added to the backlog: {}", ids.join(", ")));
+        notes.push(crate::backlog::added_line(&added));
     }
     r.notes
         .splice(0..0, wrapped.iter().map(crate::external::Rewrapped::note));
@@ -264,7 +286,7 @@ fn final_precheck(
             crate::backlog::cands_fix(),
         )
     })?;
-    crate::records::mcp_cli_final(l, job, body)?;
+    crate::records::mcp_cli_final(l, job, body, "post final")?;
     let mut notes = Vec::new();
     if let Some(rq) = l.read(|tx| records::get_job_full(tx, job))?
         && rq.state == crate::records::JobState::Active
@@ -278,31 +300,128 @@ fn final_precheck(
     Ok((cands, notes))
 }
 
-/// Refuses (exit 2) a final or question that asks for the merge approval and does not name each exception that the change
-/// hits ([`mergeask::MergeAsk::check_named`]). git runs outside the ledger transaction, and only for a body that asks.
-/// A format error and a state that cannot post are left to `message::post_as_lead`.
-fn check_exceptions_named(
+/// Reads `--why`.
+fn parse_why(word: &str) -> Res<QuestionWhy> {
+    QuestionWhy::parse(word).ok_or_else(|| {
+        let list: Vec<String> = QuestionWhy::ALL
+            .iter()
+            .map(|w| format!("{} ({})", w.as_str(), w.what()))
+            .collect();
+        Fail::usage(
+            format!("unknown --why: {word}"),
+            format!("one of: {}", list.join("; ")),
+        )
+    })
+}
+
+/// What lets a question or final through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    /// other-decisions is asked about, a decision asks for an approval that is needed, or `message::post_as_lead` refuses
+    /// the post (or answers with the one that waits)
+    NotAsked,
+    /// only the word of `--why`
+    Why,
+}
+
+/// The checks of the decisions of a question or final. It refuses one that needs nobody while other-decisions is not
+/// asked (exit 5): no decision asks for an approval that is needed now, and a question has no `--why`. And it refuses
+/// (exit 2) one that asks for the merge approval and does not name each exception that the change hits
+/// ([`mergeask::MergeAsk::check_named`]). git runs outside the ledger transaction, and only for a body that asks for the
+/// merge. A format error and a state that cannot post are left to `message::post_as_lead`.
+fn check_decisions(
     l: &mut Ledger,
     env: &Env,
     job: &str,
     kind: PostKind,
     body: &str,
-) -> Res<()> {
+    why: Option<QuestionWhy>,
+) -> Res<Reason> {
     let Ok(decisions) = crate::decisions::parse(body, false) else {
-        return Ok(());
+        return Ok(Reason::NotAsked);
     };
-    if !decisions.iter().any(mergeask::asks_merge) {
-        return Ok(());
-    }
     let Some(r) = l.read(|tx| records::get_job_full(tx, job))? else {
-        return Ok(());
+        return Ok(Reason::NotAsked);
     };
     // a final posted again answers with the one that waits
-    if kind == PostKind::Final && r.state != crate::records::JobState::Active {
-        return Ok(());
+    if r.state.is_closed()
+        || (kind == PostKind::Final && r.state != crate::records::JobState::Active)
+    {
+        return Ok(Reason::NotAsked);
     }
-    mergeask::look(l, env, &Config::load(env), &r)?
-        .check_named(&decisions, &format!("{BIN} post {}", kind.as_str()))
+    let cfg = Config::load(env);
+    let merge = if decisions.iter().any(mergeask::asks_merge) {
+        let ask = mergeask::look(l, env, &cfg, &r)?;
+        ask.check_named(&decisions, &format!("{BIN} post {}", kind.as_str()))?;
+        ask.needed()
+    } else {
+        false
+    };
+    let asks = l.read(|tx| Asks::read(tx, &cfg, Some(job)))?;
+    if merge || asks.has(flow::ASK_OTHER) || asks_needed(&decisions, &asks) {
+        return Ok(Reason::NotAsked);
+    }
+    if why.is_some() {
+        return Ok(Reason::Why);
+    }
+    let what = format!(
+        "no decision here asks for an approval that is needed now, and {} is set to not ask. The {} was not posted",
+        flow::ASK_OTHER,
+        kind.as_str()
+    );
+    let fix = if kind == PostKind::Final {
+        format!(
+            "close the job with the result in the body: cat notice.md | {BIN} finish done --result success ({BIN} next when work is left)"
+        )
+    } else {
+        let whys: Vec<String> = QuestionWhy::ALL
+            .iter()
+            .map(|w| format!("{} ({})", w.as_str(), w.what()))
+            .collect();
+        format!(
+            "go on with the recommendation and report it with {BIN} post info --decided. Only when somebody else must settle it, {BIN} post question --why <word>: {}",
+            whys.join("; ")
+        )
+    };
+    Err(Fail::new(Code::Guard, what, fix))
+}
+
+/// Whether a decision asks for an approval that is needed whatever the change is (the merge that hits an exception is the
+/// caller's): an item of the always-ask list, or install.
+fn asks_needed(decisions: &[Decision], asks: &Asks) -> bool {
+    let needed: Vec<&str> = message::APPROVALS
+        .iter()
+        .copied()
+        .filter(
+            |k| match message::FLOW_APPROVALS.iter().find(|f| f.name == *k) {
+                Some(f) => f.ask.is_none_or(|id| asks.has(id)),
+                None => asks.has(k),
+            },
+        )
+        .collect();
+    crate::approval::not_asked(decisions, &needed).len() < needed.len()
+}
+
+/// Refuses (exit 5) the question `id` just written with `--why start` as its only reason, when a worker of the job
+/// started or a question had that reason before. The transaction is undone, so nothing is posted.
+fn start_question(tx: &rusqlite::Connection, job: &str, id: i64) -> Res<()> {
+    let msg = if records::list_tasks(tx, job)?
+        .iter()
+        .any(|t| t.worker.is_some())
+    {
+        "--why start is only for before the first worker of the job. The question was not posted"
+    } else if QuestionWhy::Start.used(tx, job, id)? {
+        "--why start passes once per job. The question was not posted"
+    } else {
+        return Ok(());
+    };
+    Err(Fail::new(
+        Code::Guard,
+        msg,
+        format!(
+            "go on with the recommendation and report it with {BIN} post info --decided (the first line: the title; then the choice, the reason and how to undo it)"
+        ),
+    ))
 }
 
 /// Posts a question, info or final as the lead (`message::post_as_lead` checks the decisions format, the state and the

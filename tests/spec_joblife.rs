@@ -27,7 +27,7 @@ const STATES: [&str; 8] = [
 ];
 
 /// The events of the model.
-const EVENTS: [&str; 16] = [
+const EVENTS: [&str; 17] = [
     "Start",
     "FirstCall",
     "PostFinal",
@@ -37,6 +37,7 @@ const EVENTS: [&str; 16] = [
     "ReadOther",
     "FinishWait",
     "FinishBegin",
+    "FinishBeginUnfinished",
     "FinishCloseDone",
     "FinishCloseHold",
     "ReopenDown",
@@ -76,7 +77,14 @@ fn event_of(ev: &str, unread: bool, wait_ok: bool) -> JobEvent {
         "ReadAnswer" => JobEvent::Read(Read::Answer),
         "ReadOther" => JobEvent::Read(Read::Other),
         "FinishWait" => JobEvent::FinishWait { wait_ok, unread },
-        "FinishBegin" => JobEvent::FinishBegin { unread },
+        "FinishBegin" => JobEvent::FinishBegin {
+            unread,
+            unfinished: false,
+        },
+        "FinishBeginUnfinished" => JobEvent::FinishBegin {
+            unread,
+            unfinished: true,
+        },
         "FinishCloseDone" => JobEvent::FinishClose {
             end: End::Done,
             result,
@@ -116,6 +124,7 @@ fn answer_of(r: Result<Transition, Refusal>) -> Answer {
                 Refusal::Already(_) => "!Already",
                 Refusal::Closed => "!Closed",
                 Refusal::Unread => "!Unread",
+                Refusal::Unfinished => "!Unfinished",
                 Refusal::NoWaitOk => "!NoWaitOk",
                 Refusal::Live => "!Live",
                 Refusal::LiveUnknown => "!LiveUnknown",

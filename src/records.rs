@@ -432,8 +432,8 @@ pub fn put_allowed(conn: &Connection, job: &str, actor: &str, flag: JobFlag) -> 
 }
 
 /// Refuses when the job has the "fell back to the CLI" mark ([`names::MCP_CLI_EVENT`], written by the PreToolUse hook)
-/// but no line of the final body starts with [`names::MCP_FINAL_LINE`] (or the Japanese [`names::MCP_FINAL_LINE_JA`]).
-pub fn mcp_cli_final(l: &mut crate::ledger::Ledger, job: &str, body: &str) -> Res<()> {
+/// but no line of the body of `cmd` (`post final`, `finish done`) starts with [`names::MCP_FINAL_LINE`] (or the Japanese [`names::MCP_FINAL_LINE_JA`]).
+pub fn mcp_cli_final(l: &mut crate::ledger::Ledger, job: &str, body: &str, cmd: &str) -> Res<()> {
     let servers: Vec<String> = l.read(|tx| {
         let mut st = tx.prepare(
             "SELECT json_extract(data, '$.server') AS sv FROM events
@@ -456,14 +456,15 @@ pub fn mcp_cli_final(l: &mut crate::ledger::Ledger, job: &str, body: &str) -> Re
     Err(crate::error::Fail::new(
         crate::error::Code::Guard,
         format!(
-            "this job fell back to a CLI instead of MCP ({}) (events {}), but the final has no \"{}\" line (the final was not posted)",
+            "this job fell back to a CLI instead of MCP ({}) (events {}), but the body has no \"{}\" line (nothing was posted)",
             servers.join(", "),
             names::MCP_CLI_EVENT,
             names::MCP_FINAL_LINE
         ),
         format!(
-            "write one line \"{} <server>, <CLI used>, <reason>\" before the first decision and run {} post final again",
+            "write one line \"{} <server>, <CLI used>, <reason>\" {} and run {} {cmd} again",
             names::MCP_FINAL_LINE,
+            "at the start of the body (in a final, before the first decision)",
             names::BIN
         ),
     ))
