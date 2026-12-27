@@ -38,7 +38,7 @@ module MailLeadReadTerm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "term"))
   action step = L::step
@@ -76,7 +76,7 @@ module MailLeadReadSdk {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = L::initWith(Map(1 -> "lead", 2 -> "lead"), Map("lead" -> "sdk"))
   action step = L::step
@@ -114,7 +114,7 @@ module MailLeadWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -150,7 +150,7 @@ module MailWorkerReadTerm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "term"))
   action step = L::step
@@ -188,7 +188,7 @@ module MailWorkerReadSdk {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = L::initWith(Map(1 -> "worker", 2 -> "worker"), Map("worker" -> "sdk"))
   action step = L::step
@@ -226,7 +226,7 @@ module MailWorkerWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -266,7 +266,7 @@ module MailLandWaitTermRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -307,7 +307,7 @@ module MailLandWaitTermNoRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -348,7 +348,7 @@ module MailLandWaitSdkRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -389,7 +389,7 @@ module MailLandWaitSdkNoRep {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
   action init = {
     nondet k2 = Set(false, true).oneOf()
@@ -433,7 +433,7 @@ module MailLandAfter {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -470,7 +470,7 @@ module MailReadBeforePrint {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -506,7 +506,7 @@ module MailUnlockBeforeReread {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -542,7 +542,7 @@ module MailDeliverNoReread {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -578,7 +578,7 @@ module MailKeptDeferred {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -614,7 +614,7 @@ module MailNoHandBack {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -650,7 +650,7 @@ module MailLateSend {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -686,7 +686,7 @@ module MailSlowWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -723,7 +723,7 @@ module MailWaitSkipsSent {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -759,7 +759,7 @@ module MailWaitOnSend {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -796,7 +796,7 @@ module MailLandBlocksOnSync {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = true, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -833,7 +833,7 @@ module MailLandPrBlocks {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = true).* from "./Mail"
 
 }
@@ -870,7 +870,7 @@ module MailLandMarksEarly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = true, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -907,7 +907,7 @@ module MailSendGap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -944,7 +944,7 @@ module MailRereadEarly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -981,11 +981,12 @@ module MailSdkIgnoresWait {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
-// every reachable state of a lead whose question bnt refuses (bnt post question, src/cli/post.rs): it waits for no answer
+// every reachable state of a lead whose question bnt refuses (bnt post question, src/cli/post.rs): it waits for no
+// answer. The question is here and not in Mail, so that the other instances have no more states
 module MailAskRefused {
   import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 0, MISS = 1, WAITS = 1, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
     P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
@@ -1017,8 +1018,26 @@ module MailAskRefused {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = true, REFUSED_WAITS = false,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
+
+  // the question of the lead: "none" (not asked), "refused", or "waits" (its next step waits for the answer)
+  var asked: str
+
+  // the lead posts a question that needs nobody, and bnt post refuses it: no message is written
+  action AskRefused: bool = all {
+    L::agent.get("lead") == "working",
+    asked == "none",
+    asked' = "refused",
+    L::keepRest, L::keepOther, L::keepAgent, L::keepClocks, L::ev' = L::ev, L::drops' = L::drops,
+  }
+
+  action init = all { L::init, asked' = "none" }
+  action step = any { all { L::step, asked' = asked }, AskRefused }
+
+  // 18. a question that bnt refused leaves no wait for its answer: nobody would end it
+  val RefusedAskMakesNoWait = asked != "waits" or not(L::Waiting.contains(L::wph.get("lead")))
+  val Bounded = L::Bounded and RefusedAskMakesNoWait
 }
 
 // a refused question counts as an open one: the lead waits for an answer that nobody gives
@@ -1053,6 +1072,24 @@ module MailRefusedWaits {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = true, REFUSED_WAITS = true,
-    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
+
+  // the question of the lead: "none" (not asked), "refused", or "waits" (its next step waits for the answer)
+  var asked: str
+
+  // the lead posts a question that needs nobody, and bnt post refuses it: no message is written
+  action AskRefused: bool = all {
+    L::agent.get("lead") == "working",
+    asked == "none",
+    asked' = "waits",
+    L::keepRest, L::keepOther, L::keepAgent, L::keepClocks, L::ev' = L::ev, L::drops' = L::drops,
+  }
+
+  action init = all { L::init, asked' = "none" }
+  action step = any { all { L::step, asked' = asked }, AskRefused }
+
+  // 18. a question that bnt refused leaves no wait for its answer: nobody would end it
+  val RefusedAskMakesNoWait = asked != "waits" or not(L::Waiting.contains(L::wph.get("lead")))
+  val Bounded = L::Bounded and RefusedAskMakesNoWait
 }
