@@ -106,10 +106,16 @@ fn parse(text: &str) -> Result<Parsed, Fault> {
         }
         let name = k.get_ref().to_string();
         match v.get_ref() {
-            DeValue::Table(t) => out.rest.extend(
-                t.iter()
-                    .map(|(k, v)| ((name.clone(), k.get_ref().to_string()), plain(v.get_ref()))),
-            ),
+            DeValue::Table(t) => {
+                // the table itself too, so that an empty one is not lost
+                out.rest
+                    .insert((String::new(), name.clone()), "a table".into());
+                out.rest.extend(
+                    t.iter().map(|(k, v)| {
+                        ((name.clone(), k.get_ref().to_string()), plain(v.get_ref()))
+                    }),
+                );
+            }
             v => {
                 out.rest.insert((String::new(), name), plain(v));
             }

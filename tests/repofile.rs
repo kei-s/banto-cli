@@ -261,6 +261,19 @@ fn a_change_of_the_file_asks_unless_it_only_adds_asks() {
                 Some(FILE.replace("[check]\n", "[check]\nlater = 1\n")),
                 ask(&["[check] later is added"]),
             ),
+            // a table with nothing in it, unknown or known
+            (
+                "empty-gone",
+                Some("schema = 1\n[deploy]\n".into()),
+                Some("schema = 1\n".into()),
+                ask(&["deploy is removed"]),
+            ),
+            (
+                "empty-new",
+                Some("schema = 1\n".into()),
+                Some("schema = 1\n[check]\n".into()),
+                ask(&["check is added"]),
+            ),
             (
                 "first",
                 None,
