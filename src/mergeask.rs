@@ -358,12 +358,21 @@ impl MergeAsk {
     /// Refuses (exit 2) a decision that asks for the merge approval and does not name every hit, so that the user sees
     /// what they approve. `again` is the command to run again.
     pub fn check_named(&self, decisions: &[Decision], again: &str) -> Res<()> {
+        // the longest first: a name inside a longer one does not count for the shorter
+        let mut names: Vec<&str> = self.hits.iter().map(|h| h.name.as_str()).collect();
+        names.sort_unstable_by_key(|n| (std::cmp::Reverse(n.len()), *n));
+        names.dedup();
         for d in decisions.iter().filter(|d| asks_merge(d)) {
-            let text = decision_text(d);
+            let mut text = decision_text(d);
+            let missing: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|n| !take_name(&mut text, n))
+                .collect();
             let left: Vec<&Hit> = self
                 .hits
                 .iter()
-                .filter(|h| !text.contains(&h.name))
+                .filter(|h| missing.contains(&h.name.as_str()))
                 .collect();
             if left.is_empty() {
                 continue;
@@ -390,6 +399,50 @@ impl MergeAsk {
 /// Whether the decision asks for the merge approval.
 pub fn asks_merge(d: &Decision) -> bool {
     crate::approval::not_asked(std::slice::from_ref(d), &["merge"]).is_empty()
+}
+
+/// Takes `name` out of `text` at every place where it stands as a word of its own. False when there is none.
+fn take_name(text: &mut String, name: &str) -> bool {
+    let mut kept = String::with_capacity(text.len());
+    let mut found = false;
+    let mut at = 0;
+    while let Some(i) = text[at..].find(name).map(|i| at + i) {
+        let end = i + name.len();
+        if stands_alone(&text[..i], name, &text[end..]) {
+            found = true;
+            kept.push_str(&text[at..i]);
+            // the text on both sides must not become one word
+            kept.push('\n');
+            at = end;
+        } else {
+            // the next place may overlap this one
+            let next = i + name.chars().next().map_or(1, char::len_utf8);
+            kept.push_str(&text[at..next]);
+            at = next;
+        }
+    }
+    kept.push_str(&text[at..]);
+    *text = kept;
+    found
+}
+
+/// Whether `name` between `before` and `after` is no part of a longer word or path. Only an end of the name that is an
+/// ASCII letter or digit can be, so Japanese text may touch it. A `.` after the name must end a sentence: before
+/// anything else it may start a file extension.
+fn stands_alone(before: &str, name: &str, after: &str) -> bool {
+    let joins = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/');
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    let start = !word(name.chars().next()) || !before.chars().next_back().is_some_and(joins);
+    let mut rest = after.chars();
+    let end = !word(name.chars().next_back())
+        || match rest.next() {
+            Some('.') => rest
+                .next()
+                .is_none_or(|c| c.is_whitespace() || !c.is_ascii()),
+            Some(c) => !joins(c),
+            None => true,
+        };
+    start && end
 }
 
 /// Everything the decision says, on one line.

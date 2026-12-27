@@ -2581,6 +2581,25 @@ impl Repo {
         run(self.lead().args(["post", "question"]), Some(&body))
     }
 
+    /// A merge approval by delegation, bound to `head`
+    fn approve_delegated(&self, head: &str) {
+        let id = self.approve("merge");
+        self.s
+            .db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'banto', ?3, ?4)",
+                rusqlite::params![
+                    banto_cli::timefmt::now_ms(),
+                    JOB,
+                    names::APPROVE_EVENT,
+                    serde_json::json!({"op": "approve", "message": id, "job": JOB, "kinds": ["merge"],
+                        "via": "delegated", "head": head})
+                    .to_string()
+                ],
+            )
+            .unwrap();
+    }
+
     /// The user approves question `q` with the button
     fn user_approves(&self, q: i64) {
         self.s.approve_button(JOB);
@@ -2763,6 +2782,84 @@ fn unasked_merge_to_base_needs_the_user_for_an_exception() {
     assert_ne!(r.base_head(), before);
 }
 
+/// A delegated approval that is there when the merge hits an exception: merge --to-base refuses it, and bnt next asks for
+/// the final again instead of giving the same command
+#[test]
+fn next_asks_again_when_to_base_refuses_a_delegated_approval_for_an_exception() {
+    for config in ["", NO_MERGE_ASK] {
+        let r = Repo::local();
+        r.s.write_config(config);
+        r.migration_task();
+        let head = r.verify_integration();
+        r.approve_delegated(&head);
+        let o = r.bnt(&["merge", "--to-base"]);
+        o.fails(5);
+        assert!(o.stderr.contains(HIT_MIGRATION), "{}", o.stderr);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+        assert!(n.stdout.contains(HIT_MIGRATION), "{}", n.stdout);
+    }
+}
+
+/// A job whose change hits one `[[ask]]` of each of `names`
+fn hits_named(names: &[&str]) -> Repo {
+    let r = Repo::local();
+    r.s.write_config(NO_MERGE_ASK);
+    let asks: String = names
+        .iter()
+        .map(|n| format!("[[ask]]\nname = \"{n}\"\nwhy = \"a trial\"\npaths = [\"t1.txt\"]\n"))
+        .collect();
+    let repo = r.repo();
+    std::fs::write(repo.join("bnt.toml"), format!("schema = 1\n{asks}")).unwrap();
+    r.git(&repo, &["add", "."]);
+    r.git(&repo, &["commit", "-q", "-m", "rules"]);
+    r.git(&repo, &["branch", "-f", INT, "main"]);
+    r.merged_task("t1");
+    r
+}
+
+/// The name of a hit inside the longer name of another hit does not count as named
+#[test]
+fn question_names_an_exception_whose_name_is_in_another_name() {
+    let r = hits_named(&["cost infra/a.tf", "cost infra/a.tf.json"]);
+    let o = r.ask_merge("whether to merge with cost infra/a.tf.json");
+    o.fails(2);
+    assert!(o.stderr.contains("- cost infra/a.tf: "), "{}", o.stderr);
+    assert!(
+        !o.stderr.contains("- cost infra/a.tf.json: "),
+        "{}",
+        o.stderr
+    );
+    r.ask_merge("whether to merge with cost infra/a.tf.json and cost infra/a.tf")
+        .ok();
+}
+
+/// The name of a hit counts only as a word of its own, at any place in the decision
+#[test]
+fn question_names_an_exception_as_a_word() {
+    let r = hits_named(&["ci"]);
+    for text in [
+        "whether to follow the decision",
+        "whether to merge ci.yml",
+        "whether to merge ci-old, my_ci and a/ci",
+    ] {
+        let o = r.ask_merge(text);
+        assert_eq!(o.code, 2, "{text}: {}{}", o.stdout, o.stderr);
+        assert!(o.stderr.contains("- ci: "), "{text}: {}", o.stderr);
+    }
+    for text in [
+        "whether to merge the change of ci.",
+        "whether to merge `ci`",
+        "ciの変更を取り込むか",
+        "変更はci。取り込むか",
+        "変更はci.取り込むか",
+        "after the decision on ci.yml, whether to merge (ci)",
+    ] {
+        let o = r.ask_merge(text);
+        assert_eq!(o.code, 0, "{text}: {}{}", o.stdout, o.stderr);
+    }
+}
+
 /// The home settings repository is told by its path: a `settings.json` at the root that allows more is a hit there, and
 /// nothing in another repository
 #[test]
@@ -2804,20 +2901,7 @@ fn automerge_refuses_a_delegated_approval_for_an_exception() {
         r.gh_ready();
         let head = r.verify_integration();
         // the approval was given before the rule was there
-        let id = r.approve("merge");
-        r.s.db()
-            .execute(
-                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'banto', ?3, ?4)",
-                rusqlite::params![
-                    banto_cli::timefmt::now_ms(),
-                    JOB,
-                    names::APPROVE_EVENT,
-                    serde_json::json!({"op": "approve", "message": id, "job": JOB, "kinds": ["merge"],
-                        "via": "delegated", "head": head})
-                    .to_string()
-                ],
-            )
-            .unwrap();
+        r.approve_delegated(&head);
         r.push_ask_rule("*.txt");
         let o = r.bnt(&["automerge", "enable"]);
         o.fails(5);
@@ -2855,6 +2939,11 @@ fn land_draft_lists_the_exceptions_and_asks_for_the_approval() {
             "{}",
             o.stdout
         );
+        if hit {
+            // the decision passes the check of the names as the draft has it
+            let decide = o.stdout.lines().find_map(|l| l.strip_prefix("- Decide: "));
+            r.ask_merge(decide.unwrap()).ok();
+        }
     }
 }
 

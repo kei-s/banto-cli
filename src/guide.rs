@@ -732,6 +732,10 @@ pub fn lead_inputs(
         }
         _ => None,
     };
+    let delegated = l.read(|tx| match approval::approval(tx, job, "merge")? {
+        Some(a) => Ok(a.head(tx, job)?.delegated()),
+        None => Ok(false),
+    })?;
     let install = Install {
         merged,
         banto: banto_repo,
@@ -744,7 +748,7 @@ pub fn lead_inputs(
         ask: cfg.asks_id(ASK_DEPLOY),
         history,
         skip,
-        local: local_repo(env, cfg, &r),
+        local: local_repo(env, cfg, &r, delegated),
     };
     Ok((stopped, held, install))
 }
@@ -2501,8 +2505,8 @@ fn lead_next(
 }
 
 /// When the repo of a job with an integration branch (kind repo or machine, under git) has no remote, its integration
-/// head ([`Install::local`]).
-fn local_repo(env: &Env, cfg: &Config, r: &JobFull) -> Option<LocalRepo> {
+/// head ([`Install::local`]). `delegated`: the merge approval that is there was given by delegation.
+fn local_repo(env: &Env, cfg: &Config, r: &JobFull, delegated: bool) -> Option<LocalRepo> {
     let (Some(repo), Some(int)) = (r.repo.as_deref().map(Path::new), r.branch.as_deref()) else {
         return None;
     };
@@ -2516,7 +2520,7 @@ fn local_repo(env: &Env, cfg: &Config, r: &JobFull) -> Option<LocalRepo> {
     let ask = match int_head.as_deref() {
         // as `bnt merge --to-base` judges it
         Some(h) => {
-            let at = mergeask::At::Merge { delegated: false };
+            let at = mergeask::At::Merge { delegated };
             mergeask::judge(env, cfg, r, repo, h, at, || Visibility::Other)
         }
         None => MergeAsk::of_config(cfg),
@@ -2535,10 +2539,12 @@ fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) 
     let merged = flow::base_merged(conn, &r.name)?
         .filter(|(_, h)| head.is_some_and(|now| crate::ext::git::same_sha(h, now)));
     let line = format!("No remote: no PR, sync or automerge ({BIN} help merge, step 7)");
-    let mut n = match (
-        merged,
-        approval::approval(conn, &r.name, "merge")?.map(|a| a.id),
-    ) {
+    // a delegated approval does not pass a hit: bnt merge --to-base refuses it, so the user is asked
+    let approved = match approval::approval(conn, &r.name, "merge")? {
+        Some(a) if !local.ask.hits().is_empty() && a.head(conn, &r.name)?.delegated() => None,
+        a => a.map(|a| a.id),
+    };
+    let mut n = match (merged, approved) {
         (Some((m, _)), _) => Next::new(
             "base-merged",
             format!(
