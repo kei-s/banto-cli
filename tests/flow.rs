@@ -2524,6 +2524,340 @@ fn automerge_without_ask_turns_off_when_the_head_moved_to_an_unverified_one() {
     assert_eq!(ev["why"], "unverified-head", "{ev}");
 }
 
+// ---------------------------------------------------------------- the exceptions of a change
+
+const NO_MERGE_ASK: &str = "schema = 1\n[ask]\nremove = [\"main-merge\"]\n";
+const WORKFLOW: &str = ".github/workflows/ci.yml";
+/// The names of the hits as bnt gives them
+const HIT_WORKFLOW: &str = "permission .github/workflows/ci.yml";
+const HIT_MIGRATION: &str = "data loss db/1.sql";
+
+fn workflow(permission: &str) -> String {
+    format!(
+        "on: push\npermissions:\n  {permission}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: make\n"
+    )
+}
+
+impl Repo {
+    /// The merged task `wf`: a workflow that may do `permission`, where one with read rights was on main
+    fn workflow_task(&self, permission: &str) {
+        let repo = self.repo();
+        let path = repo.join(WORKFLOW);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, workflow("contents: read")).unwrap();
+        self.git(&repo, &["add", "."]);
+        self.git(&repo, &["commit", "-q", "-m", "workflow"]);
+        self.git(&repo, &["push", "-q", "origin", "main"]);
+        self.git(&repo, &["branch", "-f", INT, "main"]);
+        self.wt_file_task("wf", WORKFLOW, &workflow(permission));
+    }
+
+    /// A merged task that deletes a table in `db/1.sql`
+    fn migration_task(&self) {
+        self.wt_file_task("db", "db/1.sql", "DROP TABLE users;\n");
+    }
+
+    /// Someone else puts `bnt.toml` with an `[[ask]]` for `paths` on origin's main; the job's repository has not
+    /// fetched it
+    fn push_ask_rule(&self, paths: &str) {
+        let other = self.dir().join("other");
+        if !other.exists() {
+            self.git(&self.dir(), &["clone", "-q", "origin.git", "other"]);
+            set_git_ident(&self.s.dir, &path_with_git(), &other);
+        }
+        std::fs::write(
+            other.join("bnt.toml"),
+            format!("schema = 1\n[[ask]]\nname = \"stored data\"\nwhy = \"a wrong one loses data\"\npaths = [\"{paths}\"]\n"),
+        )
+        .unwrap();
+        self.git(&other, &["add", "."]);
+        self.git(&other, &["commit", "-q", "-m", "rule"]);
+        self.git(&other, &["push", "-q", "origin", "main"]);
+    }
+
+    /// The lead asks for the merge approval, with `text` in the decision
+    fn ask_merge(&self, text: &str) -> Out {
+        let body = asking_body("merge", false).replace("Decide: what", &format!("Decide: {text}"));
+        run(self.lead().args(["post", "question"]), Some(&body))
+    }
+
+    /// The user approves question `q` with the button
+    fn user_approves(&self, q: i64) {
+        self.s.approve_button(JOB);
+        run(
+            self.s.banto().env("PATH", path_with_git()).args([
+                "post",
+                "answer",
+                &q.to_string(),
+                "--approve",
+                "merge",
+            ]),
+            Some("go ahead"),
+        )
+        .ok();
+    }
+
+    fn disables(&self) -> usize {
+        self.gh_calls()
+            .iter()
+            .filter(|c| *c == "pr merge 7 --disable-auto")
+            .count()
+    }
+}
+
+/// With main-merge removed, a workflow that gains a write right is still asked about, on both ways to merge: enable
+/// names it and calls no merge, the question must name it too, and with the user's approval the same command goes on
+#[test]
+fn unasked_automerge_needs_the_user_for_a_workflow_with_more_rights() {
+    for serial in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        r.workflow_task("contents: write");
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        if serial {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+            set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        }
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        for want in [
+            HIT_WORKFLOW,
+            "can write contents",
+            "post question",
+            "- Approval: merge",
+        ] {
+            assert!(o.stderr.contains(want), "{want}: {}", o.stderr);
+        }
+        assert_no_merge_call(&r);
+        assert_eq!(r.job_col("pr_head"), None);
+
+        let o = r.ask_merge("whether to merge");
+        o.fails(2);
+        assert!(o.stderr.contains(HIT_WORKFLOW), "{}", o.stderr);
+        let q = r.ask_merge(&format!("whether to merge with {HIT_WORKFLOW}"));
+        r.user_approves(q.message_id());
+        r.bnt(&["automerge", "enable"]).ok();
+        let auto = if serial { "" } else { "--auto " };
+        assert!(
+            r.gh_calls().contains(&format!(
+                "pr merge 7 {auto}--match-head-commit {head} --squash"
+            )),
+            "{:?}",
+            r.gh_calls()
+        );
+    }
+}
+
+/// The right to write issues is not asked about in the user's own private repository (the answer of gh api), and is
+/// where GitHub does not say so
+#[test]
+fn unasked_automerge_knows_a_private_repository_from_the_repo_answer() {
+    let api = |more: &str| {
+        format!(
+            r#"{{"allow_auto_merge":true,"allow_squash_merge":true,"private":true,"permissions":{{"admin":true}}{more}}}"#
+        )
+    };
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.workflow_task("issues: write");
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.gh_file("api_repos_o_r.json", &api(""));
+    r.bnt(&["automerge", "enable"]).fails(5);
+    r.gh_file("api_repos_o_r.json", &api(r#","owner":{"type":"User"}"#));
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}
+
+/// An [[ask]] of the default branch: the merge reads the version origin has now. One that does not match lets the change
+/// through with no approval. One that matches refuses, and turns off the auto-merge that is on. When origin cannot be
+/// fetched, the version fetched before counts, with a warning
+#[test]
+fn unasked_automerge_needs_the_user_for_an_ask_of_the_default_branch() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.push_ask_rule("db/**");
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+
+    r.push_ask_rule("*.txt");
+    let refused = || {
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        for want in ["stored data", "a wrong one loses data", "t1.txt"] {
+            assert!(o.stderr.contains(want), "{want}: {}", o.stderr);
+        }
+        assert_eq!(r.enables(&head), 1);
+        assert_eq!(r.disables(), 1);
+        assert_eq!(r.job_col("pr_head"), None);
+        o
+    };
+    refused();
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "disable", "{ev}");
+    assert_eq!(ev["why"], "exception", "{ev}");
+
+    std::fs::rename(r.dir().join("origin.git"), r.dir().join("gone.git")).unwrap();
+    let o = refused();
+    assert!(
+        o.stderr.contains("Warning: cannot fetch origin/main"),
+        "{}",
+        o.stderr
+    );
+}
+
+/// A change of bnt.toml that does more than add an [[ask]], and a bnt.toml of the default branch that no version of
+/// which can be read, need the user
+#[test]
+fn unasked_automerge_needs_the_user_for_bnt_toml() {
+    for broken_on_main in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        let want = if broken_on_main {
+            r.with_pr();
+            r.push_ask_rule("\"");
+            "unreadable bnt.toml"
+        } else {
+            r.wt_file_task("rules", "bnt.toml", "schema = 1\n");
+            r.with_pr();
+            "bnt.toml: bnt.toml is placed for the first time"
+        };
+        r.gh_ready();
+        r.verify_integration();
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(o.stderr.contains(want), "{}", o.stderr);
+        assert_no_merge_call(&r);
+    }
+}
+
+/// merge --to-base with a hit: refused without the user's approval, and bnt next asks in the final instead of giving the
+/// merge. With the approval it goes in
+#[test]
+fn unasked_merge_to_base_needs_the_user_for_an_exception() {
+    let r = Repo::local();
+    r.s.write_config(NO_MERGE_ASK);
+    r.migration_task();
+    r.verify_integration();
+    let before = r.base_head();
+    let o = r.bnt(&["merge", "--to-base"]);
+    o.fails(5);
+    assert!(o.stderr.contains(HIT_MIGRATION), "{}", o.stderr);
+    assert_eq!(r.base_head(), before);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+    assert!(n.stdout.contains(HIT_MIGRATION), "{}", n.stdout);
+
+    let q = r.ask_merge(&format!("whether to merge with {HIT_MIGRATION}"));
+    r.user_approves(q.message_id());
+    r.bnt(&["merge", "--to-base"]).ok();
+    assert_ne!(r.base_head(), before);
+}
+
+/// The home settings repository is told by its path: a `settings.json` at the root that allows more is a hit there, and
+/// nothing in another repository
+#[test]
+fn unasked_merge_to_base_knows_the_home_settings_repository() {
+    for home in [false, true] {
+        let r = Repo::local();
+        r.s.write_config(NO_MERGE_ASK);
+        if home {
+            std::os::unix::fs::symlink(r.repo(), r.dir().join(".claude")).unwrap();
+        }
+        r.wt_file_task(
+            "t1",
+            "settings.json",
+            r#"{"permissions": {"allow": ["Bash(curl:*)"]}}"#,
+        );
+        r.verify_integration();
+        let o = r.bnt(&["merge", "--to-base"]);
+        if home {
+            o.fails(5);
+            assert!(
+                o.stderr.contains("permission settings.json"),
+                "{}",
+                o.stderr
+            );
+        } else {
+            o.ok();
+        }
+    }
+}
+
+/// A delegated approval does not pass a merge with a hit, with or without the ask of the config: enable refuses, and
+/// bnt next asks for the final again
+#[test]
+fn automerge_refuses_a_delegated_approval_for_an_exception() {
+    for config in ["", NO_MERGE_ASK] {
+        let r = Repo::new();
+        r.s.write_config(config);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        // the approval was given before the rule was there
+        let id = r.approve("merge");
+        r.s.db()
+            .execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'banto', ?3, ?4)",
+                rusqlite::params![
+                    banto_cli::timefmt::now_ms(),
+                    JOB,
+                    names::APPROVE_EVENT,
+                    serde_json::json!({"op": "approve", "message": id, "job": JOB, "kinds": ["merge"],
+                        "via": "delegated", "head": head})
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        r.push_ask_rule("*.txt");
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(o.stderr.contains("stored data"), "{}", o.stderr);
+        assert!(o.stderr.contains("delegated"), "{}", o.stderr);
+        assert_no_merge_call(&r);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+    }
+}
+
+/// With main-merge removed, the final draft of land lists the hits and asks for the approval; without a hit it asks for
+/// none
+#[test]
+fn land_draft_lists_the_exceptions_and_asks_for_the_approval() {
+    for hit in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        if hit {
+            r.migration_task();
+        }
+        r.with_pr();
+        read_all(&r);
+        let o = run(&mut land(&r, &["--timeout", "90"]), None);
+        o.ok();
+        let approval = if hit { "merge" } else { "none" };
+        assert!(
+            o.stdout.contains(&format!("- Approval: {approval}\n")),
+            "{}",
+            o.stdout
+        );
+        assert_eq!(
+            o.stdout.contains(&format!("- {HIT_MIGRATION}: ")),
+            hit,
+            "{}",
+            o.stdout
+        );
+    }
+}
+
 // ---------------------------------------------------------------- the checks right before a merge
 
 impl Repo {

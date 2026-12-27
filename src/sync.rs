@@ -36,6 +36,7 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
 use crate::flow::{self, Enabled, short};
 use crate::ledger::Ledger;
+use crate::mergeask;
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull};
 use crate::verify;
@@ -295,15 +296,35 @@ fn reenable(
 ) -> Res<AutoSync> {
     let job = r.name.as_str();
     let was = l.read(|tx| flow::pr_head(tx, job))?;
-    let needs = Config::load(env).asks_id(flow::ASK_MERGE);
-    let merge = l.read(|tx| crate::approval::approval(tx, job, "merge"))?;
-    // the head the approval is bound to (for a delegated approval, the head kept in the approval's events; the same
-    // carry as for buttons). Read as bound only when the config needs the approval; otherwise the pushed head, which
-    // the carry events keep as `from`
-    let bound = match &merge {
-        Some(a) if needs => Some(l.read(|tx| a.head(tx, job))?),
-        _ => None,
+    let cfg = Config::load(env);
+    let (merge, head_of_approval, known) = l.read(|tx| {
+        let m = crate::approval::approval(tx, job, "merge")?;
+        let h = m.as_ref().map(|a| a.head(tx, job)).transpose()?;
+        Ok((m, h, flow::known_visibility(tx, job)?))
+    })?;
+    let at = mergeask::At::Merge {
+        delegated: head_of_approval
+            .as_ref()
+            .is_some_and(crate::approval::Head::delegated),
     };
+    let ask = mergeask::judge(env, &cfg, r, iwt, head, at, || known);
+    let needs = ask.needed();
+    let again = format!("{BIN} automerge enable");
+    let pushed_off = format!(
+        "\nPushed head {}; auto-merge was disabled before the push and stays off",
+        short(head)
+    );
+    if merge.is_none()
+        && let Some(mut f) = ask.refusal("enabling auto-merge", &again)
+    {
+        auto_off(l, job, n, mergeask::WHY)?;
+        f.msg.push_str(&pushed_off);
+        return Err(f);
+    }
+    // the head the approval is bound to (for a delegated approval, the head kept in the approval's events; the same
+    // carry as for buttons). Read as bound only when the merge needs the approval; otherwise the pushed head, which
+    // the carry events keep as `from`
+    let bound = head_of_approval.filter(|_| needs);
     let approved = match (&merge, &bound) {
         (_, Some(b)) => b.sha().map(str::to_string),
         (Some(a), None) => l.read(|tx| a.pushed(tx, job))?,
@@ -322,6 +343,10 @@ fn reenable(
             (Some(ap), None) => Err(format!(
                 "no PR head pushed before the approval (message {ap}) in the ledger"
             )),
+            // only the user approves an exception
+            (Some(ap), Some(_)) if delegated && !ask.hits().is_empty() => {
+                Err(ask.delegated_why(ap).unwrap_or_default())
+            }
             (Some(_), Some(a)) if same_sha(a, head) => Ok(None),
             (Some(_), Some(a)) => {
                 carry_approval(l, env, r, iwt, base, a, head, delegated).map(Some)
@@ -347,13 +372,9 @@ fn reenable(
         Err(why) => return refuse(l, why),
     };
     // the approval stands: bnt automerge enable carries it once the checks pass
-    let again = format!("{BIN} automerge enable");
     if let Err(mut f) = flow::merge_checks(l, env, r, iwt, head, &again) {
         auto_off(l, job, n, flow::checks_why(&f))?;
-        f.msg.push_str(&format!(
-            "\nPushed head {}; auto-merge was disabled before the push and stays off",
-            short(head)
-        ));
+        f.msg.push_str(&pushed_off);
         return Err(f);
     }
     let method = match l.read(|tx| flow::automerge_method(tx, job))? {

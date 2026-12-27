@@ -10,11 +10,13 @@
 //! 4. The integration diff (base…the integration head) does not touch the approval core: [`CORE_PATHS`] and the
 //!    `core` of the element that passed. The repo of [`CORE_PATHS`] is told by its content, not its owner: the
 //!    `[package] name` of the root Cargo.toml, else the folder name ([`repo_id`])
+//! 5. For merge, the change hits no exception ([`crate::mergeask`]): only the user approves one
 //!
 //! Any miss fails with exit 5. For a merge passed by delegation, the head kept in the approval's events is the head at
 //! approval time; `automerge enable` and the re-entry of sync carry it to the current head the same way as a button
 //! approval (`sync::carry`, chain and diff). After a carry, the range, the expiry and the approval core are checked
-//! again ([`recheck_carried`]). `merge --to-base` passes only at the kept head ([`bound_head`]).
+//! again ([`recheck_carried`]); the merge commands look for exceptions themselves, carried or not. `merge --to-base`
+//! passes only at the kept head ([`bound_head`]).
 //! It guards only against an LLM's mistakes; no stop is added for paths that only a deliberate act could take.
 
 use std::path::{Path, PathBuf};
@@ -23,8 +25,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::config::Config;
 use crate::decisions::Decision;
+use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::ledger::Ledger;
+use crate::mergeask::MergeAsk;
 use crate::message::MessageRow;
 use crate::names::{self, BIN};
 use crate::records::JobFull;
@@ -81,6 +85,12 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/configview/**",
         "src/approval.rs",
         "src/approval/**",
+        "src/mergeask.rs",
+        "src/mergeask/**",
+        "src/exceptions.rs",
+        "src/exceptions/**",
+        "src/repofile.rs",
+        "src/repofile/**",
         "src/apprnotice.rs",
         "src/apprnotice/**",
         "src/apprledger.rs",
@@ -318,6 +328,25 @@ pub struct Input {
     pub repo: Option<PathBuf>,
     /// the integration diff (the reason when it cannot be read)
     pub changed: Result<Vec<String>, String>,
+    /// the exceptions that the change hits ([`Input::look_for_exceptions`])
+    pub ask: MergeAsk,
+}
+
+impl Input {
+    /// Finds the exceptions that the change hits, when `kinds` has merge.
+    pub fn look_for_exceptions(
+        &mut self,
+        l: &mut Ledger,
+        env: &Env,
+        cfg: &Config,
+        r: &JobFull,
+        kinds: &[&str],
+    ) -> Res<()> {
+        if kinds.contains(&"merge") {
+            self.ask = crate::mergeask::look(l, env, cfg, r)?;
+        }
+        Ok(())
+    }
 }
 
 /// A refusal of delegation. `ask_fix` is how to ask the user ([`crate::config::Config::ask_user_fix`]; follows
@@ -337,8 +366,8 @@ pub fn no_match_fail(job: &str, kinds: &str, e: &NoMatch, ask_fix: &str) -> Fail
     )
 }
 
-/// Checks 2 to 4 (the needed approval, after a conflict, the approval core). [`crate::message::post_answer`] calls it
-/// before posting.
+/// Checks 2 to 5 (the needed approval, after a conflict, the approval core, the exceptions).
+/// [`crate::message::post_answer`] calls it before posting.
 pub fn check_answer(
     conn: &Connection,
     job: &str,
@@ -383,6 +412,16 @@ pub fn check_answer(
             format!(
                 "paths not passed by delegation: {}. Ask the user",
                 hits.join(", ")
+            ),
+            ask_fix,
+        ));
+    }
+    // a merge that hits an exception needs the user, as the approval core does
+    if !input.ask.hits().is_empty() {
+        return Err(refuse(
+            format!(
+                "the change hits exceptions not passed by delegation: {}. Ask the user",
+                input.ask.names()
             ),
             ask_fix,
         ));
@@ -530,6 +569,7 @@ pub fn gather(cfg: &Config, r: &JobFull, name: String) -> Input {
         core,
         repo: r.repo.as_deref().map(PathBuf::from),
         changed,
+        ask: MergeAsk::default(),
     }
 }
 
@@ -537,7 +577,13 @@ pub fn gather(cfg: &Config, r: &JobFull, name: String) -> Input {
 /// message has an "Approval", all of them fit one element ([`matches`]) and [`check_answer`] (the needed approval, after
 /// a conflict, the approval core) passes too; that is, only when answering with `--via delegated` now would pass. None
 /// when it cannot be read or it misses.
-pub fn offer_line(l: &mut Ledger, cfg: &Config, m: &MessageRow, today: &str) -> Option<String> {
+pub fn offer_line(
+    l: &mut Ledger,
+    env: &Env,
+    cfg: &Config,
+    m: &MessageRow,
+    today: &str,
+) -> Option<String> {
     if cfg.delegates().is_empty() {
         return None;
     }
@@ -571,7 +617,8 @@ pub fn offer_line(l: &mut Ledger, cfg: &Config, m: &MessageRow, today: &str) -> 
         .find(|d| d.name == name)?
         .until
         .clone();
-    let input = gather(cfg, &r, name);
+    let mut input = gather(cfg, &r, name);
+    input.look_for_exceptions(l, env, cfg, &r, &kinds).ok()?;
     // only whether it passes (the fix of a refusal is not shown)
     l.read(|tx| check_answer(tx, &r.name, m.id, &pts, &kinds, &input, ""))
         .ok()?;

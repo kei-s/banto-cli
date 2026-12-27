@@ -4,7 +4,8 @@
 //!   transactions
 //! - gh is `BANTO_GH_BIN` (the fake in tests), else `gh` on PATH. hc is `BANTO_HC_BIN` ([`crate::hc::hc_path`])
 //! - An operation still on the always-ask list (`src/config.rs`) is refused (exit 5) without the banto's typed approval
-//!   (`post answer <ID> --approve …`) in the ledger
+//!   (`post answer <ID> --approve …`) in the ledger. A merge also needs it when the change hits an exception
+//!   ([`crate::mergeask`])
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,11 +18,13 @@ use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
+use crate::exceptions::Visibility;
 use crate::ext::gh::{FEEDBACK_KINDS, PrState, PrView, gh_bin, gh_json, gh_ok, pr_view};
-use crate::ext::git::{branch_head, git, git_ok, is_ancestor, is_git, same_sha};
+use crate::ext::git::{branch_head, git, git_ok, is_ancestor, is_git, rev, same_sha};
 use crate::ext::proc::{gh_timeout, run_ext};
 use crate::launch;
 use crate::ledger::Ledger;
+use crate::mergeask;
 use crate::message;
 use crate::names::{self, BIN};
 use crate::records::{self, JobFull, TaskRow};
@@ -657,7 +660,7 @@ fn integration_verified_at(conn: &Connection, job: &str, head: &str) -> Res<Opti
 
 /// `bnt merge --to-base` (lead): for a job in a repo without a remote, `git merge --no-ff` of the integration branch into
 /// the base. The gates in order: the integration branch exists, there is no remote, the integration verify passed at the
-/// current integration head, the merge approval (when main-merge is on the always-ask list, an answer with
+/// current integration head, the merge approval (when [`mergeask::judge`] says so, an answer with
 /// `--approve merge` that came after that verify), a work tree that has the base open without uncommitted changes, and
 /// [`merge_checks`].
 /// The work tree is not switched (it runs as `git -C <the work tree that has the base open>`).
@@ -732,7 +735,23 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
     }
     // the integration verify (the one that passed at the current integration head). Without the approval it is the only
     // gate, so a run with uncommitted changes or a timeout is no pass then
-    let needs = Config::load(env).asks_id(ASK_MERGE);
+    let cfg = Config::load(env);
+    let merge = l.read(|tx| crate::approval::approval(tx, &job, "merge"))?;
+    let delegated = match &merge {
+        Some(a) => l.read(|tx| a.head(tx, &job))?.delegated(),
+        None => false,
+    };
+    // no gh here, so the repo does not count as private
+    let ask = mergeask::judge(
+        env,
+        &cfg,
+        &r,
+        &repo,
+        &head,
+        mergeask::At::Merge { delegated },
+        || Visibility::Other,
+    );
+    let needs = ask.needed();
     let passed = l.read(|tx| {
         if !needs && !crate::sync::verified_at(tx, &job, &head)? {
             return Ok(None);
@@ -751,13 +770,22 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             ),
         ));
     };
-    let approval = l
-        .read(|tx| crate::approval::approval(tx, &job, "merge"))?
-        .map(|a| a.id);
+    let approval = merge.map(|a| a.id);
     if needs {
+        let what = "merging into base";
+        let again = format!("{BIN} merge --to-base");
         let Some(ap) = approval else {
-            return Err(approval_fail("merge", ASK_MERGE, "merging into base"));
+            return Err(ask
+                .refusal(what, &again)
+                .unwrap_or_else(|| approval_fail("merge", ASK_MERGE, what)));
         };
+        if delegated && let Some(why) = ask.delegated_why(ap) {
+            return Err(Fail::new(
+                Code::Guard,
+                format!("{why}Not merging into base"),
+                ask.delegated_fix(&again),
+            ));
+        }
         let ap_at: i64 = l.read(|tx| {
             Ok(tx.query_row(
                 "SELECT created_at FROM messages WHERE id=?1",
@@ -778,8 +806,9 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
                     short(&head)
                 ),
                 format!(
-                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} (ask with buttons)",
-                    short(&head)
+                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} (ask with buttons){}",
+                    short(&head),
+                    ask.name_note()
                 ),
             ));
         }
@@ -789,8 +818,9 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
                 Code::Guard,
                 format!("{why}. Not merging into base"),
                 format!(
-                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} (ask with buttons)",
-                    short(&head)
+                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} (ask with buttons){}",
+                    short(&head),
+                    ask.name_note()
                 ),
             ));
         }
@@ -802,8 +832,9 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
                     short(&head)
                 ),
                 format!(
-                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} ({BIN} merge --to-base after the --approve merge answer comes)",
-                    short(&head)
+                    "with {BIN} post question (or final), ask again for merge approval at the current integration head {} ({BIN} merge --to-base after the --approve merge answer comes){}",
+                    short(&head),
+                    ask.name_note()
                 ),
             ));
         }
@@ -2304,6 +2335,7 @@ pub const MERGEABLE_NOW: &[&str] = &["CLEAN", "HAS_HOOKS", "UNSTABLE"];
 pub struct Probe {
     pub pc: Precheck,
     pub way: Way,
+    pub visibility: Visibility,
     /// one line with what it saw and the path it chose
     pub line: String,
 }
@@ -2378,8 +2410,47 @@ pub fn probe(gh: &Path, cwd: &Path, base: &str, method: Option<&str>) -> Res<Pro
     Ok(Probe {
         pc: Precheck { repo, method, how },
         way,
+        visibility: visibility_of(&rv),
         line,
     })
+}
+
+/// Who can see and write the repo, from the answer of `gh api repos/<owner>/<repo>`: private, and owned by the gh user (in
+/// a repo of a person, only the owner has the admin right). Anything missing counts as not private.
+fn visibility_of(repo: &Value) -> Visibility {
+    let is = |p: &str| repo.pointer(p).and_then(Value::as_bool) == Some(true);
+    let person = repo.pointer("/owner/type").and_then(Value::as_str) == Some("User");
+    if is("/private") && person && is("/permissions/admin") {
+        Visibility::OwnPrivate
+    } else {
+        Visibility::Other
+    }
+}
+
+/// [`Probe::visibility`] as the last `bnt automerge enable` read it when the approval hung on it ([`own_private_mark`]),
+/// for the places that do not ask GitHub about the repo.
+pub fn known_visibility(conn: &Connection, job: &str) -> Res<Visibility> {
+    let private: Option<bool> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.own_private') FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.op')='enable' ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(if private == Some(true) {
+        Visibility::OwnPrivate
+    } else {
+        Visibility::Other
+    })
+}
+
+/// Writes in the data of an enable event that the repo is the user's own private one ([`known_visibility`]).
+fn own_private_mark(data: &mut Value, own_private: bool) {
+    if own_private {
+        data["own_private"] = json!(true);
+    }
 }
 
 /// The check before (allow_auto_merge, exactly one method). exit 5 when it is not the auto-merge path (only places that
@@ -2930,7 +3001,7 @@ fn ask_merge_again() -> String {
     )
 }
 
-/// The refusal of `bnt automerge enable` when the config needs no approval and the integration verify has not passed at
+/// The refusal of `bnt automerge enable` when the merge needs no approval and the integration verify has not passed at
 /// the PR head. `bnt verify --integration` checks the integration head, so it helps only when the PR is at that head.
 /// `auto` says what became of auto-merge.
 fn unverified_head(r: &JobFull, n: u64, head: &str, auto: &str) -> Fail {
@@ -2999,7 +3070,7 @@ fn lead_decision_bodies(conn: &Connection, job: &str) -> Res<Vec<String>> {
 }
 
 /// The look of `bnt automerge enable` before another try: why it must stop, if it must. `approval` is the merge approval
-/// it rests on (None when the config needs none), `was_on` whether auto-merge was on when the command began. The ledger
+/// it rests on (None when the merge needs none), `was_on` whether auto-merge was on when the command began. The ledger
 /// is read last, right before the try.
 #[allow(clippy::too_many_arguments)]
 fn enable_stopped(
@@ -3077,7 +3148,8 @@ pub fn automerge_enable(
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
-    let needs = Config::load(env).asks_id(ASK_MERGE);
+    let cfg = Config::load(env);
+    let by_config = cfg.asks_id(ASK_MERGE);
     let (merge, was) = l.read(|tx| {
         Ok((
             crate::approval::approval(tx, &job, "merge")?,
@@ -3086,7 +3158,7 @@ pub fn automerge_enable(
     })?;
     let was_on = was.is_some();
     let approval = merge.as_ref().map(|a| a.id);
-    if needs && approval.is_none() {
+    if by_config && approval.is_none() {
         return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
     }
     let iwt = integration_wt(&l.root, &r, false)?;
@@ -3107,7 +3179,7 @@ pub fn automerge_enable(
         return Err(not_open(n, &state));
     }
     // match the approved head (the head pushed by the last pr create before the approval message) with the current PR head.
-    // When they differ, do not turn it on (turn it off when on) and ask again. When the config needs no approval, turn it
+    // When they differ, do not turn it on (turn it off when on) and ask again. When the merge needs no approval, turn it
     // on at the current head, and only where the integration verify passed at it (turn it off when it is on at another
     // head: nothing allowed this one)
     let off = |l: &mut Ledger, why: &str| {
@@ -3120,7 +3192,44 @@ pub fn automerge_enable(
             &json!({"op": "disable", "via": "enable", "why": why, "head": head, "pr": n}),
         )
     };
-    if !needs && !l.read(|tx| crate::sync::verified_at(tx, &job, &head))? {
+    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    let bound = match &merge {
+        Some(a) => Some(l.read(|tx| a.head(tx, &job))?),
+        None => None,
+    };
+    let delegated = bound.as_ref().is_some_and(crate::approval::Head::delegated);
+    let verified = by_config || l.read(|tx| crate::sync::verified_at(tx, &job, &head))?;
+    let mut probed: Option<Probe> = None;
+    // a head that is not in the local repo cannot be judged, and nothing verified it either: refused below
+    let ask = if verified || rev(&iwt, &head)?.is_some() {
+        mergeask::judge(
+            env,
+            &cfg,
+            &r,
+            &iwt,
+            &head,
+            mergeask::At::Merge { delegated },
+            || {
+                // a failure here comes again at the probe below
+                probed = probe(&gh, &iwt, base, method).ok();
+                probed.as_ref().map_or(Visibility::Other, |p| p.visibility)
+            },
+        )
+    } else {
+        mergeask::MergeAsk::of_config(&cfg)
+    };
+    let needs = ask.needed();
+    let again = format!("{BIN} automerge enable");
+    if approval.is_none()
+        && let Some(mut f) = ask.refusal("enabling auto-merge", &again)
+    {
+        if was_on {
+            off(l, mergeask::WHY)?;
+            f.msg.push_str("\nAuto-merge was disabled");
+        }
+        return Err(f);
+    }
+    if !needs && !verified {
         let auto = match was.as_deref() {
             None => "is not enabled",
             Some(h) if same_sha(h, &head) => "was already on and is left as it is",
@@ -3131,24 +3240,26 @@ pub fn automerge_enable(
         };
         return Err(unverified_head(&r, n, &head, auto));
     }
-    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let mut carried: Option<crate::sync::Carry> = None;
     let mut carried_delegated = false;
-    if let Some(a) = merge.as_ref().filter(|_| needs) {
-        let ap = a.id;
+    if let Some((ap, bound)) = approval.zip(bound).filter(|_| needs) {
         // for a delegated approval the head kept in the approval's events is the approved head, with the same carry as for
         // buttons (chain, diff). After a carry, the range, the expiry and the approval core of the delegation are checked again
-        let bound = l.read(|tx| a.head(tx, &job))?;
         let approved = bound.sha().map(str::to_string);
-        let mut ok = approved.as_deref().is_some_and(|h| same_sha(h, &head));
+        // only the user approves an exception, at the approved head and after a carry alike
+        let excepted = delegated.then(|| ask.delegated_why(ap)).flatten();
+        let mut ok = excepted.is_none() && approved.as_deref().is_some_and(|h| same_sha(h, &head));
         // a head changed only by sync's take-ins, or one whose PR changed lines equal those at approval, carries the earlier
         // approval (checked with git)
         let mut why_not: Option<String> = None;
-        if !ok && let Some(a) = approved.as_deref() {
-            match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, bound.delegated()) {
+        if !ok
+            && excepted.is_none()
+            && let Some(a) = approved.as_deref()
+        {
+            match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, delegated) {
                 Ok(c) => {
                     carried = Some(c);
-                    carried_delegated = bound.delegated();
+                    carried_delegated = delegated;
                     ok = true;
                 }
                 Err(w) => why_not = Some(w),
@@ -3165,12 +3276,25 @@ pub fn automerge_enable(
                     tx,
                     &job,
                     None,
-                    &json!({"op": "refuse", "why": "head-changed", "approve": ap,
-                           "approved": approved, "head": head, "disabled": was.is_some(),
+                    &json!({"op": "refuse",
+                           "why": if excepted.is_some() { mergeask::WHY } else { "head-changed" },
+                           "approve": ap, "approved": approved, "head": head, "disabled": was.is_some(),
                            "carry": why_not}),
                 )?;
                 Ok(())
             })?;
+            let auto = if was.is_some() {
+                "was disabled"
+            } else {
+                "is not enabled"
+            };
+            if let Some(why) = excepted {
+                return Err(Fail::new(
+                    Code::Guard,
+                    format!("{why}Auto-merge {auto}"),
+                    ask.delegated_fix(&again),
+                ));
+            }
             let what = match &approved {
                 Some(h) => format!(
                     "the head {} of PR {n} differs from the approved head {}, and it cannot be confirmed as only {BIN} sync merge-ins or as the same PR changed lines ({})",
@@ -3178,7 +3302,7 @@ pub fn automerge_enable(
                     short(h),
                     why_not.as_deref().unwrap_or("?")
                 ),
-                None if bound.delegated() => {
+                None if delegated => {
                     format!("the delegated approval (message {ap}) has no head")
                 }
                 None => format!(
@@ -3187,23 +3311,17 @@ pub fn automerge_enable(
             };
             return Err(Fail::new(
                 Code::Guard,
+                format!("{what}. Auto-merge {auto}"),
                 format!(
-                    "{what}. Auto-merge {}",
-                    if was.is_some() {
-                        "was disabled"
-                    } else {
-                        "is not enabled"
-                    }
-                ),
-                format!(
-                    "with {BIN} post question, ask the banto again for merge approval at the current head {} ({BIN} automerge enable after the --approve merge answer comes)",
-                    short(&head)
+                    "with {BIN} post question, ask the banto again for merge approval at the current head {} ({BIN} automerge enable after the --approve merge answer comes){}",
+                    short(&head),
+                    ask.name_note()
                 ),
             ));
         }
     }
     // the merge waits, so an auto-merge that is on goes off; the approval stays valid
-    if let Err(mut f) = merge_checks(l, env, &r, &iwt, &head, &format!("{BIN} automerge enable")) {
+    if let Err(mut f) = merge_checks(l, env, &r, &iwt, &head, &again) {
         if was_on {
             off(l, checks_why(&f))?;
             f.msg.push_str("\nAuto-merge was disabled");
@@ -3212,7 +3330,12 @@ pub fn automerge_enable(
     }
     // decide the path by whether the repo allows auto-merge (serial otherwise). Being behind is no reason to refuse:
     // GitHub's own rules decide, and a wait returns BEHIND when GitHub shows it
-    let pb = probe(&gh, &iwt, base, method)?;
+    let pb = match probed {
+        Some(p) => p,
+        None => probe(&gh, &iwt, base, method)?,
+    };
+    // kept only where it can matter again: with the ask of the config, nobody reads it
+    let own_private = !by_config && pb.visibility == Visibility::OwnPrivate;
     if pb.way == Way::Serial {
         return serial_merge(
             l,
@@ -3223,6 +3346,7 @@ pub fn automerge_enable(
             &head,
             approval,
             pb,
+            own_private,
             carried.as_ref(),
             base,
         );
@@ -3264,14 +3388,11 @@ pub fn automerge_enable(
         }
         Enabled::Stopped(why) => return Err(why),
     };
+    let mut data = json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
+                   "carried": carried.as_ref().map(crate::sync::Carry::json), "retries": retries});
+    own_private_mark(&mut data, own_private);
     l.write(|tx| {
-        put_pr_head(
-            tx,
-            &job,
-            Some(&head),
-            &json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
-                   "carried": carried.as_ref().map(crate::sync::Carry::json), "retries": retries}),
-        )?;
+        put_pr_head(tx, &job, Some(&head), &data)?;
         Ok(())
     })?;
     if let Some(f) = despite {
@@ -3311,6 +3432,7 @@ fn serial_merge(
     head: &str,
     approval: Option<i64>,
     pb: Probe,
+    own_private: bool,
     carried: Option<&crate::sync::Carry>,
     base: &str,
 ) -> Res<AutoOut> {
@@ -3333,15 +3455,12 @@ fn serial_merge(
     let v = read(l)?;
     let ready = v.change_in(&Watch::Serial) == Some(PrChange::Ready);
     let method = pb.pc.method.clone();
-    l.write(|tx| {
-        put_pr_head(
-            tx,
-            job,
-            Some(head),
-            &json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
+    let mut data = json!({"op": "enable", "mode": SERIAL, "approve": approval, "head": head, "method": method,
                    "how": pb.pc.how, "pr": n, "ready": ready,
-                   "carried": carried.map(crate::sync::Carry::json)}),
-        )?;
+                   "carried": carried.map(crate::sync::Carry::json)});
+    own_private_mark(&mut data, own_private);
+    l.write(|tx| {
+        put_pr_head(tx, job, Some(head), &data)?;
         Ok(())
     })?;
     if let Some(c) = carried {

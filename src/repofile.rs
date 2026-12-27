@@ -2,7 +2,7 @@
 //! the exceptions that this repository adds (docs/reference/repo-file.md).
 //!
 //! - What counts is the version of the default branch ([`on_default_branch`]), never the one of the change: a change
-//!   cannot loosen the rules it is judged by. Nothing is fetched here
+//!   cannot loosen the rules it is judged by. Nothing is fetched here ([`crate::mergeask`] does it before a merge)
 //! - The change's own version is only checked for faults ([`integration_run`]) and compared with the one it started from
 //!   ([`own_change`])
 

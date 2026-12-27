@@ -20,9 +20,11 @@ use crate::ctx::{full_only, open_ctx};
 use crate::deliver;
 use crate::env::Env;
 use crate::error::{Fail, Res};
+use crate::exceptions::Visibility;
 use crate::flow;
 use crate::hc::{self, Peer};
 use crate::launch;
+use crate::mergeask::{self, MergeAsk};
 use crate::message::{self, MessageKind};
 use crate::names::{self, BIN};
 use crate::queue;
@@ -307,7 +309,7 @@ worker: {BIN} next gives the steps. {BIN} report is the only delivery; after a r
    If not, create it first, then ask the rest (merge, hold, discard) in final
 3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file and stops before the PR without them).
    Write the title and body to the target repository's rules (its AGENTS.md, CLAUDE.md, CONTRIBUTING.md), not a form of your own
-4. After the merge approval (a --approve merge answer if main-merge is in the list), {BIN} {land} runs {BIN} automerge enable
+4. After the merge approval (a --approve merge answer if main-merge is in the list or the change hits an exception: the final draft lists them), {BIN} {land} runs {BIN} automerge enable
    (to choose the method: {BIN} automerge enable --method merge|squash|rebase).
    Enable it even if another job in the same repo is in auto-merge (GitHub's branch rules keep the order).
    To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
@@ -742,8 +744,7 @@ pub fn lead_inputs(
         ask: cfg.asks_id(ASK_DEPLOY),
         history,
         skip,
-        local: local_repo(&r),
-        ask_merge: cfg.asks_id(flow::ASK_MERGE),
+        local: local_repo(env, cfg, &r),
     };
     Ok((stopped, held, install))
 }
@@ -803,8 +804,6 @@ pub struct Install {
     /// the repo of a job with an integration branch has no remote (for example ~/.claude); instead of a PR it goes into the
     /// base with `bnt merge --to-base`
     pub local: Option<LocalRepo>,
-    /// main-merge is on the always-ask list
-    pub ask_merge: bool,
 }
 
 /// Why a merged version of the bnt repo needs no install though history has no ok line for it.
@@ -822,6 +821,8 @@ pub enum InstallSkip {
 pub struct LocalRepo {
     /// the current head of the integration branch (None when none)
     pub int_head: Option<String>,
+    /// whether the merge of that head needs the user's approval
+    pub ask: MergeAsk,
 }
 
 /// The current production version (`bnt self install` reads it the same way for its ancestor check).
@@ -2501,7 +2502,7 @@ fn lead_next(
 
 /// When the repo of a job with an integration branch (kind repo or machine, under git) has no remote, its integration
 /// head ([`Install::local`]).
-fn local_repo(r: &JobFull) -> Option<LocalRepo> {
+fn local_repo(env: &Env, cfg: &Config, r: &JobFull) -> Option<LocalRepo> {
     let (Some(repo), Some(int)) = (r.repo.as_deref().map(Path::new), r.branch.as_deref()) else {
         return None;
     };
@@ -2511,22 +2512,23 @@ fn local_repo(r: &JobFull) -> Option<LocalRepo> {
     {
         return None;
     }
-    Some(LocalRepo {
-        int_head: crate::ext::git::branch_head(repo, int).ok().flatten(),
-    })
+    let int_head = crate::ext::git::branch_head(repo, int).ok().flatten();
+    let ask = match int_head.as_deref() {
+        // as `bnt merge --to-base` judges it
+        Some(h) => {
+            let at = mergeask::At::Merge { delegated: false };
+            mergeask::judge(env, cfg, r, repo, h, at, || Visibility::Other)
+        }
+        None => MergeAsk::of_config(cfg),
+    };
+    Some(LocalRepo { int_head, ask })
 }
 
 /// The step after everything was merged in a repo without a remote (`bnt merge --to-base` instead of a PR). After it went
-/// into the base, clean up; after the merge approval (an answer with --approve merge when main-merge is on the always-ask
-/// list), --to-base; before that, ask in the final. The gates (the integration verify, the approval after that verify,
+/// into the base, clean up; after the merge approval (an answer with --approve merge when [`mergeask::judge`] says it is
+/// needed), --to-base; before that, ask in the final. The gates (the integration verify, the approval after that verify,
 /// the base's work tree) are checked by `bnt merge --to-base`.
-fn to_base_next(
-    conn: &Connection,
-    r: &JobFull,
-    local: &LocalRepo,
-    why: String,
-    ask: bool,
-) -> Res<Next> {
+fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let int = r.branch.as_deref().unwrap_or_default();
     let head = local.int_head.as_deref();
@@ -2549,11 +2551,14 @@ fn to_base_next(
         )
         .help("finish")
         .act(Act::Merged),
-        (None, ap) if ap.is_some() || !ask => Next::new(
+        (None, ap) if ap.is_some() || !local.ask.needed() => Next::new(
             "merge-base",
             match ap {
                 Some(id) => format!("{why}. Merge approval: {id}"),
-                None => format!("{why}. {} is set to not ask", flow::ASK_MERGE),
+                None => format!(
+                    "{why}. {} is set to not ask, and the change hits no exception",
+                    flow::ASK_MERGE
+                ),
             },
             land_next(
                 &format!("{BIN} merge --to-base"),
@@ -2576,6 +2581,9 @@ fn to_base_next(
         .help("finish")
         .act(Act::Integrate { local: true }),
     };
+    if n.phase == "final-ready" {
+        n.lines.extend(local.ask.final_lines());
+    }
     n.lines.push(line);
     Ok(n)
 }
@@ -2969,7 +2977,7 @@ fn lead_step(
         }
         let why = finished_why("merged", "");
         if let (Some(local), None) = (&install.local, &r.pr_url) {
-            return to_base_next(conn, &r, local, why, install.ask_merge);
+            return to_base_next(conn, &r, local, why);
         }
         // there is a PR before auto-merge and a merge approval (--approve merge): automerge enable is next
         if let (Some(url), None) = (&r.pr_url, crate::flow::pr_head(conn, job)?)
