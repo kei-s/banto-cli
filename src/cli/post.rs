@@ -10,6 +10,7 @@ use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::external::{append_external, load_external_file};
 use crate::ledger::Ledger;
+use crate::mergeask;
 use crate::message::{self, MessageKind, Posted};
 use crate::messageview::print_post;
 use crate::names::{self, BIN};
@@ -152,6 +153,9 @@ fn post_from_lead(
     } else {
         (Vec::new(), Vec::new())
     };
+    if matches!(kind, PostKind::Final | PostKind::Question) {
+        check_exceptions_named(&mut l, env, &job, kind, &body)?;
+    }
     // wrap the lines of the body that copy outside text that bnt printed (the checks above read the writer's own text)
     let (body, wrapped) = crate::external::rewrap_for(&l.root, &job, &body);
     let wake = a.has("wake");
@@ -272,6 +276,33 @@ fn final_precheck(
         notes.extend(crate::reachfinal::gate_final(&o, body)?);
     }
     Ok((cands, notes))
+}
+
+/// Refuses (exit 2) a final or question that asks for the merge approval and does not name each exception that the change
+/// hits ([`mergeask::MergeAsk::check_named`]). git runs outside the ledger transaction, and only for a body that asks.
+/// A format error and a state that cannot post are left to `message::post_as_lead`.
+fn check_exceptions_named(
+    l: &mut Ledger,
+    env: &Env,
+    job: &str,
+    kind: PostKind,
+    body: &str,
+) -> Res<()> {
+    let Ok(decisions) = crate::decisions::parse(body, false) else {
+        return Ok(());
+    };
+    if !decisions.iter().any(mergeask::asks_merge) {
+        return Ok(());
+    }
+    let Some(r) = l.read(|tx| records::get_job_full(tx, job))? else {
+        return Ok(());
+    };
+    // a final posted again answers with the one that waits
+    if kind == PostKind::Final && r.state != crate::records::JobState::Active {
+        return Ok(());
+    }
+    mergeask::look(l, env, &Config::load(env), &r)?
+        .check_named(&decisions, &format!("{BIN} post {}", kind.as_str()))
 }
 
 /// Posts a question, info or final as the lead (`message::post_as_lead` checks the decisions format, the state and the
@@ -410,7 +441,9 @@ fn post_answer_do(
             let name =
                 crate::delegate::matches(&cfg, &r.name, repo, &ks, &crate::delegate::today())
                     .map_err(|e| crate::delegate::no_match_fail(&r.name, kinds, &e, &ask_fix))?;
-            Some(crate::delegate::gather(&cfg, r, name))
+            let mut input = crate::delegate::gather(&cfg, r, name);
+            input.look_for_exceptions(l, env, &cfg, r, &ks)?;
+            Some(input)
         }
         _ => None,
     };

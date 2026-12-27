@@ -49,6 +49,8 @@ src/launch.rs lifecycle worker sdk codex
 src/reach.rs config cli delegate reach_marks reach_final
 # the check right before a merge (readers.rs too): merge and automerge (flow), the turning on again in sync (sync)
 src/reachfinal.rs reach_final flow sync
+# whether a merge needs the user's approval: the merge commands, next, land and the final (flow), sync, the delegation
+src/mergeask.rs flow sync delegate worker
 # message.rs: post answer checks the approval kinds and the PR head of a merge approval (the finals of flow and sync)
 src/message.rs message json hooks config cli lifecycle flow sync spec_mail
 src/decisions.rs message json hooks config cli lifecycle
@@ -102,11 +104,16 @@ src/follow.rs follow json
 # the terminal watcher that wakes the banto on an alarm
 src/alarm.rs json sdk cli worker hooks
 src/readers.rs worker flow sync
+# repofile.rs: bnt.toml of a repository; its choice of the integration verify command is in worker and sync
+src/repofile.rs repofile worker sync flow
 src/loadgate.rs lifecycle worker robust hooks
 src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks
 src/events.rs guide message
 src/sha.rs worker
+# the exceptions that the content of a change hits (rights, deletion, cost, locks)
+src/exceptions.rs exceptions flow
+src/exceptions/* exceptions
 # the Claude Code settings and plugin: bnt self install calls it, doctor shows the difference
 src/agent/claude/settings.rs ledger release config
 # the conversation log of Claude Code: bnt mcp check and the button answers of the approval ledger

@@ -3288,6 +3288,89 @@ fn verify_integration_fails_when_verify_full_fails() {
     assert!(!job_dir(&s).join("wt/int.log").exists());
 }
 
+/// Commits `bnt.toml` with this text in `dir` and returns the commit
+fn commit_repo_file(dir: &Path, text: &str) -> String {
+    fs::write(dir.join(names::REPO_FILE), text).unwrap();
+    git(dir, &["add", names::REPO_FILE]);
+    git(dir, &["commit", "-q", "-m", "bnt.toml"]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// `[check] run` of the default branch runs in place of verify_full; the one that the change itself has does not
+#[test]
+fn verify_integration_runs_the_check_of_the_default_branch() {
+    let s = lab("repo");
+    set_verify_full(&s, "echo config >> ../int.log");
+    commit_repo_file(
+        &repo_dir(&s),
+        "schema = 1\n[check]\nrun = 'echo default >> ../int.log'\n",
+    );
+    let b = brief(
+        "echo \"va $BANTO_VERIFY_FULL_DONE\" >> ../int.log",
+        "none",
+        "no",
+        None,
+    );
+    start_worker(&s, "a", &b).ok();
+    git(&repo_dir(&s), &["checkout", "-q", INT]);
+    commit_repo_file(
+        &repo_dir(&s),
+        "schema = 1\n[check]\nrun = 'echo change >> ../int.log'\n",
+    );
+    git(&repo_dir(&s), &["checkout", "-q", "main"]);
+    run(herd(&s).args(["verify", "--integration"]), None).ok();
+    let log = fs::read_to_string(job_dir(&s).join("wt/int.log")).unwrap();
+    assert_eq!(log, "default\nva 1\n");
+}
+
+/// A change that leaves `bnt.toml` broken, or with a key bnt does not know, fails the integration verify before any
+/// command runs, with the line and the key
+#[test]
+fn verify_integration_refuses_a_change_with_a_broken_repo_file() {
+    let s = lab("repo");
+    start_worker(&s, "a", &brief("echo va >> ../int.log", "none", "no", None)).ok();
+    let repo = repo_dir(&s);
+    for (text, want) in [
+        ("schema = 1\n[check]\nrun = 3\n", "line 3: [check] run"),
+        (
+            "schema = 1\n[check]\nrun = 'true'\nrum = 'true'\n",
+            "line 4: unknown key [check] rum",
+        ),
+    ] {
+        git(&repo, &["checkout", "-q", INT]);
+        commit_repo_file(&repo, text);
+        git(&repo, &["checkout", "-q", "main"]);
+        let o = run(herd(&s).args(["verify", "--integration"]), None);
+        o.fails(5);
+        assert!(o.stderr.contains(want), "{}", o.stderr);
+        assert!(!job_dir(&s).join("wt/int.log").exists());
+    }
+}
+
+/// When the default branch has a version that bnt cannot read, the last readable one before it counts, with a warning
+/// that names both commits. The change did not touch the file, so its copy of the broken version does not fail it
+#[test]
+fn verify_integration_uses_the_last_readable_check_of_the_default_branch() {
+    let s = lab("repo");
+    let repo = repo_dir(&s);
+    let good = commit_repo_file(
+        &repo,
+        "schema = 1\n[check]\nrun = 'echo good >> ../int.log'\n",
+    );
+    let broken = commit_repo_file(&repo, "schema = 1\n[check\n");
+    start_worker(&s, "a", &brief("true", "none", "no", None)).ok();
+    let o = run(herd(&s).args(["verify", "--integration"]), None);
+    o.ok();
+    let log = fs::read_to_string(job_dir(&s).join("wt/int.log")).unwrap();
+    assert_eq!(log, "good\n");
+    let warned: Vec<&str> = o
+        .stderr
+        .lines()
+        .filter(|l| l.contains("Warning") && l.contains(&good) && l.contains(&broken))
+        .collect();
+    assert_eq!(warned.len(), 1, "{}", o.stderr);
+}
+
 /// The integration verify takes a VERIFY slot too: with the slots taken it does not run, exits 16 and shows wait
 /// --integration; once one frees it passes
 #[test]

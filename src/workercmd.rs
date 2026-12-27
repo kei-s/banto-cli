@@ -1114,9 +1114,9 @@ fn verify_in(
     let (cmd, cwd, attempt) = if task == INTEGRATION {
         let tasks = l.read(|tx| records::list_tasks(tx, &job.name))?;
         let cfg = Config::load(env);
-        let full = cfg.verify_full(&job.project);
+        let full = crate::repofile::integration_run(&cfg, &job)?;
         phase.full = full.is_some();
-        let Some(cmd) = verify::integration_cmd(full, &tasks) else {
+        let Some(cmd) = verify::integration_cmd(full.as_deref(), &tasks) else {
             return Err(Fail::new(
                 Code::Guard,
                 "no VERIFY to run for the integration (no tasks)",

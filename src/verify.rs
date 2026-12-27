@@ -189,7 +189,7 @@ pub struct Phase {
     /// an override of the base to compare with (the integration head before sync's take-in); None uses the base of
     /// [`verify_env`]
     pub base: Option<String>,
-    /// whether to run the project's verify_full
+    /// whether to run the command for all tests ([`crate::repofile::integration_run`])
     pub full: bool,
 }
 
@@ -225,8 +225,8 @@ fn start_note(p: &Plan, ph: &Phase, step: bool) -> serde_json::Value {
 }
 
 /// The integration verify command (`bnt verify --integration` and sync build the same one). The task VERIFYs, without
-/// duplicates, are joined with &&. With `full` (the project's verify_full) that runs once first, and the task VERIFYs
-/// after it get `BANTO_VERIFY_FULL_DONE=1`. None without tasks.
+/// duplicates, are joined with &&. With `full` ([`crate::repofile::integration_run`]) that runs once first, and
+/// the task VERIFYs after it get `BANTO_VERIFY_FULL_DONE=1`. None without tasks.
 pub fn integration_cmd(full: Option<&str>, tasks: &[records::TaskRow]) -> Option<String> {
     let mut cmds: Vec<&str> = Vec::new();
     for t in tasks {

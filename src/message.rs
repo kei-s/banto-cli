@@ -1223,6 +1223,10 @@ pub fn flow_approvals_help() -> String {
     );
     for a in &FLOW_APPROVALS {
         let when = match a.ask {
+            Some(ask) if ask == crate::flow::ASK_MERGE => format!(
+                "when {ask} is in the always-ask list, or the change hits an exception (rights, data loss, cost, a lock, or {} of the repository)",
+                names::REPO_FILE
+            ),
             Some(ask) => format!("when {ask} is in the always-ask list"),
             None => "always".to_string(),
         };
