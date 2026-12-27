@@ -2913,38 +2913,262 @@ fn automerge_refuses_a_delegated_approval_for_an_exception() {
     }
 }
 
-/// With main-merge removed, the final draft of land lists the hits and asks for the approval; without a hit it asks for
-/// none
+/// With main-merge removed, a change that hits an exception still ends land with the final draft: it lists the hits and
+/// asks for the approval, and nothing is merged or recorded as unasked
 #[test]
 fn land_draft_lists_the_exceptions_and_asks_for_the_approval() {
-    for hit in [false, true] {
-        let r = Repo::new();
-        r.s.write_config(NO_MERGE_ASK);
-        if hit {
-            r.migration_task();
-        }
-        r.with_pr();
-        read_all(&r);
-        let o = run(&mut land(&r, &["--timeout", "90"]), None);
-        o.ok();
-        let approval = if hit { "merge" } else { "none" };
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.migration_task();
+    r.with_pr();
+    r.gh_ready();
+    read_all(&r);
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+    assert!(o.stdout.contains("- Approval: merge\n"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains(&format!("- {HIT_MIGRATION}: ")),
+        "{}",
+        o.stdout
+    );
+    assert_no_merge_call(&r);
+    assert!(r.gos().is_empty(), "{:?}", r.gos());
+    // the decision passes the check of the names as the draft has it
+    let decide = o.stdout.lines().find_map(|l| l.strip_prefix("- Decide: "));
+    r.ask_merge(decide.unwrap()).ok();
+}
+
+// ---------------------------------------------------------------- a merge that nobody is asked about
+
+/// Neither the merge nor the PR is on the always-ask list
+const NO_ASK: &str = "schema = 1\n[ask]\nremove = [\"main-merge\", \"pr-create\"]\n";
+
+impl Repo {
+    /// The go rows of the job (seq and data): why nobody was asked about a merge
+    fn gos(&self) -> Vec<(i64, serde_json::Value)> {
+        let db = self.s.db();
+        let mut st = db
+            .prepare("SELECT seq, data FROM events WHERE job=?1 AND ev='go' ORDER BY seq")
+            .unwrap();
+        st.query_map([JOB], |x| Ok((x.get(0)?, x.get::<_, String>(1)?)))
+            .unwrap()
+            .map(|x| x.map(|(n, d)| (n, serde_json::from_str(&d).unwrap())))
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn finals(&self) -> i64 {
+        self.s
+            .db()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE job=?1 AND kind='final'",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Runs land with the title and body of a PR
+    fn land_with_text(&self) -> Out {
+        let body = self.dir().join("body.md");
+        std::fs::write(&body, "what and why\n").unwrap();
+        let f = body.display().to_string();
+        run(
+            &mut land_pr(
+                self,
+                &["--timeout", "90", "--title", "feat: add t1", "--file", &f],
+            ),
+            None,
+        )
+    }
+}
+
+/// No approval is needed: one land goes from the report to auto-merge, with no final. The ledger keeps one go at the
+/// head of the PR, and the automerge event names it
+#[test]
+fn unasked_land_goes_on_to_auto_merge_with_no_final() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.gh_ready();
+    r.gh_file("merge-auto-on", "");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = r.land_with_text();
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.lines().any(|l| l == "Stopped: hold"),
+        "{}",
+        o.stdout
+    );
+    assert!(!o.stdout.contains("Final draft"), "{}", o.stdout);
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    assert_eq!(r.enables(&head), 1);
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    assert_eq!(r.finals(), 0);
+    let gos = r.gos();
+    assert_eq!(gos.len(), 1, "{gos:?}");
+    let (seq, go) = &gos[0];
+    assert_eq!(
+        *go,
+        serde_json::json!({"head": head, "base": r.base_head(), "repo_file": null, "bnt": banto_cli::VERSION, "pr": 7})
+    );
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "enable", "{ev}");
+    assert_eq!(ev["go"], *seq, "{ev}");
+}
+
+/// The same in a repository without a remote: one land merges into the base. The go names the commit of the bnt.toml
+/// that was read
+#[test]
+fn unasked_land_merges_to_base_with_no_final() {
+    let r = Repo::local();
+    r.s.write_config(NO_ASK);
+    let repo = r.repo();
+    std::fs::write(
+        repo.join("bnt.toml"),
+        "schema = 1\n[[ask]]\nname = \"data\"\nwhy = \"a trial\"\npaths = [\"data/**\"]\n",
+    )
+    .unwrap();
+    r.git(&repo, &["add", "."]);
+    r.git(&repo, &["commit", "-q", "-m", "rules"]);
+    r.git(&repo, &["branch", "-f", INT, "main"]);
+    let before = r.base_head();
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Phase: base-merged"), "{}", o.stdout);
+    let head = r.git(&repo, &["rev-parse", INT]);
+    assert!(r.git_ok(&repo, &["merge-base", "--is-ancestor", &head, "main"]));
+    assert_eq!(r.finals(), 0);
+    let gos = r.gos();
+    assert_eq!(gos.len(), 1, "{gos:?}");
+    let (seq, go) = &gos[0];
+    assert_eq!(
+        *go,
+        serde_json::json!({"head": head, "base": before, "repo_file": before, "bnt": banto_cli::VERSION, "pr": null})
+    );
+    assert_eq!(r.to_base_events()[0]["go"], *seq);
+}
+
+/// The merge needs no approval, but the PR does: land ends with a draft that asks for the PR
+#[test]
+fn unasked_land_still_asks_for_the_pr() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.gh_ready();
+    r.merged_task("t1");
+    let o = r.land_with_text();
+    o.ok();
+    assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+    assert!(o.stdout.contains("- Approval: pr\n"), "{}", o.stdout);
+    assert_eq!(r.job_col("pr_url"), None);
+}
+
+/// bnt next gives the merge only once the integration verify passed at the integration head and that head was pushed;
+/// before that the integration step
+#[test]
+fn unasked_next_gives_the_merge_at_a_verified_and_pushed_head() {
+    let phase = |r: &Repo, want: &str, step: &str| {
+        let o = lead_next(r);
         assert!(
-            o.stdout.contains(&format!("- Approval: {approval}\n")),
+            o.stdout.starts_with(&format!("Phase: {want}")),
             "{}",
             o.stdout
         );
-        assert_eq!(
-            o.stdout.contains(&format!("- {HIT_MIGRATION}: ")),
-            hit,
-            "{}",
-            o.stdout
+        assert!(next_line(&o).contains(step), "{}", o.stdout);
+        assert!(!next_line(&o).contains("post final"), "{}", o.stdout);
+    };
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    phase(&r, "final-ready", "verify --integration");
+    r.verify_integration();
+    phase(&r, "approved", "automerge enable");
+    r.merged_task("t2");
+    r.verify_integration();
+    phase(&r, "final-ready", "verify --integration");
+    r.git(&r.int_wt(), &["push", "-q", "origin", INT]);
+    phase(&r, "approved", "automerge enable");
+
+    let r = Repo::local();
+    r.s.write_config(NO_MERGE_ASK);
+    r.merged_task("t1");
+    phase(&r, "final-ready", "verify --integration");
+    r.verify_integration();
+    phase(&r, "merge-base", "merge --to-base");
+}
+
+/// The serial path: the merge event names the go of the step that merged. With the ask of the config, the approval
+/// carries the merge and there is no go
+#[test]
+fn serial_merge_names_its_go_only_without_an_approval() {
+    for asked in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        r.gh_file(
+            "api_repos_o_r.json",
+            r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
         );
-        if hit {
-            // the decision passes the check of the names as the draft has it
-            let decide = o.stdout.lines().find_map(|l| l.strip_prefix("- Decide: "));
-            r.ask_merge(decide.unwrap()).ok();
+        let head = r.verify_integration();
+        if asked {
+            r.approve("merge");
+        } else {
+            r.s.write_config(NO_MERGE_ASK);
+        }
+        set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        r.bnt(&["automerge", "enable"]).ok();
+        let (ev, gos) = (r.last_automerge(), r.gos());
+        assert_eq!(ev["op"], "merge", "{ev}");
+        if asked {
+            assert!(gos.is_empty(), "{gos:?}");
+            assert_eq!(ev.get("go"), None, "{ev}");
+        } else {
+            assert_eq!(gos.len(), 1, "{gos:?}");
+            assert_eq!(gos[0].1["head"], head.as_str());
+            assert_eq!(ev["go"], gos[0].0, "{ev}");
         }
     }
+}
+
+/// Without a final, the decision on a feature that the config does not reach can be in a decided info: the refusal says
+/// so, a plain info or one that was withdrawn does not count, and with it the merge goes on
+#[test]
+fn unasked_automerge_takes_the_decision_on_a_feature_from_a_decided_info() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.unreached_feature_task();
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    let refused = || {
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(
+            o.stderr.contains("new thing") && o.stderr.contains("post info --decided"),
+            "{}",
+            o.stderr
+        );
+        assert_no_merge_call(&r);
+        assert!(r.gos().is_empty(), "{:?}", r.gos());
+    };
+    let body = format!("New thing stays off\n\n{FEATURE_DECISION}");
+    let info = |args: &[&str]| {
+        let o = run(r.lead().args(["post", "info"]).args(args), Some(&body));
+        o.ok();
+        o.message_id()
+    };
+    refused();
+    info(&[]);
+    refused();
+    let id = info(&["--decided"]);
+    r.bnt(&["withdraw", &id.to_string()]).ok();
+    refused();
+    info(&["--decided"]);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.gos().len(), 1);
 }
 
 // ---------------------------------------------------------------- the checks right before a merge
@@ -2995,6 +3219,15 @@ impl Repo {
         self.bnt(&["merge", task]).ok();
     }
 
+    /// A merged task that adds a feature the config does not reach
+    fn unreached_feature_task(&self) {
+        self.wt_file_task(
+            "feature",
+            names::REACH_TABLE_FILE,
+            "pub const FEATURES: &[Feature] = &[\n    Feature {\n        id: \"new-thing\",\n        name: \"new thing\",\n        flag: false,\n        need: \"[new] on = true\",\n    },\n];\n",
+        );
+    }
+
     /// The PR of the merged tasks, approved with `--approve merge`; its head
     fn approved_pr(&self) -> String {
         let body = self.s.dir.join("pr-body.md");
@@ -3025,6 +3258,9 @@ impl Repo {
             .unwrap()
     }
 }
+
+/// A decision on the feature of [`Repo::unreached_feature_task`]
+const FEATURE_DECISION: &str = "## Decision 1: new thing\n- Decide: whether to set [new] on = true to use new thing in production\n- Options: set it / leave it off\n- Recommend: leave it off\n- Why: a trial comes first\n- If not chosen: it stays off\n- Approval: none\n";
 
 fn assert_no_merge_call(r: &Repo) {
     let calls = r.gh_calls();
@@ -3150,18 +3386,14 @@ fn merge_to_base_waits_until_the_reader_reads_the_new_version() {
 #[test]
 fn automerge_refuses_an_unreached_feature_without_a_posted_decision() {
     let r = Repo::new();
-    r.wt_file_task(
-        "t1",
-        names::REACH_TABLE_FILE,
-        "pub const FEATURES: &[Feature] = &[\n    Feature {\n        id: \"new-thing\",\n        name: \"new thing\",\n        flag: false,\n        need: \"[new] on = true\",\n    },\n];\n",
-    );
+    r.unreached_feature_task();
     r.approved_pr();
     let post = |kind: &str| {
         r.s.insert_message(
             kind,
             "lead",
             "banto",
-            "## Decision 1: new thing\n- Decide: whether to set [new] on = true to use new thing in production\n- Options: set it / leave it off\n- Recommend: leave it off\n- Why: a trial comes first\n- If not chosen: it stays off\n- Approval: none\n\n## Work\n- a thing\n\n## Checks\n- the tests\n\n## History\nnone\n",
+            &format!("{FEATURE_DECISION}\n## Work\n- a thing\n\n## Checks\n- the tests\n\n## History\nnone\n"),
         )
     };
     let refused = || {

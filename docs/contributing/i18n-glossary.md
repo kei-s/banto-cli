@@ -129,11 +129,20 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | Config | the always-ask ID `other-decisions` |
 | Files and modules | `src/decisions.rs`; `share/docs/lead-decision.md` |
 
+### Go
+
+| | |
+|---|---|
+| Meaning | the record that a merge step went on without an approval: why nobody was asked |
+| Code identifiers | `mergeask::EV_GO`, `mergeask::note_go` |
+| Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null); the event of the step (`automerge` or `merge`) has its seq in `go` |
+| Files and modules | `src/mergeask.rs` |
+
 ### Land
 
 | | |
 |---|---|
-| Meaning | the lead's one command for the fixed steps before the merge approval (verify, reviewer, merge, cleanup, the integration verify, sync, the PR, the final draft) |
+| Meaning | the lead's one command for the fixed steps before the merge approval (verify, reviewer, merge, cleanup, the integration verify, sync, the PR, the final draft) and after it; when the merge needs no approval, it goes on to the merge in the same run |
 | Code identifiers | `names::LAND_CMD`, `names::land_why`, `src/cli/land.rs`; exit code `Code::Stopped` |
 | Screen words | `bnt land`; `Ran: <step> (<result>)`, `Stopped: <why>` (exit 17), `Not yet: <what>` (exit 16) |
 | Stored values | the why words of `Stopped:` (`names::land_why`): `rework`, `rework-max`, `worker-asks`, `worker-stopped`, `blocked`, `reviewer-fix`, `reviewer-unread`, `reviewer-launched`, `merge-conflict`, `later-wave`, `gate-wait`, `integration-failed`, `readers`, `sync-conflict`, `sync-max`, `pr-text`, `message`, `phase`, `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off`, `pr-feedback`, `hold`; reasons `merge-conflict`, `readers` |

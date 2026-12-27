@@ -2,7 +2,7 @@
 
 Read this before you write a question, final or info. The core is `lead.md`.
 
-- `bnt post question` and `bnt post final` check the form before anyone is asked, and print the right form when it is wrong. Start a final from the draft that `bnt land` ends with. The bullets after the next one are what they do not check
+- `bnt post question` and `bnt post final` check the form before anyone is asked, and print the right form when it is wrong. Start a final from the draft that `bnt land` ends with (it ends with one only when the merge or the PR needs an approval). The bullets after the next one are what they do not check
 - The form of one decision: `## Decision N: <title>` with `- Decide:`, `- Options:` (`A / B`, up to 3), `- Recommend:`, `- Why:` and `- If not chosen:`
 - Put the recommended option first, and write the recommendation with the label at the head of that option (`A`, `A)`, `1`) or its full text, because bnt ties it to the option number only then
 - For a decision that needs an approval (merge, install, pr, discard, or the kind of an operation an approval gate stopped, such as billing), write `- Approval: merge, install` with the kinds. When neither this line nor an option's `--approve X` names the kind, bnt does not notice, and the answer carries no approval

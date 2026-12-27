@@ -259,7 +259,7 @@ lead:
 2. Launch a worker: {BIN} worker <task>
 3. Put tasks that touch the same files or depend on results in a later wave: the brief's WAVE line or {BIN} task <task> --wave N. next also counts briefs before worker and holds final-ready. If not needed, {BIN} task drop <task> --why '<why>'
 4. Wait: run {land_bg} (it runs the fixed steps of {BIN} help verify, merge and pr up to the final draft,
-   and returns with {stopped}<why> where you decide). When it returns, read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
+   or up to the merge when it needs no approval, and returns with {stopped}<why> where you decide). When it returns, read the output once in order (Ran:, {stopped}, the messages, Next:) and follow the Next
    (do not run next or inbox again)
 5. Follow-up instructions to a working worker: cat instructions.md | {BIN} post rework <task> (after a report it counts as a rework).
    For a reviewer, check again with {BIN} reviewer <task> --again
@@ -290,7 +290,8 @@ worker: {BIN} next gives the steps. {BIN} report is the only delivery; after a r
 1. {BIN} {land} runs {BIN} merge <task> when the task's last verify passed at the branch's current head and, with REVIEW: yes, the reviewer then gave VERDICT: OK
 2. On a conflict {BIN} aborts and restores. Ask the worker to merge it in with the fixed text it shows ({BIN} post rework <task>)
 3. After merging, {BIN} {land} cleans up with {BIN} cleanup <task> (by hand all at once: {BIN} cleanup --merged)
-4. When all are merged, {BIN} {land} runs {BIN} verify --integration, sync and the PR ({BIN} help pr) and ends with the final draft ({BIN} help finish)
+4. When all are merged, {BIN} {land} runs {BIN} verify --integration, sync and the PR ({BIN} help pr) and ends with the final draft ({BIN} help finish),
+   or goes on to the merge when it needs no approval ({BIN} help pr, step 4)
 5. If merging in with {BIN} sync conflicts, have the worker resolve it with git merge origin/<base> in the task worktree
    (no rebase), pass verify, then {BIN} merge <task> → {BIN} sync again.
    After the merge approval, the resolved and merged head keeps the approval if the PR's changed lines are the same as at approval. If not, ask
@@ -298,18 +299,19 @@ worker: {BIN} next gives the steps. {BIN} report is the only delivery; after a r
 6. For kind machine with a repo outside git, {BIN} merge <task> does not merge; it only records verified in the ledger. There is no
    verify --integration, sync, pr, automerge or install. When all are recorded, check the backup before the change (workspace {backup}/<task>/) and how to undo, then post final
 7. A repo with no remote (for example ~/.claude) has no PR, sync or automerge. verify --integration → merge approval in final
-   (--approve merge) → {BIN} merge --to-base (git merge --no-ff of the integration branch into base) → {BIN} cleanup --merged → finish
+   (--approve merge; no final when the merge needs no approval) → {BIN} merge --to-base (git merge --no-ff of the integration branch into base) → {BIN} cleanup --merged → finish
 "
         ),
         "pr" => format!(
             "\
-1. {BIN} {land} runs 1 to 3. After the integration verify ({BIN} verify --integration) passes and before final, {BIN} sync (merges origin/<base> in,
+1. {BIN} {land} runs 1 to 3. After the integration verify ({BIN} verify --integration) passes and before the final or the merge, {BIN} sync (merges origin/<base> in,
    runs VERIFY again and pushes. No rebase or force push. Conflicts: {BIN} help merge)
 2. If always-ask ({BIN} help ask-rules) has pr-create, ask in final whether to create the PR too and wait for a --approve pr answer.
-   If not, create it first, then ask the rest (merge, hold, discard) in final
+   If not, create it first, then ask the rest (merge, hold, discard) in final when the merge needs an approval (step 4)
 3. Create: {BIN} pr create --title '<title>' --file <body.md> (pushes, creates the PR, sends info to the banto; {BIN} {land} takes them from its --title and --file and stops before the PR without them).
    Write the title and body to the target repository's rules (its AGENTS.md, CLAUDE.md, CONTRIBUTING.md), not a form of your own
-4. After the merge approval (a --approve merge answer if main-merge is in the list or the change hits an exception: the final draft lists them), {BIN} {land} runs {BIN} automerge enable
+4. After the merge approval (a --approve merge answer if main-merge is in the list or the change hits an exception: the final draft lists them), {BIN} {land} runs {BIN} automerge enable.
+   When neither is so, nobody is asked: {BIN} {land} goes on from the PR to {BIN} automerge enable with no final, and the ledger keeps why (ev=go)
    (to choose the method: {BIN} automerge enable --method merge|squash|rebase).
    Enable it even if another job in the same repo is in auto-merge (GitHub's branch rules keep the order).
    To remove it, {BIN} automerge disable. To leave the merge to the user, {BIN} finish hold
@@ -374,7 +376,8 @@ targets. {BIN} next phase installed. Do not ask for the install approval):
         ),
         "finish" => format!(
             "\
-1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0). Fill in its decisions and post it:
+1. When all are merged and the last verify ({BIN} verify --integration) passed, {BIN} {land} ends with the final draft (exit 0) if the merge or the PR needs an approval;
+   if not, it goes on to the merge with no final ({BIN} help pr, step 4). Fill in its decisions and post it:
    cat final.md | {BIN} post final (what goes in it: {decision_doc}. For the PR, {BIN} help pr)
    Order of the body: the decisions, \"{work}\", \"{checks}\", optional \"{cands}\", \"{history}\".
    \"{work}\" (what changed, in plain words) and \"{checks}\" (what was checked and what was not) are lists of \"- \" items, at least one each
@@ -449,15 +452,16 @@ pub enum Act {
     Task(Step, String),
     /// no task has a step: wait in the background for reports, messages and verify done
     WaitWorkers,
-    /// everything merged, before the approval (phase final-ready): the integration verify, then (with a remote) sync and
-    /// the PR, then the final. `local` is a repo without a remote (no sync or PR; `bnt merge --to-base` after the approval)
+    /// everything merged, before the merge (phase final-ready): the integration verify, then (with a remote) sync and the
+    /// PR, then the final, or the merge when no approval is needed. `local` is a repo without a remote (no sync or PR;
+    /// `bnt merge --to-base`)
     Integrate { local: bool },
-    /// a merge approval and no auto-merge yet (phase approved): `bnt automerge enable`
+    /// a merge approval, or none needed, and no auto-merge yet (phase approved): `bnt automerge enable`
     Enable,
     /// waiting for the PR to merge (phase merge-wait): the change GitHub shows ([`crate::ext::gh::PrView::change_in`],
     /// then new reviews and comments); None while nothing changed or the PR cannot be read
     PrWait(Option<flow::PrChange>),
-    /// a repo without a remote with a merge approval (phase merge-base): `bnt merge --to-base`
+    /// a repo without a remote with a merge approval, or none needed (phase merge-base): `bnt merge --to-base`
     ToBase,
     /// in the base (phases install, installed, base-merged)
     Merged,
@@ -749,6 +753,10 @@ pub fn lead_inputs(
         history,
         skip,
         local: local_repo(env, cfg, &r, delegated),
+        unasked: match head {
+            None => unasked_pr(l, env, cfg, &r)?,
+            Some(_) => None,
+        },
     };
     Ok((stopped, held, install))
 }
@@ -808,6 +816,17 @@ pub struct Install {
     /// the repo of a job with an integration branch has no remote (for example ~/.claude); instead of a PR it goes into the
     /// base with `bnt merge --to-base`
     pub local: Option<LocalRepo>,
+    /// the job has a PR with auto-merge off, and its merge needs no approval
+    pub unasked: Option<Unasked>,
+}
+
+/// A PR whose merge needs no approval ([`Install::unasked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unasked {
+    /// the integration verify passed at the integration head, and that head was pushed: `bnt automerge enable`
+    Ready,
+    /// the integration step comes first
+    NotYet,
 }
 
 /// Why a merged version of the bnt repo needs no install though history has no ok line for it.
@@ -2308,7 +2327,7 @@ impl LandRun {
 /// Whether `bnt land` waits in the step `act` or ends without waiting (ledger reads only). Without waiting: the merge into
 /// the base (merge-base; then the job is merged), automerge enable (approved; with auto-merge on, land then stops with
 /// hold at once), and the final-ready steps once the integration verify passed after the last merge (land does not run
-/// it again; it syncs, creates the PR or stops for its text, and ends with the final draft).
+/// it again; it syncs, creates the PR or stops for its text, and ends with the final draft or goes on to the merge).
 pub fn land_run(conn: &Connection, job: &str, act: &Act) -> Res<LandRun> {
     let quick = match act {
         Act::ToBase | Act::Enable => true,
@@ -2528,10 +2547,48 @@ fn local_repo(env: &Env, cfg: &Config, r: &JobFull, delegated: bool) -> Option<L
     Some(LocalRepo { int_head, ask })
 }
 
+/// Whether the PR of an active job can be merged without an approval ([`mergeask::look`]). Local refs only: the pushed
+/// head is the remote-tracking ref.
+fn unasked_pr(
+    l: &mut crate::ledger::Ledger,
+    env: &Env,
+    cfg: &Config,
+    r: &JobFull,
+) -> Res<Option<Unasked>> {
+    // with the ask of the config the approval decides, so git is not called
+    if r.state != JobState::Active || r.pr_url.is_none() || cfg.asks_id(flow::ASK_MERGE) {
+        return Ok(None);
+    }
+    let (Ok((repo, int)), Some(head)) = (flow::git_target(r), flow::integration_head(r)) else {
+        return Ok(None);
+    };
+    if mergeask::look(l, env, cfg, r)?.needed() {
+        return Ok(None);
+    }
+    let remote = format!("refs/remotes/{}/{int}", crate::sync::REMOTE);
+    let pushed =
+        crate::ext::git::rev(&repo, &remote)?.is_some_and(|h| crate::ext::git::same_sha(&h, &head));
+    let ready = pushed && l.read(|tx| crate::sync::verified_at(tx, &r.name, &head))?;
+    Ok(Some(if ready {
+        Unasked::Ready
+    } else {
+        Unasked::NotYet
+    }))
+}
+
+/// Why a merge goes on without an approval (after `why`, the state of the tasks).
+fn unasked_why(why: &str) -> String {
+    format!(
+        "{why}. {} is set to not ask, and the change hits no exception",
+        flow::ASK_MERGE
+    )
+}
+
 /// The step after everything was merged in a repo without a remote (`bnt merge --to-base` instead of a PR). After it went
 /// into the base, clean up; after the merge approval (an answer with --approve merge when [`mergeask::judge`] says it is
-/// needed), --to-base; before that, ask in the final. The gates (the integration verify, the approval after that verify,
-/// the base's work tree) are checked by `bnt merge --to-base`.
+/// needed), or once the integration verify passed when none is needed, --to-base; before that, the integration step. The
+/// gates (the integration verify, the approval after that verify, the base's work tree) are checked by
+/// `bnt merge --to-base`.
 fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) -> Res<Next> {
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let int = r.branch.as_deref().unwrap_or_default();
@@ -2544,7 +2601,17 @@ fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) 
         Some(a) if !local.ask.hits().is_empty() && a.head(conn, &r.name)?.delegated() => None,
         a => a.map(|a| a.id),
     };
-    let mut n = match (merged, approved) {
+    let go = if local.ask.needed() {
+        approved.map(|id| format!("{why}. Merge approval: {id}"))
+    } else {
+        // as bnt merge --to-base without the approval
+        let verified = match head {
+            Some(h) => crate::sync::verified_at(conn, &r.name, h)?,
+            None => false,
+        };
+        verified.then(|| unasked_why(&why))
+    };
+    let mut n = match (merged, go) {
         (Some((m, _)), _) => Next::new(
             "base-merged",
             format!(
@@ -2557,15 +2624,9 @@ fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) 
         )
         .help("finish")
         .act(Act::Merged),
-        (None, ap) if ap.is_some() || !local.ask.needed() => Next::new(
+        (None, Some(go)) => Next::new(
             "merge-base",
-            match ap {
-                Some(id) => format!("{why}. Merge approval: {id}"),
-                None => format!(
-                    "{why}. {} is set to not ask, and the change hits no exception",
-                    flow::ASK_MERGE
-                ),
-            },
+            go,
             land_next(
                 &format!("{BIN} merge --to-base"),
                 land_run(conn, &r.name, &Act::ToBase)?,
@@ -2573,19 +2634,20 @@ fn to_base_next(conn: &Connection, r: &JobFull, local: &LocalRepo, why: String) 
         )
         .help("merge")
         .act(Act::ToBase),
-        (None, _) => Next::new(
-            "final-ready",
-            why,
-            format!(
-                "{} After the answer (--approve merge), {BIN} merge --to-base",
-                land_next(
-                    &format!("{BIN} verify --integration"),
-                    land_run(conn, &r.name, &Act::Integrate { local: true })?
-                )
-            ),
-        )
-        .help("finish")
-        .act(Act::Integrate { local: true }),
+        (None, None) => {
+            let land = land_next(
+                &format!("{BIN} verify --integration"),
+                land_run(conn, &r.name, &Act::Integrate { local: true })?,
+            );
+            let next = if local.ask.needed() {
+                format!("{land} After the answer (--approve merge), {BIN} merge --to-base")
+            } else {
+                land
+            };
+            Next::new("final-ready", why, next)
+                .help("finish")
+                .act(Act::Integrate { local: true })
+        }
     };
     if n.phase == "final-ready" {
         n.lines.extend(local.ask.final_lines());
@@ -2985,15 +3047,22 @@ fn lead_step(
         if let (Some(local), None) = (&install.local, &r.pr_url) {
             return to_base_next(conn, &r, local, why);
         }
-        // there is a PR before auto-merge and a merge approval (--approve merge): automerge enable is next
-        if let (Some(url), None) = (&r.pr_url, crate::flow::pr_head(conn, job)?)
-            && let Some(ap) = approval::approval(conn, job, "merge")?
-            && !ap.refused(conn, job)?
-        {
-            let id = ap.id;
+        // there is a PR before auto-merge, and a merge approval (--approve merge) or no need of one: automerge enable is
+        // next
+        let go = match install.unasked {
+            Some(Unasked::Ready) => Some(unasked_why(&why)),
+            Some(Unasked::NotYet) => None,
+            None => match approval::approval(conn, job, "merge")? {
+                Some(ap) if !ap.refused(conn, job)? => {
+                    Some(format!("{why}. Merge approval: {}", ap.id))
+                }
+                _ => None,
+            },
+        };
+        if let (Some(url), None, Some(go)) = (&r.pr_url, crate::flow::pr_head(conn, job)?, go) {
             let mut n = Next::new(
                 "approved",
-                format!("{why}. Merge approval: {id}"),
+                go,
                 land_next(
                     &format!("{BIN} automerge enable"),
                     land_run(conn, job, &Act::Enable)?,
@@ -3016,7 +3085,7 @@ fn lead_step(
         .act(Act::Integrate { local: false });
         if let Some(url) = &r.pr_url {
             n.lines.push(format!("PR: {url}"));
-            if crate::flow::pr_head(conn, job)?.is_none() {
+            if install.unasked.is_none() && crate::flow::pr_head(conn, job)?.is_none() {
                 n.next = format!(
                     "run {BIN} verify --integration, catch up with origin/{} with {BIN} sync (up to the push), and when it passes, cat final.md | {BIN} post final",
                     r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT)

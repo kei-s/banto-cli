@@ -897,16 +897,11 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             short(&head)
         )));
     }
+    let mut data = json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": new_head,
+                   "approve": approval, "wt": wt.display().to_string(), "already": false});
     l.write(|tx| {
-        message::event(
-            tx,
-            Some(&job),
-            "lead",
-            EV_MERGE,
-            &json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": new_head,
-                   "approve": approval, "wt": wt.display().to_string(), "already": false}),
-        )
-        .map(|_| ())
+        mergeask::note_go(tx, &job, &ask, &head, None, &mut data)?;
+        message::event(tx, Some(&job), "lead", EV_MERGE, &data).map(|_| ())
     })?;
     Ok(done(Some(new_head), wt, false))
 }
@@ -3039,10 +3034,10 @@ pub(crate) fn merge_checks(
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let readers = crate::readers::check(env, cfg.contract_readers(&r.project), dir, base, head);
     let reach = crate::reachfinal::check(&cfg, env, dir, base, head);
-    let asked = l.read(|tx| lead_decision_bodies(tx, &r.name))?;
+    let decided = l.read(|tx| lead_decision_bodies(tx, &r.name))?;
     let warnings = [
         crate::readers::gate_merge(&readers, again)?,
-        crate::reachfinal::gate_merge(&reach, &asked, again)?,
+        crate::reachfinal::gate_merge(&reach, &decided, again, cfg.asks_id(ASK_MERGE))?,
     ];
     for w in warnings.iter().flatten() {
         eprintln!("{w}");
@@ -3059,14 +3054,22 @@ pub(crate) fn checks_why(f: &Fail) -> &'static str {
     }
 }
 
-/// The bodies of the finals and questions the lead of the job posted and did not withdraw.
+/// The bodies of the finals, questions and decided infos the lead of the job posted and did not withdraw.
 fn lead_decision_bodies(conn: &Connection, job: &str) -> Res<Vec<String>> {
     let mut st = conn.prepare(
-        "SELECT body FROM messages WHERE job=?1 AND sender='lead' AND kind IN ('final', 'question')
+        "SELECT id, kind, body FROM messages WHERE job=?1 AND sender='lead' AND kind IN ('final', 'question', 'info')
            AND superseded=0 ORDER BY id",
     )?;
-    let rows = st.query_map(params![job], |x| x.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let rows = st
+        .query_map(params![job], |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, message::MessageKind, String)>>>()?;
+    let mut out = Vec::new();
+    for (id, kind, body) in rows {
+        if kind != message::MessageKind::Info || message::has_decided_mark(conn, id, kind, &body)? {
+            out.push(body);
+        }
+    }
+    Ok(out)
 }
 
 /// The look of `bnt automerge enable` before another try: why it must stop, if it must. `approval` is the merge approval
@@ -3345,6 +3348,7 @@ pub fn automerge_enable(
             n,
             &head,
             approval,
+            &ask,
             pb,
             own_private,
             carried.as_ref(),
@@ -3392,6 +3396,7 @@ pub fn automerge_enable(
                    "carried": carried.as_ref().map(crate::sync::Carry::json), "retries": retries});
     own_private_mark(&mut data, own_private);
     l.write(|tx| {
+        mergeask::note_go(tx, &job, &ask, &head, Some(n), &mut data)?;
         put_pr_head(tx, &job, Some(&head), &data)?;
         Ok(())
     })?;
@@ -3431,6 +3436,7 @@ fn serial_merge(
     n: u64,
     head: &str,
     approval: Option<i64>,
+    ask: &mergeask::MergeAsk,
     pb: Probe,
     own_private: bool,
     carried: Option<&crate::sync::Carry>,
@@ -3460,6 +3466,7 @@ fn serial_merge(
                    "carried": carried.map(crate::sync::Carry::json)});
     own_private_mark(&mut data, own_private);
     l.write(|tx| {
+        mergeask::note_go(tx, job, ask, head, Some(n), &mut data)?;
         put_pr_head(tx, job, Some(head), &data)?;
         Ok(())
     })?;
@@ -3484,17 +3491,13 @@ fn serial_merge(
         }
     }
     if merged {
-        l.write(|tx| {
-            message::event(
-                tx,
-                Some(job),
-                "lead",
-                EV_AUTOMERGE,
-                &json!({"op": "merge", "mode": SERIAL, "approve": approval, "head": head,
-                       "method": method, "pr": n}),
-            )
-            .map(|_| ())
-        })?;
+        let mut done = json!({"op": "merge", "mode": SERIAL, "approve": approval, "head": head,
+                       "method": method, "pr": n});
+        // the go of this step, written with its enable event above
+        if let Some(go) = data.get("go") {
+            done["go"] = go.clone();
+        }
+        l.write(|tx| message::event(tx, Some(job), "lead", EV_AUTOMERGE, &done).map(|_| ()))?;
     }
     let waiting = match (merged, seen.change_in(&Watch::Serial)) {
         (true, _) => String::new(),

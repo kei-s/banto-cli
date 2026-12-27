@@ -420,16 +420,12 @@ fn reenable(
         Enabled::Stopped(refused) => return Ok(refused),
     };
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
-    l.write(|tx| {
-        flow::put_pr_head(
-            tx,
-            job,
-            Some(head),
-            &json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
+    let mut data = json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
                    "method": method, "pr": n, "carried": c.as_ref().map(Carry::json),
-                   "retries": retries}),
-        )?;
-        Ok(())
+                   "retries": retries});
+    l.write(|tx| {
+        mergeask::note_go(tx, job, &ask, head, Some(n), &mut data)?;
+        flow::put_pr_head(tx, job, Some(head), &data)
     })?;
     // GitHub turned it on though gh failed: the ledger has it as on, and the error still fails sync
     if let Some(f) = despite {
