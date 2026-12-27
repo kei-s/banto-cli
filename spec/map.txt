@@ -61,6 +61,7 @@ src/apprledger.rs spec/Approval.qnt
 src/apprnotice.rs spec/Approval.qnt
 src/delegate.rs spec/Approval.qnt
 src/pretool.rs spec/Approval.qnt
+src/optable.rs spec/Approval.qnt
 src/flow.rs spec/Approval.qnt
 src/sync.rs spec/Approval.qnt
 src/cli/selfinstall.rs spec/Approval.qnt
