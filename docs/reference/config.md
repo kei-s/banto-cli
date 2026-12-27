@@ -30,9 +30,11 @@ stops nothing, except after `bnt go off`.
 | `billing` | `aws` operations that start with `purchase-`, all of `aws ce`, and the ones that make what costs money while it only exists (instances, databases, clusters, load balancers, …); `terraform` or `tofu` `apply`; `gh codespace create` |
 | `secrets-perms` | writes of `gh secret` and `gh variable`; `gh api` PUT, PATCH and DELETE of a branch protection or a ruleset |
 
-The `gh api` calls that do the same count too. `--help` and the dry runs do not. The full table is `src/optable.rs`. It
-guards against slips and does not see everything:
-[decision record](../decisions/20261227-operation-table-and-forced-review.md).
+The `gh api` calls that do the same count too. `--help` and the dry runs do not. A command behind a common wrapper
+(`mise exec --`, `npx`, `uv run`, `find -exec`, …) counts like one written directly. The full table is `src/optable.rs`.
+It guards against slips and does not see everything: decision records of
+[the table](../decisions/20261227-operation-table-and-forced-review.md) and
+[the wrappers](../decisions/20261227-commands-behind-wrappers.md).
 
 ## Permission prompts
 

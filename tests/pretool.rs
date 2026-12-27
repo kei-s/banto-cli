@@ -2141,6 +2141,161 @@ fn operations_need_the_approval_of_their_category() {
     assert_eq!(at(WORKER_PID, rm), allow);
 }
 
+/// The command behind each wrapper is looked up like one written directly; the neighbour of each line is no hit
+#[test]
+fn operations_behind_a_wrapper_need_their_approval() {
+    let f = farm();
+    let at = |cmd: &str| guarded(&f, LEAD_PID, &bash_input(cmd, &f.main));
+    for (hit, neighbour) in [
+        (
+            "mise exec -- gh release create v1",
+            "mise exec -- gh release view v1",
+        ),
+        (
+            "mise -C dir x node@24 -- npm publish",
+            "mise -C dir x node@24 -- npm publish --dry-run",
+        ),
+        (
+            "mise exec -c 'cd x && npm publish'",
+            "mise exec -c 'echo npm publish'",
+        ),
+        (
+            "mise x node@24 --command='npm publish'",
+            "mise x node@24 --command='npm test'",
+        ),
+        (
+            "/opt/bin/bnt slot --timeout 60 -- 'cd x && npm publish'",
+            "/opt/bin/bnt slot --timeout 60 -- mise run ci",
+        ),
+        (
+            "op run --env-file .env -- terraform apply",
+            "op run --env-file .env -- terraform plan",
+        ),
+        (
+            "asm-exec --region r -- aws s3 rm s3://b/k",
+            "asm-exec --region r -- aws s3 ls s3://b",
+        ),
+        (
+            "uv run --with twine twine upload dist/x.whl",
+            "uv run --with twine twine check dist/x.whl",
+        ),
+        (
+            "uv --directory d run -m twine upload dist/x.whl",
+            "uv --directory d run -m twine check dist/x.whl",
+        ),
+        (
+            "uvx --from twine twine@6.1 upload dist/x.whl",
+            "uvx --from twine twine@6.1 check dist/x.whl",
+        ),
+        (
+            "uv tool run twine upload dist/x.whl",
+            "uv tool run twine check dist/x.whl",
+        ),
+        ("npx -y -p npm npm@11 publish", "npx -y -p npm npm@11 pack"),
+        ("npx -c 'npm publish'", "npx -c 'npm pack'"),
+        (
+            "npm exec --package=npm -- npm publish",
+            "npm exec --package=npm -- npm pack",
+        ),
+        (
+            r"find . -name x -exec gh release upload v1 {} \;",
+            "find . -name x",
+        ),
+        (
+            "find . -execdir echo {} ';' -ok aws s3 rm s3://b/{} ';'",
+            "find . -execdir echo {} ';' -ok echo aws s3 rm s3://b/{} ';'",
+        ),
+        (
+            "find . -okdir gh release upload v1 {} +",
+            "find . -okdir grep 'gh release upload' {} +",
+        ),
+        // nested, together with the wrappers and shells known before
+        (
+            "timeout 60 mise exec -- bash -c 'npm publish'",
+            "timeout 60 mise exec -- bash -c 'npm test'",
+        ),
+        (
+            "bnt slot -- mise exec -- env A=b npm publish",
+            "bnt slot -- mise exec -- env A=b npm test",
+        ),
+        // the words are not split again, so quoted text is no command
+        (
+            "mise exec -- git push --tags",
+            "mise exec -- git commit -m 'x; npm publish'",
+        ),
+        (
+            "echo $(mise exec -- npm publish)",
+            "git commit -m 'mise exec -- gh release create v1'",
+        ),
+    ] {
+        assert_eq!(at(hit), Some("deny".to_string()), "{hit}");
+        assert_eq!(at(neighbour), None, "{neighbour}");
+    }
+    let release = "mise exec -- gh release create v1";
+    approve(&f, "external-publish");
+    assert_eq!(at(release), Some("allow".to_string()));
+}
+
+/// What a role may never run is refused behind a wrapper too, whatever check refuses it
+#[test]
+fn role_checks_look_behind_a_wrapper() {
+    let f = farm();
+    let role = names::env_var("ROLE");
+    for cmd in [
+        "bnt slot -- git push".to_string(),
+        "mise exec -- git push origin x".to_string(),
+        "mise exec -- gh pr create --fill".to_string(),
+        "npx -y -c 'git push'".to_string(),
+        format!("mise exec -- git -C {} commit -m x", f.main.display()),
+        "mise exec -- git commit --author 'a <a@example.com>' -m x".to_string(),
+        "uv run claude -p hi".to_string(),
+        "bnt slot -- pkill node".to_string(),
+        r"find . -exec pkill {} \;".to_string(),
+        format!("bnt slot -- {role}=ui bnt inbox"),
+    ] {
+        assert!(bash(&f, WORKER_PID, &cmd, &f.wt).is_some(), "{cmd}");
+    }
+    for cmd in [
+        "mise exec -- gh pr merge 5",
+        "bnt slot -- git push origin HEAD:main",
+        "mise exec -- hc keys t1 enter",
+        "mise exec -- claude -p hi",
+    ] {
+        assert!(bash(&f, LEAD_PID, cmd, &f.main).is_some(), "{cmd}");
+    }
+    for cmd in [
+        "mise exec -- cargo test",
+        "bnt slot -- git status",
+        "mise exec -- git commit -m 'git push'",
+        r"find . -name '*.rs' -exec grep -n pkill {} \;",
+    ] {
+        assert_eq!(bash(&f, WORKER_PID, cmd, &f.wt), None, "{cmd}");
+    }
+}
+
+/// The heavy check looks inside every wrapper but the slot, and a pattern that starts with a wrapper still matches
+#[test]
+fn heavy_check_looks_behind_a_wrapper_but_not_into_the_slot() {
+    let f = farm();
+    f.s.write_config(HEAVY_CFG);
+    set_verify(&f.s, "t1", "mise exec -- make check");
+    for cmd in [
+        "mise exec -- cargo nextest run",
+        "mise exec -c 'cd x && mise run ci'",
+        "mise exec -- make check",
+    ] {
+        assert!(bash(&f, WORKER_PID, cmd, &f.wt).is_some(), "{cmd}");
+    }
+    for cmd in [
+        "bnt slot -- mise run ci",
+        "bnt slot -- mise exec -- cargo nextest run",
+        "mise exec -- bnt slot -- cargo nextest run",
+        "mise exec -- cargo test",
+    ] {
+        assert_eq!(bash(&f, WORKER_PID, cmd, &f.wt), None, "{cmd}");
+    }
+}
+
 /// An approved rule of the config does not carry an operation of another category
 #[test]
 fn approved_config_rule_does_not_open_the_table() {

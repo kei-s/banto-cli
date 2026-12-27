@@ -12,6 +12,9 @@
 //!   inside `( … )` does not leak out of the parentheses (the `)` of a `case … esac` pattern is not read as a closing
 //!   parenthesis). The range of `$(…)` and `<(…)` is found by reading the inside with the same rules (the `)` of a case
 //!   pattern inside, or a parenthesis inside quotes, does not close it)
+//! - The command behind a wrapper is read like one written directly, by every check that looks inside `bash -c`: the script
+//!   of a shell, `eval` and `bnt slot --`, and what `mise exec`, `op run`, `uv run`, `npx`, `find -exec` and the like run
+//!   ([`inner_cmds`]). Only the heavy check stays out of `bnt slot --`
 //! - A worker, even inside its own worktree, is stopped from git that writes by name any refs other than its own task's
 //!   branch (base, the integration branch, other tasks' branches, tags, remotes, notes, …) ([`shared_ref`],
 //!   [`fetch_refspec`])
@@ -1551,7 +1554,7 @@ fn check_identity(cmd: &str) -> Option<Hit> {
             .map(|(k, _)| k.to_string())
             .filter(|k| IDENTITY_VARS.contains(&k.as_str()))
     };
-    walk_cmds(cmd, 0, &mut |before, words| {
+    walk_cmds(cmd, 0, Slot::Enter, &mut |before, words| {
         if let Some(k) = before.iter().find_map(var) {
             return Some(identity_hit(&k));
         }
@@ -1889,7 +1892,7 @@ struct Checker<'a> {
     branch: Option<&'a str>,
 }
 
-/// How deep it looks inside `bash -c '…'` and `eval`.
+/// How deep it looks inside the commands that run another one ([`inner_cmds`]).
 const DEPTH_MAX: usize = 4;
 
 /// Wrappers before the first word (how their arguments go: flags that take values).
@@ -1949,7 +1952,7 @@ impl Checker<'_> {
         let i = head_index(words)?;
         let head = basename(&words[i]);
         let args = &words[i + 1..];
-        match head.as_str() {
+        let own = match head.as_str() {
             "cd" | "pushd" => {
                 let target = args.iter().find(|a| !a.starts_with('-') || *a == "-");
                 *cwd = match target.map(String::as_str) {
@@ -1959,25 +1962,25 @@ impl Checker<'_> {
                 };
                 None
             }
-            h if h == names::BIN => None,
-            h if crate::shell::NAMES.contains(&h) => {
-                let body = shell_c_body(args)?;
-                if depth >= DEPTH_MAX {
-                    return Some(hit(format!("{head} -c"), WHY_SCRIPT));
-                }
-                self.script(body, cwd.clone(), depth + 1)
-            }
-            "eval" => {
-                if depth >= DEPTH_MAX {
-                    return Some(hit("eval", WHY_SCRIPT));
-                }
-                self.script(&args.join(" "), cwd.clone(), depth + 1)
-            }
+            // only what they run is looked at (below)
+            h if h == names::BIN || h == "eval" || crate::shell::NAMES.contains(&h) => None,
             "git" => self.git(args, cwd.as_deref()),
             "gh" => gh(args),
             "hc" => hc(args),
             _ => child_agent_hit(&head, &words[i..]),
+        };
+        if own.is_some() {
+            return own;
         }
+        let inner = inner_cmds(&words[i..]);
+        if !inner.is_empty() && depth >= DEPTH_MAX {
+            return Some(hit(head, WHY_SCRIPT));
+        }
+        // a cd inside does not move the outer command
+        inner.iter().find_map(|c| match c {
+            Inner::Words(w) => self.simple(w, &mut cwd.clone(), depth + 1),
+            Inner::Script(s) => self.script(s, cwd.clone(), depth + 1),
+        })
     }
 
     fn git(&self, args: &[String], cwd: Option<&Path>) -> Option<Hit> {
@@ -2185,26 +2188,25 @@ impl Heavy {
 
 /// Stops when a heavy check pattern comes in command position (the start of a line, after `&&`, `||`, `;`, `|`, `$(`,
 /// `<(`; earlier assignments, wrappers and `cd x &&` are skipped); `what` is the simple command that matched. Inside
-/// `bnt slot -- …` and inside arguments nothing is stopped. Inside `bash -c '…'` and `eval` is looked at too.
+/// `bnt slot -- …` and inside arguments nothing is stopped. Inside the other commands of [`inner_cmds`] is looked at too.
 pub fn check_heavy(cmd: &str, pats: &[Heavy]) -> Option<Hit> {
     if pats.is_empty() {
         return None;
     }
-    heavy_in(cmd, pats, 0)
-}
-
-fn heavy_in(src: &str, pats: &[Heavy], depth: usize) -> Option<Hit> {
-    walk_heads(src, depth, &mut |words| {
+    walk_cmds(cmd, 0, Slot::Skip, &mut |_, words| {
+        if words.is_empty() {
+            return None;
+        }
         let p = pats.iter().find(|p| p.matches(words))?;
         let n = if p.prefix { words.len() } else { p.words.len() };
         Some(hit(words[..n].join(" "), WHY_HEAVY))
     })
 }
 
-/// Calls `f` for each simple command in command position (from [`head_index`] on; inside `$(…)`, `<(…)`, `bash -c '…'`
-/// and `eval` too) and returns the first [`Hit`] it gives. `f` gets the words from the first word on.
+/// Calls `f` for each simple command in command position (from [`head_index`] on; inside `$(…)`, `<(…)` and the commands
+/// of [`inner_cmds`] too) and returns the first [`Hit`] it gives. `f` gets the words from the first word on.
 fn walk_heads(src: &str, depth: usize, f: &mut dyn FnMut(&[String]) -> Option<Hit>) -> Option<Hit> {
-    walk_cmds(src, depth, &mut |_, words| {
+    walk_cmds(src, depth, Slot::Enter, &mut |_, words| {
         if words.is_empty() { None } else { f(words) }
     })
 }
@@ -2212,36 +2214,238 @@ fn walk_heads(src: &str, depth: usize, f: &mut dyn FnMut(&[String]) -> Option<Hi
 /// What [`walk_cmds`] calls for each command: the words before the first word, and the words from it on.
 type CmdVisit<'f, T> = dyn FnMut(&[String], &[String]) -> Option<T> + 'f;
 
-/// Calls `f` for each simple command (also inside `$(…)`, `<(…)`, `bash -c '…'` and `eval`) with the words before the
-/// first word ([`head_index`]: assignments, control words, wrappers) and the words from the first word on (empty for a
-/// command of only assignments), and returns the first value it gives.
-fn walk_cmds<T>(src: &str, depth: usize, f: &mut CmdVisit<'_, T>) -> Option<T> {
+/// Whether [`walk_cmds`] looks inside `bnt slot -- …` (the heavy check does not: the slot is the way to run one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Enter,
+    Skip,
+}
+
+/// Calls `f` for each simple command (also inside `$(…)`, `<(…)` and the commands of [`inner_cmds`], the outer one first)
+/// with the words before the first word ([`head_index`]: assignments, control words, wrappers) and the words from the
+/// first word on (empty for a command of only assignments), and returns the first value it gives.
+fn walk_cmds<T>(src: &str, depth: usize, slot: Slot, f: &mut CmdVisit<'_, T>) -> Option<T> {
     let (items, subs) = split_with_subs(src);
-    for item in items.iter().chain(subs.iter().flatten()) {
-        let Item::Cmd(words) = item else { continue };
-        // without a first word (a line of only assignments), all of it is the prefix
-        let i = head_index(words).unwrap_or(words.len()).min(words.len());
-        let (prefix, words) = words.split_at(i);
-        if let Some(h) = f(prefix, words) {
-            return Some(h);
-        }
-        let Some(head) = words.first().map(|w| basename(w)) else {
-            continue;
-        };
-        if depth >= DEPTH_MAX {
-            continue;
-        }
-        let args = &words[1..];
-        let body = match head.as_str() {
-            h if crate::shell::NAMES.contains(&h) => shell_c_body(args).cloned(),
-            "eval" => Some(args.join(" ")),
-            _ => None,
-        };
-        if let Some(h) = body.and_then(|b| walk_cmds(&b, depth + 1, f)) {
-            return Some(h);
-        }
+    items
+        .iter()
+        .chain(subs.iter().flatten())
+        .find_map(|item| match item {
+            Item::Cmd(words) => walk_words(words, depth, slot, f),
+            Item::Open | Item::Close | Item::Bg | Item::Strict(_) | Item::Unreadable(_) => None,
+        })
+}
+
+/// [`walk_cmds`] for the words of one simple command.
+fn walk_words<T>(words: &[String], depth: usize, slot: Slot, f: &mut CmdVisit<'_, T>) -> Option<T> {
+    // without a first word (a line of only assignments), all of it is the prefix
+    let i = head_index(words).unwrap_or(words.len()).min(words.len());
+    let (prefix, words) = words.split_at(i);
+    if let Some(h) = f(prefix, words) {
+        return Some(h);
     }
-    None
+    if depth >= DEPTH_MAX || (slot == Slot::Skip && slot_script(words).is_some()) {
+        return None;
+    }
+    inner_cmds(words).iter().find_map(|c| match c {
+        Inner::Words(w) => walk_words(w, depth + 1, slot, f),
+        Inner::Script(s) => walk_cmds(s, depth + 1, slot, f),
+    })
+}
+
+/// A command that another command runs.
+enum Inner {
+    /// run as these words (not split again: quoted text stays one word)
+    Words(Vec<String>),
+    /// given to a shell, which splits it
+    Script(String),
+}
+
+/// The options of mise, op, uv and npm that take the next word as their value (before the subcommand or the command).
+const MISE_VFLAGS: &[&str] = &["-C", "--cd", "-E", "--env", "-j", "--jobs"];
+const OP_VFLAGS: &[&str] = &["--account", "--config", "--session"];
+const UV_VFLAGS: &[&str] = &[
+    "--from",
+    "-w",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "-c",
+    "--constraints",
+    "--overrides",
+    "--env-file",
+    "-p",
+    "--python",
+    "--package",
+    "--extra",
+    "--no-extra",
+    "--group",
+    "--no-group",
+    "--only-group",
+    "--index",
+    "--default-index",
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "-f",
+    "--find-links",
+    "-P",
+    "--upgrade-package",
+    "--refresh-package",
+    "--prerelease",
+    "--exclude-newer",
+    "--cache-dir",
+    "--color",
+    "--directory",
+    "--project",
+    "--config-file",
+];
+const NPM_VFLAGS: &[&str] = &[
+    "-p",
+    "--package",
+    "-c",
+    "--call",
+    "-w",
+    "--workspace",
+    "--allow-scripts",
+    "--prefix",
+    "--cache",
+    "--registry",
+    "--userconfig",
+    "--loglevel",
+];
+
+/// What a command (`words` from its first word on) runs: the script of a shell's `-c`, `eval` and `bnt slot`, and the
+/// command behind `mise exec`, `op run`, `asm-exec`, `uv run`, `uvx`, `npx` and `find -exec` (each `-exec` of a find).
+/// Empty for a command that is not known to run another one. The wrappers whose command is simply the next words
+/// (`timeout`, `env`, …) are skipped before, by [`head_index`].
+fn inner_cmds(words: &[String]) -> Vec<Inner> {
+    let Some((head, args)) = words.split_first() else {
+        return Vec::new();
+    };
+    match basename(head).as_str() {
+        h if crate::shell::NAMES.contains(&h) => shell_c_body(args)
+            .map(|b| Inner::Script(b.clone()))
+            .into_iter()
+            .collect(),
+        "eval" => vec![Inner::Script(args.join(" "))],
+        h if h == names::BIN => slot_script(words).map(Inner::Script).into_iter().collect(),
+        "mise" => match split_options(args, MISE_VFLAGS).1 {
+            [sub, rest @ ..] if sub == "exec" || sub == "x" => {
+                let end = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+                let script = script_option(&rest[..end], "--command").map(Inner::Script);
+                script.into_iter().chain(after_dashes(rest)).collect()
+            }
+            _ => Vec::new(),
+        },
+        "op" => match split_options(args, OP_VFLAGS).1 {
+            [sub, rest @ ..] if sub == "run" => after_dashes(rest).into_iter().collect(),
+            _ => Vec::new(),
+        },
+        "asm-exec" => after_dashes(args).into_iter().collect(),
+        // `uv run -m <module>` counts as the command <module>
+        "uv" => match split_options(args, UV_VFLAGS).1 {
+            [sub, rest @ ..] if sub == "run" => {
+                vec![Inner::Words(split_options(rest, UV_VFLAGS).1.to_vec())]
+            }
+            [sub, rest @ ..] if sub == "tool" => match split_options(rest, UV_VFLAGS).1 {
+                [sub, rest @ ..] if sub == "run" => vec![package_cmd(rest, UV_VFLAGS)],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        },
+        "uvx" => vec![package_cmd(args, UV_VFLAGS)],
+        "npx" => npm_exec(args),
+        "npm" => match split_options(args, NPM_VFLAGS).1 {
+            [sub, rest @ ..] if sub == "exec" || sub == "x" => npm_exec(rest),
+            _ => Vec::new(),
+        },
+        "find" => find_execs(args),
+        _ => Vec::new(),
+    }
+}
+
+/// The script of `bnt slot … -- <command…>`: the words after `--` joined with spaces, as `cmd_slot` gives them to a shell.
+fn slot_script(words: &[String]) -> Option<String> {
+    let [head, sub, rest @ ..] = words else {
+        return None;
+    };
+    if basename(head) != names::BIN || sub != "slot" {
+        return None;
+    }
+    let sep = rest.iter().position(|a| a == "--")?;
+    Some(rest[sep + 1..].join(" "))
+}
+
+/// The options at the start of `args` (with the values of `vflags`), and the words after them (without a `--` between).
+fn split_options<'a>(args: &'a [String], vflags: &[&str]) -> (&'a [String], &'a [String]) {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == "--" {
+            return (&args[..i], &args[i + 1..]);
+        }
+        if !a.starts_with('-') {
+            break;
+        }
+        i += if vflags.contains(&a.as_str()) { 2 } else { 1 };
+    }
+    args.split_at(i.min(args.len()))
+}
+
+/// The words after the first `--`.
+fn after_dashes(args: &[String]) -> Option<Inner> {
+    let sep = args.iter().position(|a| a == "--")?;
+    Some(Inner::Words(args[sep + 1..].to_vec()))
+}
+
+/// The value of the option that takes a script: `-c <s>`, `-c<s>`, `<long> <s>` or `<long>=<s>`.
+fn script_option(opts: &[String], long: &str) -> Option<String> {
+    opts.iter().enumerate().find_map(|(i, a)| {
+        if a == "-c" || a == long {
+            return opts.get(i + 1).cloned();
+        }
+        a.strip_prefix(long)
+            .and_then(|v| v.strip_prefix('='))
+            .or_else(|| a.strip_prefix("-c"))
+            .map(str::to_string)
+    })
+}
+
+/// The command of a package runner after its options; its first word may carry a version (`twine@6`, `@scope/x@1`).
+fn package_cmd(args: &[String], vflags: &[&str]) -> Inner {
+    let mut words = split_options(args, vflags).1.to_vec();
+    if let Some(w) = words.first_mut()
+        && let Some(at) = w.rfind('@').filter(|at| *at > 0)
+    {
+        w.truncate(at);
+    }
+    Inner::Words(words)
+}
+
+/// What `npx` and `npm exec` run: the script of `-c` or the command.
+fn npm_exec(args: &[String]) -> Vec<Inner> {
+    let (opts, _) = split_options(args, NPM_VFLAGS);
+    match script_option(opts, "--call") {
+        Some(s) => vec![Inner::Script(s)],
+        None => vec![package_cmd(args, NPM_VFLAGS)],
+    }
+}
+
+/// The commands of a find: the words after each `-exec`, `-execdir`, `-ok` and `-okdir`, up to `;` or `{} +`.
+fn find_execs(args: &[String]) -> Vec<Inner> {
+    let mut out = Vec::new();
+    let mut rest = args;
+    while let Some(at) = rest
+        .iter()
+        .position(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+    {
+        let cmd = &rest[at + 1..];
+        let end = (0..cmd.len())
+            .find(|&i| cmd[i] == ";" || (cmd[i] == "+" && i > 0 && cmd[i - 1] == "{}"))
+            .unwrap_or(cmd.len());
+        out.push(Inner::Words(cmd[..end].to_vec()));
+        rest = &cmd[end..];
+    }
+    out
 }
 
 /// The script of a shell's `-c`: the word after the first short option that has `c` in it.
@@ -2270,7 +2474,7 @@ pub fn check_role_assign(cmd: &str) -> Option<String> {
 fn role_assign_in(src: &str, var: &str, depth: usize) -> bool {
     let prefix = format!("{var}=");
     let assigns = |w: &[String]| w.iter().any(|w| w.starts_with(&prefix));
-    walk_cmds(src, depth, &mut |before, words| {
+    walk_cmds(src, depth, Slot::Enter, &mut |before, words| {
         if assigns(before) {
             return Some(());
         }
