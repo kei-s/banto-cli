@@ -237,7 +237,7 @@ fn run_worker(
         },
     )?;
     l.read(|tx| crate::mcpcheck::require_pass(tx, &r.name, &format!("{BIN} worker {task}")))?;
-    let (b, brief_sha) = workers::load_brief(&root, &r.name, task)?;
+    let (mut b, brief_sha) = workers::load_brief(&root, &r.name, task)?;
     // warnings about how the brief is written (one per line on stderr; the exit code and the launch do not change)
     brief_warnings(&root, &r, task);
     // a VERIFY whose pipe hides the exit code (no pipefail) is refused without a launch (exit 5, as a brief format error)
@@ -410,6 +410,14 @@ fn run_worker(
     // recorded as unknown, not dropped)
     let declare = l.read(|tx| records::get_declare(tx, &r.name))?;
     let base = basesha::reading(&r, declare.as_ref());
+    // REVIEW: no counts only where something other than the task's VERIFY checks the change (git and gh, so outside the
+    // ledger transaction)
+    if !b.review
+        && let Some((why, fix)) = crate::repocheck::refuse_no_review(&cfg, env, &r, task)?
+    {
+        b.review = true;
+        println!("REVIEW: no of the brief has no effect: {why}. To change it, {fix}");
+    }
     l.write(|tx| {
         workers::worker_tx(tx, ctx, task, &b, &brief_sha, &term, &bind, &wt, &model)?;
         if let Some(sid) = &resume {

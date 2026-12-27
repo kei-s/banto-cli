@@ -110,6 +110,8 @@ src/alarm.rs json sdk cli worker hooks
 src/readers.rs worker flow sync
 # repofile.rs: bnt.toml of a repository; its choice of the integration verify command is in worker and sync
 src/repofile.rs repofile worker sync flow
+# repocheck.rs: whether the repository has a check of its own, without which REVIEW: no has no effect (worker)
+src/repocheck.rs worker
 src/loadgate.rs lifecycle worker robust hooks
 src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks

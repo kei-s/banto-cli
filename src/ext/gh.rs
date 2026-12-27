@@ -58,6 +58,11 @@ pub fn gh_ok(gh: &Path, args: &[&str], cwd: &Path, what: &str) -> Res<Ran> {
     Ok(r)
 }
 
+/// The output of `GET <path>` of the GitHub REST API.
+pub fn api_get(gh: &Path, cwd: &Path, path: &str) -> Res<String> {
+    gh_ok(gh, &["api", "--method", "GET", path], cwd, "api").map(|r| r.stdout)
+}
+
 pub fn gh_json(r: &Ran, what: &str) -> Res<Value> {
     serde_json::from_str(r.stdout.trim()).map_err(|_| {
         Fail::new(

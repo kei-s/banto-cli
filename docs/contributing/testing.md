@@ -36,6 +36,9 @@ repository, so git in a test never finds the outer clone), removed on drop. `San
 `Sandbox::seeded()` adds one job, its bound lead and a registered banto. `banto()`, `lead()`, `worker()` and `dev()`
 add the variables of each role.
 
+`REVIEW: no` of a brief counts only in a repository with a check of its own (`src/repocheck.rs`). The repo jobs of `lab()`
+in `tests/worker.rs` and `tests/guide.rs` have one: `Sandbox::set_verify_full` writes it to the config.
+
 ## Temp folders
 
 Every throwaway folder of a test is removed by the tests themselves:

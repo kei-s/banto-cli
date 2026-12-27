@@ -36,6 +36,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// One job (kind) with a bound lead, a registered banto, fake hc and fake claude; repo and machine get a git repository
+/// with a check of its own (verify_full of the config), so that `REVIEW: no` of a brief counts
 fn lab(kind: &str) -> Sandbox {
     let s = Sandbox::new();
     s.hc();
@@ -63,6 +64,7 @@ fn lab(kind: &str) -> Sandbox {
                 rusqlite::params![repo.display().to_string(), INT, JOB],
             )
             .unwrap();
+        s.set_verify_full("true");
     }
     s
 }
@@ -3220,25 +3222,12 @@ fn verify_integration_runs_all_task_verifies_in_integration_worktree() {
     run(herd(&s).args(["verify", "--integration", "a"]), None).fails(2);
 }
 
-/// Writes verify_full for the job's project (the personal config; HOME is throwaway)
-fn set_verify_full(s: &Sandbox, cmd: &str) {
-    let project: String = s
-        .db()
-        .query_row("SELECT project FROM jobs WHERE name=?1", [JOB], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    s.write_config(&format!(
-        "schema = 1\n[projects.{project}]\nverify_full = '{cmd}'\n"
-    ));
-}
-
 /// The integration verify with the project's verify_full: all the tests run once, and the task VERIFYs after it (joined
 /// with &&, duplicates removed) get BANTO_VERIFY_FULL_DONE=1. The note of verify-start has scope and full
 #[test]
 fn verify_integration_runs_verify_full_once_then_task_verifies() {
     let s = lab("repo");
-    set_verify_full(&s, "echo full >> ../int.log");
+    s.set_verify_full("echo full >> ../int.log");
     start_worker(
         &s,
         "a",
@@ -3282,7 +3271,7 @@ fn verify_integration_runs_verify_full_once_then_task_verifies() {
 #[test]
 fn verify_integration_fails_when_verify_full_fails() {
     let s = lab("repo");
-    set_verify_full(&s, "false");
+    s.set_verify_full("false");
     start_worker(&s, "a", &brief("echo va >> ../int.log", "none", "no", None)).ok();
     run(herd(&s).args(["verify", "--integration"]), None).fails(5);
     assert!(!job_dir(&s).join("wt/int.log").exists());
@@ -3300,7 +3289,7 @@ fn commit_repo_file(dir: &Path, text: &str) -> String {
 #[test]
 fn verify_integration_runs_the_check_of_the_default_branch() {
     let s = lab("repo");
-    set_verify_full(&s, "echo config >> ../int.log");
+    s.set_verify_full("echo config >> ../int.log");
     commit_repo_file(
         &repo_dir(&s),
         "schema = 1\n[check]\nrun = 'echo default >> ../int.log'\n",
@@ -4003,6 +3992,165 @@ fn merge_accepts_what_verify_wrote_and_refuses_after_head_moves() {
     let log = fs::read_to_string(job_dir(&s).join("reports/_integration.verify.log")).unwrap();
     assert!(log.contains("End exit Some(0)"), "{log}");
     assert_eq!(git(&iw, &["rev-parse", "--abbrev-ref", "HEAD"]), INT);
+}
+
+// ---------------------------------------------------------------- REVIEW: no in a repository without a check
+
+/// [`lab`] of kind repo without a check of its own (no verify_full)
+fn lab_without_check() -> Sandbox {
+    let s = lab("repo");
+    fs::remove_file(s.config_path()).unwrap();
+    s
+}
+
+/// Makes the origin a GitHub repository (o/r) that git cannot reach, with a fake gh that answers `files` (their names
+/// under `gh/`; HTTP 404 for the rest)
+fn on_github(s: &Sandbox, files: &[(&str, &str)]) {
+    let repo = repo_dir(s);
+    git(
+        &repo,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    git(&repo, &["config", "protocol.allow", "never"]);
+    let gh = s.dir.join("fake-gh");
+    fs::write(&gh, include_str!("common/fake-gh.sh")).unwrap();
+    make_executable(&gh);
+    fs::create_dir_all(s.dir.join("gh")).unwrap();
+    for (name, body) in files {
+        fs::write(s.dir.join("gh").join(name), body).unwrap();
+    }
+}
+
+fn herd_gh(s: &Sandbox) -> Command {
+    let mut c = herd(s);
+    use_tool(&mut c, Tool::Gh, s.dir.join("fake-gh"));
+    c
+}
+
+/// A task of a brief with `REVIEW: no` up to the merge: the outputs of worker and merge
+fn unreviewed_merge(s: &Sandbox) -> (Out, Out) {
+    let b = brief("true", "none", "no", None);
+    s.write_brief(T, &b);
+    let started = run(herd_gh(s).args(["worker", T]), None);
+    started.ok();
+    assert_eq!(
+        fs::read_to_string(job_dir(s).join("briefs/t1.md")).unwrap(),
+        b
+    );
+    commit_files(s, &["a.txt"]);
+    run(herd_gh(s).args(["verify", T]), None).ok();
+    (started, run(herd_gh(s).args(["merge", T]), None))
+}
+
+/// The merge is refused until the reviewer said OK, and one line of `bnt worker` says why and how to change it
+fn assert_review_forced(s: &Sandbox, why: &str) {
+    let (started, merge) = unreviewed_merge(s);
+    let told: Vec<&str> = started
+        .stdout
+        .lines()
+        .filter(|l| l.contains("REVIEW: no"))
+        .collect();
+    assert_eq!(told.len(), 1, "{}", started.stdout);
+    for want in [why, names::REPO_FILE, "[check] run", "CI check"] {
+        assert!(told[0].contains(want), "{want}: {}", told[0]);
+    }
+    assert_eq!(s.task_col::<i64>(T, "review"), 1);
+    merge.fails(5);
+    assert!(
+        merge.stderr.contains(&format!("reviewer {T}")),
+        "{}",
+        merge.stderr
+    );
+}
+
+#[test]
+fn review_no_has_no_effect_without_a_check_of_the_repository() {
+    assert_review_forced(&lab_without_check(), "no origin remote");
+}
+
+#[test]
+fn review_no_has_no_effect_when_github_requires_nothing_or_cannot_be_read() {
+    let s = lab_without_check();
+    on_github(
+        &s,
+        &[
+            (
+                "api_repos_o_r_rules_branches_main.json",
+                r#"[{"type":"deletion"}]"#,
+            ),
+            (
+                "api_repos_o_r_branches_main.json",
+                r#"{"name":"main","protected":false}"#,
+            ),
+        ],
+    );
+    assert_review_forced(&s, "GitHub requires no status check on main");
+    let s = lab_without_check();
+    on_github(&s, &[]);
+    assert_review_forced(&s, "could not be read: gh api failed");
+}
+
+/// verify_full of the config, or `[check] run` of the default branch, is a check: gh is not asked
+#[test]
+fn review_no_counts_with_a_check_command() {
+    let config = lab("repo");
+    let file = lab_without_check();
+    commit_repo_file(&repo_dir(&file), "schema = 1\n[check]\nrun = 'true'\n");
+    for s in [config, file] {
+        on_github(&s, &[]);
+        let (started, merge) = unreviewed_merge(&s);
+        assert!(!started.stdout.contains("REVIEW: no"), "{}", started.stdout);
+        merge.ok();
+        assert!(!s.dir.join("gh-calls.log").exists());
+    }
+}
+
+/// A status check that GitHub requires on the base is a check: by a ruleset, or by the classic protection also when the
+/// rules cannot be read
+#[test]
+fn review_no_counts_with_a_required_check_on_github() {
+    for (name, body) in [
+        (
+            "api_repos_o_r_rules_branches_main.json",
+            r#"[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]"#,
+        ),
+        (
+            "api_repos_o_r_branches_main.json",
+            r#"{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"everyone","contexts":["test"],"checks":[{"context":"test","app_id":null}]}}}"#,
+        ),
+    ] {
+        let s = lab_without_check();
+        on_github(&s, &[(name, body)]);
+        let (_, merge) = unreviewed_merge(&s);
+        merge.ok();
+        // only reads
+        let calls = fs::read_to_string(s.dir.join("gh-calls.log")).unwrap();
+        assert!(
+            calls.lines().all(|l| l.starts_with("api --method GET ")),
+            "{calls}"
+        );
+    }
+}
+
+#[test]
+fn task_review_no_is_refused_without_a_check_of_the_repository() {
+    let s = lab_without_check();
+    run(herd(&s).args(["task", T, "--verify", "true"]), None).ok();
+    let o = run(
+        herd(&s).args(["task", T, "--review", "no", "--verify", "false"]),
+        None,
+    );
+    o.fails(5);
+    assert!(o.stderr.contains("[check] run"), "{}", o.stderr);
+    let o = run(s.cmd().args(["show", JOB, "--json"]), None);
+    o.ok();
+    let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap();
+    assert_eq!(v["tasks"][0]["review"], true, "{v}");
+    assert_eq!(s.task_col::<String>(T, "verify"), "true");
+    run(herd(&s).args(["task", T, "--review", "yes"]), None).ok();
+    s.set_verify_full("true");
+    run(herd(&s).args(["task", T, "--review", "no"]), None).ok();
+    assert_eq!(s.task_col::<i64>(T, "review"), 0);
 }
 
 /// The worker's report (the real bnt report), with another body so it is not taken as the same body again (within 60
