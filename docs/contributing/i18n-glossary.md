@@ -138,6 +138,16 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null); the event of the step (`automerge` or `merge`) has its seq in `go` |
 | Files and modules | `src/mergeask.rs` |
 
+### Why of a question
+
+| | |
+|---|---|
+| Meaning | who settles a question that needs no approval: `hand` and `start` the user, `banto` the banto |
+| Code identifiers | `message::QuestionWhy`, `names::QUESTION_WHY_EVENT` |
+| Stored values | `events.ev` = `question-why`, data `message` (the id) and `why` |
+| Screen words | `bnt post question --why <word>`; `Why <word>:` in the inbox of the banto |
+| Files and modules | `src/message.rs`, `src/cli/post.rs` |
+
 ### Asking about everything
 
 | | |

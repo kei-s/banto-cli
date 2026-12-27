@@ -46,6 +46,7 @@
 // | RowTell(r) | the hook of the prompt tells the banto once (hook/permission.rs with permnotice::due and permnotice::tell); it also sets the mark of hook::prompt::record |
 // | RowEnds(r) | the hook of the prompt ends without an answer while the terminal still waits |
 // | Resume(r) | the agent goes on after its usage limit ended: Claude Code's automatic continue, or a person who types to it (the environment, as BantoResume in spec/Wake.qnt); hook::limited::clear drops the mark on its next normal turn, and delivery holds nothing more |
+// | AskRefused(r) | the lead posts a question that needs nobody, and bnt post refuses it (src/cli/post.rs): no message is written, so its next step waits for no answer. A question that is posted is left out: its answer is one of the messages |
 // | PartyStop(p), PartyGone(p), PartyCall(p), PartyRun(p) | a worker or reviewer that a lead's wait watches: it stops (idle past the limit, a verdict, a refused step the gate now lets run), ends, has an event that needs no hand (an idle within a tool call, the end of its own verify, a gate step run again) or runs again (its next normal turn: hook::limited::clear drops its usage-limit mark) |
 // | PartyDie(p) | the party's agent dies quietly while its terminal stays live (a restart with hc keep leaves only the shell): no Stop hook runs and hc keeps its last status word. The wait still sees it: hc::peer_of_terminal reads Peer::Dead from hc's foreground and the agent pid in the ledger (context::term_pid, hc::agent_dead), wait.rs peer_now asks hc when the pushed state is live but that pid is not alive, and wait::worker_stopped_since takes Dead as stopped now, like gone |
 // | PartyAsk(p) | the party waits on a permission prompt that the user can answer on the screen: wait::wait does not return for it (perm::live_in), and the hook of the prompt tells the banto when nobody answers. When that hook goes and the terminal is still blocked, it is a stop (PartyStop) |
@@ -278,6 +279,10 @@ module Mail {
   // (working, or none with no Stop hook), so the wait never sees it (the code before
   // docs/decisions/20261208-detect-dead-agent.md)
   const QUIET_DEATH_UNSEEN: bool
+  // the lead may post a question that bnt refuses (AskRefused)
+  const ASK_REFUSED: bool
+  // broken variant: a refused question counts as an open one, so the lead waits for an answer that nobody gives
+  const REFUSED_WAITS: bool
 
   // MessageState (src/message.rs), with "none" before the post
   var st: int -> str
@@ -381,6 +386,9 @@ module Mail {
   // the hc events stream of a lead's wait is live (false: dropped, not reconnected yet); how many drops so far
   var ev: bool
   var drops: int
+  // the question of the lead that bnt refused: "none" (not asked), "refused", or "waits" (the lead's next step waits for
+  // its answer)
+  var asked: str
   // the last wait span of r (wait::last_span): "none" (no wait ever took the wait lock), "open" (a wait or land took it
   // and did not return: it runs, or it was killed when the lock is free) or "ended" (it returned); the lead's Stop told
   // it of the killed wait of this span; a turn of the lead ended after its wait was killed while its next step needs
@@ -446,7 +454,8 @@ module Mail {
   def watches(r: str): bool = r == "lead"
   // the lead's next step is the background wait or land (guide::lead_bg_cmd): a party it watches runs, or its stop or
   // end is new
-  def owesWait(r: str): bool = watches(r) and P.exists(p => Set("run", "call", "ask").contains(pst.get(p)) or pnew.get(p))
+  def owesWait(r: str): bool = watches(r)
+    and (asked == "waits" or P.exists(p => Set("run", "call", "ask").contains(pst.get(p)) or pnew.get(p)))
   // r's last wait was killed (its span is open and no wait holds the lock) while its next step needs one
   def killedOwed(r: str): bool = owesWait(r) and wspan.get(r) == "open" and not(wlock.get(r))
   // (PUSH_NO_FALLBACK: nothing while its events stream is down)
@@ -490,6 +499,7 @@ module Mail {
     plim' = plim, limitStopped' = limitStopped,
     keepMsgs, keepWait, keepPush, keepCounts, keepOther, keepAgent,
   }
+  action keepStream = all { ev' = ev, drops' = drops, asked' = asked }
   // for a step that no clock counts
   action keepClocks = all {
     age' = age, wage' = wage, sage' = sage, tellAge' = tellAge, stuckAge' = stuckAge, rcpt' = rcpt, rep' = rep,
@@ -543,6 +553,15 @@ module Mail {
   }
 
   // ---- actions ----
+  action AskRefused(r: str): bool = all {
+    ASK_REFUSED,
+    watches(r),
+    agent.get(r) == "working",
+    asked == "none",
+    asked' = if (REFUSED_WAITS) "waits" else "refused",
+    keepRest, keepOther, keepAgent,
+  }
+
   action Post(m: int): bool = all {
     st.get(m) == "none",
     st' = st.set(m, "unread"),
@@ -1226,6 +1245,7 @@ module Mail {
     stuckAge' = R.mapBy(r => 0),
     ev' = true,
     drops' = 0,
+    asked' = "none",
     wspan' = R.mapBy(r => "none"),
     nudged' = R.mapBy(r => false),
     silentIdle' = false,
@@ -1280,28 +1300,29 @@ module Mail {
   }
 
   // one step of recipient r that takes action a (the tests use it to pick the action)
-  action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, ev' = ev, drops' = drops }
+  action by(r: str, a: bool): bool = all { a, tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, keepStream }
 
   // DeliverEnd does not count on the clocks (the tell clocks too): it ends the delivery step before it (one step before
   // the delivery lock was kept across a push), so the bounds keep their meaning
   action step = {
     nondet r = R.oneOf()
     any {
-      all { system(r), tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, ev' = ev, drops' = drops },
-      all { DeliverEnd(r), keepClocks, ev' = ev, drops' = drops },
+      all { system(r), tick(r), rcpt' = rcpt, rep' = rep, surf' = surf, keepStream },
+      all { DeliverEnd(r), keepClocks, keepStream },
       // the reads of a party's state are inside a wait's poll (or another reader's step): no clock counts them
       all {
         readSteps,
-        keepClocks, ev' = ev, drops' = drops,
+        keepClocks, keepStream,
       },
       // the stream of a lead's wait drops or comes back (the environment; no clock counts it)
       all {
         any { EvDrop, EvBack },
-        keepClocks,
+        keepClocks, asked' = asked,
       },
+      all { AskRefused(r), keepClocks, ev' = ev, drops' = drops },
       all {
         RowEnds(r),
-        keepClocks, ev' = ev, drops' = drops,
+        keepClocks, keepStream,
       },
     }
   }
@@ -1375,13 +1396,16 @@ module Mail {
   // land, unless its Stop told it so once in that span (docs/decisions/20261208-stop-hook-dead-wait.md)
   val IdleWithoutWaitIsNoticed = not(silentIdle)
 
+  // 18. a question that bnt refused leaves no wait for its answer: nobody would end it
+  val RefusedAskMakesNoWait = asked != "waits" or R.forall(r => not(watches(r) and Waiting.contains(wph.get(r))))
+
   val Safety = ReadIsDelivered and NoSendWhileWaiting and NoPushWhileWaiting and SentMeansSomeoneWillRead
     and WithdrawnIsInert and DeliveredOnce and WaitReturnsOnStop and NoReturnForOldStop and NoWaitOnSend
     and PushesWithinCap and OneTellPerStall and NoSendWhileLimited and LimitedIsNotToldStopped and ReadIsNotPushed
-    and IdleWithoutWaitIsNoticed
+    and IdleWithoutWaitIsNoticed and RefusedAskMakesNoWait
   val Bounded = UnreadReadWithinK and WaitReturnsOnMail and DeadRecipientIsTold and StuckAgentIsTold
     and WaitReturnsOnStop and StuckAgentToldWithinK and CappedIsTold and HeldIsSentAfterLimit and LimitedIsNotToldStopped
-    and IdleWithoutWaitIsNoticed
+    and IdleWithoutWaitIsNoticed and RefusedAskMakesNoWait
 
   // ---- the inductive invariant: the safety properties and the facts that keep them closed under step ----
   val TypeOK = all {
@@ -1434,12 +1458,14 @@ module Mail {
     stuckAge.in(setOfMaps(R, 0.to(max(K_TELL + 1, 0)))),
     ev.in(Set(false, true)),
     drops.in(0.to(DROPS)),
+    asked.in(Set("none", "refused", "waits")),
     wspan.in(setOfMaps(R, Set("none", "open", "ended"))),
     nudged.in(setOfMaps(R, Set(false, true))),
     silentIdle.in(Set(false, true)),
   }
 
   val Lemmas = all {
+    REFUSED_WAITS or asked != "waits",
     // reads are only with READS, and a moved stop time only in the broken variants
     READS == "none" implies P.forall(p => rd.get(p) == "none"),
     Set("none", "state").contains(READS) implies P.forall(p => rd.get(p) != "moved"),
@@ -1544,7 +1570,7 @@ module MailBase {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "state", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "state", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = true, REFUSED_WAITS = false,
     LAND = true, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = true, LAND_PR_BLOCKS = false).*
 
 
@@ -1819,7 +1845,7 @@ module MailTrace {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).*
 
   action traceInit = initWith(Map(1 -> "worker", 2 -> "worker", 3 -> "lead"), Map("lead" -> "term", "worker" -> "term"))

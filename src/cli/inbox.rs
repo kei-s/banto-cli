@@ -11,7 +11,7 @@ use crate::ctx::{Args, full_only, open_ctx};
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::hint;
-use crate::message;
+use crate::message::{self, QuestionWhy};
 use crate::messageview::worker_inbox;
 use crate::names::{self, BIN};
 use crate::timefmt;
@@ -54,6 +54,21 @@ fn lock_inbox(root: &Path, wait: Duration) -> Res<File> {
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
     }
+}
+
+/// What the banto does with a question that has a reason (None for any other message).
+fn why_line(conn: &rusqlite::Connection, m: &message::MessageRow) -> Res<Option<String>> {
+    if m.kind != message::MessageKind::Question {
+        return Ok(None);
+    }
+    Ok(QuestionWhy::of(conn, m.id)?.map(|why| {
+        let to = match why {
+            QuestionWhy::Hand => "ask the user: only the user can do this work",
+            QuestionWhy::Start => "ask the user: the request can be read in more than one way",
+            QuestionWhy::Banto => "settle it yourself; do not bring it to the user (an approval that it asks for is still the user's)",
+        };
+        format!("Why {}: {to}", why.as_str())
+    }))
 }
 
 pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
@@ -130,11 +145,21 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
     } else {
         vec![None; res.shown.len()]
     };
-    for ((s, h), o) in res.shown.iter().zip(&hints).zip(&offers) {
+    // under a question with a reason (post question --why), who settles it
+    let whys: Vec<Option<String>> = l.read(|tx| {
+        res.shown
+            .iter()
+            .map(|s| why_line(tx, &s.message))
+            .collect::<Res<Vec<_>>>()
+    })?;
+    for (((s, h), o), w) in res.shown.iter().zip(&hints).zip(&offers).zip(&whys) {
         if s.bundled {
             continue;
         }
         print!("{}", s.text);
+        if let Some(w) = w {
+            println!("{w}");
+        }
         if let Some(h) = h {
             println!("{h}");
         }

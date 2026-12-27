@@ -19,7 +19,7 @@ use crate::askall::{self, Asks};
 use crate::config::Config;
 use crate::decisions::Decision;
 use crate::env::Env;
-use crate::error::{Code, Fail, Res};
+use crate::error::{Code, Fail, Reason, Res};
 use crate::exceptions::{self, Kind, Repository, SettingsScope, Visibility};
 use crate::ext::git::{DefaultBase, default_base, git, rev};
 use crate::external::inline;
@@ -481,6 +481,51 @@ impl MergeAsk {
         }
         Ok(())
     }
+}
+
+/// The question that holds a merge at `head`: one of the job waits for its answer, and no approval carries the merge
+/// (none is needed, and none of the user covers the head).
+pub fn held_by_question(
+    l: &mut Ledger,
+    r: &JobFull,
+    ask: &MergeAsk,
+    head: &str,
+) -> Res<Option<i64>> {
+    if ask.needed() {
+        return Ok(None);
+    }
+    let Some(id) = l.read(|tx| message::open_question(tx, &r.name))? else {
+        return Ok(None);
+    };
+    Ok(match flow::user_covers(l, r, head)? {
+        Some(_) => None,
+        None => Some(id),
+    })
+}
+
+/// Refuses (exit 5) a merge step that a question holds ([`held_by_question`]). `again` is the command to run after the
+/// answer.
+pub fn question_gate(
+    l: &mut Ledger,
+    r: &JobFull,
+    ask: &MergeAsk,
+    head: &str,
+    again: &str,
+) -> Res<()> {
+    let Some(id) = held_by_question(l, r, ask, head)? else {
+        return Ok(());
+    };
+    Err(Fail::new(
+        Code::Guard,
+        format!(
+            "question {id} of this job waits for its answer, and no approval of the user carries this merge. Not merging until the answer"
+        ),
+        format!(
+            "{}; after the answer, {again} ({BIN} withdraw {id} when the question is not needed any more)",
+            crate::wait::bg_step("--message")
+        ),
+    )
+    .with_reason(Reason::OpenQuestion))
 }
 
 /// Writes the go row of a merge step at `head` (events [`EV_GO`]: why nobody was asked) and names it in `step`, the data

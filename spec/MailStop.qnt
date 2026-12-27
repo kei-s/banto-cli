@@ -36,7 +36,7 @@ module MailLeadStop {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -74,7 +74,7 @@ module MailQuietDeathUnseen {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = true,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = true, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -111,7 +111,7 @@ module MailIdleUnseen {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -148,7 +148,7 @@ module MailWaitIgnoresLimit {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = true,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -185,7 +185,7 @@ module MailPushNoFallback {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = true, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 1, PUSH_NO_FALLBACK = true, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -220,7 +220,7 @@ module MailBgWaitDies {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 
 }
@@ -257,7 +257,7 @@ module MailIdleInCall {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -293,7 +293,7 @@ module MailAskReturns {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -329,7 +329,7 @@ module MailWaitWorkerOnly {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -366,7 +366,7 @@ module MailStaleGone {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = true,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -403,7 +403,7 @@ module MailOldReadWins {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "wins", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "wins", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -440,7 +440,7 @@ module MailWriteTimeCompare {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "write", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "write", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -478,7 +478,7 @@ module MailAskTimeCompare {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "ask", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "ask", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -516,7 +516,7 @@ module MailOldLineWins {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "line", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "line", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -552,7 +552,7 @@ module MailBgWaitFound {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -590,7 +590,7 @@ module MailStalls {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -627,7 +627,7 @@ module MailSendWhileLimited {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -663,7 +663,7 @@ module MailMarkStays {
     MARK_STAYS = true,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -699,7 +699,7 @@ module MailDeadSentSilent {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -735,7 +735,7 @@ module MailNoBlockedAlarm {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -773,7 +773,7 @@ module MailPushCap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -809,7 +809,7 @@ module MailNoCap {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -845,7 +845,7 @@ module MailNoCapTell {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -881,7 +881,7 @@ module MailTellNoMark {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -917,7 +917,7 @@ module MailNotifyBesideRow {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
 
@@ -953,6 +953,6 @@ module MailBgWaitLost {
     MARK_STAYS = false,
     WAIT_IGNORES_LIMIT = false,
     STALE_GONE = false,
-    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false, ASK_REFUSED = false, REFUSED_WAITS = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }

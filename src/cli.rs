@@ -51,7 +51,7 @@ Commands:
   version [--json]                    show the version (with the short git hash)
   whoami                              this terminal's role and job
   next [--full]                       the next step (from the caller's role and the ledger. --full also shows the standard lines: default, always-ask, details)
-  post question|info|final            lead → banto (body on stdin)
+  post question|info|final            lead → banto (body on stdin; question --why hand|start|banto)
   post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
   post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
   post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait] [--json]

@@ -1679,7 +1679,8 @@ pub struct QuestionId(pub i64);
 /// yet. Returns `q` for the events note.
 fn check_over_answer(conn: &Connection, job: &str, q: QuestionId) -> Res<QuestionId> {
     let fix = format!(
-        "give the ID of a question of this job that the banto answered to go on (post one with {BIN} post question)"
+        "give the ID of a question of this job that the banto answered to go on (post one with {})",
+        message::ask_banto()
     );
     let row: Option<(String, String)> = conn
         .query_row(
@@ -1817,7 +1818,7 @@ pub fn rework_tx(
                 format!(
                     "task {task} already had {answers} answers to questions and instructions before the report (up to {ANSWER_MAX} in all)"
                 ),
-                format!("answers are up to {ANSWER_MAX}. Ask the banto with {BIN} post question"),
+                format!("answers are up to {ANSWER_MAX}. Ask the banto with {}", message::ask_banto()),
             )
             .with_reason(Reason::AnswerLimit));
         }
@@ -1861,7 +1862,8 @@ pub fn rework_tx(
                     t.rework
                 ),
                 format!(
-                    "rework is up to {REWORK_MAX}. Ask the banto with {BIN} post question whether to stop or go on; after the banto answers to go on, {BIN} post rework {task} --answered <question ID>"
+                    "rework is up to {REWORK_MAX}. Ask the banto with {} whether to stop or go on; after the banto answers to go on, {BIN} post rework {task} --answered <question ID>",
+                    message::ask_banto()
                 ),
             ));
         }

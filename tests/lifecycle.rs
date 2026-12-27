@@ -928,7 +928,7 @@ fn first_bound_call_moves_starting_to_active_t2_and_wait_needs_wait_ok() {
     );
     o.fails(5);
     assert!(
-        o.stderr.contains("Ask the banto with a question"),
+        o.stderr.contains("post question --why banto"),
         "{}",
         o.stderr
     );
@@ -1073,7 +1073,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
         )
         .unwrap();
     run(
-        herd(&s).args(["finish", "done", "--result", "success"]),
+        herd(&s).args(["finish", "done", "--result", "abort"]),
         Some("done"),
     )
     .ok();
@@ -1113,10 +1113,7 @@ fn finish_stops_only_this_jobs_workers_and_reviewers() {
         )
         .unwrap();
     let before = s.hc_calls().len();
-    let o = run(
-        herd(&s).args(["finish", "done", "--result", "success"]),
-        None,
-    );
+    let o = run(herd(&s).args(["finish", "done", "--result", "abort"]), None);
     o.ok();
     assert!(o.stdout.contains("Already closed"), "{}", o.stdout);
     assert!(o.stdout.contains(&worker), "{}", o.stdout);
@@ -1237,7 +1234,7 @@ fn finish_removes_free_lock_files_of_the_job() {
     let other = locks.join("wait-20261116-other-q-lead");
     std::fs::write(&other, "").unwrap();
     run(
-        herd(&s).args(["finish", "done", "--result", "success"]),
+        herd(&s).args(["finish", "done", "--result", "abort"]),
         Some("done"),
     )
     .ok();

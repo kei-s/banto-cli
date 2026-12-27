@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{Config, ContractReader, READER_SLOT};
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
-use crate::names::{self, BIN};
+use crate::names;
 use crate::records::JobFull;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,7 +350,8 @@ pub fn gate_merge(o: &Outcome, again: &str) -> Res<Option<String>> {
             left.join("\n")
         ),
         format!(
-            "ask the banto with {BIN} post question to have each reader above updated by a job in its repository. Once they are updated, run {again} again (the merge approval stays valid)"
+            "ask the banto with {} to have each reader above updated by a job in its repository. Once they are updated, run {again} again (the merge approval stays valid)",
+            crate::message::ask_banto()
         ),
     )
     .with_reason(Reason::Readers))

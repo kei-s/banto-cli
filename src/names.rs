@@ -690,6 +690,9 @@ pub const DECIDED_MARK: &str = "Decided:";
 /// The events `ev` that marks a decided info (`bnt post info --decided [--defer]` writes one row in the same transaction
 /// as the post; data `{"message", "defer"}`; `message::has_decided_mark` decides).
 pub const DECIDED_INFO_EVENT: &str = "decided-info";
+/// The events `ev` of the reason of a question (`bnt post question --why <word>` writes one row in the same transaction
+/// as the post; data `{"message", "why"}`; [`crate::message::QuestionWhy`]).
+pub const QUESTION_WHY_EVENT: &str = "question-why";
 
 /// The head of the line with material for a word to the user, under an info or final in the banto's inbox and show.
 pub const USER_HINT_LABEL: &str = "Note for the user:";

@@ -31,6 +31,8 @@
 // | GoOff | askall::cmd_off (bnt go off): the state is written first. From then on every merge is asked about (askall::Asks, read by mergeask::judge), and a delegated approval passes no merge and is not given (delegate::check_answer) |
 // | Sweep | flow::sweep_unapproved, the second part of bnt go off: the auto-merge that no approval of the user covers is turned off (gh, then put_pr_head with op disable); one that such an approval covers goes on |
 // | GoOn | askall::cmd_on (bnt go on): the banto, with words that the user typed after the off (message::typed_words, the match of --said) |
+// | AskOpen | the lead posts a question that the banto has not answered (post_from_lead in src/cli/post.rs), at any moment: also while its bnt land or a merge step runs in the background |
+// | AnswerOpen | that question is answered, closed or withdrawn (message::open_questions no longer finds it) |
 // | EnableRecord | the ledger write of AutomergeEnable when another process ran between its gh call and this write (ASK_ALL only): mergeask::note_go reads the state again in the transaction of the go row. When it is off now and no approval of the user covers the head (flow::user_covers), flow::undo_ask_all turns auto-merge off again |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | LandEnable | (LAND_SKIPS_GATE only) a bnt land that turns auto-merge on by itself. The real bnt land (src/cli/land.rs) adds no step here: after the approval, or after the integration verify and the PR when the merge needs none, it calls flow::automerge_enable, sync::sync_in and flow::merge_to_base, which are AutomergeEnable, Sync and MergeToBase |
@@ -180,6 +182,10 @@ module Approval {
   const EXCEPTIONS: bool
   // the user can say "ask about everything" (bnt go off, bnt go on)
   const ASK_ALL: bool
+  // the lead can have a question open that asks for no approval of the merge (bnt post question --why)
+  const OPEN_Q: bool
+  // broken variant: a merge step that needs no approval does not look at the open question
+  const OPEN_Q_IGNORED: bool
 
   pure val Kinds = Set("pr", "merge", "discard", "install", "ask")
   pure val ANS = 1.to(NANS)
@@ -253,6 +259,10 @@ module Approval {
   // while it was so
   var behind: bool
   var badReader: bool
+  // a question of the job waits for its answer; history: a merge step that no approval of the user carries went on
+  // while it was so
+  var openQ: bool
+  var badOpen: bool
   // per changed lines: whether the change hits an exception; history: a head with a hit was merged while no merge
   // approval of the user was live
   var hitOf: int -> bool
@@ -330,12 +340,22 @@ module Approval {
     a != 0 and via.get(a) == "user" and bound.get(a) != 0 and lines.get(bound.get(a)) == lines.get(h)
   }
 
+  // a merge step at a head with the change of head h rests on no approval: none is needed and none of the user covers it
+  def free(h: int): bool = not(asks(h)) and not(userCovers(h))
+  // an open question holds such a step (mergeask::held, in flow::merge_checks right before the step). One posted while
+  // gh runs comes after the step, and auto-merge that is on then stays on
+  def heldByQ(h: int): bool = openQ and free(h) and not(OPEN_Q_IGNORED)
+
   // a merge step at head h whose change is that of head c: when the merge needs no approval, the ledger keeps a go at h
   action goAt(h: int, c: int): bool = goIf(h, not(asks(c)))
   action goIf(h: int, unasked: bool): bool = gone' = if (unasked) gone.set(h, true) else gone
 
   // one operation of kind k that the gate let through: the property's check, and the use (USE_UP)
-  action op(k: str): bool = all {
+  action op(k: str): bool = opFree(k, false)
+  // free: a merge step that rests on no approval
+  action opFree(k: str, unasked: bool): bool = all {
+    openQ' = openQ,
+    badOpen' = (badOpen or (unasked and openQ)),
     badOp' = (badOp or unapproved(k)),
     behind' = behind,
     badReader' = (badReader or (k == "merge" and behind)),
@@ -357,7 +377,8 @@ module Approval {
   action keepLater = all {
     badSha' = badSha, badLedger' = badLedger, badDeleg' = badDeleg, badAllow' = badAllow, badPerm' = badPerm, badHit' = badHit,
   }
-  action keepReader = all { behind' = behind, badReader' = badReader }
+  action keepOpen = all { openQ' = openQ, badOpen' = badOpen }
+  action keepReader = all { behind' = behind, badReader' = badReader, keepOpen }
   action keepBad = all { badOp' = badOp, keepReader, badHead' = badHead, badInstall' = badInstall, used' = used, keepLater }
 
   // an answer of ui or the banto with the --approve values g, by the route v
@@ -566,7 +587,7 @@ module Approval {
       // auto-merge on GitHub that the ledger does not know of stays on through the push
       if (prHead == 0) all {
         prHead' = 0, enAp' = enAp, ghAuto' = ghAuto, retry' = 0, refused' = refused, gone' = gone, keepBad,
-      } else if (carries and not(readersPass)) all {
+      } else if (carries and (not(readersPass) or heldByQ(ihead))) all {
         // auto_off: the approval is not refused
         prHead' = 0, enAp' = enAp, ghAuto' = 0, retry' = 0, refused' = refused, gone' = gone, keepBad,
       } else if (carries and wait) all {
@@ -574,7 +595,7 @@ module Approval {
         badOp' = badOp, keepReader, badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger,
         badAllow' = badAllow, badPerm' = badPerm, badHit' = badHit, badDeleg' = (badDeleg or (dlg and not(inScope))),
       } else if (carries) all {
-        prHead' = h, enAp' = ap, ghAuto' = h, retry' = 0, refused' = refused, op("merge"),
+        prHead' = h, enAp' = ap, ghAuto' = h, retry' = 0, refused' = refused, opFree("merge", free(ihead)),
         if (SYNC_NO_GO) gone' = gone else goAt(h, ihead),
         badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger, badAllow' = badAllow,
         badPerm' = badPerm, badHit' = badHit,
@@ -601,12 +622,14 @@ module Approval {
     // bnt go went off while sync waited, and no approval of the user carries this step (mergeask::note_go); one that
     // nobody had to ask for counts when it covers the head (flow::user_covers)
     val covered = retry == -1 and allOff and userCovers(gh)
-    val barred = allOff and not(GO_NO_REREAD) and not(covered) and (retry == -1 or via.get(retry) == "delegated")
+    val barred = (allOff and not(GO_NO_REREAD) and not(covered) and (retry == -1 or via.get(retry) == "delegated"))
+      // a question was posted while sync waited
+      or (retry == -1 and openQ and not(userCovers(gh)) and not(OPEN_Q_IGNORED))
     all {
       retry != 0, ghMerged == 0, baseMerged == 0,
       retry' = 0,
       if (ok and (RETRY_NO_REREAD or (stands and not(outOfScope))) and not(barred)) all {
-        prHead' = gh, enAp' = if (retry > 0) retry else if (covered) apprOf("merge") else 0, ghAuto' = gh, refused' = refused, op("merge"),
+        prHead' = gh, enAp' = if (retry > 0) retry else if (covered) apprOf("merge") else 0, ghAuto' = gh, refused' = refused, opFree("merge", retry == -1 and not(userCovers(gh))),
         if (SYNC_NO_GO) gone' = gone else goIf(gh, retry == -1),
         badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger, badAllow' = badAllow,
         badPerm' = badPerm, badHit' = badHit,
@@ -640,15 +663,15 @@ module Approval {
     all {
       gh != 0, ghMerged == 0, baseMerged == 0,
       retry == 0, flight == 0,
-      not(mid) or (not(asks(gh)) and readersPass),
+      not(mid) or (not(asks(gh)) and readersPass and not(heldByQ(gh))),
       flight' = if (mid) gh else 0,
       allOff' = allOff, sweep' = sweep, badAll' = badAll,
       // the approval, or when the merge needs none the integration verify at the PR head
       if (asks(gh)) ap != 0 else (verAt.get(gh) >= 0 or ENABLE_UNVERIFIED),
       if (mid) all {
         prHead' = prHead, enAp' = 0, ghAuto' = gh, refused' = refused, gone' = gone, keepBad,
-      } else if (carries and readersPass) all {
-        prHead' = if (err) 0 else gh, enAp' = ap, ghAuto' = gh, refused' = refused, op("merge"),
+      } else if (carries and readersPass and not(heldByQ(gh))) all {
+        prHead' = if (err) 0 else gh, enAp' = ap, ghAuto' = gh, refused' = refused, opFree("merge", free(gh)),
         goAt(gh, gh),
         badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger, badAllow' = badAllow,
         badPerm' = badPerm, badHit' = badHit,
@@ -679,6 +702,20 @@ module Approval {
       prEv' = prEv, gh' = gh, retry' = retry,
       keepAnswers, keepHeads, keepMerged, keepBad, refused' = refused,
     }
+  }
+
+  // the lead posts a question; its answer comes, or it is withdrawn
+  action AskOpen = all {
+    OPEN_Q, not(openQ), ghMerged == 0, baseMerged == 0,
+    openQ' = true, badOpen' = badOpen,
+    badOp' = badOp, behind' = behind, badReader' = badReader, badHead' = badHead, badInstall' = badInstall, used' = used, keepLater,
+    keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
+  }
+  action AnswerOpen = all {
+    openQ,
+    openQ' = false, badOpen' = badOpen,
+    badOp' = badOp, behind' = behind, badReader' = badReader, badHead' = badHead, badInstall' = badInstall, used' = used, keepLater,
+    keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
   }
 
   // the user says "ask about everything": the state is written before anything is turned off
@@ -752,7 +789,8 @@ module Approval {
         ap > verAt.get(ihead),
       } else true,
       readersPass,
-      op("merge"),
+      not(heldByQ(ihead)),
+      opFree("merge", free(ihead)),
       baseMerged' = ihead,
       badHead' = (badHead or (asks(ihead) and ihead != headAt.get(ap))),
       badHit' = (badHit or (hits(ihead) and not(userApproves))),
@@ -812,14 +850,14 @@ module Approval {
 
   action VersionRaised = all {
     READERS, not(behind), retry == 0, ghMerged == 0, baseMerged == 0,
-    behind' = true,
+    behind' = true, keepOpen,
     badReader' = badReader, badOp' = badOp, badHead' = badHead, badInstall' = badInstall, used' = used, keepLater,
     keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
   }
 
   action ReaderUpdated = all {
     behind,
-    behind' = false,
+    behind' = false, keepOpen,
     badReader' = badReader, badOp' = badOp, badHead' = badHead, badInstall' = badInstall, used' = used, keepLater,
     keepAnswers, keepHeads, keepPr, keepEnd, refused' = refused,
   }
@@ -886,6 +924,8 @@ module Approval {
     badPerm' = false,
     behind' = false,
     badReader' = false,
+    openQ' = false,
+    badOpen' = false,
     hitOf' = 1.to(HEADS).mapBy(h => h == 1 and hit),
     badHit' = false,
     gone' = 1.to(HEADS).mapBy(h => false),
@@ -917,6 +957,7 @@ module Approval {
       Question, AnswerPlan(plan), UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync,
       SyncRetry, AutomergeEnable, LandEnable, GhMerge, MergeToBase, Discard, AnyGuardedTool, AnyInstall(a), ScopeEnds,
       AnyPermAnswer, VersionRaised, ReaderUpdated, EnableRecord, GoOff, Sweep, GoOn,
+      AskOpen, AnswerOpen,
     }
   }
   action step = stepPlan(ANS.mapBy(a => GRANTS))
@@ -972,11 +1013,16 @@ module Approval {
   // ran at the same time
   val AskAllMergeHasUserAnswer = not(badAll)
 
+  // 16i. while a question of the job is open, no merge step goes on that rests on no approval (auto-merge that was turned
+  // on before the question stays on)
+  val OpenQuestionHoldsMerge = not(badOpen)
+
   val Safety = NoOutsideOpWithoutApproval and ApprovalPassesUntilWithdrawn and ApprovalCanBeWithdrawn and MergeBoundToHead
     and InstallAfterMerge and NextAgreesWithGate and UiCannotApprove and UserApprovalHasRecord and GrantsWereAsked
     and InstallIsMergedHead and LedgerKnowsMerge and DelegatedCarryInScope and AllowKeepsOtherChecks
     and PermIsNoApproval and UnaskedMergeIsVerified and ReadersReadBeforeMerge
     and HitMergeHasUserApproval and UnaskedMergeHasGo and AskAllMergeHasUserAnswer
+    and OpenQuestionHoldsMerge
 
   // 16, checked in every reachable state (not inductive): the lines GitHub merged are the lines the user saw when it
   // approved (the PR head on GitHub then, or the integration head for a delegation). When nothing asks, nobody approved
@@ -1032,6 +1078,8 @@ module Approval {
     badPerm.in(Set(false, true)),
     behind.in(Set(false, true)),
     badReader.in(Set(false, true)),
+    openQ.in(Set(false, OPEN_Q)),
+    badOpen.in(Set(false, true)),
     hitOf.in(setOfMaps(1.to(HEADS), Set(false, EXCEPTIONS))),
     badHit.in(Set(false, true)),
     gone.in(setOfMaps(1.to(HEADS), Set(false, not(ASKS_MERGE)))),
@@ -1096,7 +1144,8 @@ module ApprovalBase {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = true, SCOPE_CAN_END = true,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = true, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = true, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 
   // one merge approval lets the always-ask gate through twice; withdrawn, it lets nothing through
   run approvalPassesTwiceTest =
@@ -1335,7 +1384,8 @@ module ApprovalAllNoPr {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false) as A
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false) as A
   action init = A::init
   action step = A::stepPlan(Map(1 -> Set(Set(), Set("merge")), 2 -> Set(Set(), Set("pr"), Set("merge"))))
   val Bounded = A::Bounded
@@ -1352,7 +1402,8 @@ module ApprovalAllPrNone {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false) as A
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false) as A
   action init = A::init
   action step = A::stepPlan(Map(1 -> Set(Set("pr")), 2 -> Set(Set())))
   val Bounded = A::Bounded
@@ -1369,7 +1420,8 @@ module ApprovalAllPrPr {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false) as A
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false) as A
   action init = A::init
   action step = A::stepPlan(Map(1 -> Set(Set("pr")), 2 -> Set(Set("pr"))))
   val Bounded = A::Bounded
@@ -1386,7 +1438,8 @@ module ApprovalAllPrMerge {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false) as A
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false) as A
   action init = A::init
   action step = A::stepPlan(Map(1 -> Set(Set("pr")), 2 -> Set(Set("merge"))))
   val Bounded = A::Bounded
@@ -1403,7 +1456,8 @@ module ApprovalQuestions {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = true, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // every reachable state for a config that does not ask for the merge approval: enabling, sync and merge --to-base go
@@ -1418,7 +1472,8 @@ module ApprovalNoAsk {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = true, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // a head may hit an exception, without and with the ask of the config: a head with a hit needs the user's approval,
@@ -1432,7 +1487,8 @@ module ApprovalHitNoAsk {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = true, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = true, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalHitAsk {
@@ -1444,7 +1500,8 @@ module ApprovalHitAsk {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = true, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = true, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the config does not ask for the merge approval, and the user says "ask about everything" at any time, also between the gh
@@ -1459,7 +1516,8 @@ module ApprovalAskAll {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalAskAllSync {
@@ -1471,7 +1529,8 @@ module ApprovalAskAllSync {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // broken variants: each must break its property
@@ -1485,7 +1544,8 @@ module ApprovalReadWithdrawn {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalUseUp {
@@ -1498,7 +1558,8 @@ module ApprovalUseUp {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalNoCarryCheck {
@@ -1511,7 +1572,8 @@ module ApprovalNoCarryCheck {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalToBaseByTime {
@@ -1524,7 +1586,8 @@ module ApprovalToBaseByTime {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalLeadPushOpen {
@@ -1537,7 +1600,8 @@ module ApprovalLeadPushOpen {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalInstallNoMergeCheck {
@@ -1550,7 +1614,8 @@ module ApprovalInstallNoMergeCheck {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalInstallReadsWithdrawn {
@@ -1563,7 +1628,8 @@ module ApprovalInstallReadsWithdrawn {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalUiApproves {
@@ -1576,7 +1642,8 @@ module ApprovalUiApproves {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalWithdrawKeepsAuto {
@@ -1589,7 +1656,8 @@ module ApprovalWithdrawKeepsAuto {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalDoneNotWithdrawn {
@@ -1602,7 +1670,8 @@ module ApprovalDoneNotWithdrawn {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalMergeUnseen {
@@ -1614,7 +1683,8 @@ module ApprovalMergeUnseen {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalTextNoRecord {
@@ -1626,7 +1696,8 @@ module ApprovalTextNoRecord {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalDelegNoRecheck {
@@ -1638,7 +1709,8 @@ module ApprovalDelegNoRecheck {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = true,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the merge approval is bound to the PR head at answer time, not to the head the question showed
@@ -1651,7 +1723,8 @@ module ApprovalHeadByAnswerTime {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = true, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // an answer by the user's route carries a kind the question did not ask for
@@ -1664,7 +1737,8 @@ module ApprovalExtraKinds {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = true, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the install gate installs any SHA
@@ -1677,7 +1751,8 @@ module ApprovalInstallAnySha {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 module ApprovalEnableErrorLost {
@@ -1689,7 +1764,8 @@ module ApprovalEnableErrorLost {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // a land turns auto-merge on without the approval gate
@@ -1702,7 +1778,8 @@ module ApprovalLandSkipsGate {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = true, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // a child the check missed (started from a script file or a string built at run time) runs an always-ask tool outside
@@ -1716,7 +1793,8 @@ module ApprovalChildUngated {
     CHILD_UNGATED = true, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the pre-tool hook answers allow for an approved guard hit before the other checks
@@ -1729,7 +1807,8 @@ module ApprovalAllowSkipsChecks {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = true, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // sync tries again to turn auto-merge on without a new look at the approval, which was withdrawn while it waited
@@ -1742,7 +1821,8 @@ module ApprovalRetryNoReread {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = true, RETRY_NO_REREAD = true, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the same for a delegated approval: the delegation stopped covering the job while sync waited
@@ -1755,7 +1835,8 @@ module ApprovalRetryNoRecheck {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = true,
     SYNC_RETRY = true, RETRY_NO_REREAD = true, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // an allow of a permission prompt counts as an approval of an always-ask category
@@ -1768,7 +1849,8 @@ module ApprovalPermApproves {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = true, PERM_APPROVES = true,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // without the ask, automerge enable does not look at the integration verify (the code before this check)
@@ -1781,7 +1863,8 @@ module ApprovalNoAskUnverified {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = true, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the readers of the JSON version are compared only at the final (the code before
@@ -1795,7 +1878,8 @@ module ApprovalReadersAtFinal {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = true, READERS_AT_FINAL = true,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // the config does not ask, and a hit asks nobody (the code before src/mergeask.rs)
@@ -1808,7 +1892,8 @@ module ApprovalHitUnasked {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = true, HITS_UNASKED = true, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = true, HITS_UNASKED = true, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // without the ask, sync turns auto-merge on again at the head it pushed and writes no go for it
@@ -1821,7 +1906,8 @@ module ApprovalSyncNoGo {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = true, ASK_ALL = false, GO_NO_REREAD = false).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = true, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
 }
 
 // a merge step that ran at the same time as bnt go off writes its go without a new look at the state
@@ -1834,5 +1920,35 @@ module ApprovalAskAllNoReread {
     CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
     SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
     ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
-    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = true).*
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = true,
+    OPEN_Q = false, OPEN_Q_IGNORED = false).*
+}
+
+// every reachable state of a merge that needs no approval, with a question of the job that may open and be answered at
+// any moment
+module ApprovalOpenQuestion {
+  import Approval(NANS = 1, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr"), Set("pr", "merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
+    SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
+    ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = true, OPEN_Q_IGNORED = false).*
+}
+
+// broken variant: a merge step that needs no approval goes on while a question of the job is open
+module ApprovalOpenQuestionIgnored {
+  import Approval(NANS = 1, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr"), Set("pr", "merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
+    SYNC_RETRY = true, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
+    ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = true, OPEN_Q_IGNORED = true).*
 }

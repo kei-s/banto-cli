@@ -275,6 +275,7 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
 | `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
 | `readers` | 16 | `bnt automerge enable`, `bnt sync`, `bnt merge --to-base` | a reader of the JSON version (`contract_readers` of the config) does not read the new version, or its file cannot be read; nothing was merged, auto-merge is off and the merge approval stays valid |
+| `open-question` | 5 | `bnt automerge enable`, `bnt sync`, `bnt merge --to-base` | a question of the job is open and no approval of the user carries the merge; nothing was merged and auto-merge is off. It goes on after the answer or `bnt withdraw` |
 | `no-job` | 2 | any command that takes a job (`reopen --json` for the UI) | no job has that name, or no open job has that short name |
 | `lead-alive` | 4 | `reopen` | the lead's agent runs (its terminal is live and its SDK conversation has not ended); nothing changed |
 | `lead-unknown` | 13 | `reopen` | hc does not answer, so bnt cannot tell whether the lead runs; nothing changed |

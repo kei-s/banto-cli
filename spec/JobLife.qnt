@@ -18,7 +18,9 @@
 // | WithdrawFinal(j) | message::withdraw of the lead's live final (bnt withdraw; WithdrawFinal, T14) |
 // | LeadRead(j, k) | message::inbox_mark -> lead_read_effects (Read(Request / AnswerToFinal / Answer / Other); T4, T4', T6, T12), and wait_ok from --wait-ok |
 // | FinishWait(j) | lifecycle::finish_wait (FinishWait, T5) |
-// | FinishBegin(j) | lifecycle::finish_begin, step (1) of bnt finish (FinishBegin, T7) |
+// | Work(j) | the work of the job opens or ends (flow::unfinished: a task that is not merged, not discarded and not checked and cleaned up, or an integration branch whose commits are not in the base) |
+// | FinishBegin(j) | lifecycle::finish_begin, step (1) of bnt finish (FinishBegin, T7); with done and success, flow::unfinished is read first, and unfinished work with no answered final refuses it (Refusal::Unfinished) |
+// | FinishAgain(j) | the same step run again while closing (finish-again): the result may be another one, so the same check is made |
 // | FinishStop(j) | step (2) of bnt finish: the workers stop (cli/finish.rs; no state change) |
 // | FinishClose(j, e) | lifecycle::finish_close, step (3) (FinishClose with the unread counted again, T8) |
 // | Reopen(j) | lifecycle::reopen (Reopen { live }, T9, T10, T11) |
@@ -51,6 +53,9 @@ module JobLife {
   // the lead withdraws its final and the job stays awaiting_final: no new final (Already) and no wait (NoRule) until a
   // request comes or the lead finishes (message.rs withdraw writes no jobstate event)
   const WITHDRAW_KEEPS_AWAITING: bool
+  // finish done with success does not look at the work of the job (the code before a finished job could close without a
+  // final: only the answer to the final kept unfinished work from closing as a success)
+  const CLOSE_UNFINISHED: bool
 
   pure val States = Set("none", "starting", "active", "awaiting_final", "waiting", "closing", "held", "done")
 
@@ -75,6 +80,13 @@ module JobLife {
   var last: (str, str, str)
   var badClose: bool
   var badWait: bool
+  // the job has work that is not finished; the banto answered a final of the job; the finish that runs closes with done
+  // and success
+  var open: int -> bool
+  var answered: int -> bool
+  var succ: int -> bool
+  // history: a job closed with done and success while it had unfinished work and no final was answered
+  var badSuccess: bool
   // steps a job has been closing with its lead alive
   var age: int -> int
   // steps a job has been awaiting_final with its final withdrawn and its lead alive
@@ -82,8 +94,8 @@ module JobLife {
 
   // ---- jobstate::next, transcribed: the state after, the rule, and the columns ("keep", "useUpWaitOk", "close",
   // "reopen"), or a refusal ("!NoRule", "!Already", "!Unread", "!NoWaitOk", "!Closed", "!Live", "!LiveUnknown",
-  // "!NoJob"). ev: "Start", "FirstCall", "PostFinal", "ReadRequest", "ReadAnswerToFinal", "ReadAnswer", "ReadOther",
-  // "FinishWait", "FinishBegin", "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
+  // "!NoJob", "!Unfinished"). ev: "Start", "FirstCall", "PostFinal", "ReadRequest", "ReadAnswerToFinal", "ReadAnswer", "ReadOther",
+  // "FinishWait", "FinishBegin", "FinishBeginUnfinished" (done with success, unfinished work and no answered final), "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
   // "Close", "WithdrawFinal". The guards: unread (u), wait_ok (w)
   pure def nextOf(s: str, ev: str, u: bool, w: bool): (str, str, str) =
     if (s == "none") (if (ev == "Start") ("starting", "T1", "keep") else ("", "!NoJob", ""))
@@ -106,8 +118,9 @@ module JobLife {
       else if (s == "active") ("waiting", "T5", "useUpWaitOk")
       else if (s == "waiting") ("", "!Already", "")
       else ("", "!NoRule", ""))
-    else if (ev == "FinishBegin") (
+    else if (ev == "FinishBegin" or ev == "FinishBeginUnfinished") (
       if (Set("active", "awaiting_final", "waiting").contains(s) and u) ("", "!Unread", "")
+      else if (ev == "FinishBeginUnfinished" and Set("active", "awaiting_final", "waiting", "closing").contains(s)) ("", "!Unfinished", "")
       else if (Set("active", "awaiting_final", "waiting").contains(s)) ("closing", "T7", "keep")
       else if (Set("closing", "held", "done").contains(s)) ("", "!Already", "")
       else ("", "!NoRule", ""))
@@ -150,9 +163,13 @@ module JobLife {
 
   def isRefusal(t: (str, str, str)): bool = t._1 == ""
 
-  action keepRest = all { posts' = posts, deaths' = deaths }
+  action keepRest = all { posts' = posts, deaths' = deaths, keepWork }
   action keepMsgs = all { unread' = unread, ansFinal' = ansFinal, finalOpen' = finalOpen }
-  action keepFin = all { fin' = fin, finUnread' = finUnread, slow' = slow }
+  action keepFin = all { fin' = fin, finUnread' = finUnread, slow' = slow, succ' = succ }
+  action keepWork = all { open' = open, answered' = answered, badSuccess' = badSuccess }
+  // the event of step (1) for a finish that closes with success (ok) or not
+  def beginEv(j: int, ok: bool): str =
+    if (ok and open.get(j) and not(answered.get(j)) and not(CLOSE_UNFINISHED)) "FinishBeginUnfinished" else "FinishBegin"
 
   // write one transition (message::transition_note) with its columns
   action write(j: int, t: (str, str, str), w2: bool): bool = {
@@ -193,6 +210,8 @@ module JobLife {
     unread' = unread.set(j, unread.get(j) + 1),
     ansFinal' = if (toFinal and finalOpen.get(j)) ansFinal.set(j, true) else ansFinal,
     finalOpen' = finalOpen, deaths' = deaths,
+    open' = open, badSuccess' = badSuccess,
+    answered' = if (toFinal and finalOpen.get(j)) answered.set(j, true) else answered,
     job' = job, waitOk' = waitOk, live' = live, keepFin,
     last' = last, badClose' = badClose, badWait' = badWait,
     }
@@ -244,7 +263,7 @@ module JobLife {
       // T4 and T4' leave the final done or withdrawn
       finalOpen' = if (t._2 == "T4" or t._2 == "T4'") finalOpen.set(j, false) else finalOpen,
       fin' = if (t._2 == "T12") fin.set(j, 0) else fin,
-      finUnread' = finUnread, slow' = slow,
+      finUnread' = finUnread, slow' = slow, succ' = succ,
     },
     live' = live, keepRest,
   }
@@ -255,12 +274,44 @@ module JobLife {
     live' = live, keepMsgs, keepFin, keepRest,
   }
 
-  action FinishBegin(j: int): bool = all {
+  // the work of the job opens (a task starts, a merge waits for the base) or ends, while its lead runs it
+  action Work(j: int): bool = all {
     live.get(j),
-    write(j, nextOf(job.get(j), "FinishBegin", unread.get(j) > 0, false), waitOk.get(j)),
+    job.get(j) == "active",
+    open' = open.set(j, not(open.get(j))),
+    answered' = answered, badSuccess' = badSuccess,
+    job' = job, waitOk' = waitOk, last' = last, badClose' = badClose, badWait' = badWait,
+    posts' = posts, deaths' = deaths,
+    live' = live, keepMsgs, keepFin,
+  }
+
+  // ok: the finish is done with success (else hold, or done with failure or abort)
+  action FinishBegin(j: int): bool = {
+    nondet ok = Set(false, true).oneOf()
+    FinishBeginWith(j, ok)
+  }
+  action FinishBeginWith(j: int, ok: bool): bool = all {
+    live.get(j),
+    write(j, nextOf(job.get(j), beginEv(j, ok), unread.get(j) > 0, false), waitOk.get(j)),
     fin' = fin.set(j, 1),
     finUnread' = finUnread.set(j, unread.get(j)),
     slow' = slow,
+    succ' = succ.set(j, ok),
+    live' = live, keepMsgs, keepRest,
+  }
+
+  // finish run again after it stopped before step (2), now with success: step (1) refuses it as the first time, else
+  // (Already) it goes on through step (2)
+  action FinishAgain(j: int): bool = all {
+    live.get(j),
+    job.get(j) == "closing",
+    fin.get(j) == 1,
+    not(succ.get(j)),
+    nextOf(job.get(j), beginEv(j, true), unread.get(j) > 0, false)._2 == "!Already",
+    fin' = fin.set(j, 2),
+    succ' = succ.set(j, true),
+    finUnread' = finUnread, slow' = slow,
+    job' = job, waitOk' = waitOk, last' = last, badClose' = badClose, badWait' = badWait,
     live' = live, keepMsgs, keepRest,
   }
 
@@ -269,7 +320,7 @@ module JobLife {
     job.get(j) == "closing",
     fin.get(j) == 1,
     fin' = fin.set(j, 2),
-    finUnread' = finUnread, slow' = slow,
+    finUnread' = finUnread, slow' = slow, succ' = succ,
     job' = job, waitOk' = waitOk, last' = last, badClose' = badClose, badWait' = badWait,
     live' = live, keepMsgs, keepRest,
   }
@@ -281,15 +332,19 @@ module JobLife {
     if (SLOW_CLOSE and slow.get(j) < 1) all {
       slow' = slow.set(j, slow.get(j) + 1),
       job' = job, waitOk' = waitOk, last' = last, badClose' = badClose, badWait' = badWait, fin' = fin,
+      badSuccess' = badSuccess,
     } else all {
-      nondet ev = Set("FinishCloseDone", "FinishCloseHold").oneOf()
+      // a finish with success is done here (hold with success closes nothing); any other is done or hold
+      nondet ev = (if (succ.get(j)) Set("FinishCloseDone") else Set("FinishCloseDone", "FinishCloseHold")).oneOf()
       val u = if (CLOSE_NO_RECOUNT) finUnread.get(j) > 0 else unread.get(j) > 0
       write(j, nextOf(job.get(j), ev, u, false), waitOk.get(j)),
       fin' = fin.set(j, 0),
       slow' = slow,
+      badSuccess' = (badSuccess or (succ.get(j) and open.get(j) and not(answered.get(j)))),
     },
-    finUnread' = finUnread,
-    live' = live, keepMsgs, keepRest,
+    finUnread' = finUnread, succ' = succ,
+    open' = open, answered' = answered, posts' = posts, deaths' = deaths,
+    live' = live, keepMsgs,
   }
 
   // reopen of a lead whose terminal is down: a new lead (live again). With the terminal live (or hc silent) it is
@@ -310,7 +365,7 @@ module JobLife {
     live.get(j),
     job.get(j) != "none",
     deaths < DEATHS,
-    deaths' = deaths + 1,
+    deaths' = deaths + 1, keepWork,
     live' = live.set(j, false),
     posts' = posts,
     job' = job, waitOk' = waitOk, last' = last, badClose' = badClose, badWait' = badWait,
@@ -355,6 +410,10 @@ module JobLife {
     slow' = J.mapBy(j => 0),
     posts' = 0,
     deaths' = 0,
+    open' = J.mapBy(j => false),
+    answered' = J.mapBy(j => false),
+    succ' = J.mapBy(j => false),
+    badSuccess' = false,
     last' = ("none", "none", ""),
     badClose' = false,
     badWait' = false,
@@ -383,7 +442,7 @@ module JobLife {
   action system(j: int): bool = {
     any {
       Start(j), FirstCall(j), PostToLead(j), PostFinal(j), WithdrawFinal(j), LeadRead(j),
-      FinishWait(j), FinishBegin(j), FinishStop(j), FinishClose(j),
+      Work(j), FinishWait(j), FinishBegin(j), FinishAgain(j), FinishStop(j), FinishClose(j),
       Reopen(j), Close(j), TermDie(j),
       Quiet,
     }
@@ -404,10 +463,13 @@ module JobLife {
   val NoCloseWithUnread = not(badClose)
   // 13. a job enters waiting only with wait_ok, and wait_ok is used up by it
   val WaitNeedsPermission = not(badWait)
+  // 13a. a job with unfinished work closes with success only when a final was answered: the finish of the lead alone does
+  // not call unfinished work done
+  val NoSuccessWithOpenWork = not(badSuccess)
   // 14. a closing job with a live lead leaves closing within K_CLOSE steps (and the run does not stop before)
   val ClosingLeaves = K_CLOSE < 0 or J.forall(j => age.get(j) <= K_CLOSE and not(job.get(j) == "closing" and live.get(j) and Stuck))
 
-  val Safety = TransitionsAreTheTable and NoCloseWithUnread and WaitNeedsPermission
+  val Safety = TransitionsAreTheTable and NoCloseWithUnread and WaitNeedsPermission and NoSuccessWithOpenWork
   // a job awaiting_final whose final the lead withdrew leaves awaiting_final within K_FINAL steps (and the run
   // does not stop before): the lead can go on without the answer
   val AwaitingFinalLeaves = K_FINAL < 0 or J.forall(j => ageFinal.get(j) <= K_FINAL
@@ -430,6 +492,10 @@ module JobLife {
     last.in(tuples(States, States, Set("", "T1", "T2", "T3", "T4", "T4'", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "T12", "T13", "T14"))),
     badClose.in(Set(false, true)),
     badWait.in(Set(false, true)),
+    open.in(setOfMaps(J, Set(false, true))),
+    answered.in(setOfMaps(J, Set(false, true))),
+    succ.in(setOfMaps(J, Set(false, true))),
+    badSuccess.in(Set(false, true)),
     age.in(setOfMaps(J, 0.to(if (K_CLOSE < 0) 0 else K_CLOSE + 1))),
     ageFinal.in(setOfMaps(J, 0.to(if (K_FINAL < 0) 0 else K_FINAL + 1))),
   }
@@ -441,6 +507,8 @@ module JobLife {
     J.forall(j => ansFinal.get(j) implies unread.get(j) > 0),
     // the step of finish is set only while closing
     J.forall(j => job.get(j) != "closing" implies fin.get(j) == 0),
+    // a finish with success that runs passed the check of step (1), and no work opens while closing
+    J.forall(j => (fin.get(j) != 0 and succ.get(j) and open.get(j)) implies answered.get(j)),
   }
 
   val Ind = TypeOK and Lemmas and Safety
@@ -453,7 +521,8 @@ module JobLife {
 // the safety properties with two jobs (the inductive invariant Ind)
 module JobLifeBase {
   import JobLife(J = 1.to(2), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = -1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false).*
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false).*
 
   // bnt finish counts the unread messages again at step (3): one that came after step (1) keeps the job closing
   run closeCountsAgainTest =
@@ -464,6 +533,25 @@ module JobLifeBase {
       .then(by(1, FinishStop(1)))
       .then(by(1, PostToLead(1)))
       .then(by(1, FinishClose(1)))
+      .fail()
+
+  // a job whose work is finished closes with success without a final; with unfinished work it does not
+  run closeWithoutFinalTest =
+    init
+      .then(by(1, Start(1)))
+      .then(by(1, FirstCall(1)))
+      .then(by(1, Work(1)))
+      .then(by(1, Work(1)))
+      .then(by(1, FinishBeginWith(1, true)))
+      .then(by(1, FinishStop(1)))
+      .then(by(1, FinishClose(1)))
+      .expect(job.get(1) == "done" and Safety)
+  run unfinishedWorkHoldsSuccessTest =
+    init
+      .then(by(1, Start(1)))
+      .then(by(1, FirstCall(1)))
+      .then(by(1, Work(1)))
+      .then(by(1, FinishBeginWith(1, true)))
       .fail()
 
   // a request read while closing opens the job again (T12)
@@ -480,45 +568,59 @@ module JobLifeBase {
 // every state with one job, the bounded property included
 module JobLifeOne {
   import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = 9, K_FINAL = 1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false).*
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false).*
 }
 
 // broken variants: each must break its property
 module JobLifeReopenDone {
   import JobLife(J = 1.to(2), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = -1,
-    REOPEN_DONE = true, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false).*
+    REOPEN_DONE = true, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false).*
 }
 
 module JobLifeCloseNoRecount {
   import JobLife(J = 1.to(2), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = -1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = true, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false).*
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = true, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false).*
 }
 
 module JobLifeKeepWaitOk {
   import JobLife(J = 1.to(2), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = -1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = true, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false).*
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = true, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false).*
 }
 
 module JobLifeSlowClose {
   import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = 9, K_FINAL = 1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = true, WITHDRAW_KEEPS_AWAITING = false).*
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = true, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false).*
 }
 
 // the withdrawal of the final keeps the job awaiting it
 module JobLifeWithdrawKeepsAwaiting {
   import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = 1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = true).*
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = true,
+    CLOSE_UNFINISHED = false).*
+}
+
+// finish done with success does not look at the work of the job
+module JobLifeCloseUnfinished {
+  import JobLife(J = Set(1), UNREAD_MAX = 1, POSTS = 1, DEATHS = 0, K_CLOSE = -1, K_FINAL = -1,
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = true).*
 }
 
 // the table of nextOf over every input, for the differential test tests/spec_joblife.rs: one run of one step writes
 // it to spec/joblife-table.itf.json (scripts/joblife-table). REOPEN_DONE = false, as jobstate::next does today
 module JobLifeTable {
   import JobLife(J = Set(1), UNREAD_MAX = 2, POSTS = 3, DEATHS = 1, K_CLOSE = -1, K_FINAL = -1,
-    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false) as L
+    REOPEN_DONE = false, CLOSE_NO_RECOUNT = false, KEEP_WAIT_OK = false, SLOW_CLOSE = false, WITHDRAW_KEEPS_AWAITING = false,
+    CLOSE_UNFINISHED = false) as L
 
   pure val States = Set("none", "starting", "active", "awaiting_final", "waiting", "closing", "held", "done")
   pure val Events = Set("Start", "FirstCall", "PostFinal", "ReadRequest", "ReadAnswerToFinal", "ReadAnswer", "ReadOther",
-    "FinishWait", "FinishBegin", "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
+    "FinishWait", "FinishBegin", "FinishBeginUnfinished", "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
     "Close", "WithdrawFinal")
   pure val Inputs = tuples(States, Events, Set(false, true), Set(false, true))
 

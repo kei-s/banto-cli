@@ -19,6 +19,7 @@ MailWait MailLandWaitTermNoRep pass
 MailWait MailLandWaitSdkRep pass
 MailWait MailLandWaitSdkNoRep pass
 MailWait MailLandAfter pass
+MailWait MailAskRefused pass
 MailWait MailReadBeforePrint invariant:ReadIsDelivered
 MailWait MailUnlockBeforeReread invariant:NoSendWhileWaiting
 MailStop MailBgWaitDies invariant:SentMeansSomeoneWillRead
@@ -38,6 +39,7 @@ MailWait MailWaitOnSend invariant:NoWaitOnSend
 MailWait MailSendGap invariant:NoSendWhileWaiting
 MailWait MailRereadEarly invariant:ReadIsNotPushed
 MailWait MailSdkIgnoresWait invariant:NoPushWhileWaiting
+MailWait MailRefusedWaits invariant:RefusedAskMakesNoWait
 MailStop MailStaleGone invariant:NoReturnForOldStop
 MailStop MailOldReadWins invariant:NoReturnForOldStop
 MailStop MailWriteTimeCompare invariant:NoReturnForOldStop
@@ -125,6 +127,7 @@ JobLife JobLifeCloseNoRecount invariant:NoCloseWithUnread
 JobLife JobLifeKeepWaitOk invariant:WaitNeedsPermission
 JobLife JobLifeSlowClose invariant:ClosingLeaves
 JobLife JobLifeWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
+JobLife JobLifeCloseUnfinished invariant:NoSuccessWithOpenWork
 
 # Approval: the approvals and the operations they let through
 Approval ApprovalBase pass
@@ -138,6 +141,7 @@ Approval ApprovalHitNoAsk pass
 Approval ApprovalHitAsk pass
 Approval ApprovalAskAll pass
 Approval ApprovalAskAllSync pass
+Approval ApprovalOpenQuestion pass
 Approval ApprovalReadWithdrawn invariant:NoOutsideOpWithoutApproval
 Approval ApprovalUseUp invariant:ApprovalPassesUntilWithdrawn
 Approval ApprovalNoCarryCheck invariant:MergeBoundToHead
@@ -166,6 +170,7 @@ Approval ApprovalReadersAtFinal invariant:ReadersReadBeforeMerge
 Approval ApprovalHitUnasked invariant:HitMergeHasUserApproval
 Approval ApprovalSyncNoGo invariant:UnaskedMergeHasGo
 Approval ApprovalAskAllNoReread invariant:AskAllMergeHasUserAnswer
+Approval ApprovalOpenQuestionIgnored invariant:OpenQuestionHoldsMerge
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass

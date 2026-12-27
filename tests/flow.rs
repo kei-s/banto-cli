@@ -4025,7 +4025,7 @@ fn finish_done_removes_merged_worktrees_and_all_targets() {
         cargo_target(&r.wt(d));
     }
 
-    let o = finish(&r, "done", "success");
+    let o = finish(&r, "done", "abort");
     assert_eq!(r.s.state(JOB), "done");
     assert!(
         o.stdout
@@ -6365,4 +6365,185 @@ fn go_on_needs_words_the_user_typed_after_the_off() {
     r.go(&["on", "--job", JOB, "--said", &format!("ask for {JOB}")])
         .ok();
     r.bnt(&["automerge", "enable"]).ok();
+}
+
+// ---------------------------------------------------------------- a job that nobody is asked about (other-decisions)
+
+const NO_OTHER_ASK: &str =
+    "schema = 1\n[ask]\nremove = [\"main-merge\", \"pr-create\", \"other-decisions\"]\n";
+
+impl Repo {
+    /// The lead asks the banto a question that needs no approval
+    fn ask_banto(&self) -> i64 {
+        run(
+            self.lead().args(["post", "question", "--why", "banto"]),
+            Some(&decisions_body(1, false)),
+        )
+        .message_id()
+    }
+
+    /// The banto answers question `q`, and the lead reads it
+    fn banto_answers(&self, q: i64) {
+        run(
+            self.s
+                .banto()
+                .env("PATH", path_with_git())
+                .args(["post", "answer", &q.to_string()]),
+            Some("go ahead"),
+        )
+        .ok();
+        self.bnt(&["inbox"]).ok();
+    }
+}
+
+/// An open question holds a merge that needs no approval: enable refuses and next leads to the wait for the answer.
+/// After the answer the merge goes on
+#[test]
+fn an_open_question_holds_a_merge_without_an_approval() {
+    let r = Repo::new();
+    r.s.write_config(NO_OTHER_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    let q = r.ask_banto();
+    let o = r.bnt(&["automerge", "enable"]);
+    o.fails(5);
+    assert!(o.stderr.contains(&format!("question {q}")), "{}", o.stderr);
+    assert_no_merge_call(&r);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: question-wait"), "{}", n.stdout);
+
+    r.banto_answers(q);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: approved"), "{}", n.stdout);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}
+
+/// The same for a merge into the base without a remote; bnt land stops before it too
+#[test]
+fn an_open_question_holds_the_merge_to_base() {
+    let r = Repo::local();
+    r.s.write_config(NO_OTHER_ASK);
+    r.merged_task("t1");
+    r.verify_integration();
+    let before = r.base_head();
+    let q = r.ask_banto();
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    let l = r.bnt(&["land"]);
+    l.fails(17);
+    assert!(l.stdout.contains(&format!("question {q}")), "{}", l.stdout);
+    assert_eq!(r.base_head(), before);
+
+    r.banto_answers(q);
+    r.bnt(&["merge", "--to-base"]).ok();
+    assert_ne!(r.base_head(), before);
+}
+
+/// A merge that the user approved goes on while another question is open
+#[test]
+fn an_open_question_does_not_hold_an_approved_merge() {
+    let r = Repo::local();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"other-decisions\"]\n");
+    r.merged_task("t1");
+    r.verify_integration();
+    r.approve("merge");
+    r.ask_banto();
+    r.bnt(&["merge", "--to-base"]).ok();
+}
+
+/// Without an answered final, a job does not close with success while a task is open or the integration branch is not in
+/// the base. Once it is merged, it closes without a final
+#[test]
+fn finish_success_without_a_final_needs_finished_work() {
+    let r = Repo::local();
+    r.s.write_config(NO_OTHER_ASK);
+    let done = || r.bnt(&["finish", "done", "--result", "success"]);
+    let h = r.task("t1", "b.txt", "b\n");
+    let o = done();
+    o.fails(5);
+    assert!(o.stderr.contains("t1"), "{}", o.stderr);
+    assert_eq!(r.s.state(JOB), "active");
+
+    r.verified("t1", 0, &h);
+    r.bnt(&["merge", "t1"]).ok();
+    done().fails(5);
+    assert_eq!(r.s.state(JOB), "active");
+
+    r.verify_integration();
+    r.bnt(&["merge", "--to-base"]).ok();
+    done().ok();
+    assert_eq!(r.s.state(JOB), "done");
+}
+
+/// An answered final carries the close with success, whatever is left
+#[test]
+fn finish_success_passes_after_an_answered_final() {
+    let r = Repo::local();
+    r.task("t1", "b.txt", "b\n");
+    r.bnt(&["finish", "done", "--result", "success"]).fails(5);
+    let f = run(
+        r.lead().args(["post", "final"]),
+        Some(&decisions_body(1, true)),
+    );
+    run(
+        r.s.banto()
+            .args(["post", "answer", &f.message_id().to_string(), "--no-wait"]),
+        Some("close it"),
+    )
+    .ok();
+    r.bnt(&["inbox"]).ok();
+    r.bnt(&["finish", "done", "--result", "success"]).ok();
+    assert_eq!(r.s.state(JOB), "done");
+}
+
+/// A checked scratch job closes without a final: next names finish done, and the next candidates of its body go to the
+/// backlog
+#[test]
+fn a_checked_scratch_job_closes_without_a_final() {
+    let x = Scratch::new();
+    x.s.write_config(NO_OTHER_ASK);
+    x.task("t1", false);
+    x.report("t1");
+    x.verify("t1", 0);
+    x.bnt(&["cleanup", "t1"]).ok();
+    let n = x.bnt(&["next"]);
+    n.ok();
+    assert!(n.stdout.contains("finish done"), "{}", n.stdout);
+    assert!(!n.stdout.contains("post final"), "{}", n.stdout);
+    let o = run(
+        x.s.lead()
+            .env(names::env_var("HC_BIN"), &x.hc)
+            .args(["finish", "done", "--result", "success"]),
+        Some(
+            "The report is in reports/\n\n## Next candidates\n- Candidate A\n  - Why: slow\n  - Job: make it fast\n",
+        ),
+    );
+    o.ok();
+    assert_eq!(x.s.state(JOB), "done");
+    let got: (String, String) =
+        x.s.db()
+            .query_row(
+                "SELECT title, source_job FROM backlog WHERE kind='cand' AND state='new'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    assert_eq!(got, ("Candidate A".to_string(), JOB.to_string()));
+}
+
+/// go off took the auto-merge off: the job is not held before the lead asked for the merge
+#[test]
+fn finish_hold_after_go_off_needs_the_question_for_the_merge() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.go(&["off"]).ok();
+    r.bnt(&["inbox"]).ok();
+    let hold = || r.bnt(&["finish", "hold", "--result", "success"]);
+    let o = hold();
+    o.fails(5);
+    assert!(o.stderr.contains(names::LAND_CMD), "{}", o.stderr);
+    assert_eq!(r.s.state(JOB), "active");
+    r.ask_merge("whether to merge").ok();
+    hold().ok();
+    assert_eq!(r.s.state(JOB), "held");
 }

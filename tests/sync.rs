@@ -1960,3 +1960,41 @@ fn go_off_while_sync_turns_auto_merge_on_again() {
         }
     }
 }
+
+/// A question that came while auto-merge was on holds the turning on again without an approval: sync pushes, leaves
+/// auto-merge off and names the question. After the answer it goes on
+#[test]
+fn sync_leaves_auto_merge_off_while_a_question_is_open() {
+    let r = Repo::new();
+    r.merged_task("t1", "t1.txt", "x\n");
+    r.pr_create();
+    r.gh_ready();
+    r.pr_json(&r.int_head());
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\", \"other-decisions\"]\n");
+    r.bnt(&["verify", "--integration"]).ok();
+    r.bnt(&["automerge", "enable"]).ok();
+    let q = run(
+        r.lead().args(["post", "question", "--why", "banto"]),
+        Some(&decisions_body(1, false)),
+    )
+    .message_id();
+    r.advance_base("b.txt", "base\n");
+    r.clear_calls();
+    let o = r.bnt(&["sync"]);
+    o.fails(5);
+    assert!(o.stderr.contains(&format!("question {q}")), "{}", o.stderr);
+    let head = r.int_head();
+    assert_eq!(r.remote_int().as_deref(), Some(head.as_str()));
+    assert_eq!((r.enables(&head), r.pr_head()), (0, None));
+
+    run(
+        r.s.banto()
+            .env("PATH", path_with_git())
+            .args(["post", "answer", &q.to_string()]),
+        Some("go ahead"),
+    )
+    .ok();
+    r.pr_json(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}

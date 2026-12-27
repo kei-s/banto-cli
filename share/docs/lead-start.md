@@ -7,11 +7,11 @@ Read this in the start phase of `bnt next` (no tasks yet). The core is `lead.md`
 - Put tasks that touch the same files or depend on results in a later wave. Do not move a task to an earlier wave only because `bnt worker` refuses it
 - Hand an investigation to a worker when it needs a worktree or runs commands that change something, takes long, or can run beside other work. Do a small read-only lookup yourself (a few files, one document, one command) when you need it for the split, a brief, an answer or a decision, because a brief, a session and a report cost more than the lookup
 - Code changes always go to a worker, however small, because verify and merge check the head of a worker's branch. Checking a task's diff in depth is the reviewer's work (`REVIEW: yes`)
-- If the plan raises the major of the ledger SCHEMA or changes the ledger's shape or location, raise it to the banto with a question before starting the work (the banto sets the order with other jobs)
+- If the plan raises the major of the ledger SCHEMA or changes the ledger's shape or location, raise it to the banto with `bnt post question --why banto` before starting the work (the banto sets the order with other jobs)
 - machine and external: run the tasks in series
-  - machine: keep the commit and how to undo on a dedicated branch or a copy before the change, and write how to undo in final.
+  - machine: keep the commit and how to undo on a dedicated branch or a copy before the change, and write how to undo in the final or the body of `bnt finish done`.
   - external: after each operation, write one line in the workspace's `jobs/<job>/ops.md` at once, with the job name, the operation, how to undo it and the result
-- scratch: does not touch code; the output goes in reports/. The Bash of its workers and reviewers is a read-only allowlist (no python3, awk, loops or commands that write). If the research must count, measure or try commands, ask the banto with a question for a job of kind machine or repo
+- scratch: does not touch code; the output goes in reports/. The Bash of its workers and reviewers is a read-only allowlist (no python3, awk, loops or commands that write). If the research must count, measure or try commands, ask the banto with `bnt post question --why banto` for a job of kind machine or repo
 
 ## Briefs
 - Write in the form of `~/.local/share/banto/brief.md`. The worker does not read records outside the repository and briefs/, so summarize into NOTES the project's goals and conventions and the related record lines that `bnt next` shows in this phase
