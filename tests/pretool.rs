@@ -1975,6 +1975,8 @@ fn operation_table_gives_the_category_of_a_command() {
                 "gh api --method=delete /repos/{owner}/{repo}",
                 "gh api -XDELETE 'repos/o/r?x=1'",
                 "gh api -X DELETE repos/o/r/releases/5",
+                "gh api -X=DELETE repos/o/r",
+                "aws dynamodb delete-table --table-name help",
                 "aws --region us-east-1 dynamodb delete-table --table-name t",
                 "aws ec2 terminate-instances --instance-ids i-1",
                 "aws sqs purge-queue --queue-url u",
@@ -1999,6 +2001,10 @@ fn operation_table_gives_the_category_of_a_command() {
                 "gh repo edit --visibility public",
                 "gh api -X PATCH repos/o/r -F private=false",
                 "gh gist create a.txt",
+                "gh release new v1",
+                "gh repo new r --public",
+                "gh gist new a.txt",
+                "aws sns publish --topic-arn t --message help",
                 "npm publish",
                 "pnpm --filter x publish",
                 "yarn npm publish",
@@ -2043,6 +2049,7 @@ fn operation_table_gives_the_category_of_a_command() {
                 "gh api -X PUT repos/o/r/actions/secrets/T --input b.json",
                 "gh api -X PUT repos/o/r/branches/main/protection --input b.json",
                 "gh api -X DELETE repos/o/r/branches/main/protection/enforce_admins",
+                "gh api -X=DELETE repos/o/r/branches/main/protection",
                 "gh api --method PATCH repos/o/r/rulesets/7 -f enforcement=disabled",
             ],
         ),
@@ -2193,7 +2200,11 @@ fn contents_write_to_a_guarded_branch_is_refused_whatever_is_approved() {
         assert_eq!(at(LEAD_PID, &cmd), Some("deny".to_string()), "{cmd}");
         assert_eq!(at(BANTO_PID, &cmd), Some("ask".to_string()), "{cmd}");
     }
+    // fields glued to their option make it a write without -X
+    let glued = "gh api repos/o/r/contents/a.txt -fmessage=m -fcontent=eA==";
+    assert_eq!(at(LEAD_PID, glued), Some("deny".to_string()));
     for cmd in [
+        format!("{put} -fmessage=m -Fbranch=topic"),
         format!("{put} -f message=m -f branch=topic"),
         "gh api 'repos/o/r/contents/a.md?ref=main'".to_string(),
     ] {

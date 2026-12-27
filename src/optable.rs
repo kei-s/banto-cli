@@ -69,11 +69,11 @@ fn gh(args: &[String]) -> Option<Op> {
             DATA_DELETE,
             format!("gh release {s} deletes from a release"),
         )),
-        ("release", s @ ("create" | "edit" | "upload")) => Some(Op::new(
+        ("release", s @ ("create" | "new" | "edit" | "upload")) => Some(Op::new(
             EXTERNAL_PUBLISH,
             format!("gh release {s} publishes"),
         )),
-        ("repo", "create") if has(args, &["--public"]) => Some(Op::new(
+        ("repo", "create" | "new") if has(args, &["--public"]) => Some(Op::new(
             EXTERNAL_PUBLISH,
             "gh repo create --public publishes",
         )),
@@ -81,7 +81,7 @@ fn gh(args: &[String]) -> Option<Op> {
             EXTERNAL_PUBLISH,
             "gh repo edit --visibility changes who can read the repository",
         )),
-        ("gist", "create") => Some(Op::new(EXTERNAL_PUBLISH, "gh gist create publishes")),
+        ("gist", "create" | "new") => Some(Op::new(EXTERNAL_PUBLISH, "gh gist create publishes")),
         ("codespace" | "cs", "create") => Some(Op::new(BILLING, "gh codespace create costs money")),
         (g @ ("secret" | "variable"), s) if !matches!(s, "" | "list" | "ls" | "get") => {
             Some(Op::new(SECRETS_PERMS, format!("gh {g} {s} changes it")))
@@ -232,7 +232,9 @@ const AWS_PRICED: &[(&str, &[&str])] = &[
 
 fn aws(args: &[String]) -> Option<Op> {
     let (service, name) = first_two(args, AWS_VFLAGS);
-    if args.last().is_some_and(|a| a == "help") || has(args, &["--dry-run", "--dryrun"]) {
+    // help is a command only in the place of the operation or right after it, not as the value of an option
+    let help = name == "help" || args.windows(2).any(|w| w[0] == name && w[1] == "help");
+    if help || has(args, &["--dry-run", "--dryrun"]) {
         return None;
     }
     let what = format!("aws {service} {name}");

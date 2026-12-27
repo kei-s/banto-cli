@@ -1785,17 +1785,22 @@ impl GhApi<'_> {
     }
 }
 
-/// Reads the words after `gh` of a `gh api` command (a value option takes the next word).
+/// Reads the words after `gh` of a `gh api` command (a value option takes the next word; the value of a short one may be
+/// glued to it, also with `=`).
 pub(crate) fn gh_api_args(args: &[String]) -> GhApi<'_> {
     let mut methods: Vec<&str> = Vec::new();
     let (mut fields, mut input) = (false, false);
     let mut values = Vec::new();
+    // the value in `-Xvalue` and `-X=value`
+    fn glued(w: &str) -> &str {
+        w[2..].strip_prefix('=').unwrap_or(&w[2..])
+    }
     let mut it = args.iter().map(String::as_str);
     while let Some(w) = it.next() {
         match w {
             "-X" | "--method" => methods.extend(it.next()),
             _ if w.starts_with("--method=") => methods.extend(w.split_once('=').map(|(_, v)| v)),
-            _ if w.starts_with("-X") && w.len() > 2 => methods.push(&w[2..]),
+            _ if w.starts_with("-X") => methods.push(glued(w)),
             "-f" | "-F" | "--field" | "--raw-field" => {
                 fields = true;
                 values.extend(it.next());
@@ -1803,6 +1808,10 @@ pub(crate) fn gh_api_args(args: &[String]) -> GhApi<'_> {
             _ if w == "--input" || w.starts_with("--input=") => {
                 fields = true;
                 input = true;
+            }
+            _ if w.starts_with("-f") || w.starts_with("-F") => {
+                fields = true;
+                values.push(glued(w));
             }
             _ if w.starts_with("--field=") || w.starts_with("--raw-field=") => {
                 fields = true;
