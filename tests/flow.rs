@@ -6767,6 +6767,39 @@ fn digest_leaves_out_what_the_user_approved() {
     }
 }
 
+/// GitHub merged the PR before a merge step that go off stopped could turn auto-merge off again: nobody approved it, so
+/// the digest has it. With the approval of the user it does not
+#[test]
+fn digest_lists_a_merge_that_go_off_came_too_late_for() {
+    for approved in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        if approved {
+            r.approve_at("merge", &head);
+        }
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+            r.go(&["off"]).ok();
+            pr_merged(&r, &head, &"c".repeat(40));
+        });
+        assert_eq!(o.code, if approved { 0 } else { 5 }, "{}", o.stderr);
+        lead_next(&r);
+        let text = r.says("good morning");
+        let got = items(&text);
+        if approved {
+            assert_eq!(text, "");
+        } else {
+            assert_eq!(got.len(), 1, "{text}");
+            assert!(
+                got[0].starts_with("1. ") && got[0].ends_with(PR_URL),
+                "{text}"
+            );
+        }
+    }
+}
+
 /// Without a remote, the merge into the base is the change; one that the user approved is not listed there either
 #[test]
 fn digest_lists_a_merge_to_base() {

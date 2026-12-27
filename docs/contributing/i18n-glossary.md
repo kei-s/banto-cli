@@ -135,7 +135,7 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 |---|---|
 | Meaning | the record that a merge step went on without an approval: why nobody was asked |
 | Code identifiers | `mergeask::EV_GO`, `mergeask::note_go` |
-| Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null), and `by_user` (`mergeask::GO_BY_USER`: the answer of the user that approved the merge though nobody had to ask; absent without one); the event of the step (`automerge` or `merge`) has its seq in `go` |
+| Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null), and `by_user` (`mergeask::GO_BY_USER`: the answer of the user that approved the merge though nobody had to ask; absent without one); the event of the step (`automerge` or `merge`) has its seq in `go`, or `stopped` = `ask-all` (`mergeask::STEP_STOPPED`) when `bnt go off` stopped it |
 | Files and modules | `src/mergeask.rs` |
 
 ### Why of a question

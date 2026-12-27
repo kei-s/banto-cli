@@ -246,7 +246,7 @@ fn changes(conn: &Connection, from: &From) -> Res<Vec<Change>> {
 }
 
 /// Whether PR `pr`, merged by the event `seq`, went in without an approval: the step that last turned its auto-merge (or
-/// the serial path) on names a go row, and nothing turned it off after that. False when an earlier event has the merge
+/// the serial path) on names a go row, or was stopped too late by `bnt go off`, and nothing turned it off after that. False when an earlier event has the merge
 /// already (the serial path writes one, and `bnt next` another).
 fn pr_unasked(conn: &Connection, job: &str, seq: i64, pr: u64) -> Res<bool> {
     let pr = i64::try_from(pr).unwrap_or(i64::MAX);
@@ -265,9 +265,13 @@ fn pr_unasked(conn: &Connection, job: &str, seq: i64, pr: u64) -> Res<bool> {
     let step = before
         .iter()
         .find(|d| matches!(d["op"].as_str(), Some("enable" | "carry" | "disable")));
-    match step.and_then(|d| d["go"].as_i64()) {
+    let Some(step) = step else {
+        return Ok(false);
+    };
+    match step["go"].as_i64() {
         Some(go) => unasked(conn, go),
-        None => Ok(false),
+        // no go: an approval carries it, or bnt go off stopped it and GitHub had merged already
+        None => Ok(!step[mergeask::STEP_STOPPED].is_null()),
     }
 }
 

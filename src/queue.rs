@@ -1416,7 +1416,6 @@ pub fn done_by(
     Ok(job_why(t, &j, reads.job(conn, &j)?))
 }
 
-/// The request texts of a job, oldest first.
 /// The title of a job: the first line of its first request, else its theme.
 fn title_of(requests: &[String], theme: &str) -> String {
     requests
@@ -1431,6 +1430,7 @@ pub fn job_title(conn: &Connection, job: &str, theme: &str) -> Res<String> {
     Ok(title_of(&requests_of(conn, job)?, theme))
 }
 
+/// The request texts of a job, oldest first.
 fn requests_of(conn: &Connection, job: &str) -> Res<Vec<String>> {
     Ok(conn
         .prepare("SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id")?

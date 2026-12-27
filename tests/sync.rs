@@ -1961,6 +1961,57 @@ fn go_off_while_sync_turns_auto_merge_on_again() {
     }
 }
 
+/// The same, but GitHub merged the PR before sync could turn auto-merge off again: the next digest of the banto has it
+#[test]
+fn digest_lists_a_sync_that_go_off_came_too_late_for() {
+    let r = Repo::new();
+    r.automerge_on();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.s.db()
+        .execute(
+            "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
+            [JOB],
+        )
+        .unwrap();
+    r.advance_base("b.txt", "base\n");
+    let o = r.during_enable(r.lead().args(["sync"]), || {
+        let mut c = r.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+            .args(["go", "off"]);
+        run(&mut c, None).ok();
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","headRefOid":"{}","mergeCommit":{{"oid":"{}"}}}}"#,
+                r.int_head(),
+                "c".repeat(40)
+            ),
+        );
+    });
+    assert!(
+        o.stdout.contains("MERGED") || o.stderr.contains("MERGED"),
+        "{}\n{}",
+        o.stdout,
+        o.stderr
+    );
+    run(r.lead().arg("next"), None).ok();
+    let prompt = serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "UserPromptSubmit", "prompt": "good morning"});
+    let o = run(
+        r.s.banto().args(["hook", "user-prompt"]),
+        Some(&prompt.to_string()),
+    );
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("1. ") && l.ends_with("https://github.com/o/r/pull/7")),
+        "{text}"
+    );
+}
+
 /// A question that came while auto-merge was on holds the turning on again without an approval: sync pushes, leaves
 /// auto-merge off and names the question. After the answer it goes on
 #[test]
