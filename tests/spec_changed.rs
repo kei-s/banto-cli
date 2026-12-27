@@ -287,6 +287,57 @@ fn an_instance_moved_to_another_file_is_listed_once() {
     );
 }
 
+/// SlotsTwo moved from spec/Slots.qnt to spec/SlotsMore.qnt, with `import` as its import and `result` in expect.txt
+fn slots_two_moved(import: &str, result: &str) -> Repo {
+    let r = Repo::new();
+    let two = "module SlotsTwo {\n  import Slots(N = 2).*\n}\n";
+    r.write("spec/Slots.qnt", &SLOTS.replace(two, ""));
+    r.write(
+        "spec/SlotsMore.qnt",
+        &format!("module SlotsTwo {{\n  {import}\n}}\n"),
+    );
+    r.write(
+        "spec/expect.txt",
+        &EXPECT.replace(
+            "Slots SlotsTwo pass",
+            &format!("SlotsMore SlotsTwo {result}"),
+        ),
+    );
+    r
+}
+
+/// An instance that only moves to another file (its import names the file of the model now) picks no line
+#[test]
+fn an_instance_that_only_moves_picks_no_line() {
+    let l = slots_two_moved("import Slots(N = 2).* from \"./Slots\"", "pass").listed();
+    assert_eq!(
+        l,
+        listed(
+            &[
+                "Slots (spec/Slots.qnt)",
+                "SlotsMore (imports spec/Slots.qnt)"
+            ],
+            &[]
+        )
+    );
+}
+
+/// An instance whose text or result changes with the move picks its line
+#[test]
+fn an_instance_changed_with_its_move_picks_its_line() {
+    let text = slots_two_moved("import Slots(N = 3).* from \"./Slots\"", "pass").listed();
+    assert_eq!(
+        text.lines,
+        ["SlotsMore SlotsTwo pass (spec/Slots.qnt: inside SlotsTwo)"]
+    );
+    let result =
+        slots_two_moved("import Slots(N = 2).* from \"./Slots\"", "invariant:Safety").listed();
+    assert_eq!(
+        result.lines,
+        ["SlotsMore SlotsTwo invariant:Safety (spec/Slots.qnt: inside SlotsTwo)"]
+    );
+}
+
 /// A change no model maps to picks nothing, and a run then exits 0 without quint; on GitHub Actions a run checks nothing
 /// even when a model is picked
 #[test]
