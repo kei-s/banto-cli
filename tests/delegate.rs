@@ -198,6 +198,32 @@ fn delegated_refuses_diff_touching_element_core() {
     assert!(d.approve_events().is_empty());
 }
 
+/// A merge that hits an exception is the user's to approve: the delegated answer is refused, also without the ask of the
+/// config, and the inbox does not offer it
+#[test]
+fn delegated_refuses_a_merge_that_hits_an_exception() {
+    for more in ["", "[ask]\nremove = [\"main-merge\"]\n"] {
+        let d = D::new(&["README.md", "bnt.toml"]);
+        d.s.write_config(&format!(
+            "{more}[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"{}\"]\nuntil = 2099-12-31\nwhy = \"test\"\n",
+            d.repo().display()
+        ));
+        let body = "Background\n\n## Decision 1: Merge\n- Decide: whether to merge the new bnt.toml\n- Options: merge / do not\n- Recommend: merge\n- Why: done\n- If not chosen: merge\n- Approval: merge\n";
+        let q = run(
+            d.s.lead()
+                .env("PATH", path_with_git())
+                .args(["post", "question"]),
+            Some(body),
+        )
+        .message_id();
+        assert!(d.inbox_offers().is_empty());
+        let o = d.answer(q, "merge");
+        o.fails(15);
+        assert!(o.stderr.contains("bnt.toml"), "{}", o.stderr);
+        assert!(d.approve_events().is_empty());
+    }
+}
+
 /// A final message inside a delegation shows the delegation line in the inbox (its name and end date).
 #[test]
 fn inbox_offers_delegate_for_final_inside_range() {

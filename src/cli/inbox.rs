@@ -122,7 +122,7 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
             .iter()
             .map(|s| {
                 (!s.bundled)
-                    .then(|| crate::delegate::offer_line(&mut l, &cfg, &s.message, &today))
+                    .then(|| crate::delegate::offer_line(&mut l, env, &cfg, &s.message, &today))
                     .flatten()
             })
             .collect()

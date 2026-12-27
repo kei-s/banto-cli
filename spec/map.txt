@@ -65,6 +65,10 @@ src/sync.rs spec/Approval.qnt
 src/cli/selfinstall.rs spec/Approval.qnt
 src/cli/land.rs spec/Approval.qnt
 src/readers.rs spec/Approval.qnt
+# whether a merge needs the user's approval (asks, hits)
+src/mergeask.rs spec/Approval.qnt
+src/exceptions.rs spec/Approval.qnt
+src/repofile.rs spec/Approval.qnt
 
 # The banto's handoff to a new conversation
 src/handoff.rs spec/Handoff.qnt

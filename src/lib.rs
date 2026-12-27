@@ -45,6 +45,7 @@ pub mod lifecycle;
 pub mod limits;
 pub mod loadgate;
 pub mod mcpcheck;
+pub mod mergeask;
 pub mod message;
 pub mod messageview;
 pub mod names;

@@ -29,7 +29,8 @@ added = ["DROP TABLE", "TRUNCATE"]
 
 `bnt` reads the file from the head of the default branch: `origin/HEAD`, else the base of the job on `origin`, else the
 local base. The file in the change or in a work tree does not count, so a change cannot loosen the rules it is judged by.
-`bnt` uses the refs that are there and does not fetch for this.
+Right before a merge `bnt` fetches that branch, so that the current file counts; when the fetch fails, it goes on with the
+ref it has and prints a warning. Everywhere else it uses the refs that are there.
 
 When `bnt` cannot read the version there (broken TOML, another `schema`, a wrong type), it uses the last version that it
 can read among those the default branch had, and warns with both commits. Keys that it does not know are ignored with a
@@ -57,5 +58,8 @@ A change of the file itself needs no question when it only adds `[[ask]]`. Every
 the file for the first time, removing it, removing or changing an `[[ask]]`, any other key, and a version that cannot be
 read.
 
-These two are not asked about yet: the code that decides them is there (`src/repofile.rs`), and the merge does not call
-it so far.
+Both need the user's approval of the merge (`--approve merge`), also when `main-merge` is not on the always-ask list of the
+[personal config](config.md): without it, `bnt automerge enable`, `bnt merge --to-base` and `bnt sync` do not merge and do
+not turn auto-merge on (exit 5). The question or final that asks for the approval must have the `name` of each `[[ask]]`
+that is hit, or `bnt.toml` for a change of the file (exit 2 without it). A delegated approval does not count. When no
+version of the file on the default branch can be read, every merge needs the approval.

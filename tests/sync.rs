@@ -536,6 +536,47 @@ fn sync_without_merge_ask_writes_the_approved_head_as_from() {
     }
 }
 
+/// The take-in brings an [[ask]] that the change hits. Without the ask of the config and without an approval, sync fails
+/// (exit 5) and names it. A delegated approval, which would carry, does not pass either. Auto-merge stays off
+#[test]
+fn sync_does_not_reenable_a_head_that_hits_an_exception() {
+    for delegated in [false, true] {
+        let r = Repo::new();
+        r.merged_task("t1", "t1.txt", "x\n");
+        r.pr_create();
+        r.gh_ready();
+        r.pr_json(&r.int_head());
+        if delegated {
+            r.delegate_config();
+            let q = r.final_merge();
+            r.answer_delegated(q);
+            r.bnt(&["inbox"]).ok();
+        } else {
+            r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+            r.bnt(&["verify", "--integration"]).ok();
+        }
+        r.bnt(&["automerge", "enable"]).ok();
+        r.advance_base(
+            "bnt.toml",
+            "schema = 1\n[[ask]]\nname = \"text files\"\nwhy = \"a trial\"\npaths = [\"*.txt\"]\n",
+        );
+        r.clear_calls();
+        let o = r.bnt(&["sync"]);
+        let (told, op) = if delegated {
+            o.ok();
+            (&o.stdout, "refuse")
+        } else {
+            o.fails(5);
+            (&o.stderr, "disable")
+        };
+        assert!(told.contains("text files"), "{told}");
+        assert_eq!(r.enables(&r.int_head()), 0);
+        assert_eq!(r.pr_head(), None);
+        let ev = r.last_automerge();
+        assert_eq!(ev["op"], op, "{ev}");
+    }
+}
+
 /// A reader of the JSON version is behind when sync wants to turn auto-merge on again: the head is pushed, auto-merge
 /// stays off (the ledger says why), and the approval stays valid, so automerge enable carries it once the reader is updated
 #[test]

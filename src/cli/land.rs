@@ -32,6 +32,7 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::flow::{self, PrChange};
 use crate::guide::{self, Act, Next, Reports, Step};
 use crate::ledger::Ledger;
+use crate::mergeask;
 use crate::message::MessageKind;
 use crate::names::{self, BIN, NEXT_MARK, NOT_YET_MARK, RAN_MARK, STOPPED_MARK, land_why};
 use crate::records;
@@ -924,10 +925,17 @@ impl Land<'_> {
                 t.task, t.rework
             ));
         }
-        let approval = if Config::load(self.env).asks_id(flow::ASK_MERGE) {
+        let ask = mergeask::look(l, self.env, &Config::load(self.env), &r)?;
+        let approval = if ask.needed() {
             "merge"
         } else {
             crate::decisions::APPROVE_NONE
+        };
+        let exceptions = ask.final_lines();
+        let decide = if exceptions.is_empty() {
+            "- Decide:".to_string()
+        } else {
+            format!("- Decide: <the merge, which hits: {}>", ask.names())
         };
         out.push(
             "Draft of the final (write the decisions in the user language; keep the headings):"
@@ -935,7 +943,7 @@ impl Land<'_> {
         );
         out.extend([
             format!("{} 1: <the merge>", crate::decisions::DECISION_HEAD),
-            "- Decide:".into(),
+            decide,
             "- Options:".into(),
             "- Recommend:".into(),
             "- Why:".into(),
@@ -962,6 +970,10 @@ impl Land<'_> {
             }
         }
         if let Some((head, items)) = readers.split_first() {
+            out.push(format!("- {head}"));
+            out.extend(items.iter().map(|x| format!("  {x}")));
+        }
+        if let Some((head, items)) = exceptions.split_first() {
             out.push(format!("- {head}"));
             out.extend(items.iter().map(|x| format!("  {x}")));
         }
