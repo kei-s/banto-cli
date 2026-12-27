@@ -991,7 +991,9 @@ fn idle_without_wait(
         return None;
     }
     let bin = env.home().ok()?.join(names::BIN_LINK_REL);
-    let wave_parallel = Config::load(env).wave_parallel(env);
+    let cfg = Config::load(env);
+    let wave_parallel = cfg.wave_parallel(env);
+    let merge_asked = cfg.asks_id(crate::flow::ASK_MERGE);
     let root = l.root.clone();
     let key = idle_key(bind);
     l.write_quiet(|tx| {
@@ -1001,7 +1003,8 @@ fn idle_without_wait(
         if message::unanswered(tx, Some(job))?.0 > 0 {
             return Ok(None);
         }
-        let Some(cmd) = crate::guide::lead_bg_cmd(tx, &root, job, wave_parallel)? else {
+        let Some(cmd) = crate::guide::lead_bg_cmd(tx, &root, job, wave_parallel, merge_asked)?
+        else {
             return Ok(None);
         };
         ledger::meta_put(tx, &key, &span)?;

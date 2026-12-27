@@ -298,7 +298,7 @@ The other exception is `show a<N>` (a ledger question): it reads only but exits 
 
 ## `bnt land` stop words
 
-`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is the module land_why in src/names.rs.
+`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is the module land_why in src/names.rs. When the merge needs no approval, "after the approval" means after the integration verify and the PR.
 
 | why | where | meaning |
 |---|---|---|

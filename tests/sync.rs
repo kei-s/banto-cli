@@ -533,6 +533,17 @@ fn sync_without_merge_ask_writes_the_approved_head_as_from() {
         let ev = r.last_automerge();
         assert_eq!(ev["op"], "carry", "sync {n}: {ev}");
         assert_eq!(ev["from"], approved.as_str(), "sync {n}: {ev}");
+        // turning it on again went on without the approval: a go at the pushed head
+        let (seq, head): (i64, String) =
+            r.s.db()
+                .query_row(
+                    "SELECT seq, json_extract(data, '$.head') FROM events WHERE job=?1 AND ev='go' ORDER BY seq DESC LIMIT 1",
+                    [JOB],
+                    |x| Ok((x.get(0)?, x.get(1)?)),
+                )
+                .unwrap();
+        assert_eq!(ev["go"], seq, "sync {n}: {ev}");
+        assert_eq!(ev["head"], head.as_str(), "sync {n}: {ev}");
     }
 }
 

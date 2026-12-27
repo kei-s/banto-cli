@@ -183,6 +183,31 @@ fn lead_stop_after_a_killed_wait_is_blocked_with_the_land_command() {
     assert!(r.contains("run_in_background"), "{r}");
 }
 
+/// The same for a job whose PR waits for the integration verify and whose merge is not asked about. With the ask, the next
+/// step is by hand (up to the final), so the Stop passes
+#[test]
+fn lead_stop_after_a_killed_land_of_an_unasked_pr_is_blocked_with_the_land_command() {
+    for asked in [false, true] {
+        let s = lead_owes_land();
+        s.db()
+            .execute_batch(
+                "UPDATE tasks SET merged_at=1, removed_at=1;
+                 UPDATE jobs SET kind='repo', branch='demo', pr_url='https://github.com/o/r/pull/7'",
+            )
+            .unwrap();
+        if !asked {
+            s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+        }
+        kill_wait(running_wait(&s));
+        let r = block_reason(&lead_stop(&s, false));
+        assert_eq!(
+            r.is_some_and(|r| r.contains(&land_again(&s))),
+            !asked,
+            "asked: {asked}"
+        );
+    }
+}
+
 /// Once per killed wait: the Stops right after pass, and the next killed wait blocks again.
 #[test]
 fn lead_stop_blocks_once_per_killed_wait() {

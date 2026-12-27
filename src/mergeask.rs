@@ -3,21 +3,27 @@
 //! ([`crate::exceptions`]), an `[[ask]]` of the default branch's `bnt.toml`, or a change of `bnt.toml` that does more
 //! than add an `[[ask]]` ([`crate::repofile`]). What cannot be read is a hit.
 //!
+//! A merge step that goes on because no approval is needed leaves a row in the ledger that says so ([`note_go`]).
+//!
 //! The reasons name secrets and resources and hold the text of hooks: they go to the lead and into a final or question,
 //! never into a pull request, a commit or a comment on GitHub.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
 use crate::config::Config;
 use crate::decisions::Decision;
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::exceptions::{self, Kind, Repository, SettingsScope, Visibility};
-use crate::ext::git::{DefaultBase, default_base, git};
+use crate::ext::git::{DefaultBase, default_base, git, rev};
 use crate::external::inline;
 use crate::flow::{self, ASK_MERGE, short};
 use crate::ledger::Ledger;
+use crate::message;
 use crate::names::{BIN, REPO_FILE};
 use crate::records::JobFull;
 use crate::repofile::{self, DefaultFile, OwnChange};
@@ -28,6 +34,9 @@ const SHOWN: usize = 3;
 
 /// The `why` of the automerge events when a hit stopped auto-merge.
 pub const WHY: &str = "exception";
+
+/// The event of a merge step that went on without an approval ([`note_go`]).
+pub const EV_GO: &str = "go";
 
 /// The name of the hit for a change, or a part of it, that git cannot show.
 const UNREADABLE: &str = "unreadable change";
@@ -59,6 +68,17 @@ impl Hit {
 pub struct MergeAsk {
     by_config: bool,
     hits: Vec<Hit>,
+    /// None when the change was not judged (the config asks anyway, or there is no head)
+    against: Option<Against>,
+}
+
+/// What a change was judged against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Against {
+    /// the commit of the base branch
+    base: String,
+    /// the commit whose `bnt.toml` was read (None without the file)
+    repo_file: Option<String>,
 }
 
 /// Who asks [`judge`].
@@ -84,15 +104,19 @@ pub fn judge(
 ) -> MergeAsk {
     let by_config = cfg.asks_id(ASK_MERGE);
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-    let hits = match at {
-        At::Merge { delegated: false } if by_config => Vec::new(),
+    let (hits, against) = match at {
+        At::Merge { delegated: false } if by_config => (Vec::new(), None),
         At::Merge { .. } => {
             fetch_default(dir, base);
             hits(dir, base, head, settings_scope(env, r), visibility)
         }
         At::Look => hits(dir, base, head, settings_scope(env, r), visibility),
     };
-    MergeAsk { by_config, hits }
+    MergeAsk {
+        by_config,
+        hits,
+        against,
+    }
 }
 
 /// [`judge`] for what the user is shown or answers: at the head of the job's integration branch. Without one there is no
@@ -111,18 +135,23 @@ fn hits(
     head: &str,
     settings: SettingsScope,
     visibility: impl FnMut() -> Visibility,
-) -> Vec<Hit> {
+) -> (Vec<Hit>, Option<Against>) {
     let mut unreadable: Vec<String> = Vec::new();
-    let from = match crate::readers::base_ref(dir, base) {
-        Ok(b) => b,
-        Err(f) => return vec![Hit::new(UNREADABLE, inline(&f.msg))],
+    let mut repo_file = None;
+    // the commit, so that every part is judged against the same one
+    let from = match crate::readers::base_ref(dir, base).and_then(|b| commit_of(dir, &b)) {
+        Ok(c) => c,
+        Err(f) => return (vec![Hit::new(UNREADABLE, inline(&f.msg))], None),
     };
     let mut out = content_hits(dir, &from, head, settings, visibility).unwrap_or_else(|f| {
         unreadable.push(f.msg);
         Vec::new()
     });
     match ask_hits(dir, base, &from, head) {
-        Ok(v) => out.extend(v),
+        Ok((v, commit)) => {
+            out.extend(v);
+            repo_file = commit;
+        }
         Err(f) => unreadable.push(f.msg),
     }
     match repofile::own_change(dir, &from, head) {
@@ -136,7 +165,21 @@ fn hits(
         let why: Vec<String> = unreadable.iter().map(|m| inline(m)).collect();
         out.push(Hit::new(UNREADABLE, some_of(&why, "; ")));
     }
-    out
+    let against = Against {
+        base: from,
+        repo_file,
+    };
+    (out, Some(against))
+}
+
+fn commit_of(dir: &Path, name: &str) -> Res<String> {
+    rev(dir, name)?.ok_or_else(|| {
+        Fail::new(
+            Code::External,
+            format!("no commit at {name}"),
+            format!("check the job's base ({BIN} show) and the branches of the repository"),
+        )
+    })
 }
 
 /// The hits of [`exceptions::hits`], one per kind and path.
@@ -188,30 +231,39 @@ fn word(kind: Kind) -> &'static str {
     }
 }
 
-/// The hits of the `[[ask]]` of the default branch. Prints the warnings of the file.
-fn ask_hits(dir: &Path, base: &str, from: &str, head: &str) -> Res<Vec<Hit>> {
+/// The hits of the `[[ask]]` of the default branch, and the commit whose file was read (None without a file that can be
+/// read). Prints the warnings of the file.
+fn ask_hits(dir: &Path, base: &str, from: &str, head: &str) -> Res<(Vec<Hit>, Option<String>)> {
     match repofile::on_default_branch(dir, base)? {
-        DefaultFile::Absent => Ok(Vec::new()),
-        DefaultFile::Read { file, warnings, .. } => {
+        DefaultFile::Absent => Ok((Vec::new(), None)),
+        DefaultFile::Read {
+            file,
+            commit,
+            warnings,
+        } => {
             for w in warnings {
                 eprintln!("{BIN}: Warning: {w}");
             }
-            Ok(repofile::hits(&file.asks, dir, from, head)?
+            let hits = repofile::hits(&file.asks, dir, from, head)?
                 .iter()
                 .map(|h| {
                     let paths: Vec<String> = h.paths.iter().map(|p| inline(p)).collect();
                     let why = format!("{} ({})", inline(&h.ask.why), some_of(&paths, ", "));
                     Hit::new(&h.ask.name, why)
                 })
-                .collect())
+                .collect();
+            Ok((hits, Some(commit)))
         }
-        DefaultFile::Unreadable { commit, why } => Ok(vec![Hit::new(
-            &format!("unreadable {REPO_FILE}"),
-            format!(
-                "the default branch's {REPO_FILE} cannot be read at {} ({why}), nor can an earlier version",
-                short(&commit)
-            ),
-        )]),
+        DefaultFile::Unreadable { commit, why } => {
+            let hit = Hit::new(
+                &format!("unreadable {REPO_FILE}"),
+                format!(
+                    "the default branch's {REPO_FILE} cannot be read at {} ({why}), nor can an earlier version",
+                    short(&commit)
+                ),
+            );
+            Ok((vec![hit], None))
+        }
     }
 }
 
@@ -269,6 +321,7 @@ impl MergeAsk {
         MergeAsk {
             by_config: cfg.asks_id(ASK_MERGE),
             hits: Vec::new(),
+            against: None,
         }
     }
 
@@ -394,6 +447,31 @@ impl MergeAsk {
         }
         Ok(())
     }
+}
+
+/// Writes the go row of a merge step at `head` (events [`EV_GO`]: why nobody was asked) and names it in `step`, the data
+/// of the event of that step. The caller writes both in one transaction. Nothing when the merge needs the approval: the
+/// approval carries it.
+pub fn note_go(
+    tx: &Connection,
+    job: &str,
+    ask: &MergeAsk,
+    head: &str,
+    pr: Option<u64>,
+    step: &mut Value,
+) -> Res<()> {
+    if ask.needed() {
+        return Ok(());
+    }
+    let Some(against) = &ask.against else {
+        return Err(Fail::internal(format!(
+            "a merge at {} goes on without an approval, but its change was not judged",
+            short(head)
+        )));
+    };
+    let go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
+    step["go"] = json!(message::event(tx, Some(job), "lead", EV_GO, &go)?);
+    Ok(())
 }
 
 /// Whether the decision asks for the merge approval.

@@ -162,6 +162,7 @@ Approval ApprovalPermApproves invariant:PermIsNoApproval
 Approval ApprovalNoAskUnverified invariant:UnaskedMergeIsVerified
 Approval ApprovalReadersAtFinal invariant:ReadersReadBeforeMerge
 Approval ApprovalHitUnasked invariant:HitMergeHasUserApproval
+Approval ApprovalSyncNoGo invariant:UnaskedMergeHasGo
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass

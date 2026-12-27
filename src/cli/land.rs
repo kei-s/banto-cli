@@ -1,5 +1,6 @@
 //! `bnt land` (lead): runs the lead's fixed steps in one command, before and after the merge approval
-//! (docs/decisions/20261202-lead-land.md, docs/decisions/20261204-land-after-approval.md).
+//! (docs/decisions/20261202-lead-land.md, docs/decisions/20261204-land-after-approval.md). When the merge needs no
+//! approval ([`mergeask::look`]), it goes on from the integration verify and the PR to the merge in the same run.
 //!
 //! - Each round reads the ledger again and picks the step from the lead's Next ([`guide::lead_next_of`], the typed
 //!   [`Act`]). It keeps no task state of its own
@@ -12,11 +13,12 @@
 //!   has the reservation; it does not hand it back (spec/Slots.qnt LandRun, ReservedRuns)
 //! - merge, cleanup, sync, pr create, automerge enable and merge --to-base are the same functions as the commands (the
 //!   gates are theirs: the approval and the approved head are checked there, never here)
-//! - After the approval it waits for the PR as `bnt wait --pr --message` does ([`wait::wait`] with a [`wait::PrWatch`]):
-//!   GitHub's change picks the step ([`crate::ext::gh::PrView::change_in`]): merged and behind (sync) and mergeable on
-//!   the serial path (automerge enable) go on; conflict, failed required checks, closed, auto-merge off and new reviews or
-//!   comments stop. With auto-merge on it reads the PR once and does not wait: nothing changed stops with `hold` (the
-//!   lead hands the wait over with `bnt finish hold`, which closes the lead's terminal and frees its slot)
+//! - After the approval, or without one that is needed, it waits for the PR as `bnt wait --pr --message` does
+//!   ([`wait::wait`] with a [`wait::PrWatch`]): GitHub's change picks the step ([`crate::ext::gh::PrView::change_in`]):
+//!   merged and behind (sync) and mergeable on the serial path (automerge enable) go on; conflict, failed required
+//!   checks, closed, auto-merge off and new reviews or comments stop. With auto-merge on it reads the PR once and does
+//!   not wait: nothing changed stops with `hold` (the lead hands the wait over with `bnt finish hold`, which closes the
+//!   lead's terminal and frees its slot)
 //! - A merge step that a reader of the JSON version holds ([`Reason::Readers`]) stops with `readers`; land does not poll
 //!   the reader
 //! - It stops with `Stopped: <why>` (exit 17) where the lead must decide, and with `Not yet: ` (exit 16) at its limit
@@ -80,7 +82,7 @@ impl Stop {
 
 /// How one land ends.
 enum End {
-    /// everything before the approval ran: the draft of the final
+    /// everything before an approval that is needed ran: the draft of the final
     Draft(Vec<String>),
     /// the lead must decide
     Stop(Stop),
@@ -303,7 +305,13 @@ impl Land<'_> {
                         }
                     }
                 }
-                Act::Integrate { local } => return self.integrate(l, local),
+                Act::Integrate { local } => {
+                    came = None;
+                    if let Some(end) = self.integrate(l, local)? {
+                        return Ok(end);
+                    }
+                    did = Some(Act::Integrate { local });
+                }
                 Act::Enable => {
                     came = None;
                     if let Some(end) = self.enable(l)? {
@@ -753,10 +761,11 @@ impl Land<'_> {
         )
     }
 
-    /// Everything merged: the integration verify, then (with a remote) sync and the PR, then the draft.
-    fn integrate(&mut self, l: &mut Ledger, local: bool) -> Res<End> {
+    /// Everything merged: the integration verify, then (with a remote) sync and the PR, then the draft when the merge or
+    /// the PR needs an approval. None when neither does (the next round picks the merge).
+    fn integrate(&mut self, l: &mut Ledger, local: bool) -> Res<Option<End>> {
         if let Some(end) = self.verify(l, INTEGRATION)? {
-            return Ok(end);
+            return Ok(Some(end));
         }
         let job = self.job.clone();
         let last = l.read(|tx| verify::last_run(tx, &job, INTEGRATION))?;
@@ -765,30 +774,46 @@ impl Land<'_> {
             .and_then(|x| x.done.as_ref())
             .is_some_and(verify::Done::passed)
         {
-            return self.integration_failed(l, "the integration verify failed");
+            return self
+                .integration_failed(l, "the integration verify failed")
+                .map(Some);
         }
-        // no remote: no sync or PR (bnt merge --to-base after the approval)
+        // no remote: no sync or PR (bnt merge --to-base is next)
         if local {
-            return Ok(End::Draft(self.draft(l)?));
+            return self.draft_if_asked(l, false);
         }
         if let Some(end) = self.sync(l)? {
-            return Ok(end);
+            return Ok(Some(end));
         }
         let r = l.read(|tx| records::must_job_full(tx, &job))?;
         let ask_pr = Config::load(self.env).asks_id(flow::ASK_PR)
             && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
                 .is_none();
-        if r.pr_url.is_none() && !ask_pr {
+        if r.pr_url.is_none() && ask_pr {
+            return self.draft_if_asked(l, true);
+        }
+        if r.pr_url.is_none() {
             let Some((title, file)) = self.pr.clone() else {
                 let run =
                     l.read(|tx| guide::land_run(tx, &job, &Act::Integrate { local: false }))?;
-                return Ok(End::Stop(pr_text(run)));
+                return Ok(Some(End::Stop(pr_text(run))));
             };
             let o = flow::pr_create(l, self.env, &self.ctx, &title, &file)?;
             let what = if o.created { "created" } else { "exists" };
             self.ran(&format!("{BIN} pr create ({what}: {})", o.url));
         }
-        Ok(End::Draft(self.draft(l)?))
+        self.draft_if_asked(l, false)
+    }
+
+    /// The end with the draft of the final when the PR (`ask_pr`) or the merge needs an approval, else None.
+    fn draft_if_asked(&mut self, l: &mut Ledger, ask_pr: bool) -> Res<Option<End>> {
+        let job = self.job.clone();
+        let r = l.read(|tx| records::must_job_full(tx, &job))?;
+        let ask = mergeask::look(l, self.env, &Config::load(self.env), &r)?;
+        if !ask_pr && !ask.needed() {
+            return Ok(None);
+        }
+        Ok(Some(End::Draft(self.draft(l, &r, &ask)?)))
     }
 
     /// The stop of a failed integration verify (also the VERIFY of sync).
@@ -873,10 +898,15 @@ impl Land<'_> {
         }
     }
 
-    /// The draft of the final (land does not post it; the lead writes the decisions).
-    fn draft(&mut self, l: &mut Ledger) -> Res<Vec<String>> {
+    /// The draft of the final (land does not post it; the lead writes the decisions). `ask`: whether the merge needs the
+    /// approval; when it does not, the draft asks for the PR.
+    fn draft(
+        &mut self,
+        l: &mut Ledger,
+        r: &records::JobFull,
+        ask: &mergeask::MergeAsk,
+    ) -> Res<Vec<String>> {
         let job = self.job.clone();
-        let r = l.read(|tx| records::must_job_full(tx, &job))?;
         let mut out = vec![format!("Final draft (job {job}):")];
         out.push(match &r.pr_url {
             Some(url) => format!("PR: {url}"),
@@ -906,7 +936,7 @@ impl Land<'_> {
         let readers = crate::readers::final_lines(&crate::readers::check_job(
             self.env,
             &Config::load(self.env),
-            &r,
+            r,
         ));
         out.push("Tasks:".into());
         let tasks = l.read(|tx| records::list_tasks(tx, &job))?;
@@ -925,11 +955,10 @@ impl Land<'_> {
                 t.task, t.rework
             ));
         }
-        let ask = mergeask::look(l, self.env, &Config::load(self.env), &r)?;
-        let approval = if ask.needed() {
-            "merge"
+        let (title, approval) = if ask.needed() {
+            ("<the merge>", "merge")
         } else {
-            crate::decisions::APPROVE_NONE
+            ("<the PR>", "pr")
         };
         let exceptions = ask.final_lines();
         let decide = if exceptions.is_empty() {
@@ -942,7 +971,7 @@ impl Land<'_> {
                 .into(),
         );
         out.extend([
-            format!("{} 1: <the merge>", crate::decisions::DECISION_HEAD),
+            format!("{} 1: {title}", crate::decisions::DECISION_HEAD),
             decide,
             "- Options:".into(),
             "- Recommend:".into(),
