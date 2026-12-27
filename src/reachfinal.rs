@@ -412,7 +412,7 @@ fn gate(
                 again,
                 asked: false,
             } => format!(
-                "with {BIN} post info --decided (or post question, when the user must choose), post a decision per feature with the feature name in Decide, then run {again} again"
+                "with {BIN} post info --decided, post a decision per feature with the feature name in Decide, then run {again} again. When the user must choose, use {BIN} post question and run {again} again after the answer"
             ),
         };
         return Err(Fail::new(
