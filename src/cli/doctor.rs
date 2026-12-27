@@ -320,15 +320,12 @@ fn doctor_config(env: &Env, ng: &mut Vec<String>) {
             Level::Ng => ng.push(cfg.issue_line(i)),
         }
     }
-    let ids = |v: Vec<&config::AskItem>| {
-        if v.is_empty() {
-            "none".to_string()
-        } else {
-            v.iter().map(|a| a.id).collect::<Vec<_>>().join(", ")
-        }
-    };
-    println!("Always-ask: {}", ids(cfg.asks()));
-    println!("Not asked: {}", ids(cfg.removed()));
+    let asks = crate::askall::Asks::open(env, &cfg, env.banto("JOB"));
+    println!("Always-ask: {}", config::ids(asks.list()));
+    println!("Not asked: {}", config::ids(&asks.not_asked()));
+    if let Some(off) = asks.everything() {
+        println!("Asking about everything: {off}");
+    }
     // the models of the roles on the agent kind (the banto runs on Claude Code whatever the kind)
     let agent = cfg.agent_kind(env).unwrap_or(crate::agent::DEFAULT);
     let model = |claude: &dyn Fn() -> String| crate::agent::role_model(agent, env, claude);

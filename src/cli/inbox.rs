@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::Role;
 use crate::ctx::{Args, full_only, open_ctx};
@@ -200,7 +201,15 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         let cfg = Config::load(env);
         let judge = res.shown.iter().any(|s| s.message.kind.needs_answer());
         if judge {
-            print!("{}", cfg.ask_block_for(Some(Role::Banto.kind().as_str())));
+            let asks = l.read(|tx| Asks::read(tx, &cfg, None))?;
+            print!(
+                "{}",
+                cfg.ask_block_for(&asks, Some(Role::Banto.kind().as_str()))
+            );
+            // the list is that of every job: name the jobs that are asked about everything
+            if let Some(line) = l.read(|tx| crate::askall::notice(tx))? {
+                println!("{line}");
+            }
             let sdk = l.read(|tx| crate::ask::banto_is_sdk(tx))?;
             println!("{}", cfg.ask_style_line(env, sdk));
         } else {

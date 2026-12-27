@@ -10,7 +10,8 @@
 //! 4. The integration diff (base…the integration head) does not touch the approval core: [`CORE_PATHS`] and the
 //!    `core` of the element that passed. The repo of [`CORE_PATHS`] is told by its content, not its owner: the
 //!    `[package] name` of the root Cargo.toml, else the folder name ([`repo_id`])
-//! 5. For merge, the change hits no exception ([`crate::mergeask`]): only the user approves one
+//! 5. The user is not asked about everything ([`crate::askall`])
+//! 6. For merge, the change hits no exception ([`crate::mergeask`]): only the user approves one
 //!
 //! Any miss fails with exit 5. For a merge passed by delegation, the head kept in the approval's events is the head at
 //! approval time; `automerge enable` and the re-entry of sync carry it to the current head the same way as a button
@@ -97,6 +98,8 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/apprledger/**",
         "src/ask.rs",
         "src/ask/**",
+        "src/askall.rs",
+        "src/askall/**",
         "src/askdel.rs",
         "src/askdel/**",
         "src/backlog.rs",
@@ -366,7 +369,7 @@ pub fn no_match_fail(job: &str, kinds: &str, e: &NoMatch, ask_fix: &str) -> Fail
     )
 }
 
-/// Checks 2 to 5 (the needed approval, after a conflict, the approval core, the exceptions).
+/// Checks 2 to 6 (the needed approval, after a conflict, the approval core, asking about everything, the exceptions).
 /// [`crate::message::post_answer`] calls it before posting.
 pub fn check_answer(
     conn: &Connection,
@@ -412,6 +415,16 @@ pub fn check_answer(
             format!(
                 "paths not passed by delegation: {}. Ask the user",
                 hits.join(", ")
+            ),
+            ask_fix,
+        ));
+    }
+    // while the user is asked about everything, nobody answers for them
+    if let Some(off) = crate::askall::in_force(conn, Some(job))?.first() {
+        return Err(refuse(
+            format!(
+                "the user said to ask about everything ({}). Not passed by delegation. Ask the user",
+                off.label()
             ),
             ask_fix,
         ));

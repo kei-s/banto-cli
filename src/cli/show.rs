@@ -263,6 +263,8 @@ fn scan_lost(l: &mut Ledger, env: &Env) -> crate::sdk::LostScan {
 struct Gathered {
     summary: report::Summary,
     paused: Option<crate::pause::Paused>,
+    /// the line of asking about everything ([`crate::askall::notice`])
+    asking: Option<String>,
     backlog: crate::backlog::Counts,
     gate_waits: Vec<crate::loadgate::GateWait>,
     watcher: crate::hook::WatcherState,
@@ -354,8 +356,9 @@ fn gather(
         HcLook::Skip => None,
         HcLook::Ask | HcLook::Keep(_) => crate::hc::hc_path(env).ok(),
     };
-    let (summary, paused, json, backlog, gate_waits, watcher) = l.read(|tx| {
+    let (summary, paused, asking, json, backlog, gate_waits, watcher) = l.read(|tx| {
         let paused = crate::pause::get(tx)?;
+        let asking = crate::askall::notice(tx)?;
         let watcher = crate::hook::watcher_state(tx, &root, watcher_hc.as_deref())?;
         // moves refused at a gate and not run again yet
         let gate_waits = crate::loadgate::pending_refusals(tx, only)?;
@@ -372,7 +375,7 @@ fn gather(
             }
             None => None,
         };
-        Ok((s, paused, v, backlog, gate_waits, watcher))
+        Ok((s, paused, asking, v, backlog, gate_waits, watcher))
     })?;
     laps.lap("summary");
     // workers and reviewers left behind (banto only; None without a warning when hc does not answer; with --no-hc hc is
@@ -386,6 +389,7 @@ fn gather(
     Ok(Gathered {
         summary,
         paused,
+        asking,
         backlog,
         gate_waits,
         watcher,
@@ -525,6 +529,9 @@ pub(super) fn cmd_status(rest: &[String], env: &Env) -> Res<()> {
             "{}. {BIN} start is refused (lift it with {BIN} resume)",
             p.label(timefmt::now_ms())
         );
+    }
+    if let Some(line) = &g.asking {
+        println!("{line}");
     }
     if let Some(st) = g.hc.strays.as_ref().filter(|v| !v.is_empty()) {
         println!(

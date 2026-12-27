@@ -98,12 +98,13 @@ impl Approval {
     }
 
     /// Whether `automerge enable` refused this approval because the head had changed, or because it is delegated and the
-    /// change hits an exception (events `automerge` op=refuse why=head-changed or [`crate::mergeask::WHY`]). A refused
+    /// change hits an exception or the user is asked about everything (events `automerge` op=refuse why=head-changed,
+    /// [`crate::mergeask::WHY`] or [`crate::askall::WHY`]). A refused
     /// approval does not move the job to the approved phase (the final is asked again).
     pub fn refused(&self, conn: &Connection, job: &str) -> Res<bool> {
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op')='refuse'
-               AND json_extract(data, '$.why') IN ('head-changed', 'exception') AND json_extract(data, '$.approve')=?3)",
+               AND json_extract(data, '$.why') IN ('head-changed', 'exception', 'ask-all') AND json_extract(data, '$.approve')=?3)",
             params![job, EV_AUTOMERGE, self.id],
             |r| r.get::<_, i64>(0),
         )? != 0)

@@ -14,6 +14,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::askall::{self, Asks};
 use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
@@ -736,7 +737,12 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
     // the integration verify (the one that passed at the current integration head). Without the approval it is the only
     // gate, so a run with uncommitted changes or a timeout is no pass then
     let cfg = Config::load(env);
-    let merge = l.read(|tx| crate::approval::approval(tx, &job, "merge"))?;
+    let (merge, asks) = l.read(|tx| {
+        Ok((
+            crate::approval::approval(tx, &job, "merge")?,
+            Asks::read(tx, &cfg, Some(&job))?,
+        ))
+    })?;
     let delegated = match &merge {
         Some(a) => l.read(|tx| a.head(tx, &job))?.delegated(),
         None => false,
@@ -744,7 +750,7 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
     // no gh here, so the repo does not count as private
     let ask = mergeask::judge(
         env,
-        &cfg,
+        &asks,
         &r,
         &repo,
         &head,
@@ -866,7 +872,21 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             ),
         ));
     }
-    merge_checks(l, env, &r, &repo, &head, &format!("{BIN} merge --to-base"))?;
+    let again = format!("{BIN} merge --to-base");
+    merge_checks(l, env, &r, &repo, &head, &again)?;
+    let mut data = json!({"to_base": true, "base": base, "branch": int, "head": head,
+                   "approve": approval, "wt": wt.display().to_string(), "already": false});
+    // the go comes before the merge, which nothing can undo
+    let by_user = needs && !delegated;
+    if let Some(everything) =
+        l.write(|tx| mergeask::note_go(tx, &job, &ask, &head, None, by_user, &mut data))?
+    {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("{}. Not merging into base", asked_meanwhile(&everything)),
+            ask_merge_fix(&again),
+        ));
+    }
     let msg = format!("Merge branch '{int}'");
     let m = git(&wt, &["merge", "--no-ff", "-m", &msg, &head])?;
     if !m.ok() {
@@ -897,12 +917,8 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             short(&head)
         )));
     }
-    let mut data = json!({"to_base": true, "base": base, "branch": int, "head": head, "merge": new_head,
-                   "approve": approval, "wt": wt.display().to_string(), "already": false});
-    l.write(|tx| {
-        mergeask::note_go(tx, &job, &ask, &head, None, &mut data)?;
-        message::event(tx, Some(&job), "lead", EV_MERGE, &data).map(|_| ())
-    })?;
+    data["merge"] = json!(new_head);
+    l.write(|tx| message::event(tx, Some(&job), "lead", EV_MERGE, &data).map(|_| ()))?;
     Ok(done(Some(new_head), wt, false))
 }
 
@@ -1199,10 +1215,11 @@ fn cleanup_rows(
             .collect();
         if !unmerged.is_empty() {
             let cfg = Config::load(env);
-            if cfg.asks_id(ASK_DISCARD)
-                && l.read(|tx| crate::approval::approval(tx, &job, "discard"))?
-                    .is_none()
-            {
+            let refused = l.read(|tx| {
+                Ok(Asks::read(tx, &cfg, Some(&job))?.has(ASK_DISCARD)
+                    && crate::approval::approval(tx, &job, "discard")?.is_none())
+            })?;
+            if refused {
                 return Err(approval_fail(
                     "discard",
                     ASK_DISCARD,
@@ -2005,10 +2022,12 @@ pub fn pr_create(l: &mut Ledger, env: &Env, ctx: &Ctx, title: &str, file: &Path)
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, int) = git_target(&r)?;
-    if Config::load(env).asks_id(ASK_PR)
-        && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
-            .is_none()
-    {
+    let cfg = Config::load(env);
+    let refused = l.read(|tx| {
+        Ok(Asks::read(tx, &cfg, Some(&job))?.has(ASK_PR)
+            && crate::approval::approval(tx, &job, "pr")?.is_none())
+    })?;
+    if refused {
         return Err(approval_fail("pr", ASK_PR, "creating a PR"));
     }
     // refuse before calling gh (as a gh failure it would show the guidance for authentication, which misses the point)
@@ -3034,10 +3053,15 @@ pub(crate) fn merge_checks(
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let readers = crate::readers::check(env, cfg.contract_readers(&r.project), dir, base, head);
     let reach = crate::reachfinal::check(&cfg, env, dir, base, head);
-    let decided = l.read(|tx| lead_decision_bodies(tx, &r.name))?;
+    let (decided, asked) = l.read(|tx| {
+        Ok((
+            lead_decision_bodies(tx, &r.name)?,
+            Asks::read(tx, &cfg, Some(&r.name))?.has(ASK_MERGE),
+        ))
+    })?;
     let warnings = [
         crate::readers::gate_merge(&readers, again)?,
-        crate::reachfinal::gate_merge(&reach, &decided, again, cfg.asks_id(ASK_MERGE))?,
+        crate::reachfinal::gate_merge(&reach, &decided, again, asked)?,
     ];
     for w in warnings.iter().flatten() {
         eprintln!("{w}");
@@ -3152,16 +3176,17 @@ pub fn automerge_enable(
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
     let cfg = Config::load(env);
-    let by_config = cfg.asks_id(ASK_MERGE);
-    let (merge, was) = l.read(|tx| {
+    let (asks, merge, was) = l.read(|tx| {
         Ok((
+            Asks::read(tx, &cfg, Some(&job))?,
             crate::approval::approval(tx, &job, "merge")?,
             pr_head(tx, &job)?,
         ))
     })?;
+    let by_list = asks.has(ASK_MERGE);
     let was_on = was.is_some();
     let approval = merge.as_ref().map(|a| a.id);
-    if by_config && approval.is_none() {
+    if by_list && approval.is_none() {
         return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
     }
     let iwt = integration_wt(&l.root, &r, false)?;
@@ -3201,13 +3226,13 @@ pub fn automerge_enable(
         None => None,
     };
     let delegated = bound.as_ref().is_some_and(crate::approval::Head::delegated);
-    let verified = by_config || l.read(|tx| crate::sync::verified_at(tx, &job, &head))?;
+    let verified = by_list || l.read(|tx| crate::sync::verified_at(tx, &job, &head))?;
     let mut probed: Option<Probe> = None;
     // a head that is not in the local repo cannot be judged, and nothing verified it either: refused below
     let ask = if verified || rev(&iwt, &head)?.is_some() {
         mergeask::judge(
             env,
-            &cfg,
+            &asks,
             &r,
             &iwt,
             &head,
@@ -3219,7 +3244,7 @@ pub fn automerge_enable(
             },
         )
     } else {
-        mergeask::MergeAsk::of_config(&cfg)
+        mergeask::MergeAsk::without_head(&asks)
     };
     let needs = ask.needed();
     let again = format!("{BIN} automerge enable");
@@ -3249,7 +3274,7 @@ pub fn automerge_enable(
         // for a delegated approval the head kept in the approval's events is the approved head, with the same carry as for
         // buttons (chain, diff). After a carry, the range, the expiry and the approval core of the delegation are checked again
         let approved = bound.sha().map(str::to_string);
-        // only the user approves an exception, at the approved head and after a carry alike
+        // what only the user approves, at the approved head and after a carry alike
         let excepted = delegated.then(|| ask.delegated_why(ap)).flatten();
         let mut ok = excepted.is_none() && approved.as_deref().is_some_and(|h| same_sha(h, &head));
         // a head changed only by sync's take-ins, or one whose PR changed lines equal those at approval, carries the earlier
@@ -3280,7 +3305,7 @@ pub fn automerge_enable(
                     &job,
                     None,
                     &json!({"op": "refuse",
-                           "why": if excepted.is_some() { mergeask::WHY } else { "head-changed" },
+                           "why": if excepted.is_some() { ask.delegated_code() } else { "head-changed" },
                            "approve": ap, "approved": approved, "head": head, "disabled": was.is_some(),
                            "carry": why_not}),
                 )?;
@@ -3337,8 +3362,9 @@ pub fn automerge_enable(
         Some(p) => p,
         None => probe(&gh, &iwt, base, method)?,
     };
-    // kept only where it can matter again: with the ask of the config, nobody reads it
-    let own_private = !by_config && pb.visibility == Visibility::OwnPrivate;
+    // kept only where it can matter again: when every merge is asked about, nobody reads it
+    let own_private = !by_list && pb.visibility == Visibility::OwnPrivate;
+    let by_user = needs && !delegated;
     if pb.way == Way::Serial {
         return serial_merge(
             l,
@@ -3348,6 +3374,7 @@ pub fn automerge_enable(
             n,
             &head,
             approval,
+            by_user,
             &ask,
             pb,
             own_private,
@@ -3395,11 +3422,15 @@ pub fn automerge_enable(
     let mut data = json!({"op": "enable", "approve": approval, "head": head, "method": pc.method, "how": pc.how, "pr": n,
                    "carried": carried.as_ref().map(crate::sync::Carry::json), "retries": retries});
     own_private_mark(&mut data, own_private);
-    l.write(|tx| {
-        mergeask::note_go(tx, &job, &ask, &head, Some(n), &mut data)?;
+    let barred = l.write(|tx| {
+        let barred = mergeask::note_go(tx, &job, &ask, &head, Some(n), by_user, &mut data)?;
+        // also when it must go off again: it is on on GitHub now
         put_pr_head(tx, &job, Some(&head), &data)?;
-        Ok(())
+        Ok(barred)
     })?;
+    if let Some(everything) = barred {
+        return Err(undo_ask_all(l, env, &r, n, "enable", &everything));
+    }
     if let Some(f) = despite {
         return Err(enabled_despite(&f, &head));
     }
@@ -3436,6 +3467,7 @@ fn serial_merge(
     n: u64,
     head: &str,
     approval: Option<i64>,
+    by_user: bool,
     ask: &mergeask::MergeAsk,
     pb: Probe,
     own_private: bool,
@@ -3465,11 +3497,28 @@ fn serial_merge(
                    "how": pb.pc.how, "pr": n, "ready": ready,
                    "carried": carried.map(crate::sync::Carry::json)});
     own_private_mark(&mut data, own_private);
-    l.write(|tx| {
-        mergeask::note_go(tx, job, ask, head, Some(n), &mut data)?;
-        put_pr_head(tx, job, Some(head), &data)?;
-        Ok(())
+    let barred = l.write(|tx| {
+        let barred = mergeask::note_go(tx, job, ask, head, Some(n), by_user, &mut data)?;
+        if barred.is_none() {
+            put_pr_head(tx, job, Some(head), &data)?;
+        } else if pr_head(tx, job)?.is_some() {
+            // a wait from before the off ends too
+            put_pr_head(
+                tx,
+                job,
+                None,
+                &json!({"op": "disable", "via": "enable", "why": askall::WHY, "pr": n}),
+            )?;
+        }
+        Ok(barred)
     })?;
+    if let Some(everything) = barred {
+        return Err(Fail::new(
+            Code::Guard,
+            format!("{}. Not merging PR {n}", asked_meanwhile(&everything)),
+            ask_merge_fix(&format!("{BIN} automerge enable")),
+        ));
+    }
     if let Some(c) = carried {
         for line in c.lines(base) {
             println!("{line}");
@@ -3611,6 +3660,189 @@ pub fn off_after_withdraw(
         &json!({"op": "disable", "pr": n, "via": "withdraw", "message": m.id}),
     )?;
     Ok(Some(n))
+}
+
+/// What [`sweep_unapproved`] did with the PR of a job whose auto-merge (or serial wait) was on.
+pub enum AutoSwept {
+    Off {
+        job: String,
+        pr: u64,
+        held: bool,
+    },
+    /// the PR is merged or closed
+    Closed {
+        job: String,
+        pr: u64,
+        state: PrState,
+    },
+    /// an approval of the user (the answer `message`) covers the head: it goes on
+    Approved {
+        job: String,
+        pr: u64,
+        message: i64,
+    },
+    Failed {
+        job: String,
+        pr: u64,
+        why: String,
+    },
+}
+
+/// The second part of `bnt go off`: turns off the auto-merge of every job in the scope (None: every job) that no approval
+/// of the user covers. The state is written before, so a merge step that writes its record later is refused by itself
+/// ([`mergeask::note_go`]). Held jobs and jobs that were closed without success count too. gh runs outside the ledger
+/// transaction, and one PR that fails does not stop the others.
+pub fn sweep_unapproved(l: &mut Ledger, env: &Env, job: Option<&str>) -> Res<Vec<AutoSwept>> {
+    let names = l.read(|tx| {
+        let mut st = tx.prepare(
+            "SELECT name FROM jobs WHERE pr_head IS NOT NULL AND (?1 IS NULL OR name=?1)
+               AND NOT (state=?2 AND result IS 'success') ORDER BY name",
+        )?;
+        let v = st
+            .query_map(params![job, records::JobState::Done], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    })?;
+    let mut out = Vec::new();
+    for job in names {
+        let r = l.read(|tx| records::must_job_full(tx, &job))?;
+        let Some(pr) = r.pr_url.as_deref().and_then(pr_number) else {
+            continue;
+        };
+        out.push(match sweep_one(l, env, &r, pr) {
+            Ok(s) => s,
+            Err(f) => AutoSwept::Failed {
+                job,
+                pr,
+                why: f.msg,
+            },
+        });
+    }
+    Ok(out)
+}
+
+fn sweep_one(l: &mut Ledger, env: &Env, r: &JobFull, pr: u64) -> Res<AutoSwept> {
+    let job = r.name.clone();
+    if let Some(message) = user_covers(l, r)? {
+        return Ok(AutoSwept::Approved { job, pr, message });
+    }
+    Ok(match off_ask_all(l, env, r, pr, "go")? {
+        Some(state) => AutoSwept::Closed { job, pr, state },
+        None => AutoSwept::Off {
+            job,
+            pr,
+            held: r.state == records::JobState::Held,
+        },
+    })
+}
+
+/// The newest merge approval when it is the user's (not a delegated one) and covers the head that auto-merge is on at:
+/// given for that head, or carried to it as `bnt automerge enable` carries one.
+fn user_covers(l: &mut Ledger, r: &JobFull) -> Res<Option<i64>> {
+    let read = l.read(|tx| {
+        let Some(a) = crate::approval::approval(tx, &r.name, "merge")? else {
+            return Ok(None);
+        };
+        let bound = a.head(tx, &r.name)?;
+        Ok(pr_head(tx, &r.name)?.map(|on| (a.id, bound, on)))
+    })?;
+    let Some((id, bound, on)) = read.filter(|(_, b, _)| !b.delegated()) else {
+        return Ok(None);
+    };
+    let Some(approved) = bound.sha() else {
+        return Ok(None);
+    };
+    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    let covers = same_sha(approved, &on) || {
+        let dir = pr_cwd(r, &l.root);
+        crate::sync::carry(l, &dir, &r.name, base, approved, &on).is_ok()
+    };
+    Ok(covers.then_some(id))
+}
+
+/// Turns off the auto-merge of PR `n` because the user is asked about everything, and writes the disable event. When the
+/// PR is closed or merged, nothing is turned off and its state is returned; the record of a merged PR stays, so that
+/// `bnt next` goes on from the merge.
+fn off_ask_all(l: &mut Ledger, env: &Env, r: &JobFull, n: u64, via: &str) -> Res<Option<PrState>> {
+    // a serial wait put nothing on GitHub
+    if l.read(|tx| watch_of(tx, &r.name))? != Watch::Serial {
+        let gh = gh_bin(env)?;
+        let cwd = pr_cwd(r, &l.root);
+        let state = pr_view(&gh, &cwd, n)?.state;
+        if state.is_closed() {
+            if state != PrState::Merged {
+                forget_stale(l, &r.name, n, &state, via)?;
+            }
+            return Ok(Some(state));
+        }
+        if let Err(f) = disable_auto(&gh, &cwd, n) {
+            // it can be off already (bnt sync turns it off before a push), or the PR was merged just now
+            let v = pr_view(&gh, &cwd, n)?;
+            if v.state == PrState::Merged {
+                return Ok(Some(v.state));
+            }
+            if v.auto_merge != Some(false) {
+                return Err(f);
+            }
+        }
+    }
+    l.write(|tx| {
+        put_pr_head(
+            tx,
+            &r.name,
+            None,
+            &json!({"op": "disable", "pr": n, "via": via, "why": askall::WHY}),
+        )
+    })?;
+    Ok(None)
+}
+
+/// Turns auto-merge off again after a merge step turned it on while the user said to ask about everything
+/// ([`mergeask::note_go`]), and returns the failure of the step: exit 5, or exit 13 when it may still be on.
+pub(crate) fn undo_ask_all(
+    l: &mut Ledger,
+    env: &Env,
+    r: &JobFull,
+    n: u64,
+    via: &str,
+    everything: &str,
+) -> Fail {
+    let why = asked_meanwhile(everything);
+    match off_ask_all(l, env, r, n, via) {
+        Ok(None) => Fail::new(
+            Code::Guard,
+            format!("{why}. Auto-merge of PR {n} was turned off again"),
+            ask_merge_fix(&format!("{BIN} automerge enable")),
+        ),
+        Ok(Some(state)) => Fail::new(
+            Code::Guard,
+            format!("{why}, but PR {n} is already {state}"),
+            format!("check the next step with {BIN} next, and tell the banto"),
+        ),
+        Err(f) => Fail::new(
+            Code::External,
+            format!(
+                "{why}, but auto-merge of PR {n} could not be turned off again and is still on: {}",
+                f.msg
+            ),
+            format!("{BIN} automerge disable now (GitHub may merge it until then)"),
+        ),
+    }
+}
+
+/// The start of the refusal of a merge step that ran at the same time as `bnt go off`.
+fn asked_meanwhile(everything: &str) -> String {
+    format!(
+        "the user is asked about everything now ({everything}), and no approval of the user passed this merge"
+    )
+}
+
+fn ask_merge_fix(again: &str) -> String {
+    format!(
+        "ask with {BIN} post question, or a final, that has \"- Approval: merge\". Run {again} again after the --approve merge answer"
+    )
 }
 
 #[cfg(test)]

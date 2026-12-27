@@ -4,6 +4,7 @@ pub mod apprledger;
 pub mod apprnotice;
 pub mod approval;
 pub mod ask;
+pub mod askall;
 pub mod askdel;
 pub mod askrelay;
 pub mod backlog;

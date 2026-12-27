@@ -815,24 +815,34 @@ enum Gate {
 }
 
 /// Matches the tool input against the `[[guard]]` rules of the config, then the agent's built-in rules
-/// ([`crate::agent::guard_rules`], those of an always-ask category the config keeps). On a hit: the banto is asked, a lead
-/// or a worker/reviewer whose job has the approval of the rule's category is allowed, and the rest are denied. A built-in
-/// hit of the banto passes on (its tools are an allowlist that refuses them). The ledger is opened only on a hit.
+/// ([`crate::agent::guard_rules`], those of an always-ask category that is asked about, [`crate::askall::Asks`]). On a
+/// hit: the banto is asked, a lead or a worker/reviewer whose job has the approval of the rule's category is allowed, and
+/// the rest are denied. A built-in hit of the banto passes on (its tools are an allowlist that refuses them). The ledger
+/// is opened only on a hit.
 fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value) -> Res<Gate> {
-    let builtin: Vec<crate::guard::Rule> = crate::agent::guard_rules(crate::agent::running(env))
-        .into_iter()
-        .filter(|r| cfg.asks_id(&r.category))
-        .collect();
+    let mut builtin = crate::agent::guard_rules(crate::agent::running(env));
     let ti = input.get("tool_input");
-    let (hit, src) = match crate::guard::first_hit(cfg.guards(), tool, ti) {
-        Some(h) => (h, RuleSource::Config),
-        None => match crate::guard::first_hit(&builtin, tool, ti) {
-            Some(h) => (h, RuleSource::BuiltIn),
-            None => return Ok(Gate::Pass),
-        },
-    };
+    let by_config = crate::guard::first_hit(cfg.guards(), tool, ti);
+    if by_config.is_none() && crate::guard::first_hit(&builtin, tool, ti).is_none() {
+        return Ok(Gate::Pass);
+    }
     let Some(who) = bill_who(env)? else {
         return Ok(Gate::Pass);
+    };
+    let (hit, src) = match by_config {
+        Some(h) => (h, RuleSource::Config),
+        None => {
+            let job = match &who {
+                BillWho::Worker(j, _) | BillWho::Lead(j) => Some(j.as_str()),
+                BillWho::Banto => None,
+            };
+            let asks = crate::askall::Asks::open(env, cfg, job);
+            builtin.retain(|r| asks.has(&r.category));
+            match crate::guard::first_hit(&builtin, tool, ti) {
+                Some(h) => (h, RuleSource::BuiltIn),
+                None => return Ok(Gate::Pass),
+            }
+        }
     };
     let k = hit.rule.category.as_str();
     let why = hit

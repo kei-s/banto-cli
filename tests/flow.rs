@@ -1899,7 +1899,7 @@ fn automerge_enable_does_not_try_again_after_the_approval_is_withdrawn() {
     let (head, merge) = r.ready_with_enable_errors(&[BASE_MODIFIED]);
     let mut c = r.s.banto();
     c.args(["withdraw", &merge.to_string()]);
-    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
         run(&mut c, None).ok();
     });
     o.fails(5);
@@ -1916,7 +1916,7 @@ fn automerge_enable_does_not_try_again_after_auto_merge_is_turned_off() {
     let (head, _) = r.ready_with_enable_errors(&[]);
     r.bnt(&["automerge", "enable"]).ok();
     r.gh_file("merge-auto-fail", &format!("{BASE_MODIFIED}\n"));
-    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
         r.bnt(&["automerge", "disable"]).ok();
     });
     o.fails(5);
@@ -1934,7 +1934,7 @@ fn automerge_enable_does_not_try_again_after_the_pr_changed() {
         let r = Repo::new();
         let (head, _) = r.ready_with_enable_errors(&[HEAD_MISMATCH]);
         let now = if state == "OPEN" { moved } else { &head };
-        let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
             r.gh_file(
                 "pr.json",
                 &format!(r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"{state}","headRefOid":"{now}"}}"#),
@@ -5944,4 +5944,311 @@ fn land_tells_when_the_merged_head_differs_from_the_approved_head() {
             .any(|l| l.contains("1234567") && l.contains(&head[..7]));
         assert_eq!(told, moved, "{}", o.stdout);
     }
+}
+
+// ---------------------------------------------------------------- asking about everything (bnt go)
+
+const OTHER: &str = "20261116-other-y";
+
+impl Repo {
+    /// `bnt go …` by the banto
+    fn go(&self, args: &[&str]) -> Out {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut c = self.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"))
+            .arg("go")
+            .args(args);
+        let o = run(&mut c, None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        o
+    }
+
+    /// A PR with auto-merge on that nobody was asked about; returns its head
+    fn unasked_auto_merge() -> (Repo, String) {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        r.bnt(&["automerge", "enable"]).ok();
+        assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+        (r, head)
+    }
+
+    /// Another job whose PR 8 has auto-merge on without an approval
+    fn other_auto_merge(&self, state: &str) {
+        self.s
+            .db()
+            .execute(
+                "INSERT INTO jobs(name, short, theme, project, kind, model, state, created_at, repo, branch, base, pr_url, pr_head)
+                 VALUES (?1, 'other-y', 'other-y', 'none', 'repo', 'opus', ?2, 1, ?3, 'banto/other-y', 'main',
+                         'https://github.com/o/r/pull/8', '1234567890abcdef1234567890abcdef12345678')",
+                rusqlite::params![OTHER, state, self.repo().display().to_string()],
+            )
+            .unwrap();
+    }
+
+    fn other_pr_head(&self) -> Option<String> {
+        self.s
+            .db()
+            .query_row("SELECT pr_head FROM jobs WHERE name=?1", [OTHER], |x| {
+                x.get(0)
+            })
+            .unwrap()
+    }
+}
+
+fn has_line(o: &Out, parts: &[&str]) {
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| parts.iter().all(|p| l.contains(p))),
+        "{parts:?}: {}\n{}",
+        o.stdout,
+        o.stderr
+    );
+}
+
+/// main-merge is removed in the config and the user says to ask about everything: enabling auto-merge without an
+/// approval is refused before gh is asked to merge, and bnt next leads to a final. With the user's approval it goes on
+#[test]
+fn go_off_refuses_a_merge_that_the_config_does_not_ask_about() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    assert!(lead_next(&r).stdout.starts_with("Phase: approved"));
+    r.go(&["off"]).ok();
+    r.bnt(&["automerge", "enable"]).fails(5);
+    assert_no_merge_call(&r);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+
+    r.approve("merge");
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}
+
+/// The same for the other gates that the config opens: creating the PR, discarding a task, and a merge into the base
+/// without a remote
+#[test]
+fn go_off_refuses_the_pr_the_discard_and_the_merge_to_base() {
+    let r = Repo::new();
+    r.s.write_config(
+        "schema = 1\n[ask]\nremove = [\"main-merge\", \"pr-create\", \"data-delete\"]\n",
+    );
+    let body = r.ready_for_pr().display().to_string();
+    r.go(&["off", "--job", JOB]).ok();
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .fails(5);
+    assert_eq!(r.job_col("pr_url"), None);
+    r.task("t2", "c.txt", "c\n");
+    r.bnt(&["cleanup", "--discard", "t2"]).fails(5);
+    assert!(r.branch_exists("banto/demo-x--t2"));
+
+    let r = Repo::local();
+    r.s.write_config(NO_ASK);
+    r.merged_task("t1");
+    r.verify_integration();
+    let before = r.base_head();
+    r.go(&["off"]).ok();
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    assert_eq!(r.base_head(), before);
+    assert!(r.to_base_events().is_empty());
+}
+
+/// An auto-merge that nobody approved goes off on GitHub, with a disable event; running it again changes nothing
+#[test]
+fn go_off_turns_off_an_auto_merge_without_an_approval() {
+    let (r, _) = Repo::unasked_auto_merge();
+    let o = r.go(&["off", "--reason", "a look first"]);
+    o.ok();
+    has_line(&o, &["PR #7", JOB, "turned off"]);
+    assert_eq!(r.disables(), 1);
+    assert_eq!(r.job_col("pr_head"), None);
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "disable", "{ev}");
+    assert_eq!(ev["why"], "ask-all", "{ev}");
+
+    let o = r.go(&["off"]);
+    o.ok();
+    has_line(&o, &["Already", "a look first"]);
+    assert_eq!(r.disables(), 1);
+}
+
+/// An auto-merge that the user approved goes on; one that rests on a delegated approval does not
+#[test]
+fn go_off_keeps_only_an_auto_merge_that_the_user_approved() {
+    for delegated in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        let head = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+        if delegated {
+            r.approve_delegated(&head);
+        } else {
+            r.approve("merge");
+        }
+        r.bnt(&["automerge", "enable"]).ok();
+        let o = r.go(&["off"]);
+        o.ok();
+        if delegated {
+            has_line(&o, &["PR #7", "turned off"]);
+            assert_eq!((r.disables(), r.job_col("pr_head")), (1, None));
+            r.bnt(&["automerge", "enable"]).fails(5);
+            assert_eq!(r.enables(&head), 1);
+        } else {
+            has_line(&o, &["PR #7", "goes on"]);
+            assert_eq!((r.disables(), r.job_col("pr_head")), (0, Some(head)));
+        }
+    }
+}
+
+/// A delegation answers no question while the user is asked about everything
+#[test]
+fn go_off_stops_an_answer_by_delegation() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    r.s.write_config(&format!(
+        "[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"{}\"]\nuntil = 2099-12-31\nwhy = \"test\"\n",
+        r.repo().display()
+    ));
+    let q = r.ask_merge("whether to merge").message_id().to_string();
+    let answer = || {
+        run(
+            r.s.banto().env("PATH", path_with_git()).args([
+                "post",
+                "answer",
+                &q,
+                "--approve",
+                "merge",
+                "--via",
+                "delegated",
+            ]),
+            Some("go ahead"),
+        )
+    };
+    r.go(&["off", "--job", JOB]).ok();
+    answer().fails(15);
+    r.s.record_prompt(&format!("go on with {JOB} without asking"));
+    r.go(&["on", "--job", JOB, "--said", &format!("go on with {JOB}")])
+        .ok();
+    answer().ok();
+}
+
+/// gh fails: the PR is named, the exit code is not 0 and everything is asked about all the same. Again, it finishes
+#[test]
+fn go_off_names_a_pr_that_could_not_be_turned_off() {
+    let (r, head) = Repo::unasked_auto_merge();
+    r.gh_file("merge-fail", "");
+    let o = r.go(&["off"]);
+    o.fails(13);
+    assert!(o.stderr.contains("PR #7"), "{}", o.stderr);
+    assert_eq!(r.job_col("pr_head"), Some(head));
+    has_line(&r.go(&[]), &["Asking about everything", "all jobs"]);
+
+    std::fs::remove_file(r.s.dir.join("gh/merge-fail")).unwrap();
+    r.go(&["off"]).ok();
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// With --job only that job changes. Without it, a held job counts too
+#[test]
+fn go_off_for_one_job_leaves_the_others() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.other_auto_merge("held");
+    let calls = |n: u64| {
+        r.gh_calls()
+            .contains(&format!("pr merge {n} --disable-auto"))
+    };
+    r.go(&["off", "--job", JOB]).ok();
+    assert!(calls(7) && !calls(8), "{:?}", r.gh_calls());
+    assert!(r.other_pr_head().is_some());
+    let asked = |job: &str| {
+        let o = run(
+            r.s.cmd().env(names::env_var("JOB"), job).args([
+                "help",
+                names::HELP_ASK_RULES,
+                "--json",
+            ]),
+            None,
+        );
+        let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+        v["not_ask"].as_array().unwrap().is_empty()
+    };
+    assert!(asked(JOB));
+    assert!(!asked(OTHER));
+
+    let o = r.go(&["off"]);
+    o.ok();
+    has_line(&o, &["PR #8", "held", "reopen"]);
+    assert!(calls(8), "{:?}", r.gh_calls());
+    assert_eq!(r.other_pr_head(), None);
+    assert!(asked(OTHER));
+}
+
+/// The user says to ask about everything while enable is between its call of gh and its record: it turns auto-merge
+/// off again and fails
+#[test]
+fn go_off_during_a_merge_step_undoes_it() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.go(&["off"]).ok();
+    });
+    o.fails(5);
+    assert!(o.stderr.contains("turned off again"), "{}", o.stderr);
+    assert_eq!((r.enables(&head), r.disables()), (1, 1));
+    assert_eq!(r.job_col("pr_head"), None);
+    let ev = r.last_automerge();
+    assert_eq!(
+        (&ev["op"], &ev["why"]),
+        (&"disable".into(), &"ask-all".into())
+    );
+    // no merge step is on record as one that went on without asking
+    assert!(r.gos().iter().all(|(_, d)| d["head"].is_null()));
+}
+
+/// go on needs words that the user typed after the off; with --job the words name the job
+#[test]
+fn go_on_needs_words_the_user_typed_after_the_off() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    r.s.record_prompt("go on without asking");
+    r.go(&["off"]).ok();
+    let still_off = || {
+        r.bnt(&["automerge", "enable"]).fails(5);
+    };
+    // typed before the off, and never typed
+    r.go(&["on", "--said", "go on without asking"]).fails(15);
+    r.go(&["on", "--said", "please do"]).fails(15);
+    still_off();
+    r.s.record_prompt("ok, go on without asking from now on");
+    // only the banto ends it
+    r.bnt(&["go", "on", "--said", "go on without asking"])
+        .fails(3);
+    still_off();
+    r.go(&["on", "--said", "go on without asking"]).ok();
+    has_line(
+        &r.go(&["on", "--said", "go on without asking"]),
+        &["nothing changed"],
+    );
+    r.go(&["off", "--job", JOB]).ok();
+    r.s.record_prompt("go on without asking again");
+    r.go(&["on", "--job", JOB, "--said", "go on without asking"])
+        .fails(15);
+    still_off();
+    r.s.record_prompt(&format!("no need to ask for {JOB}"));
+    r.go(&["on", "--job", JOB, "--said", &format!("ask for {JOB}")])
+        .ok();
+    r.bnt(&["automerge", "enable"]).ok();
 }

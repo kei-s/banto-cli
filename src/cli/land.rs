@@ -26,6 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::{Ctx, Role, RoleKind};
 use crate::ctx::{Args, no_args, open_ctx};
@@ -786,9 +787,11 @@ impl Land<'_> {
             return Ok(Some(end));
         }
         let r = l.read(|tx| records::must_job_full(tx, &job))?;
-        let ask_pr = Config::load(self.env).asks_id(flow::ASK_PR)
-            && l.read(|tx| crate::approval::approval(tx, &job, "pr"))?
-                .is_none();
+        let cfg = Config::load(self.env);
+        let ask_pr = l.read(|tx| {
+            Ok(Asks::read(tx, &cfg, Some(&job))?.has(flow::ASK_PR)
+                && crate::approval::approval(tx, &job, "pr")?.is_none())
+        })?;
         if r.pr_url.is_none() && ask_pr {
             return self.draft_if_asked(l, true);
         }

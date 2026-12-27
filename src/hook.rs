@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::{self, Binding, Role};
 use crate::deliver;
@@ -515,7 +516,9 @@ fn session_start(env: &Env, input: &Value) -> HookOut {
     // sees them in inbox)
     if env.banto("ROLE") != Some(Role::Banto.kind().as_str()) {
         let cfg = Config::load(env);
-        notes.push(cfg.ask_block_for(env.banto("ROLE")).trim_end().to_string());
+        let asks = Asks::open(env, &cfg, env.banto("JOB"));
+        let block = cfg.ask_block_for(&asks, env.banto("ROLE"));
+        notes.push(block.trim_end().to_string());
         // the output rule (config [output]; the guides only say "follow this")
         if let Some(r) = cfg.output_rule(env) {
             notes.push(format!("Output rule ({BIN} config [output]): {r}"));
@@ -993,7 +996,6 @@ fn idle_without_wait(
     let bin = env.home().ok()?.join(names::BIN_LINK_REL);
     let cfg = Config::load(env);
     let wave_parallel = cfg.wave_parallel(env);
-    let merge_asked = cfg.asks_id(crate::flow::ASK_MERGE);
     let root = l.root.clone();
     let key = idle_key(bind);
     l.write_quiet(|tx| {
@@ -1003,6 +1005,7 @@ fn idle_without_wait(
         if message::unanswered(tx, Some(job))?.0 > 0 {
             return Ok(None);
         }
+        let merge_asked = Asks::read(tx, &cfg, Some(job))?.has(crate::flow::ASK_MERGE);
         let Some(cmd) = crate::guide::lead_bg_cmd(tx, &root, job, wave_parallel, merge_asked)?
         else {
             return Ok(None);
