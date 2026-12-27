@@ -26,6 +26,7 @@ struct Settings {
     permissions: Permissions,
     auto_mode: AutoMode,
     hooks: BTreeMap<String, Vec<HookGroup>>,
+    disable_all_hooks: bool,
     enabled_plugins: BTreeMap<String, Value>,
     enable_all_project_mcp_servers: bool,
     enabled_mcpjson_servers: Vec<String>,
@@ -109,6 +110,10 @@ pub(super) fn hits(
     removes(&stopped(&a), &stopped(&b));
     // a hook can also stop the agent
     removes(&hooks_before, &hooks_after);
+    // also without hooks in this file: it turns off those of the user's other settings too
+    if b.disable_all_hooks && !a.disable_all_hooks {
+        why.push("all hooks are turned off".to_string());
+    }
     if b.permissions.default_mode > a.permissions.default_mode {
         why.push("the default mode asks less".to_string());
     }
