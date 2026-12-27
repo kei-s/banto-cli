@@ -293,9 +293,12 @@ fn pr_unasked(conn: &Connection, before: &[Value]) -> Res<bool> {
     if before.iter().any(crate::approval::merged_op) {
         return Ok(false);
     }
-    let step = before
-        .iter()
-        .find(|d| matches!(d["op"].as_str(), Some("enable" | "carry" | "disable")));
+    let step = before.iter().find(|d| match d["op"].as_str() {
+        Some("enable" | "carry" | "disable") => true,
+        // only a refusal that turned it off
+        Some("refuse") => d["disabled"] == true,
+        _ => false,
+    });
     let Some(step) = step else {
         return Ok(false);
     };
