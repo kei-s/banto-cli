@@ -73,19 +73,16 @@ pub(super) fn hits(
     let Some(now) = read(new.unwrap_or_default(), visibility) else {
         return vec![Hit::cannot_read(path)];
     };
-    let old = old.unwrap_or_default();
     // what the old file could do is not known when it cannot be read: everything counts as new
-    let before = read(old, visibility).unwrap_or_default();
+    let before = read(old.unwrap_or_default(), visibility).unwrap_or_default();
     let default = |p: &Power| matches!(p, Power::DefaultPermissions { .. });
     let all_had_theirs = !before.powers.iter().any(default);
     now.powers
         .difference(&before.powers)
         .filter(|p| match p {
-            // a new file without `permissions` takes nothing away. In a file that was there, the default is a change
-            // for a job that had its permissions set, and for a new job when all the others had theirs set
-            Power::DefaultPermissions { job } => {
-                !old.trim().is_empty() && (all_had_theirs || before.jobs.contains(job))
-            }
+            // the default is a change for a job that had its permissions set, and for a new job when all the others
+            // had theirs set (in a new file there are no others)
+            Power::DefaultPermissions { job } => all_had_theirs || before.jobs.contains(job),
             _ => true,
         })
         .map(|p| Hit::new(Kind::Permission, path, &p.to_string()))
