@@ -1684,10 +1684,70 @@ fn not_in_base(l: &mut Ledger, env: &Env, r: &JobFull) -> Res<Option<String>> {
     )))
 }
 
-/// The merge that `bnt finish hold` would leave with nobody to ask for it: `bnt go off` turned the auto-merge of the job
-/// off, nothing turned it on again (a refused enable or another disable changes nothing), and the lead has not asked for
-/// the merge since. The fix works in every phase of an active job, after `bnt go on` too (where only `--why` lets the
-/// question through).
+/// The PR of job `r` whose auto-merge (or serial wait) may still be on while `bnt go off` is in force for the job and no
+/// approval of the user covers it: the sweep, or the undo of a merge step ([`undo_ask_all`]), could not turn it off. None
+/// when the ledger knows the merge. git runs here, so the caller holds no ledger transaction.
+pub(crate) fn left_on(l: &mut Ledger, r: &JobFull) -> Res<Option<u64>> {
+    let Some(pr) = r.pr_url.as_deref().and_then(pr_number) else {
+        return Ok(None);
+    };
+    let on = l.read(|tx| {
+        if askall::in_force(tx, Some(&r.name))?.is_empty()
+            || crate::approval::known_merged(tx, &r.name, pr)?
+        {
+            return Ok(None);
+        }
+        pr_head(tx, &r.name)
+    })?;
+    let Some(on) = on else {
+        return Ok(None);
+    };
+    Ok(user_covers(l, r, &on)?.is_none().then_some(pr))
+}
+
+/// The merge that GitHub may make while the job is held though nobody approved it ([`left_on`]). A question for it that
+/// is already posted changes nothing: GitHub can merge before the answer.
+pub fn hold_left_on(l: &mut Ledger, r: &JobFull) -> Res<Option<Unfinished>> {
+    Ok(left_on(l, r)?.map(|pr| Unfinished {
+        msg: format!(
+            "{BIN} go off is in force, but auto-merge of PR {pr} may still be on and no approval of the user covers it. The job does not go on hold"
+        ),
+        fix: format!(
+            "{BIN} automerge disable (GitHub may merge it until then), then {BIN} next. When it keeps failing, tell the banto"
+        ),
+    }))
+}
+
+/// Runs a step that may turn auto-merge off for a reason of its own (`via`). When it turned off what `bnt go off` could
+/// not ([`left_on`]), the ledger gets the disable event of `bnt go off` too, so that [`merge_unasked`] sees it.
+pub(crate) fn noting_ask_all<T>(
+    l: &mut Ledger,
+    r: &JobFull,
+    via: &str,
+    step: impl FnOnce(&mut Ledger) -> Res<T>,
+) -> Res<T> {
+    let left = left_on(l, r)?;
+    let out = step(l);
+    if let Some(n) = left {
+        l.write(|tx| {
+            if pr_head(tx, &r.name)?.is_none() {
+                put_pr_head(tx, &r.name, None, &ask_all_off(n, via))?;
+            }
+            Ok(())
+        })?;
+    }
+    out
+}
+
+/// The data of the disable event when asking about everything turned the auto-merge of PR `n` off.
+fn ask_all_off(n: u64, via: &str) -> Value {
+    json!({"op": "disable", "pr": n, "via": via, "why": askall::WHY})
+}
+
+/// The merge that `bnt finish hold` would leave with nobody to ask for it: the auto-merge of the job was turned off
+/// because of `bnt go off` ([`ask_all_off`]; by its sweep or by a later command), nothing turned it on again (a refused
+/// enable or another disable changes nothing), and the lead has not asked for the merge since. The fix works in every
+/// phase of an active job, after `bnt go on` too (where only `--why` lets the question through).
 pub(crate) fn merge_unasked(conn: &Connection, job: &str) -> Res<Option<Unfinished>> {
     let last: Option<(i64, bool)> = conn
         .query_row(
@@ -1722,7 +1782,7 @@ pub(crate) fn merge_unasked(conn: &Connection, job: &str) -> Res<Option<Unfinish
     };
     Ok(Some(Unfinished {
         msg: format!(
-            "{BIN} go off turned the auto-merge of this job off, and nobody asked the user for the merge since. A held job would wait for good"
+            "the auto-merge of this job was turned off because of {BIN} go off, and nobody asked the user for the merge since. A held job would wait for good"
         ),
         fix: format!(
             "ask the user for the merge with cat decision.md | {BIN} post question{why} (one decision with \"- Approval: merge\"). After the answer, {BIN} next"
@@ -2111,15 +2171,22 @@ pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &PrState, via: &st
     }
     l.write(|tx| {
         let was = pr_head(tx, job)?;
-        put_pr_head(
-            tx,
-            job,
-            None,
-            &json!({"op": "stale", "pr": n, "state": state, "head": was, "via": via}),
-        )?;
+        put_pr_head(tx, job, None, &stale(n, state, was.as_deref(), via))?;
         Ok(())
     })?;
     Ok(true)
+}
+
+fn stale(n: u64, state: &PrState, head: Option<&str>, via: &str) -> Value {
+    json!({"op": "stale", "pr": n, "state": state, "head": head, "via": via})
+}
+
+/// Keeps in the ledger that PR `n` of a done job was closed without a merge (op=stale, as [`forget_stale`] writes it).
+/// pr_head stays: a reopened job goes on from it as before.
+pub fn note_closed(conn: &Connection, job: &str, n: u64, head: Option<&str>) -> Res<()> {
+    let data = stale(n, &PrState::Closed, head, names::HOOK_HELD_PR);
+    message::event(conn, Some(job), "lead", EV_AUTOMERGE, &data)?;
+    Ok(())
 }
 
 /// The PR number (`/pull/<number>` of the URL).
@@ -3313,7 +3380,12 @@ pub fn automerge_enable(
     )?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
-    let (_, n) = pr_of(&r)?;
+    noting_ask_all(l, &r, "enable", |l| enable(l, env, &r, method))
+}
+
+fn enable(l: &mut Ledger, env: &Env, r: &JobFull, method: Option<&str>) -> Res<AutoOut> {
+    let job = r.name.clone();
+    let (_, n) = pr_of(r)?;
     let cfg = Config::load(env);
     let (asks, merge, was) = l.read(|tx| {
         Ok((
@@ -3328,7 +3400,7 @@ pub fn automerge_enable(
     if by_list && approval.is_none() {
         return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
     }
-    let iwt = integration_wt(&l.root, &r, false)?;
+    let iwt = integration_wt(&l.root, r, false)?;
     let gh = gh_bin(env)?;
     // the first read of a head notes its required checks; gh merges at once on a CLEAN PR, so the auto path reads them
     // before it calls gh ([`mark_missing`])
@@ -3353,7 +3425,7 @@ pub fn automerge_enable(
         turn_off(
             l,
             env,
-            &r,
+            r,
             n,
             "enable",
             &json!({"op": "disable", "via": "enable", "why": why, "head": head, "pr": n}),
@@ -3372,7 +3444,7 @@ pub fn automerge_enable(
         mergeask::judge(
             env,
             &asks,
-            &r,
+            r,
             &iwt,
             &head,
             mergeask::At::Merge { delegated },
@@ -3405,7 +3477,7 @@ pub fn automerge_enable(
                 "was disabled"
             }
         };
-        return Err(unverified_head(&r, n, &head, auto));
+        return Err(unverified_head(r, n, &head, auto));
     }
     let mut carried: Option<crate::sync::Carry> = None;
     let mut carried_delegated = false;
@@ -3423,7 +3495,7 @@ pub fn automerge_enable(
             && excepted.is_none()
             && let Some(a) = approved.as_deref()
         {
-            match crate::sync::carry_approval(l, env, &r, &iwt, base, a, &head, delegated) {
+            match crate::sync::carry_approval(l, env, r, &iwt, base, a, &head, delegated) {
                 Ok(c) => {
                     carried = Some(c);
                     carried_delegated = delegated;
@@ -3488,7 +3560,7 @@ pub fn automerge_enable(
         }
     }
     // the merge waits, so an auto-merge that is on goes off; the approval stays valid
-    if let Err(mut f) = merge_checks(l, env, &r, &iwt, &head, &ask, &again) {
+    if let Err(mut f) = merge_checks(l, env, r, &iwt, &head, &ask, &again) {
         if was_on {
             off(l, checks_why(&f))?;
             f.msg.push_str("\nAuto-merge was disabled");
@@ -3508,7 +3580,7 @@ pub fn automerge_enable(
     let by_user = if needs {
         approval.filter(|_| !delegated)
     } else {
-        user_covers(l, &r, &head)?
+        user_covers(l, r, &head)?
     };
     if pb.way == Way::Serial {
         return serial_merge(
@@ -3544,7 +3616,7 @@ pub fn automerge_enable(
         // the delegation can end in the wait, as before the first try (the check after the carry above)
         if carried_delegated
             && let Err(why) =
-                crate::delegate::recheck_carried(&Config::load(env), &r, &crate::delegate::today())
+                crate::delegate::recheck_carried(&Config::load(env), r, &crate::delegate::today())
         {
             return Ok(Some(Fail::new(
                 Code::Guard,
@@ -3552,7 +3624,7 @@ pub fn automerge_enable(
                 ask_merge_again(),
             )));
         }
-        if let Err(f) = mergeask::question_gate(l, &r, &ask, &head, &again) {
+        if let Err(f) = mergeask::question_gate(l, r, &ask, &head, &again) {
             return Ok(Some(f));
         }
         enable_stopped(l, &gh, &iwt, &job, n, &head, rests_on, was_on)
@@ -3577,7 +3649,7 @@ pub fn automerge_enable(
         Ok(barred)
     })?;
     if let Some(everything) = barred {
-        return Err(undo_ask_all(l, env, &r, n, "enable", &everything));
+        return Err(undo_ask_all(l, env, r, n, "enable", &everything, &data));
     }
     if let Some(f) = despite {
         return Err(enabled_despite(&f, &head));
@@ -3651,12 +3723,7 @@ fn serial_merge(
             put_pr_head(tx, job, Some(head), &data)?;
         } else if pr_head(tx, job)?.is_some() {
             // a wait from before the off ends too
-            put_pr_head(
-                tx,
-                job,
-                None,
-                &json!({"op": "disable", "via": "enable", "why": askall::WHY, "pr": n}),
-            )?;
+            put_pr_head(tx, job, None, &ask_all_off(n, "enable"))?;
         }
         Ok(barred)
     })?;
@@ -3741,8 +3808,8 @@ pub fn merge_head(gh: &Path, cwd: &Path, n: u64, head: &str, method: &str) -> Re
     .map(|_| ())
 }
 
-/// `bnt automerge disable` (lead).
-pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
+/// `bnt automerge disable` (lead). Returns the PR, and what [`turn_off`] returns.
+pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<(u64, Option<PrState>)> {
     ctx.require_role(
         &[crate::context::RoleKind::Lead],
         &format!("{BIN} automerge"),
@@ -3750,13 +3817,14 @@ pub fn automerge_disable(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<u64> {
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
-    turn_off(l, env, &r, n, "disable", &json!({"op": "disable", "pr": n}))?;
-    Ok(n)
+    let closed = turn_off(l, env, &r, n, "disable", &json!({"op": "disable", "pr": n}))?;
+    Ok((n, closed))
 }
 
 /// Turns off the auto-merge of PR `n` of job `r` and clears its record (pr_head) with the automerge event `data`. A
 /// serial wait put nothing on GitHub (only pr_head is cleared); on a closed PR it only drops the stale record (op=stale
-/// with `via`).
+/// with `via`). What `bnt go off` could not turn off ([`left_on`]) goes off as its sweep does it ([`off_ask_all`]): the
+/// event is that of the sweep, and the state of a PR that is merged or closed already is returned.
 fn turn_off(
     l: &mut Ledger,
     env: &Env,
@@ -3764,7 +3832,10 @@ fn turn_off(
     n: u64,
     via: &str,
     data: &serde_json::Value,
-) -> Res<()> {
+) -> Res<Option<PrState>> {
+    if left_on(l, r)?.is_some() {
+        return off_ask_all(l, env, r, n, via);
+    }
     let iwt = integration_wt(&l.root, r, false)?;
     let gh = gh_bin(env)?;
     let serial = l.read(|tx| watch_of(tx, &r.name))? == Watch::Serial;
@@ -3772,14 +3843,12 @@ fn turn_off(
         // nothing is turned off on a closed PR (MERGED, CLOSED; gh refuses with a GraphQL error); clear the stale record and end
         let state = pr_view(&gh, &iwt, n)?.state;
         if forget_stale(l, &r.name, n, &state, via)? {
-            return Ok(());
+            return Ok(None);
         }
         disable_auto(&gh, &iwt, n)?;
     }
-    l.write(|tx| {
-        put_pr_head(tx, &r.name, None, data)?;
-        Ok(())
-    })
+    l.write(|tx| put_pr_head(tx, &r.name, None, data))?;
+    Ok(None)
 }
 
 /// After `bnt withdraw` of answer `m`: when it approved merge and the job's auto-merge (or serial wait) is on, turns it
@@ -3941,19 +4010,13 @@ fn off_ask_all(l: &mut Ledger, env: &Env, r: &JobFull, n: u64, via: &str) -> Res
             return Err(f);
         }
     }
-    l.write(|tx| {
-        put_pr_head(
-            tx,
-            &r.name,
-            None,
-            &json!({"op": "disable", "pr": n, "via": via, "why": askall::WHY}),
-        )
-    })?;
+    l.write(|tx| put_pr_head(tx, &r.name, None, &ask_all_off(n, via)))?;
     Ok(None)
 }
 
 /// Turns auto-merge off again after a merge step turned it on while the user said to ask about everything
-/// ([`mergeask::note_go`]), and returns the failure of the step: exit 5, or exit 13 when it may still be on.
+/// ([`mergeask::note_go`]), and returns the failure of the step: exit 5, or exit 13 when it may still be on. Then the
+/// ledger has it as on (`step`, the event of the step), also when a sweep that ran at the same time cleared the record.
 pub(crate) fn undo_ask_all(
     l: &mut Ledger,
     env: &Env,
@@ -3961,6 +4024,7 @@ pub(crate) fn undo_ask_all(
     n: u64,
     via: &str,
     everything: &str,
+    step: &Value,
 ) -> Fail {
     let why = asked_meanwhile(everything);
     match off_ask_all(l, env, r, n, via) {
@@ -3974,14 +4038,26 @@ pub(crate) fn undo_ask_all(
             format!("{why}, but PR {n} is already {state}"),
             format!("check the next step with {BIN} next, and tell the banto"),
         ),
-        Err(f) => Fail::new(
-            Code::External,
-            format!(
+        Err(f) => {
+            let mut msg = format!(
                 "{why}, but auto-merge of PR {n} could not be turned off again and is still on: {}",
                 f.msg
-            ),
-            format!("{BIN} automerge disable now (GitHub may merge it until then)"),
-        ),
+            );
+            let noted = l.write(|tx| {
+                if pr_head(tx, &r.name)?.is_none() {
+                    put_pr_head(tx, &r.name, step["head"].as_str(), step)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = noted {
+                msg.push_str(&format!(". The ledger may not have it as on: {}", e.msg));
+            }
+            Fail::new(
+                Code::External,
+                msg,
+                format!("{BIN} automerge disable now (GitHub may merge it until then)"),
+            )
+        }
     }
 }
 

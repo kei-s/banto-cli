@@ -98,13 +98,18 @@ pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Re
     ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} sync"))?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
-    let (repo, int) = flow::git_target(&r)?;
+    flow::noting_ask_all(l, &r, "sync", |l| sync_job(l, env, &r, verify_max))
+}
+
+fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res<SyncOut> {
+    let job = r.name.clone();
+    let (repo, int) = flow::git_target(r)?;
     // a serial merge wait has no auto-merge on GitHub, so nothing is turned off and on; after the push the wait is cleared
     // (bnt automerge enable carries the approval and waits again)
     let watch = l.read(|tx| flow::watch_of(tx, &job))?;
     let serial_on = watch == flow::Watch::Serial;
     let auto_on = watch == flow::Watch::Auto;
-    let iwt = flow::integration_wt(&l.root, &r, false)?;
+    let iwt = flow::integration_wt(&l.root, r, false)?;
     flow::enable_rerere(&repo)?;
     let base = r
         .base
@@ -164,7 +169,7 @@ pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Re
     let remote = rev(&iwt, &format!("refs/remotes/{REMOTE}/{int}"))?;
     // when taking in or pushing during auto-merge, check first that the PR is open (before anything changes)
     let auto = if auto_on && (behind || !remote.as_deref().is_some_and(|x| same_sha(x, &before))) {
-        let n = flow::pr_number_of(&r)?;
+        let n = flow::pr_number_of(r)?;
         let gh = crate::ext::gh::gh_bin(env)?;
         let (st, _) = flow::pr_state(&gh, &iwt, n)?;
         if st != crate::ext::gh::PrState::Open {
@@ -210,7 +215,7 @@ pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Re
     let (prepared, line) = run_verify(
         l,
         env,
-        &r,
+        r,
         &iwt,
         &before,
         behind,
@@ -257,13 +262,13 @@ pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Re
     })?;
     out.pushed = Some(url);
     if serial_on {
-        auto_off(l, &job, flow::pr_number_of(&r)?, "serial-sync")?;
+        auto_off(l, &job, flow::pr_number_of(r)?, "serial-sync")?;
     }
     out.approved = l
         .read(|tx| crate::approval::approval(tx, &job, "merge"))?
         .is_some();
     if let Some((gh, n)) = &auto {
-        out.automerge = Some(reenable(l, env, &r, &iwt, gh, *n, &base, &head)?);
+        out.automerge = Some(reenable(l, env, r, &iwt, gh, *n, &base, &head)?);
     }
     Ok(out)
 }
@@ -441,7 +446,7 @@ fn reenable(
         Ok(barred)
     })?;
     if let Some(everything) = barred {
-        let f = flow::undo_ask_all(l, env, r, n, "sync", &everything);
+        let f = flow::undo_ask_all(l, env, r, n, "sync", &everything, &data);
         if f.code != Code::Guard {
             return Err(f);
         }

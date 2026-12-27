@@ -19,6 +19,7 @@ use crate::context::Role;
 use crate::ctx::{no_args, open_ctx};
 use crate::env::Env;
 use crate::error::Res;
+use crate::ext::gh::PrState;
 use crate::flow::{self, EV_AUTOMERGE, EV_MERGE};
 use crate::hint;
 use crate::ledger::Ledger;
@@ -225,7 +226,9 @@ fn changes(conn: &Connection, from: &From) -> Res<Vec<Change>> {
             )
         } else {
             let Some(pr) = d["pr"].as_u64() else { continue };
-            if !crate::approval::merged_op(&d) || !pr_unasked(conn, &job, seq, pr)? {
+            if !crate::approval::merged_op(&d)
+                || !pr_unasked(conn, &pr_events(conn, &job, seq, pr)?)?
+            {
                 continue;
             }
             let url = records::must_job_full(conn, &job)?.pr_url;
@@ -246,20 +249,47 @@ fn changes(conn: &Connection, from: &From) -> Res<Vec<Change>> {
     Ok(out)
 }
 
-/// Whether PR `pr`, merged by the event `seq`, went in without an approval: the step that last turned its auto-merge (or
-/// the serial path) on names a go row, or was stopped too late by `bnt go off`, and nothing turned it off after that. False when an earlier event has the merge
-/// already (the serial path writes one, and `bnt next` another).
-fn pr_unasked(conn: &Connection, job: &str, seq: i64, pr: u64) -> Res<bool> {
+/// The events of PR `pr` of the job before the event `seq`, newest first.
+fn pr_events(conn: &Connection, job: &str, seq: i64, pr: u64) -> Res<Vec<Value>> {
     let pr = i64::try_from(pr).unwrap_or(i64::MAX);
     let mut st = conn.prepare(
         "SELECT data FROM events WHERE job=?1 AND ev=?2 AND seq<?3 AND json_extract(data, '$.pr')=?4 ORDER BY seq DESC",
     )?;
-    let before = st
-        .query_map(params![job, EV_AUTOMERGE, seq, pr], |r| {
-            r.get::<_, String>(0)
-        })?
-        .map(|d| Ok(serde_json::from_str::<Value>(&d?).unwrap_or_default()))
-        .collect::<Res<Vec<_>>>()?;
+    st.query_map(params![job, EV_AUTOMERGE, seq, pr], |r| {
+        r.get::<_, String>(0)
+    })?
+    .map(|d| Ok(serde_json::from_str::<Value>(&d?).unwrap_or_default()))
+    .collect()
+}
+
+/// The PRs of the job that the digest would list if GitHub merged them, and whose end the ledger does not know: no merge,
+/// and not seen closed after the step that last turned the merge on (`heldpr` reads them once the job is done).
+pub fn unasked_open(conn: &Connection, job: &str) -> Res<Vec<u64>> {
+    let prs = conn
+        .prepare(
+            "SELECT DISTINCT json_extract(data, '$.pr') FROM events
+              WHERE job=?1 AND ev=?2 AND json_extract(data, '$.pr') IS NOT NULL",
+        )?
+        .query_map(params![job, EV_AUTOMERGE], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = Vec::new();
+    for pr in prs.into_iter().filter_map(|n| u64::try_from(n).ok()) {
+        let events = pr_events(conn, job, i64::MAX, pr)?;
+        let closed = events
+            .iter()
+            .find(|d| matches!(d["op"].as_str(), Some("enable" | "carry" | "stale")))
+            .is_some_and(|d| d["op"] == "stale" && d["state"] == PrState::Closed.as_str());
+        if !closed && pr_unasked(conn, &events)? {
+            out.push(pr);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a PR with the events `before` its merge (newest first) went in without an approval: the step that last turned
+/// its auto-merge (or the serial path) on names a go row, or was stopped too late by `bnt go off`, and nothing turned it
+/// off after that. False when one of the events has the merge already (the serial path writes one, and `bnt next` another).
+fn pr_unasked(conn: &Connection, before: &[Value]) -> Res<bool> {
     if before.iter().any(crate::approval::merged_op) {
         return Ok(false);
     }

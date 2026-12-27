@@ -170,6 +170,7 @@ Approval ApprovalReadersAtFinal invariant:ReadersReadBeforeMerge
 Approval ApprovalHitUnasked invariant:HitMergeHasUserApproval
 Approval ApprovalSyncNoGo invariant:UnaskedMergeHasGo
 Approval ApprovalAskAllNoReread invariant:AskAllMergeHasUserAnswer
+Approval ApprovalHoldNoLook invariant:HoldLeavesNoUnaskedMerge
 Approval ApprovalOpenQuestionIgnored invariant:OpenQuestionHoldsMerge
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over

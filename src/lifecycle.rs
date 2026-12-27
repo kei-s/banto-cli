@@ -778,7 +778,8 @@ pub enum Begin {
 }
 
 /// Step (1): active | awaiting_final | waiting → closing, with nothing unread (reports too). When closing, a rerun.
-/// `work`: the work that done with success would leave ([`crate::flow::unfinished`], read before the transaction).
+/// `work`: what done with success ([`crate::flow::unfinished`]) or hold ([`crate::flow::hold_left_on`]) would leave, read
+/// before the transaction.
 pub fn finish_begin(
     conn: &Connection,
     ctx: &Ctx,
@@ -791,7 +792,8 @@ pub fn finish_begin(
     let ids = unread_ids(conn, job)?;
     let work = match end {
         End::Done => work,
-        End::Hold => crate::flow::merge_unasked(conn, job)?,
+        End::Hold if work.is_none() => crate::flow::merge_unasked(conn, job)?,
+        End::Hold => work,
     };
     let t = match jobstate::next(
         Some(r.state),

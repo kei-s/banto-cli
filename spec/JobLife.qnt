@@ -95,7 +95,7 @@ module JobLife {
   // ---- jobstate::next, transcribed: the state after, the rule, and the columns ("keep", "useUpWaitOk", "close",
   // "reopen"), or a refusal ("!NoRule", "!Already", "!Unread", "!NoWaitOk", "!Closed", "!Live", "!LiveUnknown",
   // "!NoJob", "!Unfinished"). ev: "Start", "FirstCall", "PostFinal", "ReadRequest", "ReadAnswerToFinal", "ReadAnswer", "ReadOther",
-  // "FinishWait", "FinishBegin", "FinishBeginUnfinished" (done with success, unfinished work and no answered final), "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
+  // "FinishWait", "FinishBegin", "FinishBeginUnfinished" (done with success, unfinished work and no answered final; also a hold that flow::hold_left_on or flow::merge_unasked refuses, which this model does not tell apart), "FinishCloseDone", "FinishCloseHold", "ReopenDown", "ReopenLive", "ReopenUnknown",
   // "Close", "WithdrawFinal". The guards: unread (u), wait_ok (w)
   pure def nextOf(s: str, ev: str, u: bool, w: bool): (str, str, str) =
     if (s == "none") (if (ev == "Start") ("starting", "T1", "keep") else ("", "!NoJob", ""))

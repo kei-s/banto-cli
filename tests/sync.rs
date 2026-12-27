@@ -1961,6 +1961,38 @@ fn go_off_while_sync_turns_auto_merge_on_again() {
     }
 }
 
+/// go off could not turn auto-merge off, and sync does it before its push: finish hold waits for the question
+#[test]
+fn finish_hold_after_sync_turned_off_what_go_off_left_on() {
+    let r = Repo::new();
+    r.automerge_on();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.s.db()
+        .execute(
+            "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
+            [JOB],
+        )
+        .unwrap();
+    let fail = r.s.dir.join("gh/merge-fail");
+    r.gh_file("merge-fail", "");
+    let mut c = r.s.banto();
+    c.env("PATH", path_with_git())
+        .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+        .args(["go", "off"]);
+    run(&mut c, None).fails(13);
+    std::fs::remove_file(fail).unwrap();
+    r.advance_base("b.txt", "base\n");
+    run(r.lead().args(["sync"]), None).ok();
+    assert_eq!(r.pr_head(), None);
+    run(r.lead().args(["inbox"]), None).ok();
+    let o = run(
+        r.lead().args(["finish", "hold", "--result", "success"]),
+        None,
+    );
+    o.fails(5);
+    assert!(o.stderr.contains("post question"), "{}", o.stderr);
+}
+
 /// The same, but GitHub merged the PR before sync could turn auto-merge off again: the next digest of the banto has it
 #[test]
 fn digest_lists_a_sync_that_go_off_came_too_late_for() {

@@ -6558,6 +6558,146 @@ fn finish_hold_after_go_off_needs_the_question_for_the_merge() {
     }
 }
 
+impl Repo {
+    /// gh cannot turn auto-merge off (or on) until [`Repo::merges_work`]
+    fn merges_fail(&self) {
+        self.gh_file("merge-fail", "");
+    }
+
+    fn merges_work(&self) {
+        std::fs::remove_file(self.s.dir.join("gh/merge-fail")).unwrap();
+    }
+
+    fn hold(&self) -> Out {
+        self.bnt(&["finish", "hold", "--result", "success"])
+    }
+
+    /// finish hold is refused, and its fix names `fix`
+    fn hold_refused(&self, fix: &str) {
+        let o = self.hold();
+        o.fails(5);
+        assert!(o.stderr.contains(fix), "{fix}: {}", o.stderr);
+        assert_eq!(self.s.state(JOB), "active");
+    }
+
+    /// Auto-merge is still on after go off: hold is refused, with a question for the merge too. Turned off by `off`,
+    /// hold is refused until the lead asks for the merge
+    fn hold_needs_off_then_question(&self, off: &[&str], code: i32) {
+        self.bnt(&["inbox"]).ok();
+        self.hold_refused("automerge disable");
+        let q = self.ask_merge("whether to merge").message_id();
+        self.hold_refused("automerge disable");
+        self.bnt(&["withdraw", &q.to_string()]).ok();
+
+        self.merges_work();
+        assert_eq!(self.bnt(off).code, code);
+        assert_eq!(self.job_col("pr_head"), None);
+        self.hold_refused("post question");
+        self.ask_merge("whether to merge").ok();
+        self.hold().ok();
+        assert_eq!(self.s.state(JOB), "held");
+    }
+}
+
+/// gh failed in the sweep of go off, for all jobs or this one
+#[test]
+fn finish_hold_waits_for_the_auto_merge_that_go_off_left_on() {
+    for off in [&["off"][..], &["off", "--job", JOB]] {
+        let (r, _) = Repo::unasked_auto_merge();
+        r.merges_fail();
+        r.go(off).fails(13);
+        r.hold_needs_off_then_question(&["automerge", "disable"], 0);
+    }
+}
+
+/// The same when enable turns it off because its delegated approval does not pass any more
+#[test]
+fn finish_hold_needs_the_question_after_enable_turned_a_left_auto_merge_off() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.approve_delegated(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    r.hold_needs_off_then_question(&["automerge", "enable"], 5);
+}
+
+/// go off came during a merge step, and gh failed when the step turned auto-merge off again
+#[test]
+fn finish_hold_waits_for_the_auto_merge_that_a_stopped_step_left_on() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    // the enable that waits in gh has looked at merge-fail already
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.go(&["off"]).ok();
+        r.merges_fail();
+    });
+    o.fails(13);
+    assert_eq!(r.last_automerge()["stopped"], "ask-all");
+    r.hold_needs_off_then_question(&["automerge", "disable"], 0);
+}
+
+/// The user approved the merge: the job is held with auto-merge on, and also after the lead turned it off
+#[test]
+fn finish_hold_after_go_off_passes_with_the_approval_of_the_user() {
+    for disabled in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        r.approve("merge");
+        r.bnt(&["automerge", "enable"]).ok();
+        r.go(&["off", "--job", JOB]).ok();
+        if disabled {
+            r.bnt(&["automerge", "disable"]).ok();
+        }
+        r.bnt(&["inbox"]).ok();
+        r.hold().ok();
+        assert_eq!(r.job_col("pr_head").is_some(), !disabled);
+        assert_eq!(r.s.state(JOB), "held");
+    }
+}
+
+/// go on: the config allows the auto-merge that stayed on again
+#[test]
+fn finish_hold_passes_after_go_on_with_the_auto_merge_left_on() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    r.s.record_prompt("go on without asking");
+    r.go(&["on", "--said", "go on without asking"]).ok();
+    r.bnt(&["inbox"]).ok();
+    r.hold().ok();
+}
+
+/// GitHub merged the PR that go off could not turn off: the command of the refusal leads to next, which goes on from
+/// the merge, and the ledger knows it then
+#[test]
+fn finish_hold_refusal_leads_on_to_a_merge_that_go_off_came_too_late_for() {
+    let (r, head) = Repo::unasked_auto_merge();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    r.bnt(&["inbox"]).ok();
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.hold_refused("automerge disable");
+    let o = r.bnt(&["automerge", "disable"]);
+    o.ok();
+    has_line(&o, &["PR 7", "MERGED"]);
+    assert!(next_line(&o).contains(" next"), "{}", o.stdout);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+    let ev = r.last_automerge();
+    assert_eq!(
+        (&ev["op"], &ev["merge"]),
+        (&"merged".into(), &"c".repeat(40).into())
+    );
+    r.hold().ok();
+}
+
 /// The banto answered a declaration "hold and end" after go off took the auto-merge off: next names the question for
 /// the merge first, and finish hold once it was asked
 #[test]
@@ -6822,6 +6962,139 @@ fn digest_lists_a_merge_to_base() {
             assert!(got[0].contains(&merge[..10]), "{text}");
         }
     }
+}
+
+impl Repo {
+    /// The reader that the watcher and `bnt sdk tick` spawn, once; how many times it read PR 7
+    fn read_prs(&self) -> usize {
+        let views = || {
+            let calls = self.gh_calls();
+            calls.iter().filter(|c| c.starts_with("pr view 7")).count()
+        };
+        let before = views();
+        self.bnt(&["hook", names::HOOK_HELD_PR]).ok();
+        views() - before
+    }
+
+    /// The last read of the PRs of done jobs was `minutes` earlier
+    fn age_reads(&self, minutes: i64) {
+        let db = self.s.db();
+        let v: String = db
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [names::DONE_PR_META],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut read: std::collections::BTreeMap<String, i64> = serde_json::from_str(&v).unwrap();
+        read.values_mut().for_each(|at| *at -= minutes * 60_000);
+        db.execute(
+            "UPDATE meta SET value=?2 WHERE key=?1",
+            [names::DONE_PR_META, &serde_json::json!(read).to_string()],
+        )
+        .unwrap();
+    }
+
+    fn closed_days_ago(&self, days: i64) {
+        let at = banto_cli::timefmt::now_ms() - days * 86_400_000;
+        self.s
+            .db()
+            .execute("UPDATE jobs SET closed_at=?2 WHERE name=?1", (JOB, at))
+            .unwrap();
+    }
+}
+
+/// The job was closed while its PR waited for auto-merge without an approval, and GitHub merged it later: the reader
+/// writes the merge, and the next digest lists the change, once. It reads again after half an hour, also when gh failed
+#[test]
+fn digest_lists_a_merge_after_the_job_closed() {
+    let (r, head) = Repo::unasked_auto_merge();
+    finish(&r, "done", "abort");
+    assert_eq!(r.says("good morning"), "");
+    assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "still open");
+
+    std::fs::remove_file(r.s.dir.join("gh/pr.json")).unwrap();
+    r.age_reads(31);
+    assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "gh fails");
+
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.closed_days_ago(6);
+    r.age_reads(31);
+    assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "merged");
+    let ev = r.last_automerge();
+    assert_eq!(
+        (&ev["op"], &ev["pr"], &ev["merge"], &ev["head"]),
+        (
+            &"merged".into(),
+            &7.into(),
+            &"c".repeat(40).into(),
+            &head.into()
+        )
+    );
+    assert_eq!(r.s.state(JOB), "done");
+
+    r.next_day();
+    let text = r.says("the next day");
+    let got = items(&text);
+    assert_eq!(got.len(), 1, "{text}");
+    assert!(
+        got[0].starts_with("1. ") && got[0].contains(JOB) && got[0].ends_with(PR_URL),
+        "{text}"
+    );
+    r.next_day();
+    assert_eq!(r.read_prs(), 0);
+    assert_eq!(r.says("a day later"), "");
+}
+
+/// GitHub merged the PR, and the ledger only dropped its record of the auto-merge (pr_head) before the job closed
+#[test]
+fn digest_lists_a_merge_whose_record_was_dropped() {
+    let (r, head) = Repo::unasked_auto_merge();
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.bnt(&["automerge", "disable"]).ok();
+    assert_eq!(r.job_col("pr_head"), None);
+    finish(&r, "done", "abort");
+    assert_eq!(r.read_prs(), 1);
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 1, "{text}");
+}
+
+/// Nobody has to be told about these: the user approved the merge, or the job closed too long ago
+#[test]
+fn the_pr_of_a_done_job_is_not_read_when_approved_or_old() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.approve_at("merge", &head);
+    r.bnt(&["automerge", "enable"]).ok();
+    finish(&r, "done", "abort");
+    pr_merged(&r, &head, &"c".repeat(40));
+    assert_eq!(r.read_prs(), 0);
+    assert_eq!(r.says("good morning"), "");
+
+    let (r, head) = Repo::unasked_auto_merge();
+    finish(&r, "done", "abort");
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.closed_days_ago(8);
+    assert_eq!(r.read_prs(), 0);
+}
+
+/// A PR that was closed without a merge is read once, and its job stays as it was
+#[test]
+fn a_closed_pr_of_a_done_job_is_not_read_again() {
+    let (r, head) = Repo::unasked_auto_merge();
+    finish(&r, "done", "abort");
+    set_pr(&r, &head, "CLOSED", "UNKNOWN", false, "");
+    assert_eq!(r.read_prs(), 1);
+    r.s.db()
+        .execute("DELETE FROM meta WHERE key=?1", [names::DONE_PR_META])
+        .unwrap();
+    assert_eq!(r.read_prs(), 0);
+    assert_eq!(r.s.state(JOB), "done");
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    assert_eq!(r.says("good morning"), "");
 }
 
 /// Two hooks at once give one digest. When the hook was stopped before it printed, the items come again with a later

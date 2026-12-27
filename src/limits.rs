@@ -127,6 +127,13 @@ pub const HELD_PR_WAKES_MAX: u32 = 3;
 /// tells the banto that it was not merged (`heldpr::STALLED`). GitHub normally merges within seconds.
 pub const HELD_PR_STALLED_MINUTES: i64 = 10;
 
+/// How often (minutes, in `deliver::minute_ms` units) bnt reads a PR of a done job that may be merged without an approval
+/// (`heldpr::done_targets`). Only the digest, once a day, uses the result.
+pub const DONE_PR_READ_MINUTES: i64 = 30;
+
+/// How long (ms) after its job closed such a PR is read. A merge after that is in no digest.
+pub const DONE_PR_READ_MS: i64 = 7 * 86_400_000;
+
 /// The most times the failed turns of one agent (the alarm agent-limited) wake the banto in any
 /// [`FAILED_TURN_WAKE_WINDOW_MS`] (`alarm::wake`; spec/Wake.qnt ALARM_CAP). A long overload fails every retry; the window
 /// bounds the rate and never silences an agent for good.

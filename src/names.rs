@@ -941,6 +941,8 @@ pub const CAPPED_WOKEN_META: &str = "watch_capped_woken";
 /// times, the reason found and the reason the banto was woken for; `heldpr`). Shared by the terminal watcher and
 /// `bnt sdk tick`.
 pub const HELD_PR_META: &str = "held_pr_seen";
+/// The meta key of when bnt last read each PR of a done job (a JSON object: `<job>#<number>` to ms; `heldpr`).
+pub const DONE_PR_META: &str = "done_pr_read";
 /// The meta key of the alarms the banto was woken for (a JSON list of their kind, job, task and agent,
 /// and for agent-limited the time of the failed turn and of the wake; `alarm::mark_woken`). `alarm::wake` drops an entry
 /// once its alarm is gone, so the same alarm wakes again when it comes back; an entry of agent-limited also stays while
@@ -954,7 +956,7 @@ pub const OP_HELD_PR_CAPPED: &str = "held-pr-capped";
 /// The `ev` of a state change in events (`message::transition_note`). `heldpr` reads the last one to held as the hold
 /// round its wakes belong to.
 pub const EV_TRANSITION: &str = "transition";
-/// The internal hook the terminal watcher and `bnt sdk tick` spawn to read the PRs of held jobs with gh
+/// The internal hook the terminal watcher and `bnt sdk tick` spawn to read the PRs of held and done jobs with gh
 /// (`bnt hook held-pr`), so a slow gh does not hold back the watcher's message wakes or the host's tick.
 pub const HOOK_HELD_PR: &str = "held-pr";
 /// The lock file under [`LOCKS_DIR`] the held-PR reader holds while it reads (`heldpr::read_locked`; one reader at a

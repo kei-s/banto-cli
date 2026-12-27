@@ -1147,8 +1147,8 @@ fn redeliver(env: &Env, rest: &[String]) -> Res<HookOut> {
     Ok(HookOut::silent())
 }
 
-/// `bnt hook held-pr`: the child of the watcher and of `bnt sdk tick` that reads the PRs of held jobs with gh
-/// (`heldpr::refresh`).
+/// `bnt hook held-pr`: the child of the watcher and of `bnt sdk tick` that reads the PRs of held and done jobs
+/// with gh (`heldpr::read_locked`).
 fn held_pr(env: &Env) -> Res<HookOut> {
     if let Some(mut l) = Ledger::open_existing(&env.state_root()?)? {
         crate::heldpr::read_locked(&mut l, env, tick_ms(env))?;
@@ -1447,7 +1447,7 @@ impl Watch {
             .is_some())
     }
 
-    /// Spawn `bnt hook held-pr` when a held job waits on auto-merge and the last child has ended. No target, no child
+    /// Spawn `bnt hook held-pr` when it has a PR to read and the last child has ended. No target, no child
     /// (and so no gh).
     fn spawn_held_read(&mut self) {
         if let Some(c) = self.held_child.as_mut() {
