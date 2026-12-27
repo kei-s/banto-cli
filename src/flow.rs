@@ -2171,15 +2171,22 @@ pub fn forget_stale(l: &mut Ledger, job: &str, n: u64, state: &PrState, via: &st
     }
     l.write(|tx| {
         let was = pr_head(tx, job)?;
-        put_pr_head(
-            tx,
-            job,
-            None,
-            &json!({"op": "stale", "pr": n, "state": state, "head": was, "via": via}),
-        )?;
+        put_pr_head(tx, job, None, &stale(n, state, was.as_deref(), via))?;
         Ok(())
     })?;
     Ok(true)
+}
+
+fn stale(n: u64, state: &PrState, head: Option<&str>, via: &str) -> Value {
+    json!({"op": "stale", "pr": n, "state": state, "head": head, "via": via})
+}
+
+/// Keeps in the ledger that PR `n` of a done job was closed without a merge (op=stale, as [`forget_stale`] writes it).
+/// pr_head stays: a reopened job goes on from it as before.
+pub fn note_closed(conn: &Connection, job: &str, n: u64, head: Option<&str>) -> Res<()> {
+    let data = stale(n, &PrState::Closed, head, names::HOOK_HELD_PR);
+    message::event(conn, Some(job), "lead", EV_AUTOMERGE, &data)?;
+    Ok(())
 }
 
 /// The PR number (`/pull/<number>` of the URL).
