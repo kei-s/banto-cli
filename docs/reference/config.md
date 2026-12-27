@@ -12,6 +12,8 @@ The keys, their meaning and their defaults are not copied here:
 - `bnt help ask-rules` (the always-ask kinds that `[ask]` can remove)
 - `bnt doctor` (the values it read, and NG with a line number for an unknown key)
 
+The settings of one repository are in its own file: [the repository's file](repo-file.md).
+
 ## Permission prompts
 
 `[permission] ui` (`BANTO_PERMISSION_UI`; true or false, default false) says whether the user may answer the permission

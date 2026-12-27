@@ -876,6 +876,32 @@ fn sync_before_integration_verify_runs_verify_full() {
     assert_eq!(calls_log(&r), "full\nintegration origin/main\n");
 }
 
+/// sync takes `[check] run` of origin's default branch in place of verify_full, and refuses a change whose own
+/// `bnt.toml` is broken before it runs anything
+#[test]
+fn sync_runs_the_check_of_the_default_branch_and_refuses_a_broken_repo_file() {
+    let r = Repo::new();
+    r.merged_task("t1", "t1.txt", "x\n");
+    verify_full_setup(&r);
+    r.advance_base(
+        names::REPO_FILE,
+        "schema = 1\n[check]\nrun = 'echo check >> ../calls.log'\n",
+    );
+    r.bnt(&["sync"]).ok();
+    assert_eq!(calls_log(&r), "check\nintegration origin/main\n");
+
+    r.merged_task("t2", names::REPO_FILE, "schema = 1\nchecks = 1\n");
+    r.advance_base("b.txt", "base\n");
+    let o = r.bnt(&["sync"]);
+    o.fails(5);
+    assert!(
+        o.stderr.contains("line 2: unknown key checks"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(calls_log(&r), "check\nintegration origin/main\n");
+}
+
 /// When VERIFY fails there is no push (the merge commit stays on the integration)
 #[test]
 fn sync_verify_failure_does_not_push() {

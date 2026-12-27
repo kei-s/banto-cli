@@ -102,6 +102,8 @@ src/follow.rs follow json
 # the terminal watcher that wakes the banto on an alarm
 src/alarm.rs json sdk cli worker hooks
 src/readers.rs worker flow sync
+# repofile.rs: bnt.toml of a repository; its choice of the integration verify command is in worker and sync
+src/repofile.rs repofile worker sync
 src/loadgate.rs lifecycle worker robust hooks
 src/space.rs lifecycle worker robust hooks
 src/limits.rs lifecycle worker robust hooks

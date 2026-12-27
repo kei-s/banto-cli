@@ -191,6 +191,9 @@ pub const CONFIG_DIR: &str = "banto";
 /// The config file name (under `CONFIG_DIR`; an install never touches it).
 pub const CONFIG_FILE: &str = "config.toml";
 
+/// The file at the root of a job's repository with its check and its exceptions ([`crate::repofile`]).
+pub const REPO_FILE: &str = "bnt.toml";
+
 /// The default when `XDG_CONFIG_HOME` is not set or is relative, relative to `$HOME` (also on macOS).
 pub const XDG_CONFIG_DEFAULT_REL: &str = ".config";
 
@@ -646,7 +649,8 @@ pub const VERIFY_SCOPE_INTEGRATION: &str = "integration";
 /// that head, and only the task VERIFY runs.
 pub const VERIFY_SCOPE_SYNC: &str = "sync";
 
-/// The mark that the integration verify already ran the project's verify_full (all tests): `BANTO_VERIFY_FULL_DONE=1`.
+/// The mark that the integration verify already ran all tests (`[check] run` of [`REPO_FILE`], else the project's
+/// verify_full): `BANTO_VERIFY_FULL_DONE=1`.
 /// It is passed to the task VERIFY that runs next, so the project's entry point does not run everything twice.
 pub const VERIFY_FULL_DONE: &str = "VERIFY_FULL_DONE";
 
