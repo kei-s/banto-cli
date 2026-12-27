@@ -519,10 +519,10 @@ fn conflict_fail(
     .with_reason(Reason::SyncConflict)
 }
 
-/// Runs the integration VERIFY and waits. When it passes, (the prepare line, the result line). When the project has
-/// verify_full and the integration verify passed at the integration head before the take-in (`before`), only the task
-/// VERIFY runs, with phase sync and `before` as the base to compare with (the PR's CI checks everything). Otherwise the
-/// same as `bnt verify --integration`.
+/// Runs the integration VERIFY and waits. When it passes, (the prepare line, the result line). When there is a
+/// command for all tests ([`crate::repofile::integration_run`]) and the integration verify passed at the integration
+/// head before the take-in (`before`), only the task VERIFY runs, with phase sync and `before` as the base to compare
+/// with (the PR's CI checks everything). Otherwise the same as `bnt verify --integration`.
 #[allow(clippy::too_many_arguments)]
 fn run_verify(
     l: &mut Ledger,
@@ -549,7 +549,10 @@ fn run_verify(
     };
     let tasks = l.read(|tx| records::list_tasks(tx, &r.name))?;
     let cfg = Config::load(env);
-    let full = cfg.verify_full(&r.project);
+    let full = crate::repofile::integration_run(&cfg, r).map_err(|mut f| {
+        f.msg.push_str(&format!(". {left}"));
+        f
+    })?;
     let narrow = full.is_some() && merged_now && passed_at(l, &r.name, before)?;
     let phase = if narrow {
         verify::Phase {
@@ -563,7 +566,7 @@ fn run_verify(
             ..verify::Phase::of(INTEGRATION)
         }
     };
-    let Some(cmd) = verify::integration_cmd(full.filter(|_| !narrow), &tasks) else {
+    let Some(cmd) = verify::integration_cmd(full.as_deref().filter(|_| !narrow), &tasks) else {
         return Err(Fail::new(
             Code::Guard,
             format!("no VERIFY to run on the integration branch (no tasks). {left}"),

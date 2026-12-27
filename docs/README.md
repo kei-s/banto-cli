@@ -24,6 +24,7 @@ up, and explanation of why it works this way. How to use each command is in `bnt
 |---|---|
 | `bnt help` | every command, and the steps of each phase (`bnt help <phase>`) |
 | [reference/config.md](reference/config.md) | where the personal config is read from, and where its keys are described |
+| [reference/repo-file.md](reference/repo-file.md) | `bnt.toml` of a repository: its check, its exceptions, and which version of it counts |
 | [reference/machine-codes.md](reference/machine-codes.md) | the codes that programs read: exit codes, reason words, alarm kinds, the status stream |
 | [reference/commands.md](reference/commands.md) | where each `bnt` command lives in `src/`, install and rollback, the repository checks |
 

@@ -1436,8 +1436,8 @@ impl Config {
             .unwrap_or(&[])
     }
 
-    /// The one line of all tests of the project (`[projects.<project>] verify_full`). None when absent; then the integration
-    /// verify is only the task VERIFYs joined.
+    /// The one line of all tests of the project (`[projects.<project>] verify_full`). None when absent. `[check] run`
+    /// of the repository's bnt.toml goes before it ([`crate::repofile::integration_run`]).
     pub fn verify_full(&self, project: &str) -> Option<&str> {
         self.verify_full
             .iter()
@@ -1771,7 +1771,7 @@ schema = {SCHEMA}
 
 # A section per project (the name in {BIN} start --project). Not settable by environment variables (an array of tables)
 # When {contract}'s JSON_VERSION changes on the job branch, it is compared with the versions of contract_readers: verify --integration and post final show the result, and right before the merge a reader that does not read the new version holds the merge
-# verify_full is one line that runs all tests. If set, the integration verify runs it once and passes {env}VERIFY_FULL_DONE=1 to the following task VERIFYs.
+# verify_full is one line that runs all tests. If set, the integration verify runs it once and passes {env}VERIFY_FULL_DONE=1 to the following task VERIFYs. [check] run in {repo_file} on the repository's default branch is used in its place.
 # After the integration verify passes, sync runs only the task VERIFYs ({env}VERIFY_SCOPE=sync. The PR's CI runs everything)
 # [projects.example]
 # verify_full = \"make test\"
@@ -1816,6 +1816,7 @@ schema = {SCHEMA}
         ids = ids.join(", "),
         contract = names::JSON_CONTRACT_FILE,
         slot = READER_SLOT,
+        repo_file = names::REPO_FILE,
         heavy = HEAVY_CMDS_EXAMPLE
             .iter()
             .map(|c| format!("\"{c}\""))

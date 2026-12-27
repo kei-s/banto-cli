@@ -60,6 +60,7 @@ pub mod reachfinal;
 pub mod readers;
 pub mod recordcheck;
 pub mod records;
+pub mod repofile;
 pub mod report;
 pub mod reportdoc;
 pub mod roallow;
