@@ -7264,58 +7264,28 @@ fn post_final(s: &Sandbox, body: &str) -> Out {
     run(herd(s).args(["post", "final"]), Some(body))
 }
 
-/// A final body with the "## Readers" section before the history
-fn final_with_readers(section: &str) -> String {
-    format!(
-        "{}## Readers\n{section}\n## Work\n- changed a thing\n\n## Checks\n- ran the tests\n\n## History\ntests passed\n",
-        decisions_body(1, false)
-    )
-}
-
 fn final_posted(o: &Out) -> bool {
     (o.code == 0 || o.code == 6) && o.stdout.contains(names::POSTED_MARK)
 }
 
+/// The final is posted while a reader is behind or cannot be read, with the reader's line and that the merge will wait.
+/// In line, it says nothing about waiting; without a raise or without readers, nothing at all
 #[test]
-fn post_final_refuses_json_version_bump_when_reader_is_behind_then_passes_when_aligned() {
+fn post_final_shows_the_readers_and_that_the_merge_waits() {
+    const WAITS: &str = "The merge will wait";
     let s = readers_lab(3, "2");
-    let o = post_final(&s, &decisions_body(1, true));
-    o.fails(2);
     let file = s.dir.join("reader/internal/bnt/version.go");
-    assert!(o.stderr.contains("screen"), "{}", o.stderr);
-    assert!(
-        o.stderr.contains(&file.display().to_string()),
-        "{}",
-        o.stderr
-    );
-    assert!(o.stderr.contains("2 → 3"), "{}", o.stderr);
-    assert!(o.stderr.contains("## Readers"), "{}", o.stderr);
-    assert_eq!(s.state(JOB), "active");
-    // a list of versions it reads ([]int{1, 2}) without 3 is refused too
-    set_reader(&s, "[]int{1, 2}");
-    s.write_config(
-        &fs::read_to_string(s.config_path())
-            .unwrap()
-            .replace("const JSONVersion = {v}", "const JSONVersion = []int{{v}}"),
-    );
-    post_final(&s, &decisions_body(1, true)).fails(2);
-    // aligning the readers passes (3 added to the list)
-    set_reader(&s, "[]int{2, 3}");
-    let o = post_final(&s, &decisions_body(1, true));
-    assert!(final_posted(&o), "{}\n{}", o.stdout, o.stderr);
-    assert!(o.stdout.contains("Readers"), "{}", o.stdout);
-    assert_eq!(s.state(JOB), "awaiting_final");
-}
-
-/// The gate of the readers' versions: a mismatch or a reader that cannot be read passes only with a reason in the
-/// "## Readers" section. A reader at the new version or above, a project without contract_readers, and a job that does
-/// not change JSON_VERSION show nothing and pass (as now)
-#[test]
-fn post_final_readers_gate_passes_with_reason_or_when_unchanged() {
-    let s = readers_lab(3, "2");
-    // takes the passed final back so the same job can post the next final (active, final handled)
-    let posted = |o: &Out| {
-        assert!(final_posted(o), "{}\n{}", o.stdout, o.stderr);
+    // posts, then takes the final back so that the same job can post the next one (active, final handled)
+    // (each body differs: the same body again is the same post)
+    let n = std::cell::Cell::new(0);
+    let posted = || {
+        n.set(n.get() + 1);
+        let o = post_final(
+            &s,
+            &format!("{}- post {}\n", decisions_body(1, true), n.get()),
+        );
+        assert!(final_posted(&o), "{}\n{}", o.stdout, o.stderr);
+        assert_eq!(s.state(JOB), "awaiting_final");
         let db = s.db();
         db.execute(
             "UPDATE messages SET done_at=?2 WHERE job=?1 AND kind='final'",
@@ -7324,57 +7294,51 @@ fn post_final_readers_gate_passes_with_reason_or_when_unchanged() {
         .unwrap();
         db.execute("UPDATE jobs SET state='active' WHERE name=?1", [JOB])
             .unwrap();
+        o.stdout
     };
-    // a mismatch: only a name (an empty reason) or another name does not pass
-    post_final(&s, &final_with_readers("- screen:\n")).fails(2);
-    post_final(&s, &final_with_readers("- other: fix later\n")).fails(2);
-    let o = post_final(
-        &s,
-        &final_with_readers(
-            "- screen: the screen will read 3 in the next job (install after the screen)\n",
-        ),
+    let out = posted();
+    assert!(out.contains("2 → 3") && out.contains(WAITS), "{out}");
+    assert!(
+        out.contains(&format!("screen ({}): reads 2", file.display())),
+        "{out}"
     );
-    assert!(o.stdout.contains("screen"), "{}", o.stdout);
-    posted(&o);
-    // a reader that cannot be read (no file, or no version found in its form)
-    let file = s.dir.join("reader/internal/bnt/version.go");
     fs::remove_file(&file).unwrap();
-    let o = post_final(&s, &decisions_body(1, true));
-    o.fails(2);
-    assert!(o.stderr.contains("unreadable"), "{}", o.stderr);
-    fs::write(&file, "package bnt\n").unwrap();
-    let o = post_final(&s, &decisions_body(1, true));
-    o.fails(2);
-    assert!(o.stderr.contains("unreadable"), "{}", o.stderr);
-    posted(&post_final(
-        &s,
-        &final_with_readers("- screen: the screen is not in use now\n"),
-    ));
-    // one reader, at the new version or above
+    let out = posted();
+    assert!(out.contains("unreadable") && out.contains(WAITS), "{out}");
     set_reader(&s, "4");
-    posted(&post_final(&s, &decisions_body(1, true)));
-    // a project without contract_readers stays as now even with an old reader
-    set_reader(&s, "2");
+    let out = posted();
+    assert!(
+        out.contains("Readers: 1 in line") && !out.contains(WAITS),
+        "{out}"
+    );
+    // a list of versions it reads
+    s.write_config(
+        &fs::read_to_string(s.config_path())
+            .unwrap()
+            .replace("const JSONVersion = {v}", "const JSONVersion = []int{{v}}"),
+    );
+    set_reader(&s, "[]int{1, 2}");
+    assert!(posted().contains(WAITS));
+    set_reader(&s, "[]int{2, 3}");
+    assert!(!posted().contains(WAITS));
+    // a project without contract_readers
+    set_reader(&s, "[]int{1, 2}");
     s.db()
         .execute("UPDATE jobs SET project='other' WHERE name=?1", [JOB])
         .unwrap();
-    let o = post_final(&s, &decisions_body(1, true));
-    assert!(!o.stdout.contains("Readers"), "{}", o.stdout);
-    posted(&o);
-    // a job that does not change JSON_VERSION (the integration branch back to 2, as main) shows nothing and passes
-    // even with an old reader
+    let out = posted();
+    assert!(!out.contains("Readers"), "{out}");
+    // a job that does not raise JSON_VERSION (the integration branch back to 2, as main)
     s.db()
         .execute("UPDATE jobs SET project='demo' WHERE name=?1", [JOB])
         .unwrap();
-    set_reader(&s, "1");
     let repo = repo_dir(&s);
     git(&repo, &["checkout", "-q", INT]);
     fs::write(repo.join("src/jsonout.rs"), jsonout_rs(2)).unwrap();
     git(&repo, &["commit", "-q", "-am", "json back to 2"]);
     git(&repo, &["checkout", "-q", "main"]);
-    let o = post_final(&s, &decisions_body(1, true));
-    assert!(final_posted(&o), "{}\n{}", o.stdout, o.stderr);
-    assert!(!o.stdout.contains("Readers"), "{}", o.stdout);
+    let out = posted();
+    assert!(!out.contains("Readers"), "{out}");
 }
 
 #[test]

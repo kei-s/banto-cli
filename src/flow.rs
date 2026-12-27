@@ -658,7 +658,8 @@ fn integration_verified_at(conn: &Connection, job: &str, head: &str) -> Res<Opti
 /// `bnt merge --to-base` (lead): for a job in a repo without a remote, `git merge --no-ff` of the integration branch into
 /// the base. The gates in order: the integration branch exists, there is no remote, the integration verify passed at the
 /// current integration head, the merge approval (when main-merge is on the always-ask list, an answer with
-/// `--approve merge` that came after that verify), and a work tree that has the base open without uncommitted changes.
+/// `--approve merge` that came after that verify), a work tree that has the base open without uncommitted changes, and
+/// [`merge_checks`].
 /// The work tree is not switched (it runs as `git -C <the work tree that has the base open>`).
 pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
     ctx.require_role(
@@ -729,8 +730,16 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
         })?;
         return Ok(done(None, wt, true));
     }
-    // the integration verify (the one that passed at the current integration head)
-    let Some(verified_at) = l.read(|tx| integration_verified_at(tx, &job, &head))? else {
+    // the integration verify (the one that passed at the current integration head). Without the approval it is the only
+    // gate, so a run with uncommitted changes or a timeout is no pass then
+    let needs = Config::load(env).asks_id(ASK_MERGE);
+    let passed = l.read(|tx| {
+        if !needs && !crate::sync::verified_at(tx, &job, &head)? {
+            return Ok(None);
+        }
+        integration_verified_at(tx, &job, &head)
+    })?;
+    let Some(verified_at) = passed else {
         return Err(Fail::new(
             Code::Guard,
             format!(
@@ -742,7 +751,6 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             ),
         ));
     };
-    let needs = Config::load(env).asks_id(ASK_MERGE);
     let approval = l
         .read(|tx| crate::approval::approval(tx, &job, "merge"))?
         .map(|a| a.id);
@@ -827,6 +835,7 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
             ),
         ));
     }
+    merge_checks(l, env, &r, &repo, &head, &format!("{BIN} merge --to-base"))?;
     let msg = format!("Merge branch '{int}'");
     let m = git(&wt, &["merge", "--no-ff", "-m", &msg, &head])?;
     if !m.ok() {
@@ -2921,6 +2930,74 @@ fn ask_merge_again() -> String {
     )
 }
 
+/// The refusal of `bnt automerge enable` when the config needs no approval and the integration verify has not passed at
+/// the PR head. `bnt verify --integration` checks the integration head, so it helps only when the PR is at that head.
+/// `auto` says what became of auto-merge.
+fn unverified_head(r: &JobFull, n: u64, head: &str, auto: &str) -> Fail {
+    let fix = if integration_head(r).is_some_and(|h| same_sha(&h, head)) {
+        format!("run {BIN} verify --integration; once it passes, {BIN} automerge enable")
+    } else {
+        format!(
+            "the PR is not at the integration head: {BIN} sync (it verifies the integration head and pushes it), then {BIN} automerge enable"
+        )
+    };
+    Fail::new(
+        Code::Guard,
+        format!(
+            "the integration verify has not passed at the head {} of PR {n}. Auto-merge {auto}",
+            short(head)
+        ),
+        fix,
+    )
+}
+
+/// The checks right before every merge, whether or not the config asks for the approval: the readers of the JSON version
+/// read the new version ([`crate::readers::gate_merge`], exit 16) and each new feature is reached by the config or
+/// decided on ([`crate::reachfinal::gate_merge`], exit 5). `head` is what gets merged, `dir` a git dir that has it, and
+/// `again` the command to run once it can pass. A comparison that cannot be made prints a warning and goes on. git runs
+/// outside the ledger transaction.
+pub(crate) fn merge_checks(
+    l: &mut Ledger,
+    env: &Env,
+    r: &JobFull,
+    dir: &Path,
+    head: &str,
+    again: &str,
+) -> Res<()> {
+    let cfg = Config::load(env);
+    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    let readers = crate::readers::check(env, cfg.contract_readers(&r.project), dir, base, head);
+    let reach = crate::reachfinal::check(&cfg, env, dir, base, head);
+    let asked = l.read(|tx| lead_decision_bodies(tx, &r.name))?;
+    let warnings = [
+        crate::readers::gate_merge(&readers, again)?,
+        crate::reachfinal::gate_merge(&reach, &asked, again)?,
+    ];
+    for w in warnings.iter().flatten() {
+        eprintln!("{w}");
+    }
+    Ok(())
+}
+
+/// The `why` of the disable event when [`merge_checks`] refused.
+pub(crate) fn checks_why(f: &Fail) -> &'static str {
+    if f.reason == Some(Reason::Readers) {
+        "readers"
+    } else {
+        "reach"
+    }
+}
+
+/// The bodies of the finals and questions the lead of the job posted and did not withdraw.
+fn lead_decision_bodies(conn: &Connection, job: &str) -> Res<Vec<String>> {
+    let mut st = conn.prepare(
+        "SELECT body FROM messages WHERE job=?1 AND sender='lead' AND kind IN ('final', 'question')
+           AND superseded=0 ORDER BY id",
+    )?;
+    let rows = st.query_map(params![job], |x| x.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The look of `bnt automerge enable` before another try: why it must stop, if it must. `approval` is the merge approval
 /// it rests on (None when the config needs none), `was_on` whether auto-merge was on when the command began. The ledger
 /// is read last, right before the try.
@@ -3001,12 +3078,13 @@ pub fn automerge_enable(
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
     let (_, n) = pr_of(&r)?;
     let needs = Config::load(env).asks_id(ASK_MERGE);
-    let (merge, was_on) = l.read(|tx| {
+    let (merge, was) = l.read(|tx| {
         Ok((
             crate::approval::approval(tx, &job, "merge")?,
-            pr_head(tx, &job)?.is_some(),
+            pr_head(tx, &job)?,
         ))
     })?;
+    let was_on = was.is_some();
     let approval = merge.as_ref().map(|a| a.id);
     if needs && approval.is_none() {
         return Err(approval_fail("merge", ASK_MERGE, "enabling auto-merge"));
@@ -3030,7 +3108,29 @@ pub fn automerge_enable(
     }
     // match the approved head (the head pushed by the last pr create before the approval message) with the current PR head.
     // When they differ, do not turn it on (turn it off when on) and ask again. When the config needs no approval, turn it
-    // on at the current head
+    // on at the current head, and only where the integration verify passed at it (turn it off when it is on at another
+    // head: nothing allowed this one)
+    let off = |l: &mut Ledger, why: &str| {
+        turn_off(
+            l,
+            env,
+            &r,
+            n,
+            "enable",
+            &json!({"op": "disable", "via": "enable", "why": why, "head": head, "pr": n}),
+        )
+    };
+    if !needs && !l.read(|tx| crate::sync::verified_at(tx, &job, &head))? {
+        let auto = match was.as_deref() {
+            None => "is not enabled",
+            Some(h) if same_sha(h, &head) => "was already on and is left as it is",
+            Some(_) => {
+                off(l, "unverified-head")?;
+                "was disabled"
+            }
+        };
+        return Err(unverified_head(&r, n, &head, auto));
+    }
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let mut carried: Option<crate::sync::Carry> = None;
     let mut carried_delegated = false;
@@ -3055,7 +3155,6 @@ pub fn automerge_enable(
             }
         }
         if !ok {
-            let was = l.read(|tx| pr_head(tx, &job))?;
             // a serial wait put nothing on GitHub, so there is nothing to turn off
             let serial = l.read(|tx| watch_of(tx, &job))? == Watch::Serial;
             if was.is_some() && !serial {
@@ -3102,6 +3201,14 @@ pub fn automerge_enable(
                 ),
             ));
         }
+    }
+    // the merge waits, so an auto-merge that is on goes off; the approval stays valid
+    if let Err(mut f) = merge_checks(l, env, &r, &iwt, &head, &format!("{BIN} automerge enable")) {
+        if was_on {
+            off(l, checks_why(&f))?;
+            f.msg.push_str("\nAuto-merge was disabled");
+        }
+        return Err(f);
     }
     // decide the path by whether the repo allows auto-merge (serial otherwise). Being behind is no reason to refuse:
     // GitHub's own rules decide, and a wait returns BEHIND when GitHub shows it
@@ -3188,7 +3295,7 @@ pub fn automerge_enable(
     })
 }
 
-/// The serial path (a repo that does not allow auto-merge): called after the approval and head gates passed. When
+/// The serial path (a repo that does not allow auto-merge): called after every gate of enable passed. When
 /// GitHub shows the PR mergeable now ([`PrChange::Ready`] of [`PrView::change_in`]), it merges with
 /// `gh pr merge --match-head-commit <head>` (GitHub checks the head too); otherwise it writes pr_head in the ledger and
 /// returns (`bnt wait --pr` returns [`PrChange::Ready`], and `bnt next` runs this enable again; the approval and head

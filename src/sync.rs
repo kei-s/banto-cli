@@ -9,7 +9,9 @@
 //!   cleared (op=refuse) and final is asked again. Auto-merge is turned off before the push, so an unapproved head is
 //!   never on auto-merge, not even for a moment. When GitHub has not caught up with the push, the turning on is tried
 //!   again a few times ([`flow::enable_auto_retrying`]), each time after a new look at the delegation of a
-//!   carried delegated approval, and at the approval and pr_head in the ledger
+//!   carried delegated approval, and at the approval and pr_head in the ledger. The checks right before a merge
+//!   ([`flow::merge_checks`]) run before it is turned on; when they refuse, it stays off (op=disable) and the approval
+//!   stays valid for `bnt automerge enable`
 //! - On a conflict the merge is aborted, the integration worktree is put back, and the guidance says to resolve it in a
 //!   worker's task worktree (exit 13; during auto-merge it is not turned off and nothing is pushed)
 //! - Carrying approvals ([`carry`]): when the way from the approved head to the current head is a chain of merges made
@@ -344,6 +346,16 @@ fn reenable(
         Ok(c) => c,
         Err(why) => return refuse(l, why),
     };
+    // the approval stands: bnt automerge enable carries it once the checks pass
+    let again = format!("{BIN} automerge enable");
+    if let Err(mut f) = flow::merge_checks(l, env, r, iwt, head, &again) {
+        auto_off(l, job, n, flow::checks_why(&f))?;
+        f.msg.push_str(&format!(
+            "\nPushed head {}; auto-merge was disabled before the push and stays off",
+            short(head)
+        ));
+        return Err(f);
+    }
     let method = match l.read(|tx| flow::automerge_method(tx, job))? {
         Some(m) => m,
         None => flow::precheck(gh, iwt, base, None)?.method,
@@ -1115,7 +1127,7 @@ fn synced_at(tx: &Connection, job: &str, head: &str) -> Res<bool> {
 }
 
 /// Whether the integration VERIFY passed at that head (a timeout or a run with uncommitted changes is not a pass).
-fn verified_at(tx: &Connection, job: &str, head: &str) -> Res<bool> {
+pub(crate) fn verified_at(tx: &Connection, job: &str, head: &str) -> Res<bool> {
     Ok(tx
         .query_row(
             "SELECT 1 FROM events WHERE job=?1 AND ev='note' AND json_extract(data, '$.op')='verify-done'

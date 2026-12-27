@@ -11,26 +11,17 @@
 //!   these versions" (the new one is in it)
 //! - Nothing is shown when the version did not change, when the new version cannot be read (no file), or for a project
 //!   without readers
-//! - `bnt post final` refuses with exit 2 when a reader disagrees or could not be read. A reader with a line
-//!   `- <name>: <reason>` in the "## Readers" section of the final body passes. `bnt verify --integration` only shows it
-//!   in the summary (the exit code does not change)
+//! - Right before a merge ([`crate::flow::merge_checks`]), a reader that disagrees or could not be read holds the merge
+//!   (exit 16, [`gate_merge`]). `bnt verify --integration`, `bnt post final` and the final draft of `bnt land` only show
+//!   the lines
 
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, ContractReader, READER_SLOT};
 use crate::env::Env;
-use crate::error::{Code, Fail, Res};
+use crate::error::{Code, Fail, Reason, Res};
 use crate::names::{self, BIN};
 use crate::records::JobFull;
-
-/// The heading of the section of the final body that gives the reasons to leave a mismatch, in Japanese.
-pub const SECTION_HEAD_JA: &str = "## 読み手";
-/// The heading of the section of the final body that gives the reasons to leave a mismatch.
-pub const SECTION_HEAD: &str = "## Readers";
-
-pub fn is_section_head(t: &str) -> bool {
-    t == SECTION_HEAD_JA || t == SECTION_HEAD
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -69,7 +60,7 @@ pub enum Outcome {
     /// nothing to compare (no readers, or the version did not change): show nothing
     Quiet,
     Checked(Check),
-    /// whether the version changed cannot be checked (git cannot be read): shown only, not refused
+    /// whether the version changed cannot be checked (git cannot be read): shown only, holds nothing
     Unknown(String),
 }
 
@@ -318,84 +309,51 @@ pub fn summary_lines(o: &Outcome) -> Vec<String> {
     }
 }
 
-/// The `- <name>: <reason>` lines of the "## Readers" section of the final body (lines with an empty reason are
-/// dropped).
-pub fn waivers(body: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut inside = false;
-    for line in body.lines() {
-        let t = line.trim();
-        if is_section_head(t) {
-            inside = true;
-            continue;
-        }
-        if line.starts_with("## ") {
-            inside = false;
-            continue;
-        }
-        if !inside {
-            continue;
-        }
-        let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) else {
-            continue;
-        };
-        let Some(i) = item.find([':', '：']) else {
-            continue;
-        };
-        let c = item[i..].chars().next().map(char::len_utf8).unwrap_or(1);
-        let name = item[..i].trim().trim_matches(['`', '*']).trim();
-        let reason = item[i + c..].trim();
-        if !name.is_empty() && !reason.is_empty() {
-            out.push((name.to_string(), reason.to_string()));
-        }
+/// The lines of the final: those of verify, and when a reader does not read the new version, that the merge will wait.
+pub fn final_lines(o: &Outcome) -> Vec<String> {
+    let mut v = summary_lines(o);
+    if let Outcome::Checked(c) = o
+        && c.results.iter().any(ReaderResult::failing)
+    {
+        v.push("The merge will wait until every reader reads the new version".into());
     }
-    out
+    v
 }
 
-/// The check of post final: exit 2 when a reader disagrees or could not be read and has no reason under "## Readers".
-/// When it passes, returns the lines to show (empty when none).
-pub fn gate_final(o: &Outcome, body: &str) -> Res<Vec<String>> {
+/// The check right before a merge: exit 16 ([`Reason::Readers`]) while a reader does not read the new version or cannot
+/// be read; `again` is the command to run once the readers are updated. When the versions cannot be compared, the warning
+/// line to print.
+pub fn gate_merge(o: &Outcome, again: &str) -> Res<Option<String>> {
     let c = match o {
-        Outcome::Quiet => return Ok(Vec::new()),
+        Outcome::Quiet => return Ok(None),
         Outcome::Unknown(why) => {
-            return Ok(vec![format!(
-                "Readers: cannot compare ({why}). If you changed the JSON version, check the readers by eye"
-            )]);
+            return Ok(Some(format!(
+                "Warning: readers: cannot compare ({why}). If you changed the JSON version, check the readers by eye"
+            )));
         }
         Outcome::Checked(c) => c,
     };
-    let w = waivers(body);
-    let left: Vec<&ReaderResult> = c
+    let left: Vec<String> = c
         .results
         .iter()
-        .filter(|r| r.failing() && !w.iter().any(|(n, _)| *n == r.reader.name))
+        .filter(|r| r.failing())
+        .map(|r| c.item_line(r))
         .collect();
-    if !left.is_empty() {
-        let mut msg = vec![format!(
-            "{}. Some readers cannot read the new version (final not posted)",
-            c.head_line()
-        )];
-        msg.extend(left.iter().map(|r| c.item_line(r)));
-        let names: Vec<&str> = left.iter().map(|r| r.reader.name.as_str()).collect();
-        return Err(Fail::new(
-            Code::Usage,
-            msg.join("\n"),
-            format!(
-                "update the readers, then run {BIN} post final again. To post without updating, add a \"{SECTION_HEAD}\" section to the body with \"- <name>: <reason to leave it>\" per reader (this time: {})",
-                names.join(", ")
-            ),
-        ));
+    if left.is_empty() {
+        return Ok(None);
     }
-    let mut out = c.lines();
-    for r in c.results.iter().filter(|r| r.failing()) {
-        if let Some((_, why)) = w.iter().find(|(n, _)| *n == r.reader.name) {
-            out.push(format!(
-                "Passed by the reason in {SECTION_HEAD}: {} ({why})",
-                r.reader.name
-            ));
-        }
-    }
-    Ok(out)
+    Err(Fail::new(
+        Code::Later,
+        format!(
+            "{}. Not merging until every reader reads the new version\n{}",
+            c.head_line(),
+            left.join("\n")
+        ),
+        format!(
+            "ask the banto with {BIN} post question to have each reader above updated by a job in its repository. Once they are updated, run {again} again (the merge approval stays valid)"
+        ),
+    )
+    .with_reason(Reason::Readers))
 }
 
 #[cfg(test)]
@@ -432,17 +390,5 @@ mod tests {
         assert!(readable(&[2, 3], 3));
         assert!(!readable(&[1, 2], 3));
         assert!(!readable(&[3, 4], 2));
-    }
-
-    #[test]
-    fn waivers_need_name_and_reason_inside_the_section() {
-        let b = "## 判断点 1: 題\n- 理由: x\n## 読み手\n- screen: 後で直す\n- empty:\n- `cli`：画面が無い\n## 経緯・試験詳細\n- late: 外\n";
-        assert_eq!(
-            waivers(b),
-            vec![
-                ("screen".to_string(), "後で直す".to_string()),
-                ("cli".to_string(), "画面が無い".to_string())
-            ]
-        );
     }
 }
