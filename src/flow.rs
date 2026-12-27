@@ -879,7 +879,14 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
     let mut data = json!({"to_base": true, "base": base, "branch": int, "head": head,
                    "approve": approval, "wt": wt.display().to_string(), "already": false});
     // the go comes before the merge, which nothing can undo
-    let by_user = approval.filter(|_| needs && !delegated);
+    let by_user = match approval.filter(|_| !delegated) {
+        // one that nobody had to ask for counts only at the head it was given at
+        Some(ap) if !needs => l
+            .read(|tx| crate::approval::given_at(tx, &job, ap))?
+            .filter(|at| same_sha(at, &head))
+            .map(|_| ap),
+        ap => ap,
+    };
     if let Some(everything) =
         l.write(|tx| mergeask::note_go(tx, &job, &ask, &head, None, by_user, &mut data))?
     {

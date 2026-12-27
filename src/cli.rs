@@ -122,6 +122,8 @@ Commands:
                                       end it (banto. --said is a copy of words the user typed after the off, and names the job with --job;
                                       otherwise exit 15)
   go                                  show whether everything is asked about, for which jobs and since when
+  digest                              the last digest again, whole, with the same numbers (read-only): what was merged and chosen without
+                                      asking the user. The banto gets one with the user's first message of a day
   finish done|hold|wait [--result success|failure|abort]
                                       close the job or go to standby (lead. The body for the banto is on stdin.
                                       Standby only once, after a start, request or answer with --wait-ok)
@@ -279,6 +281,7 @@ pub enum Cmd {
     Pause,
     Resume,
     Go,
+    Digest,
     Finish,
     Task,
     Note,
@@ -341,6 +344,7 @@ const CMD_WORDS: &[(&str, Cmd)] = &[
     ("pause", Cmd::Pause),
     ("resume", Cmd::Resume),
     ("go", Cmd::Go),
+    ("digest", Cmd::Digest),
     ("finish", Cmd::Finish),
     ("task", Cmd::Task),
     ("note", Cmd::Note),
@@ -529,6 +533,7 @@ fn run(cmd: Cmd, word: &str, rest: &[String], env: &Env) -> Res<()> {
         Cmd::Pause => crate::pause::cmd_pause(rest, env),
         Cmd::Resume => crate::pause::cmd_resume(rest, env),
         Cmd::Go => crate::askall::cmd_go(rest, env),
+        Cmd::Digest => crate::digest::cmd_digest(rest, env),
         Cmd::Finish => cmd_finish(rest, env),
         Cmd::Task => cmd_task(rest, env),
         Cmd::Note => cmd_note(rest, env),

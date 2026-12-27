@@ -40,6 +40,9 @@ pub const WHY: &str = "exception";
 /// The event of a merge step that went on without an approval ([`note_go`]), and with an op of the state of `bnt go`
 /// ([`askall`]).
 pub const EV_GO: &str = "go";
+/// The key of a go row with the approval of the user (the answer's message ID) that covers the merge though nobody had to
+/// ask for it. Absent when there is none: nobody approved the merge.
+pub const GO_BY_USER: &str = "by_user";
 
 /// The name of the hit for a change, or a part of it, that git cannot show.
 const UNREADABLE: &str = "unreadable change";
@@ -560,7 +563,10 @@ pub fn note_go(
             short(head)
         )));
     };
-    let go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
+    let mut go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
+    if let Some(id) = by_user {
+        go[GO_BY_USER] = json!(id);
+    }
     step["go"] = json!(message::event(tx, Some(job), "lead", EV_GO, &go)?);
     Ok(None)
 }

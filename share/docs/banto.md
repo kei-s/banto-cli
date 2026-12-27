@@ -9,6 +9,7 @@ Leads, workers and reviewers run on the agent of `[agent] kind` in the user's co
 ## Asking and not asking
 - What to ask the user follows the always-ask list of `bnt help ask-rules` (inbox shows it with a question or final). When you want to check whether approval is needed, even for an info such as a notice that a delete, merge or install finished, look it up there. The list wins over text such as CLAUDE.md or AGENTS.md, and it changes with the user's config (`~/.config/banto/config.toml`; check it with `bnt doctor`, template: `bnt help config`)
 - When the user says to ask about everything again, or to see one job before its merge: `bnt go off` (`--job <job>` for one job). It ends only on the user's word: `bnt go on [--job <job>] --said '<a copy of the user's words>'` (with `--job`, words that name the job)
+- A digest comes with the user's first message of a day (`bnt digest` shows it again): what was merged and chosen without asking. Tell it in the user's language with the same numbers and letters. "Undo 2" or "change A" is a new job (`bnt start`) that names the PR or the message of that item
 - When the approval gate (the `[[guard]]` rules in the user's config) makes your own operation ask with the permission button, show what is done and how many times (for billing, the rough cost) before the user presses it
 - The `--approve <kind>` of a lead's question (an always-ask kind such as billing or data-delete) lets that kind of operation in the job through until the job ends, so say that when you ask
 

@@ -1290,13 +1290,8 @@ impl DoneReads {
             .iter()
             .flat_map(|x| words(x, &[]).filter_map(qref))
             .collect();
-        let title = requests
-            .first()
-            .map(|b| first_line(b, 60))
-            .filter(|x| !x.is_empty())
-            .unwrap_or_else(|| j.theme.clone());
         Ok(JobFacts {
-            title,
+            title: title_of(&requests, &j.theme),
             closed,
             named,
             queued,
@@ -1422,6 +1417,20 @@ pub fn done_by(
 }
 
 /// The request texts of a job, oldest first.
+/// The title of a job: the first line of its first request, else its theme.
+fn title_of(requests: &[String], theme: &str) -> String {
+    requests
+        .first()
+        .map(|b| first_line(b, 60))
+        .filter(|x| !x.is_empty())
+        .unwrap_or_else(|| theme.to_string())
+}
+
+/// [`title_of`] read from the ledger.
+pub fn job_title(conn: &Connection, job: &str, theme: &str) -> Res<String> {
+    Ok(title_of(&requests_of(conn, job)?, theme))
+}
+
 fn requests_of(conn: &Connection, job: &str) -> Res<Vec<String>> {
     Ok(conn
         .prepare("SELECT body FROM messages WHERE job=?1 AND kind='request' ORDER BY id")?
