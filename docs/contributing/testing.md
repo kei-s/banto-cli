@@ -149,10 +149,12 @@ It runs the steps of `mise run spec` (`quint typecheck`, `quint test`, `quint ru
 touches (a changed file that a glob of `spec/map.txt` matches, a changed `spec/<model>.qnt`, or a changed line of
 `spec/expect.txt`), and `scripts/spec-verify` for only the lines of `spec/expect.txt` the change touches: a changed
 line; for a changed `spec/<model>.qnt`, the lines of the instances whose modules changed, or the `*Base` lines of the
-model when its own module (the shared part) changed. A mapped code file alone picks no line. A changed
+model when its own module (the shared part) changed. An instance that only moves to another file (the same module text
+apart from ` from "./<model>"` and the same result) picks no line. A mapped code file alone picks no line. A changed
 `spec/<model>.qnt` also picks the files that import it, and a file with no `<model>Base` module is only typechecked: the
 instances of the Mail model are in `spec/MailWait.qnt` and `spec/MailStop.qnt`, which import `spec/Mail.qnt`
-(docs/decisions/20261227-split-mail-model-files.md). A change to
+(docs/decisions/20261227-split-mail-model-files.md), and those of the Wake model in `spec/WakeAsk.qnt` and
+`spec/WakeHold.qnt`, which import `spec/Wake.qnt` (docs/decisions/20261227-split-wake-model-files.md). A change to
 the spec tooling (`scripts/spec-verify`, `scripts/quint-evaluator`, `scripts/spec-changed` or `mise.toml`) runs the
 steps of `mise run spec` for every model and picks no line. `mise run spec-changed -- --list [<base>]` prints the
 choice and why, and runs nothing. On GitHub Actions it is skipped: `.github/workflows/spec.yml` runs the whole
