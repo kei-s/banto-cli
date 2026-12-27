@@ -7059,6 +7059,78 @@ fn digest_lists_a_merge_whose_record_was_dropped() {
     assert_eq!(items(&text).len(), 1, "{text}");
 }
 
+impl Repo {
+    /// The config asks for the merge again, and the user approved it at the current head; then the PR got a head with
+    /// other changes, and enable is refused there. Returns that head
+    fn enable_refused_at_a_new_head(&self) -> String {
+        self.s.write_config("");
+        self.approve("merge");
+        self.merged_task("t2");
+        let head = self.git(&self.int_wt(), &["rev-parse", "HEAD"]);
+        self.pr_json(&head);
+        self.bnt(&["automerge", "enable"]).fails(5);
+        assert_eq!(self.last_automerge()["op"], "refuse");
+        assert_eq!(self.job_col("pr_head"), None);
+        head
+    }
+}
+
+/// A refused enable turned the auto-merge without an approval off, and the user merged the PR by hand after the job
+/// closed: the PR is not read, and the digest does not list the merge
+#[test]
+fn digest_leaves_out_a_merge_by_hand_after_a_refused_enable() {
+    let (r, _) = Repo::unasked_auto_merge();
+    let head = r.enable_refused_at_a_new_head();
+    finish(&r, "done", "abort");
+    pr_merged(&r, &head, &"c".repeat(40));
+    assert_eq!((r.read_prs(), r.says("good morning")), (0, String::new()));
+}
+
+/// Two enables at once: the one that is refused read the ledger before the other turned auto-merge on without an approval,
+/// so it turns nothing off on GitHub. The digest still lists the merge
+#[test]
+fn digest_lists_a_merge_after_a_refused_enable_that_turned_nothing_off() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    r.approve("merge");
+    r.merged_task("t2");
+    let head = r.verify_integration();
+    r.pr_json(&head);
+
+    // the first enable waits in its first read of the PR
+    let gh = r.s.dir.join("held-gh");
+    std::fs::write(
+        &gh,
+        "#!/bin/sh\nD=${0%/*}\ni=0; while [ -f \"$D/view-hold\" ] && [ $i -lt 1200 ]; do : > \"$D/view-held\"; sleep 0.05; i=$((i + 1)); done\nexec \"$D/fake-gh\" \"$@\"\n",
+    )
+    .unwrap();
+    make_executable(&gh);
+    std::fs::write(r.s.dir.join("view-hold"), "").unwrap();
+    let max = std::time::Duration::from_secs(30);
+    let mut refused = Bg::spawn(
+        r.lead()
+            .env(names::env_var("GH_BIN"), &gh)
+            .args(["automerge", "enable"]),
+        "",
+    );
+    let held = r.s.dir.join("view-held");
+    assert!(r.s.wait_until(max, || held.exists()), "no read of the PR");
+    r.s.write_config(NO_MERGE_ASK);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert!(r.last_automerge()["go"].is_i64());
+    std::fs::remove_file(r.s.dir.join("view-hold")).unwrap();
+    refused.wait_for(max).expect("bnt ends").fails(5);
+    assert_eq!(r.last_automerge()["op"], "refuse");
+    assert_eq!(r.disables(), 0);
+
+    finish(&r, "done", "abort");
+    pr_merged(&r, &head, &"c".repeat(40));
+    assert_eq!(r.read_prs(), 1);
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 1, "{text}");
+}
+
 /// Nobody has to be told about these: the user approved the merge, or the job closed too long ago
 #[test]
 fn the_pr_of_a_done_job_is_not_read_when_approved_or_old() {

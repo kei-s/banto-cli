@@ -3518,7 +3518,7 @@ fn enable(l: &mut Ledger, env: &Env, r: &JobFull, method: Option<&str>) -> Res<A
                     &json!({"op": "refuse",
                            "why": if excepted.is_some() { ask.delegated_code() } else { "head-changed" },
                            "approve": ap, "approved": approved, "head": head, "disabled": was.is_some(),
-                           "carry": why_not}),
+                           "carry": why_not, "pr": n}),
                 )?;
                 Ok(())
             })?;

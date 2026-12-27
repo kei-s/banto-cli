@@ -2044,6 +2044,51 @@ fn digest_lists_a_sync_that_go_off_came_too_late_for() {
     );
 }
 
+/// Sync turned the auto-merge without an approval off, and the approval that is needed now does not carry to the pushed
+/// head. The user merged the PR by hand after the job closed: the digest of the banto does not list it
+#[test]
+fn digest_leaves_out_a_merge_by_hand_after_sync_refused() {
+    let r = Repo::new();
+    r.merged_task("t1", "t1.txt", "x\n");
+    r.pr_create();
+    r.gh_ready();
+    r.pr_json(&r.int_head());
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.bnt(&["verify", "--integration"]).ok();
+    r.bnt(&["automerge", "enable"]).ok();
+    assert!(r.last_automerge()["go"].is_i64());
+
+    r.s.write_config("");
+    r.approve("merge");
+    r.merged_task("t2", "t2.txt", "y\n");
+    r.bnt(&["sync"]).ok();
+    let ev = r.last_automerge();
+    assert_eq!((&ev["op"], &ev["via"]), (&"refuse".into(), &"sync".into()));
+
+    let head = r.int_head();
+    r.bnt(&["inbox"]).ok();
+    run(
+        r.lead().args(["finish", "done", "--result", "abort"]),
+        Some("close\n"),
+    )
+    .ok();
+    r.gh_file(
+        "pr.json",
+        &format!(
+            r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","headRefOid":"{head}","mergeCommit":{{"oid":"{}"}}}}"#,
+            "c".repeat(40)
+        ),
+    );
+    r.bnt(&["hook", names::HOOK_HELD_PR]).ok();
+    let prompt = serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "UserPromptSubmit", "prompt": "good morning"});
+    let o = run(
+        r.s.banto().args(["hook", "user-prompt"]),
+        Some(&prompt.to_string()),
+    );
+    o.ok();
+    assert_eq!(o.stdout, "");
+}
+
 /// A question that came while auto-merge was on holds the turning on again without an approval: sync pushes, leaves
 /// auto-merge off and names the question. After the answer it goes on
 #[test]
