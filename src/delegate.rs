@@ -59,6 +59,8 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/decisions/**",
         "src/pretool.rs",
         "src/pretool/**",
+        "src/optable.rs",
+        "src/optable/**",
         "src/hook.rs",
         "src/hook/**",
         "src/config.rs",

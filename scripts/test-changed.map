@@ -75,6 +75,7 @@ src/hook/* hooks config robust sdk
 src/sdk.rs sdk json ledger deliver
 src/mcpcheck.rs worker guide message
 src/pretool.rs pretool codex
+src/optable.rs pretool
 src/roallow.rs pretool
 src/guard.rs pretool
 src/stats.rs stats
