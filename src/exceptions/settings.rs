@@ -10,8 +10,8 @@ use super::{Hit, Kind, MAX_FILE, SettingsScope};
 
 const FILES: [&str; 2] = ["settings.json", "settings.local.json"];
 
-/// The hooks that can answer "allow" in place of a person. In a repository only these count: another hook runs a
-/// command that the agent can run itself.
+/// The hooks that can answer in place of a person. In a repository only these count, added or removed: another hook
+/// runs a command that the agent can run itself.
 const DECIDING_HOOKS: [&str; 2] = ["PreToolUse", "PermissionRequest"];
 
 /// The bytes that the hooks may take, each with the settings of its group.
@@ -94,13 +94,21 @@ pub(super) fn hits(
     let (Some(a), Some(b)) = (parse(old), parse(new)) else {
         return vec![Hit::cannot_read(path)];
     };
-    let mut why: Vec<String> = Vec::new();
-    let (Some(before), Some(after)) = (allowed(&a, scope), allowed(&b, scope)) else {
+    let (Some(hooks_before), Some(hooks_after)) = (hooks(&a, scope), hooks(&b, scope)) else {
         return vec![Hit::cannot_read(path)];
     };
-    why.extend(after.difference(&before).map(|x| format!("adds {x}")));
-    let (before, after) = (stopped(&a), stopped(&b));
-    why.extend(before.difference(&after).map(|x| format!("removes {x}")));
+    let mut why: Vec<String> = Vec::new();
+    let mut adds = |before: &BTreeSet<String>, after: &BTreeSet<String>| {
+        why.extend(after.difference(before).map(|x| format!("adds {x}")));
+    };
+    adds(&allowed(&a), &allowed(&b));
+    adds(&hooks_before, &hooks_after);
+    let mut removes = |before: &BTreeSet<String>, after: &BTreeSet<String>| {
+        why.extend(before.difference(after).map(|x| format!("removes {x}")));
+    };
+    removes(&stopped(&a), &stopped(&b));
+    // a hook can also stop the agent
+    removes(&hooks_before, &hooks_after);
     if b.permissions.default_mode > a.permissions.default_mode {
         why.push("the default mode asks less".to_string());
     }
@@ -118,8 +126,7 @@ fn parse(text: Option<&str>) -> Option<Settings> {
     }
 }
 
-/// None when the hooks take too much.
-fn allowed(s: &Settings, scope: SettingsScope) -> Option<BTreeSet<String>> {
+fn allowed(s: &Settings) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut add = |what: &str, list: &[String]| {
         let own = list.iter().filter(|x| *x != DEFAULTS);
@@ -138,6 +145,12 @@ fn allowed(s: &Settings, scope: SettingsScope) -> Option<BTreeSet<String>> {
             out.insert(format!("the plugin {name}"));
         }
     }
+    out
+}
+
+/// None when the hooks take too much.
+fn hooks(s: &Settings, scope: SettingsScope) -> Option<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
     let budget = Budget::new(MAX_HOOKS);
     for (event, groups) in &s.hooks {
         if scope == SettingsScope::Repository && !DECIDING_HOOKS.contains(&event.as_str()) {
