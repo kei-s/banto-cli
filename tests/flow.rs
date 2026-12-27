@@ -6155,6 +6155,37 @@ fn go_off_names_a_pr_that_could_not_be_turned_off() {
     assert_eq!(r.job_col("pr_head"), None);
 }
 
+/// The serial path merged the PR before the off: nothing is turned off, and next still goes on from the merge
+#[test]
+fn go_off_leaves_a_pr_that_the_serial_path_merged() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.gh_file(
+        "api_repos_o_r.json",
+        r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+    );
+    let head = r.verify_integration();
+    set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.last_automerge()["op"], "merge");
+    r.gh_file(
+        "pr.json",
+        &format!(
+            r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"mergeCommit":{{"oid":"{head}"}},"headRefOid":"{head}"}}"#
+        ),
+    );
+    let o = r.go(&["off"]);
+    o.ok();
+    assert!(!o.stdout.contains("turned off"), "{}", o.stdout);
+    has_line(&o, &["PR #7", "MERGED"]);
+    assert_eq!(r.job_col("pr_head"), Some(head));
+    assert_ne!(r.last_automerge()["op"], "disable");
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+}
+
 /// With --job only that job changes. Without it, a held job counts too
 #[test]
 fn go_off_for_one_job_leaves_the_others() {

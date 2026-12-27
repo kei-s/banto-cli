@@ -3766,26 +3766,26 @@ fn user_covers(l: &mut Ledger, r: &JobFull) -> Res<Option<i64>> {
 /// PR is closed or merged, nothing is turned off and its state is returned; the record of a merged PR stays, so that
 /// `bnt next` goes on from the merge.
 fn off_ask_all(l: &mut Ledger, env: &Env, r: &JobFull, n: u64, via: &str) -> Res<Option<PrState>> {
-    // a serial wait put nothing on GitHub
-    if l.read(|tx| watch_of(tx, &r.name))? != Watch::Serial {
-        let gh = gh_bin(env)?;
-        let cwd = pr_cwd(r, &l.root);
-        let state = pr_view(&gh, &cwd, n)?.state;
-        if state.is_closed() {
-            if state != PrState::Merged {
-                forget_stale(l, &r.name, n, &state, via)?;
-            }
-            return Ok(Some(state));
+    let gh = gh_bin(env)?;
+    let cwd = pr_cwd(r, &l.root);
+    // also for a serial wait: its record stays after the merge
+    let state = pr_view(&gh, &cwd, n)?.state;
+    if state.is_closed() {
+        if state != PrState::Merged {
+            forget_stale(l, &r.name, n, &state, via)?;
         }
-        if let Err(f) = disable_auto(&gh, &cwd, n) {
-            // it can be off already (bnt sync turns it off before a push), or the PR was merged just now
-            let v = pr_view(&gh, &cwd, n)?;
-            if v.state == PrState::Merged {
-                return Ok(Some(v.state));
-            }
-            if v.auto_merge != Some(false) {
-                return Err(f);
-            }
+        return Ok(Some(state));
+    }
+    // a serial wait put nothing on GitHub to turn off
+    let serial = l.read(|tx| watch_of(tx, &r.name))? == Watch::Serial;
+    if !serial && let Err(f) = disable_auto(&gh, &cwd, n) {
+        // it can be off already (bnt sync turns it off before a push), or the PR was merged just now
+        let v = pr_view(&gh, &cwd, n)?;
+        if v.state == PrState::Merged {
+            return Ok(Some(v.state));
+        }
+        if v.auto_merge != Some(false) {
+            return Err(f);
         }
     }
     l.write(|tx| {
