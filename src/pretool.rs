@@ -28,10 +28,13 @@
 //!   `/dev/…` nor `2>&1`) is stopped with the Write tool as the fix, so the lead does not stop on a permission prompt
 //!   ([`lead_file_write`])
 //! - For a lead and the banto (the banto's agent pid in the ledger, matched the same way; the nearer role wins), merges
-//!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a force push,
-//!   publishing) are denied with the fix for the lead and are ask for the banto ([`check_publish`], [`find_leader`]).
+//!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a `gh api` write of
+//!   a file to them, a force push, `gh repo edit`) are denied with the fix for the lead and are ask for the banto
+//!   ([`check_publish`], [`find_leader`]).
 //!   While the lead's job has auto-merge on (jobs.pr_head), its plain `git push` that may send the integration branch
 //!   is denied too ([`check_auto_merge_push`]). Other commands of the lead and the banto pass
+//! - An operation of the built-in table ([`crate::optable`]: deleting, publishing, costs, secrets and permissions) needs the
+//!   approval of its category, and the banto is asked ([`op_gate`])
 //! - A child agent (`claude`, `codex` and their npm packages, [`crate::agent::child_agent`]) started from the Bash of a
 //!   lead or the banto is denied, as for workers and reviewers, with starting the work through bnt as the fix
 //!   ([`leader_child_agent`]). An agent not in the ledger still passes, and a child started from a script file is not
@@ -201,7 +204,15 @@ pub fn decide(env: &Env, input: &Value) -> Res<Option<Value>> {
         Gate::Approved(v) => Some(v),
         Gate::Pass => None,
     };
-    Ok(decide_checks(env, &cfg, tool, input)?.or(allow))
+    if let Some(v) = decide_checks(env, &cfg, tool, input)? {
+        return Ok(Some(v));
+    }
+    // the built-in table of operations, after the checks: what a role may never run is refused with their fix, not with
+    // the fix to ask for an approval that would not help
+    Ok(match op_gate(env, &cfg, tool, input)? {
+        Gate::Stop(v) | Gate::Approved(v) => Some(v),
+        Gate::Pass => allow,
+    })
 }
 
 /// Why [`decide`] denies the call (None when it does not: an ask or an allow is no deny).
@@ -860,7 +871,6 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
         RuleSource::BuiltIn => format!("the built-in {k} rule {}", hit.rule.tools.join(", ")),
     };
     let what = format!("an always-ask {k} action ({tool} matched {rule}{why})");
-    let deny = |reason: String| gate_json(Decision::Deny, reason);
     let job = match (&who, src) {
         (BillWho::Banto, RuleSource::Config) => {
             return Ok(Gate::Stop(ask_json(
@@ -871,7 +881,82 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
         (BillWho::Banto, RuleSource::BuiltIn) => return Ok(Gate::Pass),
         (BillWho::Worker(r, _) | BillWho::Lead(r), _) => r.clone(),
     };
-    if approved(env, &job, k)? {
+    by_approval(env, &who, &job, k, &what)
+}
+
+/// The words that name an operation of the table ([`crate::optable::op`]) in each command of a tool call: a Bash
+/// command, and the `cli_command` (a string or a list of them) of the AWS MCP tool that runs a CLI command
+/// ([`AWS_CLI_TOOL`]).
+fn ops_of(tool: &str, input: &Value) -> Vec<crate::optable::Op> {
+    let field = match tool {
+        "Bash" => "command",
+        t if t.starts_with("mcp__") && t.ends_with(AWS_CLI_TOOL) => "cli_command",
+        _ => return Vec::new(),
+    };
+    let texts = match input.get("tool_input").and_then(|t| t.get(field)) {
+        Some(Value::String(s)) => vec![s.as_str()],
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let mut ops: Vec<crate::optable::Op> = Vec::new();
+    for text in texts {
+        walk_heads(text, 0, &mut |words| {
+            ops.extend(crate::optable::op(words));
+            None
+        });
+    }
+    ops
+}
+
+/// The end of the name of the AWS MCP tool that runs a CLI command: `aws___call_aws` of the AWS MCP Server, `call_aws` of
+/// the older aws-api-mcp-server. The server's name before it is the user's choice.
+const AWS_CLI_TOOL: &str = "call_aws";
+
+/// The gate of the built-in table of operations ([`crate::optable`]), for the categories that are asked about
+/// ([`crate::askall::Asks`]): the banto is asked each time, and a lead, worker or reviewer needs the approval of every
+/// category in the call. An agent that is not in the ledger passes. The ledger is opened only on a hit.
+fn op_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value) -> Res<Gate> {
+    let mut ops = ops_of(tool, input);
+    if ops.is_empty() {
+        return Ok(Gate::Pass);
+    }
+    let Some(who) = bill_who(env)? else {
+        return Ok(Gate::Pass);
+    };
+    let job = match &who {
+        BillWho::Worker(j, _) | BillWho::Lead(j) => Some(j.as_str()),
+        BillWho::Banto => None,
+    };
+    let asks = crate::askall::Asks::open(env, cfg, job);
+    ops.retain(|o| asks.has(o.category));
+    let what = |o: &crate::optable::Op| format!("an always-ask {} action ({})", o.category, o.why);
+    let Some(job) = job else {
+        if ops.is_empty() {
+            return Ok(Gate::Pass);
+        }
+        let all: Vec<String> = ops.iter().map(what).collect();
+        return Ok(Gate::Stop(ask_json(
+            env,
+            format!(
+                "{}. The permission is for this one time only",
+                all.join(", ")
+            ),
+        )));
+    };
+    let mut gate = Gate::Pass;
+    for o in &ops {
+        gate = by_approval(env, &who, job, o.category, &what(o))?;
+        if matches!(gate, Gate::Stop(_)) {
+            break;
+        }
+    }
+    Ok(gate)
+}
+
+/// What a lead, worker or reviewer (`who`) of `job` gets for `what`, an action of the always-ask category `k`: allowed
+/// when the job has the approval of it, else denied with how to ask for it.
+fn by_approval(env: &Env, who: &BillWho, job: &str, k: &str, what: &str) -> Res<Gate> {
+    if approved(env, job, k)? {
         return Ok(match crate::agent::caps(crate::agent::running(env)).allow {
             crate::agent::AllowAnswer::Allow => Gate::Approved(gate_json(
                 Decision::Allow,
@@ -882,7 +967,7 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
     }
     let reason = match who {
         BillWho::Worker(_, kind) => {
-            let me = kind_label(kind);
+            let me = kind_label(*kind);
             let raise = match kind {
                 Kind::Worker => {
                     "set the report to STATUS: BLOCKED and raise it under ## QUESTION".to_string()
@@ -903,7 +988,7 @@ fn guard_gate(env: &Env, cfg: &crate::config::Config, tool: &str, input: &Value)
             bin = names::BIN,
         ),
     };
-    Ok(Gate::Stop(deny(reason)))
+    Ok(Gate::Stop(gate_json(Decision::Deny, reason)))
 }
 
 /// How a reviewer raises something it needs: `bnt report` takes only a report with a VERDICT line, and the lead stops to
@@ -1288,8 +1373,8 @@ fn leader_json(env: &Env, leader: &Leader, h: &Hit) -> Value {
     }
 }
 
-/// Looks for merges and pushes to main or the base, force pushes and publishing (repo edit, secret, release create, gh
-/// api writes). `guarded` is the guarded branches ([`MAIN_BRANCHES`] and the job's base).
+/// Looks for merges and pushes to main or the base, force pushes, repo edit and the gh api writes that no approval lets
+/// through. `guarded` is the guarded branches ([`MAIN_BRANCHES`] and the job's base).
 pub fn check_publish(cmd: &str, guarded: &[String]) -> Option<Hit> {
     walk_heads(cmd, 0, &mut |words| {
         let args = &words[1..];
@@ -1343,6 +1428,13 @@ fn fix_merge() -> String {
 fn fix_push() -> String {
     format!(
         "Fix: {BIN} pr create and {BIN} sync push the integration branch (merging in what it is behind is also {BIN} sync; do not force push)",
+        BIN = names::BIN
+    )
+}
+
+fn fix_contents() -> String {
+    format!(
+        "Fix: commit the change on the integration branch and go through a PR ({BIN} pr create), or name a branch that is not guarded in a branch field (-f branch=<name>)",
         BIN = names::BIN
     )
 }
@@ -1501,10 +1593,17 @@ fn identity_hit(what: &str) -> Hit {
 /// The options of `git push` that take the next word as their value.
 const PUSH_VFLAGS: &[&str] = &["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
 
+/// The arguments of `git … push …` and its refspecs (without the remote); None for another git command.
+pub(crate) fn git_push_specs(args: &[String]) -> Option<(&[String], Vec<&str>)> {
+    let rest = push_args(args)?;
+    let specs = positionals(rest, PUSH_VFLAGS).into_iter().skip(1).collect();
+    Some((rest, specs))
+}
+
 /// A force push of `git … push …` (`-f`, `--force`, `--force-with-lease`, `+<refspec>`), the forms that send everything
 /// (`--all`, `--mirror`), and a push or deletion to a guarded branch (`HEAD:main`, `+main`, `:main`, `main`).
 fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
-    let rest = push_args(args)?;
+    let (rest, specs) = git_push_specs(args)?;
     let force = rest.iter().any(|a| {
         a == "--force"
             || a.starts_with("--force-with-lease")
@@ -1516,7 +1615,7 @@ fn git_push_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
     if let Some(a) = rest.iter().find(|a| *a == "--all" || *a == "--mirror") {
         return Some(lead_hit(format!("git push {a}"), fix_push()));
     }
-    for spec in positionals(rest, PUSH_VFLAGS).into_iter().skip(1) {
+    for spec in specs {
         if spec.starts_with('+') {
             return Some(lead_hit(format!("git push {spec}"), fix_push()));
         }
@@ -1537,8 +1636,7 @@ pub fn check_auto_merge_push(cmd: &str, int: &str) -> Option<Hit> {
         if basename(&words[0]) != "git" {
             return None;
         }
-        let rest = push_args(&words[1..])?;
-        let specs: Vec<&str> = positionals(rest, PUSH_VFLAGS).into_iter().skip(1).collect();
+        let (rest, specs) = git_push_specs(&words[1..])?;
         // --tags with no refspec sends only tags
         let tags_only = specs.is_empty() && rest.iter().any(|a| a == "--tags");
         let sends = (specs.is_empty() && !tags_only)
@@ -1563,66 +1661,42 @@ pub fn check_auto_merge_push(cmd: &str, int: &str) -> Option<Hit> {
     })
 }
 
-/// The gh `pr merge`, `repo edit`, `secret` (writes), `release create`, and `gh api` writes (`-X` other than GET, or
-/// with `-f`, `-F`, `--input`) that are merges or publishing.
+/// The gh commands that no approval lets through: `pr merge`, `repo edit` and the `gh api` writes that merge or write to a
+/// guarded branch. What an approval lets through (releases, secrets, the visibility, …) is in [`crate::optable`].
 fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
-    const VFLAGS: &[&str] = &[
-        "-R",
-        "--repo",
-        "-X",
-        "--method",
-        "-f",
-        "-F",
-        "--field",
-        "--raw-field",
-        "--input",
-        "-H",
-        "--header",
-        "-q",
-        "--jq",
-        "-t",
-        "--template",
-        "--hostname",
-        "-p",
-        "--preview",
-        "--cache",
-    ];
-    let pos = positionals(args, VFLAGS);
-    let group = *pos.first()?;
-    let sub = pos.get(1).copied();
-    match (group, sub) {
+    let pos = positionals(args, GH_API_VFLAGS);
+    match (*pos.first()?, pos.get(1).copied()) {
         ("pr", Some("merge")) => return Some(lead_hit("gh pr merge", fix_merge())),
-        ("repo", Some("edit")) => return Some(lead_hit("gh repo edit", fix_publish())),
-        ("release", Some("create")) => return Some(lead_hit("gh release create", fix_publish())),
-        ("secret", Some(s)) if !matches!(s, "list" | "ls") => {
-            return Some(lead_hit(format!("gh secret {s}"), fix_publish()));
+        ("repo", Some("edit"))
+            if !args
+                .iter()
+                .any(|a| a == "--visibility" || a.starts_with("--visibility=")) =>
+        {
+            return Some(lead_hit("gh repo edit", fix_publish()));
         }
         ("api", Some(_)) => {}
         _ => return None,
     }
-    let path = sub?.trim_start_matches('/');
-    // whether it writes (the last -X other than GET, or no -X with a value option) and the values sent
-    let GhApi {
-        methods,
-        fields,
-        values,
-    } = gh_api_args(args);
-    let writes = match methods.last() {
-        Some(m) => !m.eq_ignore_ascii_case("GET"),
-        None => fields,
-    };
-    if !writes {
+    let api = gh_api_args(args);
+    if !api.writes() {
         return None;
     }
+    let path = api.path;
     let what = format!("gh api {path} (write)");
     if path == "graphql" {
-        let merge = values
+        let merge = api
+            .values
             .iter()
             .any(|v| v.contains("mergePullRequest") || v.contains("enablePullRequestAutoMerge"));
         return merge.then(|| lead_hit(what, fix_merge()));
     }
-    let segs: Vec<&str> = path.split(['/', '?']).collect();
-    if segs.iter().any(|s| matches!(*s, "merge" | "merges")) {
+    if api.in_repo().first() == Some(&"contents") {
+        return (!api.only_unguarded_branch(guarded)).then(|| lead_hit(what, fix_contents()));
+    }
+    if path
+        .split(['/', '?'])
+        .any(|s| matches!(s, "merge" | "merges"))
+    {
         return Some(lead_hit(what, fix_merge()));
     }
     if let Some(n) = path.find("git/refs/heads/") {
@@ -1631,52 +1705,123 @@ fn gh_publish(args: &[String], guarded: &[String]) -> Option<Hit> {
             return Some(lead_hit(what, fix_push()));
         }
     }
-    let visibility = values.iter().any(|v| {
-        let k = v.split_once('=').map_or(*v, |(k, _)| k);
-        matches!(k, "visibility" | "private")
-    });
-    if visibility || segs.iter().any(|s| matches!(*s, "secrets" | "releases")) {
-        return Some(lead_hit(what, fix_publish()));
-    }
     None
 }
 
-/// What the options of `gh api` say ([`gh_api_args`]).
-struct GhApi<'a> {
-    /// the methods given with `-X` or `--method`, in order
-    methods: Vec<&'a str>,
+/// The options of `gh api` (and `-R` of the other gh commands) that take the next word as their value.
+const GH_API_VFLAGS: &[&str] = &[
+    "-R",
+    "--repo",
+    "-X",
+    "--method",
+    "-f",
+    "-F",
+    "--field",
+    "--raw-field",
+    "--input",
+    "-H",
+    "--header",
+    "-q",
+    "--jq",
+    "-t",
+    "--template",
+    "--hostname",
+    "-p",
+    "--preview",
+    "--cache",
+];
+
+/// What a `gh api` command says ([`gh_api_args`]).
+pub(crate) struct GhApi<'a> {
+    /// the endpoint, without a leading `/`
+    pub path: &'a str,
+    /// the method it sends, in capitals (the last `-X`; without one, POST with a body and GET without)
+    pub method: String,
+    /// a method given with `-X` or `--method` is not GET
+    other_than_get: bool,
     /// a body is sent (a field option or `--input`)
     fields: bool,
+    /// the body comes from a file or stdin (`--input`)
+    input: bool,
     /// the values of the field options
-    values: Vec<&'a str>,
+    pub values: Vec<&'a str>,
 }
 
-/// Reads the options of `gh api` (a value option takes the next word).
-fn gh_api_args(args: &[String]) -> GhApi<'_> {
-    let mut a = GhApi {
-        methods: Vec::new(),
-        fields: false,
-        values: Vec::new(),
-    };
+impl GhApi<'_> {
+    pub fn writes(&self) -> bool {
+        self.method != "GET"
+    }
+
+    /// The parts of the path below the repository (`repos/<owner>/<repo>/`), or the whole path when it names none. The
+    /// query is left out.
+    pub fn in_repo(&self) -> Vec<&str> {
+        let path = self.path.split('?').next().unwrap_or_default();
+        let path = path
+            .strip_prefix("https://")
+            .and_then(|p| p.split_once('/'))
+            .map_or(path, |(_, p)| p);
+        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        match segs.as_slice() {
+            ["repos", _, _, rest @ ..] => rest.to_vec(),
+            _ => segs,
+        }
+    }
+
+    /// Whether the body names a branch and it is not guarded. A branch that cannot be read (no `branch` field, a body or
+    /// a value from a file, a variable or a placeholder) is not known to be unguarded.
+    fn only_unguarded_branch(&self, guarded: &[String]) -> bool {
+        let mut branches = self
+            .values
+            .iter()
+            .filter_map(|v| v.strip_prefix("branch="))
+            .peekable();
+        !self.input
+            && branches.peek().is_some()
+            && branches.all(|b| {
+                !b.is_empty()
+                    && !b.contains(['@', '$', '`', '{'])
+                    && !guarded.iter().any(|g| g == short_ref(b))
+            })
+    }
+}
+
+/// Reads the words after `gh` of a `gh api` command (a value option takes the next word).
+pub(crate) fn gh_api_args(args: &[String]) -> GhApi<'_> {
+    let mut methods: Vec<&str> = Vec::new();
+    let (mut fields, mut input) = (false, false);
+    let mut values = Vec::new();
     let mut it = args.iter().map(String::as_str);
     while let Some(w) = it.next() {
         match w {
-            "-X" | "--method" => a.methods.extend(it.next()),
-            _ if w.starts_with("--method=") => a.methods.extend(w.split_once('=').map(|(_, v)| v)),
-            _ if w.starts_with("-X") && w.len() > 2 => a.methods.push(&w[2..]),
+            "-X" | "--method" => methods.extend(it.next()),
+            _ if w.starts_with("--method=") => methods.extend(w.split_once('=').map(|(_, v)| v)),
+            _ if w.starts_with("-X") && w.len() > 2 => methods.push(&w[2..]),
             "-f" | "-F" | "--field" | "--raw-field" => {
-                a.fields = true;
-                a.values.extend(it.next());
+                fields = true;
+                values.extend(it.next());
             }
-            "--input" => a.fields = true,
+            _ if w == "--input" || w.starts_with("--input=") => {
+                fields = true;
+                input = true;
+            }
             _ if w.starts_with("--field=") || w.starts_with("--raw-field=") => {
-                a.fields = true;
-                a.values.extend(w.split_once('=').map(|(_, v)| v));
+                fields = true;
+                values.extend(w.split_once('=').map(|(_, v)| v));
             }
             _ => {}
         }
     }
-    a
+    let unsaid = if fields { "POST" } else { "GET" };
+    GhApi {
+        path: positionals(args, GH_API_VFLAGS)
+            .get(1)
+            .map_or("", |p| p.trim_start_matches('/')),
+        method: methods.last().unwrap_or(&unsaid).to_ascii_uppercase(),
+        other_than_get: methods.iter().any(|m| !m.eq_ignore_ascii_case("GET")),
+        fields,
+        input,
+        values,
+    }
 }
 
 /// Why it stopped.
@@ -2393,7 +2538,7 @@ fn is_alias_key(kv: &str) -> bool {
 
 /// The positional arguments (without words starting with `-` and the words after `vflags`; everything after `--` is
 /// positional).
-fn positionals<'a>(rest: &'a [String], vflags: &[&str]) -> Vec<&'a str> {
+pub(crate) fn positionals<'a>(rest: &'a [String], vflags: &[&str]) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut dashdash = false;
@@ -2551,8 +2696,7 @@ fn gh(args: &[String]) -> Option<Hit> {
     if group == "api" {
         // any method other than GET, or any body, is a write (a GET with a field still sends it)
         let a = gh_api_args(args);
-        let writes = a.fields || a.methods.iter().any(|m| !m.eq_ignore_ascii_case("GET"));
-        return writes.then(|| hit("gh api (not GET)", WHY_PUSH));
+        return (a.fields || a.other_than_get).then(|| hit("gh api (not GET)", WHY_PUSH));
     }
     const GROUPS: &[&str] = &[
         "pr",
@@ -2616,7 +2760,7 @@ fn is_assignment(w: &str) -> bool {
     }
 }
 
-fn basename(w: &str) -> String {
+pub(crate) fn basename(w: &str) -> String {
     w.rsplit('/').next().unwrap_or(w).to_string()
 }
 

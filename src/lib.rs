@@ -53,6 +53,7 @@ pub mod messageview;
 pub mod names;
 pub mod nextcheck;
 pub mod num;
+pub mod optable;
 pub mod pause;
 pub mod perm;
 pub mod permnotice;

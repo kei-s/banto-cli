@@ -1207,7 +1207,7 @@ fn lead_plain_push_of_the_integration_branch_is_denied_while_auto_merge_is_on() 
     ];
     let others = [
         "git push origin banto/demo-x--t1",
-        "git push --tags",
+        "git push origin v1.0",
         "bnt sync",
         "bnt pr create --title t --file b.md",
     ];
@@ -1390,8 +1390,14 @@ fn banto_tools_are_an_allowlist() {
 
 const RUN_SCRIPT: &str = "mcp__aws-mcp__aws___run_script";
 
-/// Two rules (Bash ce is billing, s3 rm is data-delete) and one mcp__ rule
+/// The items taken off the always-ask list, so that the built-in table is silent and only the rules of the config stop
+const TABLE_SILENT: &str = "[ask]\nremove = [\"billing\", \"data-delete\"]\n";
+
+/// Two rules (Bash ce is billing, s3 rm is data-delete) and one mcp__ rule, with [`TABLE_SILENT`]
 const GUARDS: &str = r#"
+[ask]
+remove = ["billing", "data-delete"]
+
 [[guard]]
 category = "billing"
 tools = ["Bash"]
@@ -1438,6 +1444,7 @@ fn guard_rules_need_the_category_approval_and_banto_is_asked() {
     })
     .to_string();
     // without rules everything passes (also a worker's mcp__ in an --mcp job)
+    f.s.write_config(TABLE_SILENT);
     for i in [&ce, &rm, &ls, &mcp] {
         assert_eq!(guarded(&f, WORKER_PID, i), None);
     }
@@ -1944,4 +1951,274 @@ fn hc_keys_and_send_are_denied_for_the_lead_and_asked_for_the_banto() {
         }
     }
     assert_eq!(at(OTHER_PID, "hc keys t1 enter"), None);
+}
+
+// ---- the built-in table of operations -----------------------------------------------------------
+
+/// The category of the first command of the line that is in the table
+fn category(line: &str) -> Option<&'static str> {
+    banto_cli::pretool::split_commands(line)
+        .iter()
+        .find_map(|words| banto_cli::optable::op(words))
+        .map(|o| o.category)
+}
+
+#[test]
+fn operation_table_gives_the_category_of_a_command() {
+    let hits: &[(&str, &[&str])] = &[
+        (
+            "data-delete",
+            &[
+                "gh repo delete o/r --yes",
+                "gh release delete v1",
+                "gh api -X DELETE repos/o/r",
+                "gh api --method=delete /repos/{owner}/{repo}",
+                "gh api -XDELETE 'repos/o/r?x=1'",
+                "gh api -X DELETE repos/o/r/releases/5",
+                "aws --region us-east-1 dynamodb delete-table --table-name t",
+                "aws ec2 terminate-instances --instance-ids i-1",
+                "aws sqs purge-queue --queue-url u",
+                "aws ec2 deregister-image --image-id a",
+                "aws kms schedule-key-deletion --key-id k",
+                "aws s3 rm s3://b/k",
+                "aws s3 rb s3://b",
+                "aws s3 sync . s3://b --delete",
+                "gcloud compute instances delete vm --zone z",
+                "terraform -chdir=infra destroy",
+                "tofu apply -destroy",
+            ],
+        ),
+        (
+            "external-publish",
+            &[
+                "gh release create v1",
+                "gh -R o/r release edit v1 --draft=false",
+                "gh release upload v1 a.tgz",
+                "gh api repos/o/r/releases -f tag_name=v1",
+                "gh repo create r --public",
+                "gh repo edit --visibility public",
+                "gh api -X PATCH repos/o/r -F private=false",
+                "gh gist create a.txt",
+                "npm publish",
+                "pnpm --filter x publish",
+                "yarn npm publish",
+                "bun publish",
+                "cargo +stable publish -p x",
+                "gem push x.gem",
+                "twine upload dist/x.whl",
+                "python3 -m twine upload dist/x.whl",
+                "uv publish",
+                "docker push o/i:1",
+                "git push --tags",
+                "git push --follow-tags origin topic",
+                "git push origin refs/tags/v1",
+                "git push origin tag v1",
+                "aws sesv2 send-email --destination d",
+                "aws sns publish --message m",
+            ],
+        ),
+        (
+            "billing",
+            &[
+                "aws ec2 purchase-reserved-instances-offering --instance-count 1",
+                "aws ce get-cost-and-usage",
+                "aws ec2 run-instances --image-id a",
+                "aws ec2 create-nat-gateway --subnet-id s",
+                "aws ec2 allocate-address",
+                "aws rds create-db-instance --db-instance-identifier d",
+                "aws rds create-db-cluster --db-cluster-identifier d",
+                "aws elasticache create-replication-group",
+                "aws eks create-cluster --name c",
+                "aws opensearch create-domain --domain-name d",
+                "aws redshift create-cluster --cluster-identifier c",
+                "terraform apply -auto-approve",
+                "gh codespace create",
+            ],
+        ),
+        (
+            "secrets-perms",
+            &[
+                "gh secret set TOKEN",
+                "gh variable delete V",
+                "gh api -X PUT repos/o/r/actions/secrets/T --input b.json",
+                "gh api -X PUT repos/o/r/branches/main/protection --input b.json",
+                "gh api -X DELETE repos/o/r/branches/main/protection/enforce_admins",
+                "gh api --method PATCH repos/o/r/rulesets/7 -f enforcement=disabled",
+            ],
+        ),
+    ];
+    for (want, lines) in hits {
+        for line in *lines {
+            assert_eq!(category(line), Some(*want), "{line}");
+        }
+    }
+    for line in [
+        // reads
+        "gh release view v1",
+        "gh repo view o/r",
+        "gh secret list",
+        "gh variable get V",
+        "gh api repos/o/r/releases",
+        "gh api repos/o/r/branches/main/protection",
+        "aws s3 ls s3://b",
+        "aws ec2 describe-instances",
+        "aws logs filter-log-events --log-group-name delete-me",
+        "aws rds create-db-cluster-snapshot --db-cluster-identifier d",
+        "gcloud compute instances list",
+        "terraform plan -destroy",
+        // dry runs and help
+        "aws s3 rm s3://b/k --dryrun",
+        "aws s3 sync . s3://b --delete --dryrun",
+        "aws ec2 terminate-instances --instance-ids i-1 --dry-run",
+        "aws ec2 run-instances help",
+        "npm publish --dry-run",
+        "cargo publish -n",
+        "git push --tags --dry-run",
+        "gh release create --help",
+        // words that only name an operation
+        "git commit -m 'gh release create v1; aws s3 rm s3://b'",
+        "grep -rn 'terraform destroy' docs",
+        // the neighbours that can be made again or only add a rule
+        "aws s3 sync . s3://b",
+        "gh repo create r --private",
+        "gh api -X POST repos/o/r/rulesets --input b.json",
+        "gh api -X DELETE repos/o/r/git/refs/heads/topic",
+        "gh run delete 5",
+        "git push origin topic",
+        "git push origin :refs/tags/v1",
+        "npm run publish",
+        "docker build -t i .",
+    ] {
+        assert_eq!(category(line), None, "{line}");
+    }
+}
+
+/// Without any setting, an operation of the table is denied until the job has the approval of its category; the banto is
+/// asked, and an agent that is not in the ledger passes
+#[test]
+fn operations_need_the_approval_of_their_category() {
+    let f = farm_with_banto();
+    let release = "gh release create v1";
+    let at = |pid: u32, cmd: &str| guarded(&f, pid, &bash_input(cmd, &f.main));
+    let deny = Some("deny".to_string());
+    let allow = Some("allow".to_string());
+    for line in [
+        release.to_string(),
+        format!("cd x && {release}"),
+        format!("bash -c '{release}'"),
+        format!("echo $({release})"),
+        "gh secret set T".to_string(),
+        "gh repo edit --visibility public".to_string(),
+    ] {
+        assert_eq!(at(LEAD_PID, &line), deny, "{line}");
+        assert_eq!(at(BANTO_PID, &line), Some("ask".to_string()), "{line}");
+        assert_eq!(at(OTHER_PID, &line), None, "{line}");
+    }
+    let why = bash(&f, LEAD_PID, release, &f.main).unwrap();
+    assert!(why.contains("--approve external-publish"), "{why}");
+    let rm = "aws s3 rm s3://b/k";
+    assert_eq!(at(WORKER_PID, rm), deny);
+    assert_eq!(at(REVIEWER_PID, rm), deny);
+
+    approve(&f, "external-publish");
+    assert_eq!(at(LEAD_PID, release), allow);
+    assert_eq!(at(LEAD_PID, "gh repo edit --visibility public"), allow);
+    // every category of the line needs its approval
+    assert_eq!(at(LEAD_PID, &format!("{release} && {rm}")), deny);
+    // what no approval lets through stays refused, and so does gh for a worker
+    assert_eq!(at(LEAD_PID, &format!("{release} && gh pr merge 5")), deny);
+    assert_eq!(at(LEAD_PID, "gh repo edit --enable-wiki"), deny);
+    assert_eq!(at(WORKER_PID, release), deny);
+    approve(&f, "data-delete");
+    assert_eq!(at(LEAD_PID, &format!("{release} && {rm}")), allow);
+    assert_eq!(at(WORKER_PID, rm), allow);
+}
+
+/// An approved rule of the config does not carry an operation of another category
+#[test]
+fn approved_config_rule_does_not_open_the_table() {
+    let f = farm();
+    f.s.write_config(
+        "[[guard]]\ncategory = \"billing\"\ntools = [\"Bash\"]\nmatch = [\"*aws *\"]\n",
+    );
+    approve(&f, "billing");
+    let at = |cmd: &str| guarded(&f, LEAD_PID, &bash_input(cmd, &f.main));
+    assert_eq!(at("aws s3 ls"), Some("allow".to_string()));
+    assert_eq!(at("aws s3 rm s3://b/k"), Some("deny".to_string()));
+}
+
+/// A category taken off the list is not asked about, until the user is asked about everything
+#[test]
+fn removed_category_passes_the_table_until_go_off() {
+    let f = farm();
+    f.s.write_config("schema = 1\n[ask]\nremove = [\"billing\"]\n");
+    let at = |cmd: &str| guarded(&f, LEAD_PID, &bash_input(cmd, &f.main));
+    let run_instances = "aws ec2 run-instances --image-id a";
+    assert_eq!(at(run_instances), None);
+    assert_eq!(at("aws s3 rm s3://b/k"), Some("deny".to_string()));
+    run(
+        f.s.lead_with(JOB, BIND, "session-lead")
+            .args(["go", "off", "--job", JOB]),
+        None,
+    )
+    .ok();
+    assert_eq!(at(run_instances), Some("deny".to_string()));
+}
+
+/// A `gh api` write of a file to a guarded branch is a push to it: no approval and no setting lets it through
+#[test]
+fn contents_write_to_a_guarded_branch_is_refused_whatever_is_approved() {
+    let f = farm_with_banto();
+    f.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    approve(&f, "merge");
+    f.s.db()
+        .execute(
+            "UPDATE jobs SET base='develop' WHERE name=?1",
+            rusqlite::params![JOB],
+        )
+        .unwrap();
+    let at = |pid: u32, cmd: &str| guarded(&f, pid, &bash_input(cmd, &f.main));
+    let put = "gh api -X PUT repos/o/r/contents/a.md";
+    for tail in [
+        "-f message=m -f branch=main",
+        "-f message=m -f branch=refs/heads/main",
+        "-f message=m -f branch=develop",
+        "-f message=m",
+        "--input b.json",
+        "--input=b.json -f branch=topic",
+        "-F branch=@b.txt",
+        "-f branch=$B",
+    ] {
+        let cmd = format!("{put} {tail}");
+        assert_eq!(at(LEAD_PID, &cmd), Some("deny".to_string()), "{cmd}");
+        assert_eq!(at(BANTO_PID, &cmd), Some("ask".to_string()), "{cmd}");
+    }
+    for cmd in [
+        format!("{put} -f message=m -f branch=topic"),
+        "gh api 'repos/o/r/contents/a.md?ref=main'".to_string(),
+    ] {
+        assert_eq!(at(LEAD_PID, &cmd), None, "{cmd}");
+    }
+}
+
+/// The MCP tool that takes an AWS CLI command as text goes through the same table, whatever the server is called
+#[test]
+fn aws_cli_mcp_tool_goes_through_the_table() {
+    let f = farm();
+    f.s.allow_mcp(JOB);
+    let at = |tool: &str, command: Value| {
+        let input = json!({
+            "session_id": "x",
+            "cwd": f.main.to_string_lossy(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": {"cli_command": command},
+        });
+        guarded(&f, LEAD_PID, &input.to_string())
+    };
+    let deny = Some("deny".to_string());
+    let rm = "aws s3 rm s3://b/k";
+    assert_eq!(at("mcp__aws-mcp__aws___call_aws", json!(rm)), deny);
+    assert_eq!(at("mcp__my-aws__call_aws", json!(["aws s3 ls", rm])), deny);
+    assert_eq!(at("mcp__aws-mcp__aws___call_aws", json!("aws s3 ls")), None);
 }
