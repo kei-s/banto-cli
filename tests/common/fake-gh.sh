@@ -5,6 +5,8 @@ p=$0
 while [ -L "$p" ]; do l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=${p%/*}/$l ;; esac; done
 D=${p%/*}
 echo "$*" >> "$D/gh-calls.log"
+# api --method GET <path> answers like api <path>, without the query
+if [ "$1 $2 $3" = "api --method GET" ]; then set -- api "${4%%\?*}"; fi
 case "$1 $2" in
   "repo view") cat "$D/gh/repo-view.json" ;;
   "api graphql")

@@ -1540,7 +1540,8 @@ mod flow {
         s.root().join(names::JOBS_DIR).join(JOB)
     }
 
-    /// A kind repo job, a bound lead, a registered banto, fake hc, fake claude and a git repository
+    /// A kind repo job, a bound lead, a registered banto, fake hc, fake claude and a git repository with a check of its
+    /// own (verify_full of the config), so that `REVIEW: no` of a brief counts
     fn lab() -> Sandbox {
         let s = Sandbox::new();
         s.hc();
@@ -1565,6 +1566,7 @@ mod flow {
                 rusqlite::params![repo.display().to_string(), INT, JOB],
             )
             .unwrap();
+        s.set_verify_full("true");
         s
     }
 

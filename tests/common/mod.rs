@@ -671,6 +671,20 @@ impl Sandbox {
         p
     }
 
+    /// Writes a personal config whose verify_full of the job's project is `cmd` (the repository then has a check of its
+    /// own).
+    pub fn set_verify_full(&self, cmd: &str) {
+        let project: String = self
+            .db()
+            .query_row("SELECT project FROM jobs WHERE name=?1", [JOB], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        self.write_config(&format!(
+            "schema = 1\n[projects.{project}]\nverify_full = '{cmd}'\n"
+        ));
+    }
+
     /// Points the command at the fake hc ([`Sandbox::hc`]).
     pub fn with_hc<'a>(&self, c: &'a mut Command) -> &'a mut Command {
         use_tool(c, Tool::Hc, self.dir.join("hc"))

@@ -37,19 +37,9 @@ pub(super) fn cmd_branch_rule(rest: &[String], env: &Env) -> Res<()> {
 
 /// The branch name patterns of every ruleset of the repository's GitHub origin, read with GET through gh.
 fn read_patterns(repo: &Path, env: &Env) -> Result<Vec<NamePattern>, String> {
-    let r = git::git(repo, &["remote", "get-url", "origin"]).map_err(|f| f.msg)?;
-    if !r.ok() {
-        return Err("no origin remote".into());
-    }
-    let url = r.stdout;
-    let GithubRepo { owner, name } =
-        branchrule::github_repo(&url).ok_or("the origin is not on GitHub")?;
+    let GithubRepo { owner, name } = branchrule::github_origin(repo)?;
     let gh = gh::gh_bin(env).map_err(|f| f.msg)?;
-    let get = |path: &str| {
-        gh::gh_ok(&gh, &["api", "--method", "GET", path], repo, "api")
-            .map(|r| r.stdout)
-            .map_err(|f| f.msg)
-    };
+    let get = |path: &str| gh::api_get(&gh, repo, path).map_err(|f| f.msg);
     let base = format!("repos/{owner}/{name}/rulesets");
     let mut out = Vec::new();
     for id in branchrule::ruleset_ids(&get(&format!("{base}?per_page=100"))?)? {

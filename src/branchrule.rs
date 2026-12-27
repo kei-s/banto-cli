@@ -1,12 +1,14 @@
 //! The branch naming rule of a target repository (`bnt branch-rule`, src/cli/branchrule.rs): which files to read, the
 //! lines in them that name a branch rule, the `branch_name_pattern` rules of its GitHub rulesets, and the fixed lines
-//! that the command prints. Plain functions; the command reads the files and runs git and gh.
+//! that the command prints. Plain functions, except [`github_origin`]; the command reads the files and runs gh.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::ext::git;
 use crate::names;
 
 /// The files of a repository that may hold its branch rule, relative to its top, in the order they are read. The
@@ -210,6 +212,15 @@ pub fn github_repo(url: &str) -> Option<GithubRepo> {
         owner: owner.to_string(),
         name: name.to_string(),
     })
+}
+
+/// The GitHub repository that `origin` of a local clone names.
+pub fn github_origin(repo: &Path) -> Result<GithubRepo, String> {
+    let r = git::git(repo, &["remote", "get-url", "origin"]).map_err(|f| f.msg)?;
+    if !r.ok() {
+        return Err("no origin remote".into());
+    }
+    github_repo(&r.stdout).ok_or_else(|| "the origin is not on GitHub".into())
 }
 
 /// How a `branch_name_pattern` rule compares a branch name with its pattern (GitHub's `operator`).

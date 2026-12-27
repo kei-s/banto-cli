@@ -15,7 +15,7 @@ pub const INT: &str = "banto/demo-x";
 
 /// The fake gh (returns the JSON under `<dir>/gh/`; the arguments of each call go to `gh-calls.log`)
 /// - `repo view` → gh/repo-view.json
-/// - `api <path>` → gh/api_<path with / as _>.json (HTTP 404 when missing)
+/// - `api [--method GET] <path>` → gh/api_<path with / as _, no query>.json (HTTP 404 when missing)
 /// - `pr view` → gh/pr.json (fails when missing). `pr create` writes gh/pr.json and prints the URL
 /// - `pr merge` → fails when gh/merge-fail exists
 ///   or gh/merge-fail-after-on exists (that one only for --auto, and first writes gh/pr.json with auto-merge on at the --match-head-commit head)
