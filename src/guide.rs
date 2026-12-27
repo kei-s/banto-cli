@@ -626,17 +626,26 @@ pub fn lead_next_text(l: &mut crate::ledger::Ledger, env: &Env, ctx: &Ctx) -> Re
 /// ([`ledger_held`]); no worker counts as stopped and the PR is not read. A job the ledger knows as merged (its PR, or
 /// the integration branch in the base) is left out, since its steps after the merge are the lead's own. None for any
 /// other step.
+///
+/// `merge_asked`: main-merge is on the always-ask list. Without it, whether a PR needs an approval takes git, so the
+/// integration step counts as still to run: `bnt land` runs it and goes on to the merge or ends with the final draft.
 pub fn lead_bg_cmd(
     conn: &Connection,
     root: &Path,
     job: &str,
     wave_parallel: u32,
+    merge_asked: bool,
 ) -> Res<Option<String>> {
     if approval::merged_head(conn, job)?.is_some() {
         return Ok(None);
     }
     let held = ledger_held(conn, job)?;
-    let peers = (&BTreeMap::new(), &held, &Install::default());
+    let has_pr = records::must_job_full(conn, job)?.pr_url.is_some();
+    let install = Install {
+        unasked: (!merge_asked && has_pr).then_some(Unasked::NotYet),
+        ..Install::default()
+    };
+    let peers = (&BTreeMap::new(), &held, &install);
     let n = lead_step(conn, root, job, wave_parallel, peers, Reports::Count)?;
     Ok(n.next.strip_prefix("run ").and_then(wait::bg_cmd_of))
 }
