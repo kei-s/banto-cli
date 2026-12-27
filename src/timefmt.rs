@@ -132,6 +132,11 @@ pub fn local_compact(ms: i64) -> String {
     compact_at(ms, offset_ms(ms))
 }
 
+/// The local calendar day of a moment, in days since 1970-01-01.
+pub fn local_day(ms: i64) -> i64 {
+    (ms + offset_ms(ms)).div_euclid(86_400_000)
+}
+
 /// Whole minutes passed (rounded down; 0 for a time in the future).
 pub fn minutes_since(ms: i64, now: i64) -> i64 {
     (now - ms).max(0) / 60_000

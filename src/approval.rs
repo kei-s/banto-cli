@@ -172,6 +172,11 @@ pub fn not_asked<'a>(pts: &[Decision], kinds: &[&'a str]) -> Vec<&'a str> {
 /// The op of the events `automerge` that keeps the merge commit of a PR GitHub merged ([`note_merged`]).
 const OP_MERGED: &str = "merged";
 
+/// Whether the data of an event `automerge` says that its PR was merged (the same ops as [`known_merged`]).
+pub fn merged_op(data: &Value) -> bool {
+    matches!(data["op"].as_str(), Some(OP_MERGED | "merge"))
+}
+
 /// Keeps in the ledger the commit GitHub made on the base when it merged PR `pr` (`merge`; with a merge commit, a squash
 /// or a rebase alike) and the PR head it merged (`head`), once per merge commit. `bnt next` writes it where it reads the
 /// merged PR, so that [`merged_head`] is the commit `bnt next` gives to `bnt self install --sha`.

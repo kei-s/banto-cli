@@ -135,7 +135,7 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 |---|---|
 | Meaning | the record that a merge step went on without an approval: why nobody was asked |
 | Code identifiers | `mergeask::EV_GO`, `mergeask::note_go` |
-| Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null); the event of the step (`automerge` or `merge`) has its seq in `go` |
+| Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null), and `by_user` (`mergeask::GO_BY_USER`: the answer of the user that approved the merge though nobody had to ask; absent without one); the event of the step (`automerge` or `merge`) has its seq in `go`, or `stopped` = `ask-all` (`mergeask::STEP_STOPPED`) when `bnt go off` stopped it |
 | Files and modules | `src/mergeask.rs` |
 
 ### Why of a question
@@ -157,6 +157,16 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | Stored values | `events.ev` = `go` with `op` = `off` (`reason`) or `on` (`said`, `prompt`: the seq of the `user-prompt` event); `job` is null for all jobs; `why` = `ask-all` in the `automerge` events it causes |
 | Screen words | "Asking about everything"; the commands are `bnt go off` and `bnt go on` |
 | Files and modules | `src/askall.rs` |
+
+### Digest
+
+| | |
+|---|---|
+| Meaning | the summary, once a day, of what was merged without an approval (numbered) and what was chosen for the user (lettered) |
+| Code identifiers | `src/digest.rs`, `names::DIGEST_EVENT`, `names::DIGEST_TOLD_EVENT` |
+| Stored values | `events.ev` = `digest` (the items, the counts and where the next one starts; without items nothing was said) and `digest-told` (data `digest`: the seq of the row that was printed); `job` is null |
+| Screen words | digest; the command is `bnt digest` |
+| Not the same | `bnt done --digest` marks the infos that the inbox bundled as done. Those are "bundled info", never "the digest" |
 
 ### Land
 

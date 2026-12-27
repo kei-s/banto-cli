@@ -887,6 +887,12 @@ pub const DELEGATE_SHA_FILE: &str = "delegate.sha256";
 /// The events `ev` of an approval notice (the banto's Stop writes it; data `{"message", "delivered"}`).
 pub const APPROVE_NOTIFIED_EVENT: &str = "approve-notified";
 
+/// The events `ev` of a digest (`digest.rs`; the banto's UserPromptSubmit writes it on the first message of the user on a
+/// local day; data: its items, its counts and where the next one starts; without items nothing was said).
+pub const DIGEST_EVENT: &str = "digest";
+/// The events `ev` of a digest that was printed for the banto (data `{"digest": <the seq of its row>}`).
+pub const DIGEST_TOLD_EVENT: &str = "digest-told";
+
 /// The events `ev` of a banto handoff (data `{"op": prompt|memo|relaunch, "ctx_k", "surface"}`).
 pub const BANTO_HANDOFF_EVENT: &str = "banto-handoff";
 

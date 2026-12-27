@@ -21,6 +21,7 @@ pub mod ctx;
 pub mod decisions;
 pub mod delegate;
 pub mod deliver;
+pub mod digest;
 pub mod env;
 pub mod error;
 pub mod events;

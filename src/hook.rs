@@ -71,6 +71,8 @@ struct HookOut {
     code: u8,
     stdout: Option<String>,
     stderr: Option<String>,
+    /// the digest in `stdout` (the seq of its row), told once it is printed
+    digest: Option<i64>,
 }
 
 impl HookOut {
@@ -82,7 +84,7 @@ impl HookOut {
         HookOut {
             code: 0,
             stdout: Some(v.to_string()),
-            stderr: None,
+            ..Self::default()
         }
     }
 
@@ -90,8 +92,8 @@ impl HookOut {
     fn wake(msg: String) -> Self {
         HookOut {
             code: 2,
-            stdout: None,
             stderr: Some(msg),
+            ..Self::default()
         }
     }
 }
@@ -199,7 +201,11 @@ pub fn main(args: &[String], env: &Env) -> u8 {
     };
     // no panic on a pipe the reader closed (Rust ignores SIGPIPE, so println! panics on EPIPE)
     if let Some(s) = out.stdout {
-        let _ = writeln!(std::io::stdout().lock(), "{s}");
+        let printed = writeln!(std::io::stdout().lock(), "{s}").is_ok();
+        if printed && let Some(seq) = out.digest {
+            // when this cannot be written, the next message of the user gets the items again
+            let _ = crate::digest::told(env, seq);
+        }
     }
     if let Some(s) = out.stderr {
         let _ = writeln!(std::io::stderr().lock(), "{s}");
@@ -317,7 +323,8 @@ fn with_session(env: &Env, session_id: Option<&str>) -> Env {
 /// banto ([`context::is_banto`] by the session ID) is not in auto mode, returns [`crate::agent::banto_mode_warning`] as
 /// additionalContext. Another session without a role (the user's own claude, or another program's on the same machine)
 /// is not told. The SessionStart input does not get `permission_mode` (measured with Claude Code 2.1.329) and
-/// UserPromptSubmit does, so the mode warning is only here.
+/// UserPromptSubmit does, so the mode warning is only here. With the user's first message of a day it also returns the
+/// digest ([`crate::digest::at_prompt`]).
 fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     // A lead's, worker's or reviewer's agent that does not report its status to hc: write working
     hcstatus::turn_on(env, deadline, hcstatus::State::Working);
@@ -327,10 +334,20 @@ fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
     let _ = prompt::clear(env, input_str(input, "session_id"), deadline);
     // and its open permission prompts close (best-effort)
     let _ = permission::turn_ended(env, input_str(input, "session_id"), deadline);
-    crate::apprledger::user_prompt(env, input)?;
+    let by_user = crate::apprledger::user_prompt(env, input)?;
     if env.banto("ROLE").is_some() {
         return Ok(HookOut::silent());
     }
+    // best-effort: a digest that cannot be made now is made at the next message
+    let digest = by_user
+        .then(|| crate::digest::at_prompt(env, deadline))
+        .transpose()
+        .unwrap_or_else(|f| {
+            incident(env, names::HOOK_USER_PROMPT, &f.msg, deadline);
+            None
+        })
+        .flatten();
+    let (digest, digest_text) = digest.unzip();
     let texts: Vec<String> = taken_notice(env, input, deadline)
         .into_iter()
         .chain(
@@ -338,15 +355,19 @@ fn user_prompt(env: &Env, input: &Value, deadline: Instant) -> Res<HookOut> {
                 .then(|| crate::agent::banto_mode_warning(crate::agent::running(env), input))
                 .flatten(),
         )
+        .chain(digest_text)
         .collect();
     Ok(match (!texts.is_empty()).then(|| texts.join("\n\n")) {
         None => HookOut::silent(),
-        Some(text) => HookOut::json(&json!({
-            "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": text,
-            }
-        })),
+        Some(text) => HookOut {
+            digest,
+            ..HookOut::json(&json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": text,
+                }
+            }))
+        },
     })
 }
 

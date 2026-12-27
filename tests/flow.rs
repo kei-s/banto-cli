@@ -6592,3 +6592,312 @@ fn hold_and_end_after_go_off_asks_for_the_merge_first() {
     r.bnt(&["finish", "hold", "--result", "abort"]).ok();
     assert_eq!(r.s.state(JOB), "held");
 }
+
+// ---- the digest ----------------------------------------------------------------------------
+
+impl Repo {
+    /// The user says something to the banto: what the hook gives the banto with it ("" for nothing)
+    fn says(&self, prompt: &str) -> String {
+        let o = run(
+            self.s.banto().args(["hook", "user-prompt"]),
+            Some(&prompt_input(prompt)),
+        );
+        o.ok();
+        context_text(&o)
+    }
+
+    /// The lead reports a choice it made; its message ID
+    fn chose(&self, title: &str) -> i64 {
+        run(
+            self.lead().args(["post", "info", "--decided"]),
+            Some(&format!("{title}\nthe reason and the undo")),
+        )
+        .message_id()
+    }
+
+    /// Every digest so far was made a day earlier
+    fn next_day(&self) {
+        self.age_digests(86_400_000);
+    }
+
+    fn age_digests(&self, ms: i64) {
+        self.s
+            .db()
+            .execute("UPDATE events SET at=at-?1 WHERE ev='digest'", [ms])
+            .unwrap();
+    }
+
+    /// GitHub merged the PR at `head`, and the lead's next saw it
+    fn merge_seen(&self, head: &str) {
+        pr_merged(self, head, &"c".repeat(40));
+        lead_next(self);
+    }
+}
+
+fn prompt_input(prompt: &str) -> String {
+    serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "UserPromptSubmit", "prompt": prompt})
+        .to_string()
+}
+
+fn context_text(o: &Out) -> String {
+    if o.stdout.is_empty() {
+        return String::new();
+    }
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The numbered and lettered lines of a digest
+fn items(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| {
+            l.split_once(". ").is_some_and(|(n, _)| {
+                n.parse::<u32>().is_ok()
+                    || !n.is_empty() && n.bytes().all(|b| b.is_ascii_uppercase())
+            })
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+const PR_URL: &str = "https://github.com/o/r/pull/7";
+
+/// A merge without an approval and a choice: the user's first message of the day gives both to the banto, the second
+/// nothing. bnt digest shows the same lines. A later day does not list them again
+#[test]
+fn digest_gives_a_merge_and_a_choice_once() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.gh_ready();
+    r.gh_file("merge-auto-on", "");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    r.land_with_text();
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    let id = r.chose("Use tabs in the table");
+    r.merge_seen(&head);
+
+    let first = r.says("good morning");
+    let got = items(&first);
+    assert_eq!(got.len(), 2, "{first}");
+    assert!(
+        got[0].starts_with("1. ") && got[0].contains(JOB) && got[0].ends_with(PR_URL),
+        "{first}"
+    );
+    assert!(
+        got[1].starts_with("A. Use tabs in the table")
+            && got[1].contains(&id.to_string())
+            && got[1].contains(JOB),
+        "{first}"
+    );
+    assert_eq!(r.says("and now?"), "");
+
+    let shown = r.bnt(&["digest"]);
+    shown.ok();
+    assert_eq!(items(&shown.stdout), got);
+
+    r.next_day();
+    lead_next(&r);
+    assert_eq!(r.says("the next day"), "");
+    assert_eq!(items(&r.bnt(&["digest"]).stdout), got);
+}
+
+/// The serial path writes the merge itself, and the lead's next writes it again: one change, in one digest
+#[test]
+fn digest_lists_a_serial_merge_once() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.with_pr();
+    let head = r.verify_integration();
+    r.gh_ready();
+    r.gh_file(
+        "api_repos_o_r.json",
+        r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+    );
+    set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+    r.bnt(&["automerge", "enable"]).ok();
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 1, "{text}");
+    r.merge_seen(&head);
+    r.next_day();
+    assert_eq!(r.says("the next day"), "");
+}
+
+/// A change that waits for its merge is not listed; the digest after the merge has it
+#[test]
+fn digest_lists_a_change_after_its_merge() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.bnt(&["automerge", "enable"]).ok();
+    // the second enable writes another go row for the same change
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.says("good morning"), "");
+    r.merge_seen(&head);
+    assert_eq!(r.says("later that day"), "");
+    r.next_day();
+    let next = r.says("the next day");
+    let got = items(&next);
+    assert_eq!(got.len(), 1, "{next}");
+    assert!(got[0].ends_with(PR_URL), "{next}");
+}
+
+/// A merge that the user approved is not listed, whether the config asks for the approval or not
+#[test]
+fn digest_leaves_out_what_the_user_approved() {
+    for config in ["schema = 1\n", NO_ASK] {
+        let r = Repo::new();
+        r.s.write_config(config);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        r.approve_at("merge", &head);
+        r.bnt(&["automerge", "enable"]).ok();
+        r.merge_seen(&head);
+        r.chose("Use tabs");
+        let text = r.says("good morning");
+        let got = items(&text);
+        assert_eq!(got.len(), 1, "{config}: {text}");
+        assert!(got[0].starts_with("A. Use tabs"), "{config}: {text}");
+    }
+}
+
+/// GitHub merged the PR before a merge step that go off stopped could turn auto-merge off again: nobody approved it, so
+/// the digest has it. With the approval of the user it does not
+#[test]
+fn digest_lists_a_merge_that_go_off_came_too_late_for() {
+    for approved in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        if approved {
+            r.approve_at("merge", &head);
+        }
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+            r.go(&["off"]).ok();
+            pr_merged(&r, &head, &"c".repeat(40));
+        });
+        assert_eq!(o.code, if approved { 0 } else { 5 }, "{}", o.stderr);
+        lead_next(&r);
+        let text = r.says("good morning");
+        let got = items(&text);
+        if approved {
+            assert_eq!(text, "");
+        } else {
+            assert_eq!(got.len(), 1, "{text}");
+            assert!(
+                got[0].starts_with("1. ") && got[0].ends_with(PR_URL),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// Without a remote, the merge into the base is the change; one that the user approved is not listed there either
+#[test]
+fn digest_lists_a_merge_to_base() {
+    for approved in [false, true] {
+        let r = Repo::local();
+        r.s.write_config(NO_ASK);
+        r.merged_task("t1");
+        let head = r.verify_integration();
+        if approved {
+            r.approve_at("merge", &head);
+        }
+        r.bnt(&["merge", "--to-base"]).ok();
+        let merge = r.git(&r.repo(), &["rev-parse", "main"]);
+        let text = r.says("good morning");
+        let got = items(&text);
+        if approved {
+            assert_eq!(text, "");
+        } else {
+            assert_eq!(got.len(), 1, "{text}");
+            assert!(got[0].contains(&merge[..10]), "{text}");
+        }
+    }
+}
+
+/// Two hooks at once give one digest. When the hook was stopped before it printed, the items come again with a later
+/// message, together with what came since
+#[test]
+fn digest_is_neither_doubled_nor_lost() {
+    let r = Repo::new();
+    let first = r.chose("Use tabs");
+    let mut hooks: Vec<Bg> = (0..2)
+        .map(|_| {
+            Bg::spawn(
+                r.s.banto().args(["hook", "user-prompt"]),
+                &prompt_input("good morning"),
+            )
+        })
+        .collect();
+    let given = hooks
+        .iter_mut()
+        .map(|h| h.wait_for(std::time::Duration::from_secs(20)).unwrap())
+        .filter(|o| !context_text(o).is_empty())
+        .count();
+    assert_eq!(given, 1);
+
+    // as if that hook had been stopped right before it printed
+    r.s.db()
+        .execute("DELETE FROM events WHERE ev='digest-told'", [])
+        .unwrap();
+    let second = r.chose("Use spaces");
+    // it may still be printing
+    assert_eq!(r.says("hello?"), "");
+    r.age_digests(60_000);
+    let text = r.says("hello again");
+    let got = items(&text);
+    assert_eq!(got.len(), 2, "{text}");
+    assert!(
+        got[0].starts_with("A. Use tabs") && got[0].contains(&first.to_string()),
+        "{text}"
+    );
+    assert!(
+        got[1].starts_with("B. Use spaces") && got[1].contains(&second.to_string()),
+        "{text}"
+    );
+    assert_eq!(r.says("and now?"), "");
+}
+
+/// The banto gets ten choices and the command that shows the rest. The digest counts the questions that went to the
+/// user: not one that the banto settles
+#[test]
+fn digest_is_short_and_counts_the_questions() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"other-decisions\"]\n");
+    for i in 0..12 {
+        r.chose(&format!("Choice {i}"));
+    }
+    for why in ["start", "hand", "banto"] {
+        run(
+            r.lead().args(["post", "question", "--why", why]),
+            Some(&format!(
+                "## Decision 1: {why}\n- Decide: which\n- Options: A / B\n- Recommend: A\n- Why: x\n- If not chosen: y\n\n## History\nnone\n"
+            )),
+        )
+        .ok();
+    }
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 10, "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("2 more") && l.contains("bnt digest")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains(": 2 ") && l.contains("--why start: 1")),
+        "{text}"
+    );
+    let all = items(&r.bnt(&["digest"]).stdout);
+    assert_eq!(all.len(), 12);
+    assert!(all[11].starts_with("L. Choice 11"), "{all:?}");
+}

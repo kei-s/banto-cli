@@ -40,6 +40,13 @@ pub const WHY: &str = "exception";
 /// The event of a merge step that went on without an approval ([`note_go`]), and with an op of the state of `bnt go`
 /// ([`askall`]).
 pub const EV_GO: &str = "go";
+/// The key of a go row with the approval of the user (the answer's message ID) that covers the merge though nobody had to
+/// ask for it. Absent when there is none: nobody approved the merge.
+pub const GO_BY_USER: &str = "by_user";
+/// The key in the event of a merge step that asking about everything stopped ([`note_go`]; the value is
+/// [`askall::WHY`]). Such an event names no go, but no approval carries it either: when GitHub merged the PR before the
+/// step was undone, nobody was asked.
+pub const STEP_STOPPED: &str = "stopped";
 
 /// The name of the hit for a change, or a part of it, that git cannot show.
 const UNREADABLE: &str = "unreadable change";
@@ -533,8 +540,9 @@ pub fn question_gate(
 /// approval carries it.
 ///
 /// It reads the state of `bnt go` again: when the user is asked about everything by now and the step does not rest on an
-/// approval of the user (`by_user`, still the newest one), no row is written and the state is returned in words ([`askall::everything`]). The
-/// step must not go on then, and undoes what it turned on.
+/// approval of the user (`by_user`, still the newest one), no row is written, `step` gets the key
+/// [`STEP_STOPPED`] and the state is returned in words ([`askall::everything`]). The step must not go on then, and
+/// undoes what it turned on.
 #[must_use = "Some means that the merge step must stop"]
 pub fn note_go(
     tx: &Connection,
@@ -548,6 +556,7 @@ pub fn note_go(
     if let Some(off) = askall::everything(tx, job)? {
         let newest = crate::approval::approval(tx, job, "merge")?.map(|a| a.id);
         if by_user.is_none() || by_user != newest {
+            step[STEP_STOPPED] = json!(askall::WHY);
             return Ok(Some(off));
         }
     }
@@ -560,7 +569,10 @@ pub fn note_go(
             short(head)
         )));
     };
-    let go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
+    let mut go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
+    if let Some(id) = by_user {
+        go[GO_BY_USER] = json!(id);
+    }
     step["go"] = json!(message::event(tx, Some(job), "lead", EV_GO, &go)?);
     Ok(None)
 }

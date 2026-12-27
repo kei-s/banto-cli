@@ -98,6 +98,8 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/apprledger/**",
         "src/ask.rs",
         "src/ask/**",
+        "src/digest.rs",
+        "src/digest/**",
         "src/askall.rs",
         "src/askall/**",
         "src/askdel.rs",
