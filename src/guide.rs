@@ -2931,9 +2931,12 @@ fn lead_step(
                 "the answer to declaration info {d} is \"{}\"",
                 message::DeclareAnswer::HoldAndEnd.word()
             ),
-            format!(
-                "stop the work (start no more workers) and cat notice.md | {BIN} finish hold --result abort"
-            ),
+            match flow::merge_unasked(conn, job)? {
+                Some(w) => format!("stop the work (start no more workers) and {}", w.fix),
+                None => format!(
+                    "stop the work (start no more workers) and cat notice.md | {BIN} finish hold --result abort"
+                ),
+            },
         )
         .help("finish"));
     }

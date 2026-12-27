@@ -1031,6 +1031,49 @@ fn finish_done_runs_steps_in_order() {
     assert!(project_calls(&s).is_empty());
 }
 
+/// A job that fell back to a CLI closes with the MCP line in the body; finish run again without a body still does the
+/// cleanup
+#[test]
+fn finish_done_again_needs_no_mcp_line() {
+    let s = seeded_lc("none");
+    let worker = seed_worker(&s, "t1");
+    s.db()
+        .execute(
+            "INSERT INTO events(at, job, actor, ev, data) VALUES (0, ?1, 'worker:t1', ?2, ?3)",
+            rusqlite::params![
+                JOB,
+                names::MCP_CLI_EVENT,
+                r#"{"server":"aws-mcp","role":"worker","input":"aws s3 ls"}"#
+            ],
+        )
+        .unwrap();
+    let done = |body: Option<&str>| {
+        run(
+            herd(&s).args(["finish", "done", "--result", "success"]),
+            body,
+        )
+    };
+    done(Some("done")).fails(5);
+    done(Some(
+        "- MCP fallback: aws-mcp, the aws CLI, expired credentials",
+    ))
+    .ok();
+    // a terminal that is left is stopped by the second run
+    s.set_status(&worker, "working");
+    s.db()
+        .execute(
+            "UPDATE terms SET status='working' WHERE name=?1",
+            [worker.as_str()],
+        )
+        .unwrap();
+    let before = s.hc_calls().len();
+    let o = done(None);
+    o.ok();
+    assert!(o.stdout.contains("Already closed"), "{}", o.stdout);
+    let kill = format!("kill --json {worker}");
+    assert!(s.hc_calls()[before..].contains(&kill), "{:?}", s.hc_calls());
+}
+
 /// Another job in the same sandbox (running) and its worker
 const OTHER_JOB: &str = "20261116-other-q";
 

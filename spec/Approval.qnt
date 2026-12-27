@@ -32,7 +32,7 @@
 // | Sweep | flow::sweep_unapproved, the second part of bnt go off: the auto-merge that no approval of the user covers is turned off (gh, then put_pr_head with op disable); one that such an approval covers goes on |
 // | GoOn | askall::cmd_on (bnt go on): the banto, with words that the user typed after the off (message::typed_words, the match of --said) |
 // | AskOpen | the lead posts a question that the banto has not answered (post_from_lead in src/cli/post.rs), at any moment: also while its bnt land or a merge step runs in the background |
-// | AnswerOpen | that question is answered, closed or withdrawn (message::open_questions no longer finds it) |
+// | AnswerOpen | that question is answered, closed or withdrawn (message::open_question no longer finds it) |
 // | EnableRecord | the ledger write of AutomergeEnable when another process ran between its gh call and this write (ASK_ALL only): mergeask::note_go reads the state again in the transaction of the go row. When it is off now and no approval of the user covers the head (flow::user_covers), flow::undo_ask_all turns auto-merge off again |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | LandEnable | (LAND_SKIPS_GATE only) a bnt land that turns auto-merge on by itself. The real bnt land (src/cli/land.rs) adds no step here: after the approval, or after the integration verify and the PR when the merge needs none, it calls flow::automerge_enable, sync::sync_in and flow::merge_to_base, which are AutomergeEnable, Sync and MergeToBase |
@@ -342,7 +342,7 @@ module Approval {
 
   // a merge step at a head with the change of head h rests on no approval: none is needed and none of the user covers it
   def free(h: int): bool = not(asks(h)) and not(userCovers(h))
-  // an open question holds such a step (mergeask::held, in flow::merge_checks right before the step). One posted while
+  // an open question holds such a step (mergeask::held_by_question, in flow::merge_checks right before the step). One posted while
   // gh runs comes after the step, and auto-merge that is on then stays on
   def heldByQ(h: int): bool = openQ and free(h) and not(OPEN_Q_IGNORED)
 

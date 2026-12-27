@@ -1685,22 +1685,23 @@ fn not_in_base(l: &mut Ledger, env: &Env, r: &JobFull) -> Res<Option<String>> {
 }
 
 /// The merge that `bnt finish hold` would leave with nobody to ask for it: `bnt go off` turned the auto-merge of the job
-/// off, and the lead has not asked for the merge since.
+/// off, nothing turned it on again (a refused enable or another disable changes nothing), and the lead has not asked for
+/// the merge since. The fix works in every phase of an active job, after `bnt go on` too (where only `--why` lets the
+/// question through).
 pub(crate) fn merge_unasked(conn: &Connection, job: &str) -> Res<Option<Unfinished>> {
-    let last: Option<(i64, Option<String>, Option<String>)> = conn
+    let last: Option<(i64, bool)> = conn
         .query_row(
-            "SELECT at, json_extract(data, '$.op'), json_extract(data, '$.why') FROM events
-             WHERE job=?1 AND ev=?2 ORDER BY seq DESC LIMIT 1",
-            params![job, EV_AUTOMERGE],
-            |x| Ok((x.get(0)?, x.get(1)?, x.get(2)?)),
+            "SELECT at, op='disable' FROM
+               (SELECT seq, at, json_extract(data, '$.op') AS op, json_extract(data, '$.why') AS why FROM events
+                WHERE job=?1 AND ev=?2)
+             WHERE op NOT IN ('refuse', 'disable') OR (op='disable' AND why=?3) ORDER BY seq DESC LIMIT 1",
+            params![job, EV_AUTOMERGE, askall::WHY],
+            |x| Ok((x.get(0)?, x.get(1)?)),
         )
         .optional()?;
-    let Some((at, op, why)) = last else {
+    let Some((at, true)) = last else {
         return Ok(None);
     };
-    if op.as_deref() != Some("disable") || why.as_deref() != Some(askall::WHY) {
-        return Ok(None);
-    }
     let asked = conn
         .prepare(
             "SELECT decisions FROM messages WHERE job=?1 AND sender='lead' AND kind IN ('question', 'final')
@@ -1714,13 +1715,17 @@ pub(crate) fn merge_unasked(conn: &Connection, job: &str) -> Res<Option<Unfinish
             return Ok(None);
         }
     }
+    let why = if askall::in_force(conn, Some(job))?.is_empty() {
+        format!(" --why {}", message::QuestionWhy::Hand.as_str())
+    } else {
+        String::new()
+    };
     Ok(Some(Unfinished {
         msg: format!(
             "{BIN} go off turned the auto-merge of this job off, and nobody asked the user for the merge since. A held job would wait for good"
         ),
         fix: format!(
-            "{} (it ends with the draft of the final that asks for the merge)",
-            crate::wait::bg_form(names::LAND_CMD)
+            "ask the user for the merge with cat decision.md | {BIN} post question{why} (one decision with \"- Approval: merge\"). After the answer, {BIN} next"
         ),
     }))
 }

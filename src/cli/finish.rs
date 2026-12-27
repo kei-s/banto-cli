@@ -82,7 +82,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                 message::final_answered(tx, &job)?,
             ))
         })?;
-        if !answered {
+        if !answered && !r.state.is_closed() {
             records::mcp_cli_final(&mut l, &job, &body, "finish done")?;
         }
         if result == Outcome::Success && !r.state.is_closed() {

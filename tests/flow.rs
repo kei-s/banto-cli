@@ -6532,18 +6532,63 @@ fn a_checked_scratch_job_closes_without_a_final() {
     assert_eq!(got, ("Candidate A".to_string(), JOB.to_string()));
 }
 
-/// go off took the auto-merge off: the job is not held before the lead asked for the merge
+/// go off took the auto-merge off: the job is not held before the lead asked for the merge. A refused enable in between
+/// changes nothing
 #[test]
 fn finish_hold_after_go_off_needs_the_question_for_the_merge() {
+    for refused in [true, false] {
+        let (r, head) = Repo::unasked_auto_merge();
+        if refused {
+            r.approve_delegated(&head);
+        }
+        r.go(&["off"]).ok();
+        r.bnt(&["inbox"]).ok();
+        if refused {
+            r.bnt(&["automerge", "enable"]).fails(5);
+            assert_eq!(r.last_automerge()["op"], "refuse");
+        }
+        let hold = || r.bnt(&["finish", "hold", "--result", "success"]);
+        let o = hold();
+        o.fails(5);
+        assert!(o.stderr.contains("post question"), "{}", o.stderr);
+        assert_eq!(r.s.state(JOB), "active");
+        r.ask_merge("whether to merge").ok();
+        hold().ok();
+        assert_eq!(r.s.state(JOB), "held");
+    }
+}
+
+/// The banto answered a declaration "hold and end" after go off took the auto-merge off: next names the question for
+/// the merge first, and finish hold once it was asked
+#[test]
+fn hold_and_end_after_go_off_asks_for_the_merge_first() {
     let (r, _) = Repo::unasked_auto_merge();
+    let d = run(
+        r.lead().args(["post", "info"]),
+        Some("Declare: demox paths src/x\n"),
+    )
+    .message_id();
     r.go(&["off"]).ok();
+    let answer = |id: i64, text: &str| {
+        run(
+            r.s.banto()
+                .env("PATH", path_with_git())
+                .args(["post", "answer", &id.to_string()]),
+            Some(text),
+        )
+        .ok();
+    };
+    answer(d, names::DECLARE_ANSWERS[1]);
     r.bnt(&["inbox"]).ok();
-    let hold = || r.bnt(&["finish", "hold", "--result", "success"]);
-    let o = hold();
-    o.fails(5);
-    assert!(o.stderr.contains(names::LAND_CMD), "{}", o.stderr);
-    assert_eq!(r.s.state(JOB), "active");
-    r.ask_merge("whether to merge").ok();
-    hold().ok();
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: declare-hold"), "{}", n.stdout);
+    assert!(n.stdout.contains("post question"), "{}", n.stdout);
+
+    answer(r.ask_merge("whether to merge").message_id(), "not now");
+    r.bnt(&["inbox"]).ok();
+    let n = lead_next(&r);
+    assert!(n.stdout.contains("finish hold"), "{}", n.stdout);
+    assert!(!n.stdout.contains("post question"), "{}", n.stdout);
+    r.bnt(&["finish", "hold", "--result", "abort"]).ok();
     assert_eq!(r.s.state(JOB), "held");
 }
