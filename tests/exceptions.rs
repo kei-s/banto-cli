@@ -315,6 +315,24 @@ fn cloud_rights() -> Vec<Case> {
     };
     let each = |v: &str| attach(&format!("  for_each = {v}"), "each.value");
     let either = |v: &str| attach("", &format!("var.x ? \"{v}\" : \"{READ_ONLY}\""));
+    let looked_up = |by: &str| {
+        let mut files = attach("", "data.aws_iam_policy.p.arn");
+        files[0].1 += &format!("data \"aws_iam_policy\" \"p\" {{\n{by}\n}}\n");
+        files
+    };
+    let looked_up_each = |name: &str| {
+        looked_up(&format!(
+            "  for_each = toset([\"{name}\"])\n  name = each.value"
+        ))
+    };
+    let wrapped = |action: &str| {
+        f(
+            RULES,
+            format!(
+                r#"{{"PolicyName": "x", "PolicyDocument": {{"Statement": [{{"Effect": "Allow", "Action": "{action}", "Resource": "*"}}]}}}}"#
+            ),
+        )
+    };
     let imported = |arn: &str| {
         let mut files = attach("", &format!("\"{arn}\""));
         files[0].1 += "import {\n  to = aws_iam_role_policy_attachment.a\n  id = \"x\"\n}\n";
@@ -421,6 +439,45 @@ fn cloud_rights() -> Vec<Case> {
             "a named policy in the first branch",
             either("arn:aws:iam::aws:policy/Small"),
             either(ADMIN_ARN),
+            &[P],
+        ),
+        c(
+            "another named policy looked up by name",
+            looked_up("  name = \"ReadOnlyAccess\""),
+            looked_up("  name = \"AdministratorAccess\""),
+            &[P],
+        ),
+        c(
+            "another named policy looked up by ARN",
+            looked_up(&format!("  arn = \"{READ_ONLY}\"")),
+            looked_up(&format!("  arn = \"{ADMIN_ARN}\"")),
+            &[P],
+        ),
+        c(
+            "another named policy looked up in for_each",
+            looked_up_each("ReadOnlyAccess"),
+            looked_up_each("AdministratorAccess"),
+            &[P],
+        ),
+        c(
+            "every action in a policy file with the rules further inside",
+            wrapped("s3:PutObject"),
+            wrapped("*"),
+            &[P],
+        ),
+        c(
+            "a new policy file with the rules further inside",
+            vec![],
+            wrapped("s3:PutObject"),
+            &[P],
+        ),
+        c(
+            "a new policy file with a list of documents",
+            vec![],
+            f(
+                RULES,
+                r#"[{"Statement": [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}]}]"#,
+            ),
             &[P],
         ),
         c(

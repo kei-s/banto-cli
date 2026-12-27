@@ -231,7 +231,7 @@ impl Side {
                 side.unreadable.push(path.clone());
             } else if is_policy_file(path) {
                 match serde_json::from_str::<Value>(text) {
-                    Ok(doc) => side.document(&doc, path, budget),
+                    Ok(doc) => side.documents(&doc, path, budget),
                     Err(_) => side.unreadable.push(path.clone()),
                 }
             } else {
@@ -339,6 +339,9 @@ impl Side {
         let mut reader = reader.clone();
         reader.each.extend(attribute(body, "for_each"));
         let has = |k| attribute(body, k).is_some();
+        let looks_up_policy = is_top
+            && block.identifier() == "data"
+            && matches!(block.labels(), [kind, ..] if kind.as_str() == "aws_iam_policy");
         if block.identifier() == "statement"
             || (block.identifier() == "content" && (has("actions") || has("not_actions")))
         {
@@ -351,6 +354,11 @@ impl Side {
             self.documents(&value, path, reader.budget);
             if a.key() == "permissions_boundary" && value != Value::Null {
                 self.bans.add(Ban::Boundary(plain(&value)), path);
+            }
+            // whoever attaches it only names the data block, so the policy counts here
+            if looks_up_policy && ["name", "arn"].contains(&a.key()) {
+                let grant = Grant::Attached(policy_name(&plain(&value)).to_string());
+                self.grants.add(grant, path);
             }
             let Some(r) = resource else { continue };
             // the address is copied
