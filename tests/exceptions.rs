@@ -326,6 +326,39 @@ fn cloud_rights() -> Vec<Case> {
         ))
     };
     let deny_who = |who: &str| deny(r#""s3:PutObject""#, &format!(r#", "Principal": {who}"#));
+    let deny_but = |what: &str, but: &str| {
+        let resource = if what == "Resource" {
+            ""
+        } else {
+            r#""Resource": "*", "#
+        };
+        f(
+            RULES,
+            format!(
+                r#"{{"Statement": [{{"Effect": "Deny", "Action": "s3:*", {resource}"Not{what}": {but}}}]}}"#
+            ),
+        )
+    };
+    let deny_block_but = |but: &str| {
+        policy(&format!(
+            "effect = \"Deny\"\nactions = [\"s3:*\"]\nnot_resources = [\"{but}\"]"
+        ))
+    };
+    let broken = |other: &str| {
+        vec![
+            (TF, "resource {{\n".to_string()),
+            ("b.tf", other.to_string()),
+        ]
+    };
+    let chain = |action: &str| {
+        let mut files = allow("[local.l12]");
+        files[0].1 += &format!("locals {{\n  l0 = \"{action}\"\n");
+        files[0].1 += &(1..13)
+            .map(|i| format!("  l{i} = local.l{}\n", i - 1))
+            .collect::<String>();
+        files[0].1 += "}\n";
+        files
+    };
     let grow: String = (1..9)
         .map(|i| format!("  l{i} = [{}]\n", format!("local.l{},", i - 1).repeat(100)))
         .collect();
@@ -474,6 +507,54 @@ fn cloud_rights() -> Vec<Case> {
             f(TF, format!("locals {{\n  l0 = \"x\"\n{grow}}}\n")),
             &[P],
         ),
+        c(
+            "a deny that leaves out more resources",
+            deny_but("Resource", r#""arn:aws:s3:::logs-1""#),
+            deny_but("Resource", r#""arn:aws:s3:::*""#),
+            &[P],
+        ),
+        c(
+            "a deny block that leaves out more resources",
+            deny_block_but("arn:aws:s3:::logs-1"),
+            deny_block_but("arn:aws:s3:::*"),
+            &[P],
+        ),
+        c(
+            "a deny that leaves out more principals",
+            deny_but("Principal", r#"{"AWS": "arn:x:user/a"}"#),
+            deny_but("Principal", r#"{"AWS": "arn:x:user/*"}"#),
+            &[P],
+        ),
+        c(
+            "a deny with ? in place of *",
+            deny(r#""s3:Put*""#, ""),
+            deny(r#""s3:Put?""#, ""),
+            &[P],
+        ),
+        c(
+            "a policy file that could not be read goes away",
+            f(RULES, "{"),
+            vec![],
+            &[P],
+        ),
+        c(
+            "a file nested too deep goes away",
+            f(TF, format!("a = {}1{}\n", "[".repeat(70), "]".repeat(70))),
+            vec![],
+            &[P],
+        ),
+        c(
+            "an unreadable file that stays as it is",
+            broken(""),
+            broken("locals {}\n"),
+            &[],
+        ),
+        c(
+            "a change behind a long chain of locals",
+            chain("s3:PutObject"),
+            chain("*"),
+            &[P],
+        ),
         c("not HCL", was(), f(TF, "resource {{\n"), &[P]),
     ]
 }
@@ -591,6 +672,11 @@ fn claude_settings() -> Vec<Case> {
     let c = |name, r, path, old: &str, new: &str, want: &[Kind]| {
         case(name, r, f(path, old), f(path, new), want)
     };
+    let guard = |matcher: &str, arg: &str| {
+        format!(
+            r#"{{"hooks": {{"PreToolUse": [{{"matcher": "{matcher}", "hooks": [{{"type": "command", "command": "bash", "args": ["{arg}"]}}]}}]}}}}"#
+        )
+    };
     let mode = |m: &str| format!(r#"{{"permissions": {{"defaultMode": "{m}"}}}}"#);
     let rule = r#"{"permissions": {"allow": ["Bash(rm *)"]}}"#;
     let ban = r#"{"permissions": {"deny": ["Bash(rm *)"]}}"#;
@@ -642,6 +728,46 @@ fn claude_settings() -> Vec<Case> {
             CLAUDE,
             &mode("acceptEdits"),
             &mode("auto"),
+            &[P],
+        ),
+        c(
+            "a hard deny list without the built-in rules",
+            HOME,
+            "settings.json",
+            "{}",
+            r#"{"autoMode": {"hard_deny": ["a"]}}"#,
+            &[P],
+        ),
+        c(
+            "a soft deny list without the built-in rules",
+            HOME,
+            "settings.json",
+            "{}",
+            r#"{"autoMode": {"soft_deny": []}}"#,
+            &[P],
+        ),
+        c(
+            "a deny list with the built-in rules",
+            HOME,
+            "settings.json",
+            "{}",
+            r#"{"autoMode": {"hard_deny": ["$defaults", "a"]}}"#,
+            &[],
+        ),
+        c(
+            "other arguments of a hook",
+            PUBLIC,
+            CLAUDE,
+            &guard("Bash", "a.sh"),
+            &guard("Bash", "b.sh"),
+            &[P],
+        ),
+        c(
+            "a wider matcher of a hook",
+            PUBLIC,
+            CLAUDE,
+            &guard("Bash", "a.sh"),
+            &guard("*", "a.sh"),
             &[P],
         ),
         c(

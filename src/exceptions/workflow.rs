@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::hcl_value::Budget;
 use super::yaml::{self, Yaml};
 use super::{Hit, Kind, MAX_FILE, Visibility};
 
@@ -49,14 +50,8 @@ struct Workflow {
     powers: BTreeSet<Power>,
 }
 
-impl Workflow {
-    /// Whether `job` had its permissions set here, so that the default is a change for it. A job that is new is
-    /// measured by the others: it is a change when all of them had theirs set.
-    fn set_permissions_of(&self, job: &str) -> bool {
-        let default = |p: &Power| matches!(p, Power::DefaultPermissions { .. });
-        self.jobs.contains(job) || !self.powers.iter().any(default)
-    }
-}
+/// The bytes that the rights of all jobs may take. The permissions at the top count again for every job.
+const MAX_RIGHTS: usize = 8 << 20;
 
 /// The triggers that run with secrets and a write token also for a change from outside.
 const STRONG_TRIGGERS: [&str; 2] = ["pull_request_target", "workflow_run"];
@@ -81,12 +76,15 @@ pub(super) fn hits(
     let old = old.unwrap_or_default();
     // what the old file could do is not known when it cannot be read: everything counts as new
     let before = read(old, visibility).unwrap_or_default();
+    let default = |p: &Power| matches!(p, Power::DefaultPermissions { .. });
+    let all_had_theirs = !before.powers.iter().any(default);
     now.powers
         .difference(&before.powers)
         .filter(|p| match p {
-            // a new file without `permissions` takes nothing away
+            // a new file without `permissions` takes nothing away. In a file that was there, the default is a change
+            // for a job that had its permissions set, and for a new job when all the others had theirs set
             Power::DefaultPermissions { job } => {
-                !old.trim().is_empty() && before.set_permissions_of(job)
+                !old.trim().is_empty() && (all_had_theirs || before.jobs.contains(job))
             }
             _ => true,
         })
@@ -118,10 +116,11 @@ fn read(text: &str, visibility: Visibility) -> Option<Workflow> {
         Some(Yaml::Null) | None => &[],
         Some(Yaml::Text(_) | Yaml::List(_)) => return None,
     };
+    let budget = Budget::new(MAX_RIGHTS);
     for (name, job) in jobs {
         let Yaml::Map(_) = job else { return None };
         let own = job.get("permissions").or_else(|| all.get("permissions"));
-        permissions(name, own, visibility, out)?;
+        permissions(name, own, visibility, &budget, out)?;
         workflow.jobs.insert(name.clone());
         if matches!(job.get("secrets"), Some(Yaml::Text(s)) if s.eq_ignore_ascii_case("inherit")) {
             out.insert(Power::AllSecrets);
@@ -147,11 +146,12 @@ fn names(on: Option<&Yaml>) -> Vec<&str> {
     }
 }
 
-/// Every value other than the known weak ones counts as a write.
+/// Every value other than the known weak ones counts as a write. None when the budget is used up.
 fn permissions(
     job: &str,
     p: Option<&Yaml>,
     visibility: Visibility,
+    budget: &Budget,
     out: &mut BTreeSet<Power>,
 ) -> Option<()> {
     let job = job.to_string();
@@ -169,6 +169,9 @@ fn permissions(
                 let undoable = visibility == Visibility::OwnPrivate
                     && (scope == "issues" || scope == "pull-requests");
                 if !weak && !undoable {
+                    if !budget.spend(job.len() + scope.len() + 64) {
+                        return None;
+                    }
                     out.insert(Power::Write {
                         job: job.clone(),
                         scope: scope.clone(),

@@ -6,10 +6,7 @@ use serde_json::Value;
 
 use super::hcl_value::{Budget, list, plain};
 
-/// Stands for the actions or the resources that a rule with `NotAction` or `NotResource` reaches.
-const ALL_BUT: &str = "* (all but the listed ones)";
-
-/// The action of a rule without a resource (a trust rule).
+/// The resource of a rule that names none (a trust rule).
 const NO_RESOURCE: &str = "-";
 
 /// Actions that read secret values, although their names start like the ones that only read.
@@ -52,17 +49,63 @@ pub(super) enum Ban {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Rule {
-    action: String,
-    resource: String,
+    action: Reach,
+    resource: Reach,
     conditional: bool,
+}
+
+/// The actions or resources that a rule is about.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// One name, or a pattern with `*` and `?`.
+    Only(String),
+    /// Everything but this list (`NotResource`).
+    AllBut(Vec<String>),
+    /// Everything but the actions in `NotAction`; each of those is a [`Grant::LeftOut`] or a [`Ban::LeftOut`].
+    Rest,
+}
+
+impl Reach {
+    /// The more a list leaves out, the less its rule reaches, so its patterns must not be compared as patterns: only
+    /// the same list is covered.
+    fn covers(&self, other: &Reach, budget: &Budget) -> bool {
+        match (self, other) {
+            (Reach::Only(all), Reach::AllBut(_) | Reach::Rest) => all == "*",
+            (Reach::Only(a), Reach::Only(b)) => fits(a, b, budget),
+            (Reach::AllBut(a), Reach::AllBut(b)) => a == b,
+            (Reach::Rest, Reach::Rest) => true,
+            (Reach::AllBut(_), Reach::Only(_) | Reach::Rest)
+            | (Reach::Rest, Reach::Only(_) | Reach::AllBut(_)) => false,
+        }
+    }
+
+    /// The bytes that a copy takes.
+    fn size(&self) -> usize {
+        match self {
+            Reach::Only(s) => s.len(),
+            Reach::AllBut(l) => l.iter().map(|s| s.len() + 24).sum(),
+            Reach::Rest => 0,
+        }
+    }
+}
+
+impl fmt::Display for Reach {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reach::Only(s) => f.write_str(s),
+            Reach::AllBut(l) => write!(f, "all but {}", l.join(", ")),
+            Reach::Rest => f.write_str("all but the listed actions"),
+        }
+    }
 }
 
 /// Who a rule is about.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Principal {
-    /// `AWS`, `Service`, …
-    pub kind: String,
-    pub id: String,
+pub(super) enum Principal {
+    /// The kind (`AWS`, `Service`, …) and the ID.
+    One(String, String),
+    /// Everyone but this list (`NotPrincipal`).
+    AllBut(Vec<String>),
 }
 
 /// The kinds under which the ID `*` means everyone.
@@ -70,33 +113,43 @@ const EVERYONE_KINDS: [&str; 2] = ["AWS", "*"];
 
 impl Principal {
     pub fn new(kind: &str, id: String) -> Principal {
-        Principal {
-            kind: kind.to_string(),
-            id,
-        }
-    }
-
-    /// Everyone but the listed ones (`NotPrincipal`).
-    pub fn all_but(ids: String) -> Principal {
-        Principal::new("everyone except", ids)
+        Principal::One(kind.to_string(), id)
     }
 
     fn covers(&self, other: &Principal, budget: &Budget) -> bool {
-        (self.id == "*" && EVERYONE_KINDS.contains(&self.kind.as_str()))
-            || (self.kind == other.kind && fits(&self.id, &other.id, budget))
+        match (self, other) {
+            (Principal::One(kind, id), _) if id == "*" && EVERYONE_KINDS.contains(&&kind[..]) => {
+                true
+            }
+            (Principal::One(kind, id), Principal::One(k, i)) => kind == k && fits(id, i, budget),
+            (Principal::AllBut(a), Principal::AllBut(b)) => a == b,
+            (Principal::One(..), Principal::AllBut(_))
+            | (Principal::AllBut(_), Principal::One(..)) => false,
+        }
+    }
+
+    /// The bytes that a copy takes.
+    fn size(&self) -> usize {
+        match self {
+            Principal::One(kind, id) => kind.len() + id.len(),
+            Principal::AllBut(l) => l.iter().map(|s| s.len() + 24).sum(),
+        }
     }
 }
 
 impl fmt::Display for Principal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.kind, self.id)
+        match self {
+            Principal::One(kind, id) => write!(f, "{kind} {id}"),
+            Principal::AllBut(l) => write!(f, "everyone but {}", l.join(", ")),
+        }
     }
 }
 
 impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.action)?;
-        if self.resource != NO_RESOURCE {
+        if !matches!(&self.resource, Reach::Only(r) if r == NO_RESOURCE) {
             write!(f, " on {}", self.resource)?;
         }
         if self.conditional {
@@ -133,8 +186,8 @@ impl Rule {
     /// Whether this rule reaches everything that `other` does.
     fn covers(&self, other: &Rule, budget: &Budget) -> bool {
         (!self.conditional || other.conditional)
-            && fits(&self.action, &other.action, budget)
-            && fits(&self.resource, &other.resource, budget)
+            && self.action.covers(&other.action, budget)
+            && self.resource.covers(&other.resource, budget)
     }
 }
 
@@ -170,7 +223,7 @@ impl Grant {
 
     /// Whether an Allow with `NotAction` gave this right.
     pub fn is_all_but(&self) -> bool {
-        matches!(self, Grant::Allow(r) if r.action == ALL_BUT)
+        matches!(self, Grant::Allow(r) if r.action == Reach::Rest)
     }
 }
 
@@ -194,9 +247,11 @@ impl Ban {
 }
 
 /// Whether the pattern (`*` any run, `?` one sign) matches the text. False once the budget is used up, so that a right
-/// that was not compared counts as new.
+/// that was not compared counts as new. `?` does not stand for a `*` in the text, and an expression that the files do
+/// not resolve (it has spaces, quotes or brackets) is no pattern.
 fn fits(pattern: &str, text: &str, budget: &Budget) -> bool {
-    if !pattern.contains(['*', '?']) {
+    let open = pattern.contains([' ', '"', '(']);
+    if open || !pattern.contains(['*', '?']) || (pattern.contains('?') && text.contains('*')) {
         return pattern.eq_ignore_ascii_case(text);
     }
     budget.spend(pattern.len() * text.len()) && crate::guard::glob(pattern, text)
@@ -257,7 +312,16 @@ impl Statement {
             Some(other) => principals.push(Principal::new("*", plain(other))),
         }
         if let Some(p) = s.get("NotPrincipal") {
-            principals.push(Principal::all_but(plain(p)));
+            let mut but = Vec::new();
+            match p {
+                Value::Object(kinds) => {
+                    for (kind, ids) in kinds {
+                        but.extend(list(Some(ids)).iter().map(|i| format!("{kind} {i}")));
+                    }
+                }
+                other => but.push(plain(other)),
+            }
+            principals.push(Principal::AllBut(but));
         }
         Ok(Statement {
             effect: s.get("Effect").map(plain).unwrap_or_default(),
@@ -277,24 +341,29 @@ impl Statement {
     pub fn rights(self, budget: &Budget) -> (Vec<Grant>, Vec<Ban>) {
         let (mut grants, mut bans) = (Vec::new(), Vec::new());
         let deny = self.effect == "Deny";
-        let mut resources = self.resources;
+        let mut resources: Vec<Reach> = self.resources.into_iter().map(Reach::Only).collect();
         if !self.not_resources.is_empty() {
-            resources.push(format!("{ALL_BUT}: {}", self.not_resources.join(", ")));
+            resources.push(Reach::AllBut(self.not_resources));
         } else if resources.is_empty() {
-            resources.push(NO_RESOURCE.to_string());
+            resources.push(Reach::Only(NO_RESOURCE.to_string()));
         }
-        let mut actions = self.actions;
+        let mut actions: Vec<Reach> = self.actions.into_iter().map(Reach::Only).collect();
         if !self.not_actions.is_empty() {
-            actions.push(ALL_BUT.to_string());
+            actions.push(Reach::Rest);
         }
         for action in &actions {
-            let trust = action.starts_with("sts:AssumeRole") && !self.principals.is_empty();
-            if !deny && (trust || only_reads(action, budget)) {
-                continue;
+            if let Reach::Only(a) = action
+                && !deny
+            {
+                let trust = a.starts_with("sts:AssumeRole") && !self.principals.is_empty();
+                if trust || only_reads(a, budget) {
+                    continue;
+                }
             }
             for resource in &resources {
                 // many actions times many resources
-                if !budget.spend(action.len() + resource.len() + 64) {
+                let size = action.size() + resource.size() + 64;
+                if !budget.spend(size) {
                     return (grants, bans);
                 }
                 let rule = Rule {
@@ -306,7 +375,7 @@ impl Statement {
                     bans.push(Ban::Deny(rule, None));
                 } else if deny {
                     for who in &self.principals {
-                        if !budget.spend(rule.action.len() + rule.resource.len() + who.id.len()) {
+                        if !budget.spend(size + who.size()) {
                             return (grants, bans);
                         }
                         bans.push(Ban::Deny(rule.clone(), Some(who.clone())));
@@ -321,7 +390,12 @@ impl Statement {
         } else {
             bans.extend(self.not_actions.into_iter().map(Ban::LeftOut));
             for who in self.principals {
-                if who.kind != "Service" {
+                let service = matches!(&who, Principal::One(kind, _) if kind == "Service");
+                if !service {
+                    // each one gets a copy of the condition
+                    if !budget.spend(self.condition.len()) {
+                        return (grants, bans);
+                    }
                     let condition = self.condition.clone();
                     grants.push(Grant::Trust { who, condition });
                 }

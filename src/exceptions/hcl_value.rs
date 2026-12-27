@@ -28,6 +28,11 @@ impl Budget {
         left.is_some()
     }
 
+    /// Gives up: the answer is not complete.
+    pub fn exhaust(&self) {
+        self.0.set(0);
+    }
+
     /// Pays for parsing `text` as HCL. The parser compares each key of an object with all the others, and each item of
     /// an object has a `=` or a `:`.
     pub fn spend_parse(&self, text: &str) -> bool {
@@ -141,11 +146,7 @@ impl Reader<'_> {
         else {
             return None;
         };
-        let source = self.names.get(&format!("{}.{name}", root.as_str()))?;
-        if depth >= MAX_REFERENCES {
-            return None;
-        }
-        let mut value = self.at(source, depth + 1);
+        let mut value = self.named(&format!("{}.{name}", root.as_str()), depth)?;
         for step in rest {
             let key = match step {
                 TraversalOperator::GetAttr(k) => k.as_str(),
@@ -157,36 +158,49 @@ impl Reader<'_> {
         Some(value)
     }
 
+    /// The value of a local or a variable (None when the folder does not say it). Past [`MAX_REFERENCES`] the budget
+    /// counts as used up, so that the caller reports it.
+    fn named(&self, name: &str, depth: usize) -> Option<Value> {
+        let source = self.names.get(name)?;
+        if depth >= MAX_REFERENCES {
+            self.budget.exhaust();
+            return Some(Value::Null);
+        }
+        Some(self.at(source, depth + 1))
+    }
+
     /// The text of an expression that stays open, with the values of the locals, variables and `for_each` it names.
     fn open(&self, e: &Expression, depth: usize) -> Value {
         let text = e.to_string();
         let mut out = text.clone();
-        if depth < MAX_REFERENCES {
-            let mut words: Vec<&str> = text
-                .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
-                .collect();
-            words.sort_unstable();
-            words.dedup();
-            for word in &words {
-                let mut parts = word.split('.');
-                let (Some(root), Some(name)) = (parts.next(), parts.next()) else {
-                    continue;
-                };
-                let name = format!("{root}.{name}");
-                if let Some(source) = self.names.get(&name) {
-                    let value = plain(&self.at(source, depth + 1));
-                    out.push_str(&format!(" where {name} = {value}"));
-                }
-            }
-            let looped = |w: &&str| {
-                let mut parts = w.split('.').skip(1);
-                parts.any(|p| p == "value" || p == "key")
+        let mut words: Vec<&str> = text
+            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        for word in &words {
+            let mut parts = word.split('.');
+            let (Some(root), Some(name)) = (parts.next(), parts.next()) else {
+                continue;
             };
-            if words.iter().any(looped) {
-                for source in &self.each {
-                    let value = plain(&self.at(source, depth + 1));
-                    out.push_str(&format!(" for each {value}"));
-                }
+            let name = format!("{root}.{name}");
+            if let Some(value) = self.named(&name, depth) {
+                out.push_str(&format!(" where {name} = {}", plain(&value)));
+            }
+        }
+        let looped = |w: &&str| {
+            let mut parts = w.split('.').skip(1);
+            parts.any(|p| p == "value" || p == "key")
+        };
+        if words.iter().any(looped) {
+            for (i, source) in self.each.iter().enumerate() {
+                // a `for_each` can only name the ones around it
+                let around = Reader {
+                    each: self.each[..i].to_vec(),
+                    ..self.clone()
+                };
+                let value = plain(&around.at(source, depth));
+                out.push_str(&format!(" for each {value}"));
             }
         }
         self.text(out)

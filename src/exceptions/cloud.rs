@@ -134,9 +134,9 @@ pub(super) fn hits(old: &Files, new: &Files) -> Vec<Hit> {
         .collect();
     a.grant_attached(&BTreeSet::new());
     b.grant_attached(&imports);
-    let mut out: Vec<Hit> = b
-        .unreadable
-        .iter()
+    let unreadable: BTreeSet<&String> = a.unreadable.iter().chain(&b.unreadable).collect();
+    let mut out: Vec<Hit> = unreadable
+        .into_iter()
         // a file that was there before, just as it is, is not part of the change
         .filter(|p| old.get(*p) != new.get(*p))
         .map(|p| Hit::cannot_read(p))
@@ -353,6 +353,8 @@ impl Side {
                 self.bans.add(Ban::Boundary(plain(&value)), path);
             }
             let Some(r) = resource else { continue };
+            // the address is copied
+            reader.budget.spend(r.len());
             if let Some(flag) = flag(r, a.key(), &value) {
                 self.flags.add((flag, r.to_string()), path);
                 locked |= flag == Flag::Lock;
@@ -366,6 +368,9 @@ impl Side {
             }
             if is_top && ATTACHES.contains(&a.key()) {
                 for p in list(Some(&value)) {
+                    if !reader.budget.spend(r.len() + path.len()) {
+                        break;
+                    }
                     let grant = Grant::Attached(policy_name(&p).to_string());
                     self.attached.push((r.to_string(), grant, path.to_string()));
                 }
@@ -498,6 +503,7 @@ fn statement<'a>(body: &'a Body, reader: &Reader<'a>) -> Statement {
     let get = |b: &Body, key| attribute(b, key).map(|e| reader.value(e));
     let all = |key| list(get(body, key).as_ref());
     let mut principals = Vec::new();
+    let mut left_out = Vec::new();
     let mut conditions = Vec::new();
     let mut part = |kind: &str, body: &Body, reader: &Reader| {
         let get = |key| attribute(body, key).map(|e| reader.value(e));
@@ -507,7 +513,10 @@ fn statement<'a>(body: &'a Body, reader: &Reader<'a>) -> Statement {
                 let kind = get("type").as_ref().map(plain).unwrap_or_default();
                 principals.extend(ids.into_iter().map(|i| Principal::new(&kind, i)));
             }
-            "not_principals" => principals.push(Principal::all_but(ids.join(", "))),
+            "not_principals" => {
+                let kind = get("type").as_ref().map(plain).unwrap_or_default();
+                left_out.extend(ids.iter().map(|i| format!("{kind} {i}")));
+            }
             "condition" => conditions.extend(
                 body.attributes()
                     .map(|a| format!("{} {}", a.key(), plain(&reader.value(a.expr())))),
@@ -527,6 +536,9 @@ fn statement<'a>(body: &'a Body, reader: &Reader<'a>) -> Statement {
             }
             (kind, _) => part(kind, b.body(), reader),
         }
+    }
+    if !left_out.is_empty() {
+        principals.push(Principal::AllBut(left_out));
     }
     let effect = get(body, "effect").as_ref().map(plain);
     Statement {

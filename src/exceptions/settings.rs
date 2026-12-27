@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::hcl_value::Budget;
 use super::{Hit, Kind, MAX_FILE, SettingsScope};
 
 const FILES: [&str; 2] = ["settings.json", "settings.local.json"];
@@ -12,6 +13,9 @@ const FILES: [&str; 2] = ["settings.json", "settings.local.json"];
 /// The hooks that can answer "allow" in place of a person. In a repository only these count: another hook runs a
 /// command that the agent can run itself.
 const DECIDING_HOOKS: [&str; 2] = ["PreToolUse", "PermissionRequest"];
+
+/// The bytes that the hooks may take, each with the settings of its group.
+const MAX_HOOKS: usize = 8 << 20;
 
 /// The entry of an auto mode list that stands for the built-in ones.
 const DEFAULTS: &str = "$defaults";
@@ -42,14 +46,18 @@ struct Permissions {
 struct AutoMode {
     allow: Vec<String>,
     environment: Vec<String>,
-    hard_deny: Vec<String>,
-    soft_deny: Vec<String>,
+    /// None: the built-in rules. A list replaces them, unless it names them ([`DEFAULTS`]).
+    hard_deny: Option<Vec<String>>,
+    soft_deny: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct HookGroup {
     #[serde(default)]
     hooks: Vec<Value>,
+    /// The matcher, and what else decides when the hooks run.
+    #[serde(flatten)]
+    when: BTreeMap<String, Value>,
 }
 
 /// How much runs without a question, from the strictest to the loosest.
@@ -87,7 +95,9 @@ pub(super) fn hits(
         return vec![Hit::cannot_read(path)];
     };
     let mut why: Vec<String> = Vec::new();
-    let (before, after) = (allowed(&a, scope), allowed(&b, scope));
+    let (Some(before), Some(after)) = (allowed(&a, scope), allowed(&b, scope)) else {
+        return vec![Hit::cannot_read(path)];
+    };
     why.extend(after.difference(&before).map(|x| format!("adds {x}")));
     let (before, after) = (stopped(&a), stopped(&b));
     why.extend(before.difference(&after).map(|x| format!("removes {x}")));
@@ -108,7 +118,8 @@ fn parse(text: Option<&str>) -> Option<Settings> {
     }
 }
 
-fn allowed(s: &Settings, scope: SettingsScope) -> BTreeSet<String> {
+/// None when the hooks take too much.
+fn allowed(s: &Settings, scope: SettingsScope) -> Option<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     let mut add = |what: &str, list: &[String]| {
         let own = list.iter().filter(|x| *x != DEFAULTS);
@@ -127,19 +138,24 @@ fn allowed(s: &Settings, scope: SettingsScope) -> BTreeSet<String> {
             out.insert(format!("the plugin {name}"));
         }
     }
+    let budget = Budget::new(MAX_HOOKS);
     for (event, groups) in &s.hooks {
         if scope == SettingsScope::Repository && !DECIDING_HOOKS.contains(&event.as_str()) {
             continue;
         }
-        for hook in groups.iter().flat_map(|g| &g.hooks) {
-            let what = ["command", "url", "prompt"]
-                .iter()
-                .find_map(|k| hook.get(k)?.as_str())
-                .map_or_else(|| hook.to_string(), str::to_string);
-            out.insert(format!("the {event} hook {what}"));
+        for group in groups {
+            let when = serde_json::json!(group.when).to_string();
+            for hook in &group.hooks {
+                // the whole entry: any change makes it another hook
+                let what = hook.to_string();
+                if !budget.spend(event.len() + what.len() + when.len()) {
+                    return None;
+                }
+                out.insert(format!("the {event} hook {what} for {when}"));
+            }
         }
     }
-    out
+    Some(out)
 }
 
 fn stopped(s: &Settings) -> BTreeSet<String> {
@@ -149,7 +165,9 @@ fn stopped(s: &Settings) -> BTreeSet<String> {
     };
     add("the deny rule", &s.permissions.deny);
     add("the ask rule", &s.permissions.ask);
-    add("the auto mode hard deny", &s.auto_mode.hard_deny);
-    add("the auto mode soft deny", &s.auto_mode.soft_deny);
+    let built_in = [DEFAULTS.to_string()];
+    let list = |l: &Option<Vec<String>>| l.as_deref().unwrap_or(&built_in).to_vec();
+    add("the auto mode hard deny", &list(&s.auto_mode.hard_deny));
+    add("the auto mode soft deny", &list(&s.auto_mode.soft_deny));
     out
 }
