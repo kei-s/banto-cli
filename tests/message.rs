@@ -1078,7 +1078,7 @@ fn ui_is_refused_for_other_writes_and_inbox() {
         o.fails(3);
         assert!(
             o.stderr.contains(
-                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, bnt perm answer, pause, resume, bnt reopen <job> (a lead that does not run) and bnt backlog keep, drop, hold and unhold"
+                "the ui role can run only bnt post answer (without --approve and --wait-ok), bnt ask answer, bnt perm answer, pause, resume, bnt go off, bnt reopen <job> (a lead that does not run) and bnt backlog keep, drop, hold and unhold"
             ),
             "{args:?}: {}",
             o.stderr
@@ -2767,4 +2767,93 @@ fn via_refusal_fix_follows_ledger_channel() {
         "{}",
         o.stderr
     );
+}
+
+// ---------------------------------------------------------------- questions while other-decisions is not asked
+
+const NO_OTHER_ASK: &str = "schema = 1\n[ask]\nremove = [\"other-decisions\"]\n";
+
+fn post_why(s: &Sandbox, why: &str, body: &str) -> Out {
+    run(
+        s.lead().args(["post", "question", "--why", why]),
+        Some(body),
+    )
+}
+
+/// A question or final that asks for no approval that is needed is not posted, and next does not wait for an answer. The
+/// same question passes while other-decisions is asked
+#[test]
+fn a_question_that_needs_nobody_is_refused() {
+    let s = Sandbox::seeded();
+    s.write_config(NO_OTHER_ASK);
+    let next = || run(s.lead().arg("next"), None);
+    let before = next();
+    before.ok();
+    let o = post_lead(&s, "question", &decisions_body(1, false));
+    o.fails(5);
+    assert!(o.stderr.contains("post info --decided"), "{}", o.stderr);
+    // an approval that is not on the list does not count
+    let list = "schema = 1\n[ask]\nremove = [\"other-decisions\", \"billing\"]\n";
+    s.write_config(list);
+    post_lead(&s, "question", &asking_body("billing", false)).fails(5);
+    let o = post_lead(&s, "final", &decisions_body(1, true));
+    o.fails(5);
+    assert!(o.stderr.contains("finish done"), "{}", o.stderr);
+    assert_eq!(s.message_count(), 0);
+    assert_eq!(s.state(JOB), "active");
+    assert_eq!(next().stdout, before.stdout);
+
+    s.write_config("");
+    post_lead(&s, "question", &decisions_body(1, false)).ok();
+}
+
+/// A question or final that asks for an approval on the list passes without --why
+#[test]
+fn a_question_for_a_needed_approval_passes() {
+    let s = Sandbox::seeded();
+    s.write_config(NO_OTHER_ASK);
+    for kind in ["merge", "install", "billing"] {
+        post_lead(&s, "question", &asking_body(kind, false)).ok();
+    }
+    post_lead(&s, "final", &asking_body("merge", true)).ok();
+}
+
+/// --why start passes once in a job, and not after a worker started. An unknown word is a usage error
+#[test]
+fn why_start_passes_once_and_only_before_the_first_worker() {
+    let s = Sandbox::seeded();
+    s.write_config(NO_OTHER_ASK);
+    post_why(&s, "later", &decisions_body(1, false)).fails(2);
+    assert_eq!(s.message_count(), 0);
+    post_why(&s, "start", &decisions_body(1, false)).ok();
+    post_why(&s, "start", &decisions_body(2, false)).fails(5);
+    assert_eq!(s.message_count(), 1);
+
+    let s = Sandbox::seeded();
+    s.write_config(NO_OTHER_ASK);
+    s.db()
+        .execute(
+            "INSERT INTO tasks(job, task, verify, review, worker) VALUES (?1, 't1', 'true', 0, 'w-t1')",
+            [JOB],
+        )
+        .unwrap();
+    post_why(&s, "start", &decisions_body(1, false)).fails(5);
+    assert_eq!(s.message_count(), 0);
+}
+
+/// The inbox of the banto tells who settles a question with --why
+#[test]
+fn the_inbox_tells_who_settles_a_question() {
+    for (why, user) in [("hand", true), ("start", true), ("banto", false)] {
+        let s = Sandbox::seeded();
+        s.write_config(NO_OTHER_ASK);
+        post_why(&s, why, &decisions_body(1, false)).ok();
+        let o = banto_inbox(&s);
+        let line = o
+            .stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("Why {why}: ")))
+            .unwrap_or_else(|| panic!("{}", o.stdout));
+        assert_eq!(line.contains("ask the user"), user, "{line}");
+    }
 }

@@ -267,14 +267,15 @@ The only source of these words is `src/error.rs` `Reason`. In `post answer --jso
 | `perm-scope` | 5 | `perm answer` | the prompt cannot be answered for that `--scope` |
 | `perm-unseen` | 15 | `perm answer --allow` | the input is over 64 KB or its text is missing, so it cannot have been read; deny works |
 | `ask-open` | 7 | `ask --ref` | the same message already has an open question with different content |
-| `no-approval-path` | 15 | `post answer --approve` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask the user (the fix follows `[ask] channel`: the ledger ask or the ask tool) |
-| `outside-delegation` | 15 | `post answer --approve … --via delegated` | outside the delegation (`[[delegate]]` keys, the decision's approval, after a conflict, no repo, unreadable diff, approval-core paths) |
+| `no-approval-path` | 15 | `post answer --approve`, `go on` | no approval route: no button answer naming the job after the message, or the `--said` words are not the user's words or do not name the job. Ask the user (the fix follows `[ask] channel`: the ledger ask or the ask tool) |
+| `outside-delegation` | 15 | `post answer --approve … --via delegated` | outside the delegation (`[[delegate]]` keys, the decision's approval, after a conflict, while the user is asked about everything (`bnt go off`), no repo, unreadable diff, approval-core paths) |
 | `ui-grant` | 15 | `post answer` (role ui) | `--approve` or `--wait-ok` given; only the banto gives them |
-| `ui-from-agent` | 3 | every write of the role ui (`post answer`, `ask answer`, `perm answer`, `pause`, `resume`, `reopen`, `backlog keep`, `drop`, `hold`, `unhold`) | the call comes from below an agent the ledger knows, or bnt cannot read the processes above the call; nothing was written. Reads are not checked |
+| `ui-from-agent` | 3 | every write of the role ui (`post answer`, `ask answer`, `perm answer`, `pause`, `resume`, `go off`, `reopen`, `backlog keep`, `drop`, `hold`, `unhold`) | the call comes from below an agent the ledger knows, or bnt cannot read the processes above the call; nothing was written. Reads are not checked |
 | `wait-choice` | 5 | `post answer` | the banto answered a final without `--wait-ok` or `--no-wait`, or gave both (any answer); nothing posted |
 | `sync-conflict` | 13 | `bnt sync` | merging the base into the integration branch conflicted; the merge was aborted and nothing was pushed |
 | `merge-conflict` | 13 | `bnt merge <task>` | merging the task into the integration branch conflicted; the merge was aborted |
 | `readers` | 16 | `bnt automerge enable`, `bnt sync`, `bnt merge --to-base` | a reader of the JSON version (`contract_readers` of the config) does not read the new version, or its file cannot be read; nothing was merged, auto-merge is off and the merge approval stays valid |
+| `open-question` | 5 | `bnt automerge enable`, `bnt sync`, `bnt merge --to-base` | a question of the job is open and no approval of the user carries the merge; nothing was merged and auto-merge is off. It goes on after the answer or `bnt withdraw` |
 | `no-job` | 2 | any command that takes a job (`reopen --json` for the UI) | no job has that name, or no open job has that short name |
 | `lead-alive` | 4 | `reopen` | the lead's agent runs (its terminal is live and its SDK conversation has not ended); nothing changed |
 | `lead-unknown` | 13 | `reopen` | hc does not answer, so bnt cannot tell whether the lead runs; nothing changed |
@@ -298,7 +299,7 @@ The other exception is `show a<N>` (a ledger question): it reads only but exits 
 
 ## `bnt land` stop words
 
-`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is the module land_why in src/names.rs.
+`bnt land` exits `17` (`Stopped`) with one line `Stopped: <why>`. The only source of the words is the module land_why in src/names.rs. When the merge needs no approval, "after the approval" means after the integration verify and the PR.
 
 | why | where | meaning |
 |---|---|---|

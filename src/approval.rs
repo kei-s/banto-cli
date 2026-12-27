@@ -98,16 +98,27 @@ impl Approval {
     }
 
     /// Whether `automerge enable` refused this approval because the head had changed, or because it is delegated and the
-    /// change hits an exception (events `automerge` op=refuse why=head-changed or [`crate::mergeask::WHY`]). A refused
+    /// change hits an exception or the user is asked about everything (events `automerge` op=refuse why=head-changed,
+    /// [`crate::mergeask::WHY`] or [`crate::askall::WHY`]). A refused
     /// approval does not move the job to the approved phase (the final is asked again).
     pub fn refused(&self, conn: &Connection, job: &str) -> Res<bool> {
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op')='refuse'
-               AND json_extract(data, '$.why') IN ('head-changed', 'exception') AND json_extract(data, '$.approve')=?3)",
+               AND json_extract(data, '$.why') IN ('head-changed', 'exception', 'ask-all') AND json_extract(data, '$.approve')=?3)",
             params![job, EV_AUTOMERGE, self.id],
             |r| r.get::<_, i64>(0),
         )? != 0)
     }
+}
+
+/// Whether the ledger knows that PR `pr` was merged ([`note_merged`], or the merge of the serial path).
+pub fn known_merged(conn: &Connection, job: &str, pr: u64) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op') IN (?3, 'merge')
+           AND json_extract(data, '$.pr')=?4)",
+        params![job, EV_AUTOMERGE, OP_MERGED, i64::try_from(pr).ok()],
+        |r| r.get(0),
+    )?)
 }
 
 /// The last head pushed by `bnt pr create` or `bnt sync` (events `pr`) at or before time `at` (ms), or None.
@@ -160,6 +171,11 @@ pub fn not_asked<'a>(pts: &[Decision], kinds: &[&'a str]) -> Vec<&'a str> {
 
 /// The op of the events `automerge` that keeps the merge commit of a PR GitHub merged ([`note_merged`]).
 const OP_MERGED: &str = "merged";
+
+/// Whether the data of an event `automerge` says that its PR was merged (the same ops as [`known_merged`]).
+pub fn merged_op(data: &Value) -> bool {
+    matches!(data["op"].as_str(), Some(OP_MERGED | "merge"))
+}
 
 /// Keeps in the ledger the commit GitHub made on the base when it merged PR `pr` (`merge`; with a merge commit, a squash
 /// or a rebase alike) and the PR head it merged (`head`), once per merge commit. `bnt next` writes it where it reads the

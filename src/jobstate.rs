@@ -129,8 +129,9 @@ pub enum JobEvent {
     WithdrawFinal,
     /// `bnt finish wait` (T5)
     FinishWait { wait_ok: bool, unread: bool },
-    /// step (1) of `bnt finish done|hold` (T7)
-    FinishBegin { unread: bool },
+    /// step (1) of `bnt finish done|hold` (T7). `unfinished`: the finish would leave work that nobody ends
+    /// ([`crate::flow::Unfinished`])
+    FinishBegin { unread: bool, unfinished: bool },
     /// step (3) of finish (T8): the unread messages counted again
     FinishClose {
         end: End,
@@ -180,6 +181,8 @@ pub enum Refusal {
     Closed,
     /// The lead has unread messages (exit 5)
     Unread,
+    /// The finish would leave work that nobody ends (exit 5)
+    Unfinished,
     /// No permission to wait (exit 5)
     NoWaitOk,
     /// reopen: the lead's terminal is live (exit 4)
@@ -260,8 +263,10 @@ pub fn next(from: Option<JobState>, ev: JobEvent) -> Result<Transition, Refusal>
             Waiting => Err(Refusal::Already(s)),
             Starting | AwaitingFinal | Closing | Held | Done => Err(Refusal::NoRule(s)),
         },
-        JobEvent::FinishBegin { unread } => match s {
+        JobEvent::FinishBegin { unread, unfinished } => match s {
             Active | AwaitingFinal | Waiting if unread => Err(Refusal::Unread),
+            // closing too: the finish run again may have another result
+            Active | AwaitingFinal | Waiting | Closing if unfinished => Err(Refusal::Unfinished),
             Active | AwaitingFinal | Waiting => Ok(to(s, Closing, Rule::T7)),
             Closing | Held | Done => Err(Refusal::Already(s)),
             Starting => Err(Refusal::NoRule(s)),
@@ -323,6 +328,7 @@ mod tests {
             Err(Refusal::Already(_)) => "!already".into(),
             Err(Refusal::Closed) => "!closed".into(),
             Err(Refusal::Unread) => "!unread".into(),
+            Err(Refusal::Unfinished) => "!unfinished".into(),
             Err(Refusal::NoWaitOk) => "!no-wait-ok".into(),
             Err(Refusal::Live) => "!live".into(),
             Err(Refusal::LiveUnknown) => "!live?".into(),
@@ -361,8 +367,10 @@ mod tests {
             (E::FinishWait { wait_ok: true, unread: true },        ["!no-job",         "!no",              "!unread",          "!no",              "!already",         "!no",                      "!no",                       "!no"]),
             (E::FinishWait { wait_ok: false, unread: false },      ["!no-job",         "!no",              "!no-wait-ok",      "!no",              "!already",         "!no",                      "!no",                       "!no"]),
             (E::FinishWait { wait_ok: false, unread: true },       ["!no-job",         "!no",              "!no-wait-ok",      "!no",              "!already",         "!no",                      "!no",                       "!no"]),
-            (E::FinishBegin { unread: false },                     ["!no-job",         "!no",              "closing/T7",       "closing/T7",       "closing/T7",       "!already",                 "!already",                  "!already"]),
-            (E::FinishBegin { unread: true },                      ["!no-job",         "!no",              "!unread",          "!unread",          "!unread",          "!already",                 "!already",                  "!already"]),
+            (E::FinishBegin { unread: false, unfinished: false },  ["!no-job",         "!no",              "closing/T7",       "closing/T7",       "closing/T7",       "!already",                 "!already",                  "!already"]),
+            (E::FinishBegin { unread: true, unfinished: false },   ["!no-job",         "!no",              "!unread",          "!unread",          "!unread",          "!already",                 "!already",                  "!already"]),
+            (E::FinishBegin { unread: false, unfinished: true },   ["!no-job",         "!no",              "!unfinished",      "!unfinished",      "!unfinished",      "!unfinished",              "!already",                  "!already"]),
+            (E::FinishBegin { unread: true, unfinished: true },    ["!no-job",         "!no",              "!unread",          "!unread",          "!unread",          "!unfinished",              "!already",                  "!already"]),
             (E::FinishClose { end: End::Done, result: ok, unread: false }, ["!no-job", "!no",              "!no",              "!no",              "!no",              "done/T8/close success",    "!no",                       "!no"]),
             (E::FinishClose { end: End::Hold, result: ok, unread: false }, ["!no-job", "!no",              "!no",              "!no",              "!no",              "held/T8/close success",    "!no",                       "!no"]),
             (E::FinishClose { end: End::Done, result: ok, unread: true },  ["!no-job", "!no",              "!no",              "!no",              "!no",              "!unread",                  "!no",                       "!no"]),

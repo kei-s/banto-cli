@@ -1,6 +1,7 @@
 //! The entry of the subcommands. The first line of stdout is the result and the last is `Next: …`; on a nonzero exit,
 //! stderr has one `Fix:` line.
 
+use crate::askall::Asks;
 use crate::config::{self, Config};
 use crate::context;
 use crate::deliver;
@@ -50,11 +51,11 @@ Commands:
   version [--json]                    show the version (with the short git hash)
   whoami                              this terminal's role and job
   next [--full]                       the next step (from the caller's role and the ledger. --full also shows the standard lines: default, always-ask, details)
-  post question|info|final            lead → banto (body on stdin)
+  post question|info|final            lead → banto (body on stdin; question --why hand|start|banto)
   post info --wake                    urgent info (a plain info does not wake the banto; it is bundled into one line in the next inbox)
   post info --declare|--decided       a declaration info (wakes the banto) / a decided info (--defer to read later). The mark goes in the ledger; the first line is the title
   post answer <ID> [--choice 1=2,…] [--approve {ap}[,…] [--via text --said '<words>'|delegated]] [--wait-ok|--no-wait] [--json]
-                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, perm answer, pause, resume, reopen a lost lead
+                                      banto → lead. The {role}={ui} screen may only post an answer without --approve and --wait-ok, ask answer, perm answer, pause, resume, go off, reopen a lost lead
                                       and backlog keep, drop, hold and unhold
                                       An answer to a final needs --wait-ok (the lead may wait once) or --no-wait (it may not); without one, or with both, exit 5 (reason wait-choice. The screen needs neither)
                                       bnt decides the approval route by checking the ledger (you need not write --via). button: after the message was
@@ -115,6 +116,14 @@ Commands:
                                       For stray terminals, cleanup --stray)
   pause [--reason R]                  pause new starts (refuses only start, with exit 12. Running jobs go on. banto, ui)
   resume                              lift the pause (banto, ui)
+  go off [--job <job>] [--reason R]   ask the user about every item of the always-ask list again, whatever the config removes, for all jobs or one,
+                                      and turn off the auto-merges that no approval of the user covers (banto, ui, a lead for its own job)
+  go on [--job <job>] --said '<words>'
+                                      end it (banto. --said is a copy of words the user typed after the off, and names the job with --job;
+                                      otherwise exit 15)
+  go                                  show whether everything is asked about, for which jobs and since when
+  digest                              the last digest again, whole, with the same numbers (read-only): what was merged and chosen without
+                                      asking the user. The banto gets one with the user's first message of a day
   finish done|hold|wait [--result success|failure|abort]
                                       close the job or go to standby (lead. The body for the banto is on stdin.
                                       Standby only once, after a start, request or answer with --wait-ok)
@@ -271,6 +280,8 @@ pub enum Cmd {
     Close,
     Pause,
     Resume,
+    Go,
+    Digest,
     Finish,
     Task,
     Note,
@@ -332,6 +343,8 @@ const CMD_WORDS: &[(&str, Cmd)] = &[
     (names::CLOSE_CMD, Cmd::Close),
     ("pause", Cmd::Pause),
     ("resume", Cmd::Resume),
+    ("go", Cmd::Go),
+    ("digest", Cmd::Digest),
     ("finish", Cmd::Finish),
     ("task", Cmd::Task),
     ("note", Cmd::Note),
@@ -519,6 +532,8 @@ fn run(cmd: Cmd, word: &str, rest: &[String], env: &Env) -> Res<()> {
         Cmd::Close => cmd_close(rest, env),
         Cmd::Pause => crate::pause::cmd_pause(rest, env),
         Cmd::Resume => crate::pause::cmd_resume(rest, env),
+        Cmd::Go => crate::askall::cmd_go(rest, env),
+        Cmd::Digest => crate::digest::cmd_digest(rest, env),
         Cmd::Finish => cmd_finish(rest, env),
         Cmd::Task => cmd_task(rest, env),
         Cmd::Note => cmd_note(rest, env),
@@ -591,18 +606,18 @@ impl<'a> HelpTopic<'a> {
 fn cmd_help(rest: &[String], env: &Env) -> Res<()> {
     match HelpTopic::parse(rest)? {
         HelpTopic::All => print!("{}", help()),
-        HelpTopic::AskRules { json: false } => print!(
-            "{}",
-            config::help_ask_rules(&Config::load(env), env.banto("ROLE"))
-        ),
-        // the JSON topics open no ledger (read-only, for any role); the head's schema is this version's
-        HelpTopic::AskRules { json: true } => {
-            let mut m = crate::jsonout::head_without_ledger();
-            m.extend(config::ask_rules_json(
-                &Config::load(env),
-                env.banto("ROLE"),
-            ));
-            println!("{}", serde_json::Value::Object(m));
+        HelpTopic::AskRules { json } => {
+            let cfg = Config::load(env);
+            let asks = Asks::open(env, &cfg, env.banto("JOB"));
+            let role = env.banto("ROLE");
+            if json {
+                // read-only, for any role, also without a ledger; the head's schema is this version's
+                let mut m = crate::jsonout::head_without_ledger();
+                m.extend(config::ask_rules_json(&cfg, &asks, role));
+                println!("{}", serde_json::Value::Object(m));
+            } else {
+                print!("{}", config::help_ask_rules(&cfg, &asks, role));
+            }
         }
         HelpTopic::Config { json: false } => print!("{}", crate::configview::template()),
         // the UI reads the user language from here

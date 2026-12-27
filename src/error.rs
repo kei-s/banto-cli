@@ -188,6 +188,8 @@ pub enum Reason {
     /// `bnt automerge enable`, `bnt sync`, `bnt merge --to-base`: a reader of the JSON version does not read the new
     /// version, so the merge waits (exit 16)
     Readers,
+    /// The same commands: a question of the job waits for its answer, and no approval carries the merge (exit 5)
+    OpenQuestion,
     /// `post answer --approve`: no approval route was found (no button answer naming the job, or the `--said` words are
     /// not the user's words or do not name the job). exit 15
     NoApprovalPath,
@@ -265,6 +267,7 @@ impl Reason {
             Reason::SyncConflict => "sync-conflict",
             Reason::MergeConflict => "merge-conflict",
             Reason::Readers => "readers",
+            Reason::OpenQuestion => "open-question",
             Reason::NoApprovalPath => "no-approval-path",
             Reason::OutsideDelegation => "outside-delegation",
             Reason::UiGrant => "ui-grant",

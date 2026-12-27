@@ -435,7 +435,7 @@ impl Repo {
 
     /// Runs sync, and `c` while its first (failing) enable is under way
     fn sync_with(&self, c: &mut Command) -> Out {
-        self.while_enable_fails(self.lead().args(["sync"]), || {
+        self.during_enable(self.lead().args(["sync"]), || {
             run(c, None).ok();
         })
     }
@@ -533,6 +533,17 @@ fn sync_without_merge_ask_writes_the_approved_head_as_from() {
         let ev = r.last_automerge();
         assert_eq!(ev["op"], "carry", "sync {n}: {ev}");
         assert_eq!(ev["from"], approved.as_str(), "sync {n}: {ev}");
+        // turning it on again went on without the approval: a go at the pushed head
+        let (seq, head): (i64, String) =
+            r.s.db()
+                .query_row(
+                    "SELECT seq, json_extract(data, '$.head') FROM events WHERE job=?1 AND ev='go' ORDER BY seq DESC LIMIT 1",
+                    [JOB],
+                    |x| Ok((x.get(0)?, x.get(1)?)),
+                )
+                .unwrap();
+        assert_eq!(ev["go"], seq, "sync {n}: {ev}");
+        assert_eq!(ev["head"], head.as_str(), "sync {n}: {ev}");
     }
 }
 
@@ -1407,7 +1418,7 @@ fn enable_does_not_try_again_after_the_delegation_ended() {
     let (_, head) = r.resolved_by_worker_with("1\nbase\nmine\n", true);
     r.clear_calls();
     r.gh_file("merge-auto-fail", &format!("{BASE_MODIFIED}\n"));
-    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
         r.s.write_config("");
     });
     o.fails(5);
@@ -1442,7 +1453,7 @@ impl Repo {
 fn sync_does_not_try_again_after_the_delegation_ended() {
     let r = Repo::new();
     let approval = r.delegated_behind_with_enable_error();
-    let o = r.while_enable_fails(r.lead().args(["sync"]), || {
+    let o = r.during_enable(r.lead().args(["sync"]), || {
         r.s.write_config("");
     });
     o.ok();
@@ -1901,4 +1912,140 @@ fn sync_returned_hint_is_wait_integration_and_waits() {
         "{}",
         o.stdout
     );
+}
+
+/// The user says to ask about everything while sync turns auto-merge on again at the pushed head: without an approval of
+/// the user it goes off again, and with one it stays on, whether or not the config asks
+#[test]
+fn go_off_while_sync_turns_auto_merge_on_again() {
+    for (approved, asked) in [(false, false), (true, true), (true, false)] {
+        let r = Repo::new();
+        r.automerge_on();
+        r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+        if !approved {
+            r.s.db()
+                .execute(
+                    "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
+                    [JOB],
+                )
+                .unwrap();
+        }
+        if asked {
+            r.s.write_config("");
+        }
+        r.advance_base("b.txt", "base\n");
+        r.clear_calls();
+        let o = r.during_enable(r.lead().args(["sync"]), || {
+            let mut c = r.s.banto();
+            c.env("PATH", path_with_git())
+                .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+                .args(["go", "off"]);
+            run(&mut c, None).ok();
+        });
+        o.ok();
+        let head = r.int_head();
+        assert_eq!(r.enables(&head), 1);
+        if approved {
+            assert_eq!(r.pr_head(), Some(head));
+        } else {
+            assert_eq!(r.pr_head(), None);
+            assert!(o.stdout.contains("turned off again"), "{}", o.stdout);
+            let ev = r.last_automerge();
+            assert_eq!(ev["why"], "ask-all", "{ev}");
+            let last = r
+                .gh_calls()
+                .into_iter()
+                .rfind(|c| c.starts_with("pr merge"));
+            assert_eq!(last.as_deref(), Some("pr merge 7 --disable-auto"));
+        }
+    }
+}
+
+/// The same, but GitHub merged the PR before sync could turn auto-merge off again: the next digest of the banto has it
+#[test]
+fn digest_lists_a_sync_that_go_off_came_too_late_for() {
+    let r = Repo::new();
+    r.automerge_on();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+    r.s.db()
+        .execute(
+            "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
+            [JOB],
+        )
+        .unwrap();
+    r.advance_base("b.txt", "base\n");
+    let o = r.during_enable(r.lead().args(["sync"]), || {
+        let mut c = r.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("GH_BIN"), r.s.dir.join("fake-gh"))
+            .args(["go", "off"]);
+        run(&mut c, None).ok();
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","headRefOid":"{}","mergeCommit":{{"oid":"{}"}}}}"#,
+                r.int_head(),
+                "c".repeat(40)
+            ),
+        );
+    });
+    assert!(
+        o.stdout.contains("MERGED") || o.stderr.contains("MERGED"),
+        "{}\n{}",
+        o.stdout,
+        o.stderr
+    );
+    run(r.lead().arg("next"), None).ok();
+    let prompt = serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "UserPromptSubmit", "prompt": "good morning"});
+    let o = run(
+        r.s.banto().args(["hook", "user-prompt"]),
+        Some(&prompt.to_string()),
+    );
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("1. ") && l.ends_with("https://github.com/o/r/pull/7")),
+        "{text}"
+    );
+}
+
+/// A question that came while auto-merge was on holds the turning on again without an approval: sync pushes, leaves
+/// auto-merge off and names the question. After the answer it goes on
+#[test]
+fn sync_leaves_auto_merge_off_while_a_question_is_open() {
+    let r = Repo::new();
+    r.merged_task("t1", "t1.txt", "x\n");
+    r.pr_create();
+    r.gh_ready();
+    r.pr_json(&r.int_head());
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\", \"other-decisions\"]\n");
+    r.bnt(&["verify", "--integration"]).ok();
+    r.bnt(&["automerge", "enable"]).ok();
+    let q = run(
+        r.lead().args(["post", "question", "--why", "banto"]),
+        Some(&decisions_body(1, false)),
+    )
+    .message_id();
+    r.advance_base("b.txt", "base\n");
+    r.clear_calls();
+    let o = r.bnt(&["sync"]);
+    o.fails(5);
+    assert!(o.stderr.contains(&format!("question {q}")), "{}", o.stderr);
+    let head = r.int_head();
+    assert_eq!(r.remote_int().as_deref(), Some(head.as_str()));
+    assert_eq!((r.enables(&head), r.pr_head()), (0, None));
+
+    run(
+        r.s.banto()
+            .env("PATH", path_with_git())
+            .args(["post", "answer", &q.to_string()]),
+        Some("go ahead"),
+    )
+    .ok();
+    r.pr_json(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
 }

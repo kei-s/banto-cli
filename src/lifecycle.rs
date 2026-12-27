@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::context::{self, Ctx, JobTerm, Role};
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
+use crate::flow::Unfinished;
 use crate::hc;
 use crate::jobstate::{self, Columns, End, JobEvent, Refusal, Rule, Transition};
 use crate::launch::{self, Launch};
@@ -483,6 +484,7 @@ pub fn t2(conn: &Connection, job: &str, actor: &str) -> Res<bool> {
             | Refusal::Unread
             | Refusal::NoWaitOk
             | Refusal::Live
+            | Refusal::Unfinished
             | Refusal::LiveUnknown
             | Refusal::NoJob),
         ) => return Err(r.bug()),
@@ -653,11 +655,20 @@ pub fn finish_wait(conn: &Connection, ctx: &Ctx, body: &str) -> Res<Posted> {
             return Err(Fail::new(
                 Code::Guard,
                 "no wait instruction (no start, request or answer with --wait-ok since the last wait)",
-                "no wait instruction. Ask the banto with a question before closing",
+                format!(
+                    "no wait instruction. Ask the banto with {} before closing",
+                    message::ask_banto()
+                ),
             ));
         }
         Err(Refusal::Unread) => return Err(unread_fail(&ids, false)),
-        Err(r @ (Refusal::Closed | Refusal::Live | Refusal::LiveUnknown | Refusal::NoJob)) => {
+        Err(
+            r @ (Refusal::Closed
+            | Refusal::Unfinished
+            | Refusal::Live
+            | Refusal::LiveUnknown
+            | Refusal::NoJob),
+        ) => {
             return Err(r.bug());
         }
     };
@@ -767,14 +778,26 @@ pub enum Begin {
 }
 
 /// Step (1): active | awaiting_final | waiting → closing, with nothing unread (reports too). When closing, a rerun.
-pub fn finish_begin(conn: &Connection, ctx: &Ctx, end: End, result: Outcome) -> Res<Begin> {
+/// `work`: the work that done with success would leave ([`crate::flow::unfinished`], read before the transaction).
+pub fn finish_begin(
+    conn: &Connection,
+    ctx: &Ctx,
+    end: End,
+    result: Outcome,
+    work: Option<Unfinished>,
+) -> Res<Begin> {
     let job = lead_job(ctx, &format!("{BIN} finish"))?;
     let r = records::must_job_full(conn, job)?;
     let ids = unread_ids(conn, job)?;
+    let work = match end {
+        End::Done => work,
+        End::Hold => crate::flow::merge_unasked(conn, job)?,
+    };
     let t = match jobstate::next(
         Some(r.state),
         JobEvent::FinishBegin {
             unread: !ids.is_empty(),
+            unfinished: work.is_some(),
         },
     ) {
         Ok(t) => t,
@@ -799,6 +822,10 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, end: End, result: Outcome) -> 
             ));
         }
         Err(Refusal::Unread) => return Err(unread_fail(&ids, false)),
+        Err(Refusal::Unfinished) => {
+            let w = work.ok_or_else(|| Refusal::Unfinished.bug())?;
+            return Err(Fail::new(Code::Guard, w.msg, w.fix));
+        }
         Err(
             r @ (Refusal::Closed
             | Refusal::NoWaitOk
@@ -818,18 +845,31 @@ pub fn finish_begin(conn: &Connection, ctx: &Ctx, end: End, result: Outcome) -> 
     Ok(Begin::Closing { again: false })
 }
 
+/// What step (3) of finish wrote ([`finish_close`]).
+#[derive(Debug, Clone)]
+pub struct Closed {
+    /// the info to the banto
+    pub info: i64,
+    /// the backlog items it closed
+    pub closed: Vec<i64>,
+    /// the lines of the open items that may be done
+    pub maybe: Vec<String>,
+    /// the backlog items it added from the next candidates
+    pub added: Vec<i64>,
+}
+
 /// Step (3): closing → done | held. Counts the unread again (more than before: stays closing with exit 5) and posts the
-/// info (one transaction). For done with success, also closes the open backlog items tied to the queue item this job
+/// info (one transaction). The next candidates `cands` of the body go to the backlog. For done with success, also closes the open backlog items tied to the queue item this job
 /// started from, and adds to the info the open items the job names without closing them
-/// ([`crate::backlog::maybe_done_by`]; they stay open). Returns the ID of the posted info, the IDs of the closed backlog
-/// items and the maybe-done lines.
+/// ([`crate::backlog::maybe_done_by`]; they stay open).
 pub fn finish_close(
     conn: &Connection,
     ctx: &Ctx,
     end: End,
     result: Outcome,
     body: &str,
-) -> Res<(i64, Vec<i64>, Vec<String>)> {
+    cands: &[crate::backlog::Cand],
+) -> Res<Closed> {
     let job = lead_job(ctx, &format!("{BIN} finish"))?;
     let r = records::must_job_full(conn, job)?;
     let ids = unread_ids(conn, job)?;
@@ -851,6 +891,7 @@ pub fn finish_close(
         Err(
             r @ (Refusal::Already(_)
             | Refusal::Closed
+            | Refusal::Unfinished
             | Refusal::NoWaitOk
             | Refusal::Live
             | Refusal::LiveUnknown
@@ -874,7 +915,17 @@ pub fn finish_close(
     let posted = post_info(conn, job, &info)?;
     let line = records::first_line(body, message::NOTE_CHARS);
     let closed = close_state(conn, job, "lead", &t, &line)?;
-    Ok((posted.id(), closed, maybe))
+    let added = if cands.is_empty() {
+        Vec::new()
+    } else {
+        crate::backlog::import_cands(conn, "lead", job, cands)?
+    };
+    Ok(Closed {
+        info: posted.id(),
+        closed,
+        maybe,
+        added,
+    })
 }
 
 /// Writes a closing transition (T8, T13: done | held with the result and the closing time). For done with success,
@@ -940,6 +991,7 @@ pub fn close_held_tx(conn: &Connection, ctx: &Ctx, target: &str, reason: &str) -
             | Refusal::Unread
             | Refusal::NoWaitOk
             | Refusal::Live
+            | Refusal::Unfinished
             | Refusal::LiveUnknown
             | Refusal::NoJob),
         ) => return Err(r.bug()),
@@ -1033,6 +1085,7 @@ pub fn reopen_tx(
             r @ (Refusal::NoRule(_)
             | Refusal::Already(_)
             | Refusal::Unread
+            | Refusal::Unfinished
             | Refusal::NoWaitOk
             | Refusal::NoJob),
         ) => return Err(r.bug()),

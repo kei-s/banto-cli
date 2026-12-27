@@ -690,6 +690,9 @@ pub const DECIDED_MARK: &str = "Decided:";
 /// The events `ev` that marks a decided info (`bnt post info --decided [--defer]` writes one row in the same transaction
 /// as the post; data `{"message", "defer"}`; `message::has_decided_mark` decides).
 pub const DECIDED_INFO_EVENT: &str = "decided-info";
+/// The events `ev` of the reason of a question (`bnt post question --why <word>` writes one row in the same transaction
+/// as the post; data `{"message", "why"}`; [`crate::message::QuestionWhy`]).
+pub const QUESTION_WHY_EVENT: &str = "question-why";
 
 /// The head of the line with material for a word to the user, under an info or final in the banto's inbox and show.
 pub const USER_HINT_LABEL: &str = "Note for the user:";
@@ -883,6 +886,12 @@ pub const DELEGATE_SHA_FILE: &str = "delegate.sha256";
 
 /// The events `ev` of an approval notice (the banto's Stop writes it; data `{"message", "delivered"}`).
 pub const APPROVE_NOTIFIED_EVENT: &str = "approve-notified";
+
+/// The events `ev` of a digest (`digest.rs`; the banto's UserPromptSubmit writes it on the first message of the user on a
+/// local day; data: its items, its counts and where the next one starts; without items nothing was said).
+pub const DIGEST_EVENT: &str = "digest";
+/// The events `ev` of a digest that was printed for the banto (data `{"digest": <the seq of its row>}`).
+pub const DIGEST_TOLD_EVENT: &str = "digest-told";
 
 /// The events `ev` of a banto handoff (data `{"op": prompt|memo|relaunch, "ctx_k", "surface"}`).
 pub const BANTO_HANDOFF_EVENT: &str = "banto-handoff";

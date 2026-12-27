@@ -1899,7 +1899,7 @@ fn automerge_enable_does_not_try_again_after_the_approval_is_withdrawn() {
     let (head, merge) = r.ready_with_enable_errors(&[BASE_MODIFIED]);
     let mut c = r.s.banto();
     c.args(["withdraw", &merge.to_string()]);
-    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
         run(&mut c, None).ok();
     });
     o.fails(5);
@@ -1916,7 +1916,7 @@ fn automerge_enable_does_not_try_again_after_auto_merge_is_turned_off() {
     let (head, _) = r.ready_with_enable_errors(&[]);
     r.bnt(&["automerge", "enable"]).ok();
     r.gh_file("merge-auto-fail", &format!("{BASE_MODIFIED}\n"));
-    let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
         r.bnt(&["automerge", "disable"]).ok();
     });
     o.fails(5);
@@ -1934,7 +1934,7 @@ fn automerge_enable_does_not_try_again_after_the_pr_changed() {
         let r = Repo::new();
         let (head, _) = r.ready_with_enable_errors(&[HEAD_MISMATCH]);
         let now = if state == "OPEN" { moved } else { &head };
-        let o = r.while_enable_fails(r.lead().args(["automerge", "enable"]), || {
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
             r.gh_file(
                 "pr.json",
                 &format!(r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"{state}","headRefOid":"{now}"}}"#),
@@ -2913,38 +2913,262 @@ fn automerge_refuses_a_delegated_approval_for_an_exception() {
     }
 }
 
-/// With main-merge removed, the final draft of land lists the hits and asks for the approval; without a hit it asks for
-/// none
+/// With main-merge removed, a change that hits an exception still ends land with the final draft: it lists the hits and
+/// asks for the approval, and nothing is merged or recorded as unasked
 #[test]
 fn land_draft_lists_the_exceptions_and_asks_for_the_approval() {
-    for hit in [false, true] {
-        let r = Repo::new();
-        r.s.write_config(NO_MERGE_ASK);
-        if hit {
-            r.migration_task();
-        }
-        r.with_pr();
-        read_all(&r);
-        let o = run(&mut land(&r, &["--timeout", "90"]), None);
-        o.ok();
-        let approval = if hit { "merge" } else { "none" };
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.migration_task();
+    r.with_pr();
+    r.gh_ready();
+    read_all(&r);
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    o.ok();
+    assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+    assert!(o.stdout.contains("- Approval: merge\n"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains(&format!("- {HIT_MIGRATION}: ")),
+        "{}",
+        o.stdout
+    );
+    assert_no_merge_call(&r);
+    assert!(r.gos().is_empty(), "{:?}", r.gos());
+    // the decision passes the check of the names as the draft has it
+    let decide = o.stdout.lines().find_map(|l| l.strip_prefix("- Decide: "));
+    r.ask_merge(decide.unwrap()).ok();
+}
+
+// ---------------------------------------------------------------- a merge that nobody is asked about
+
+/// Neither the merge nor the PR is on the always-ask list
+const NO_ASK: &str = "schema = 1\n[ask]\nremove = [\"main-merge\", \"pr-create\"]\n";
+
+impl Repo {
+    /// The go rows of the job (seq and data): why nobody was asked about a merge
+    fn gos(&self) -> Vec<(i64, serde_json::Value)> {
+        let db = self.s.db();
+        let mut st = db
+            .prepare("SELECT seq, data FROM events WHERE job=?1 AND ev='go' ORDER BY seq")
+            .unwrap();
+        st.query_map([JOB], |x| Ok((x.get(0)?, x.get::<_, String>(1)?)))
+            .unwrap()
+            .map(|x| x.map(|(n, d)| (n, serde_json::from_str(&d).unwrap())))
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn finals(&self) -> i64 {
+        self.s
+            .db()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE job=?1 AND kind='final'",
+                [JOB],
+                |x| x.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Runs land with the title and body of a PR
+    fn land_with_text(&self) -> Out {
+        let body = self.dir().join("body.md");
+        std::fs::write(&body, "what and why\n").unwrap();
+        let f = body.display().to_string();
+        run(
+            &mut land_pr(
+                self,
+                &["--timeout", "90", "--title", "feat: add t1", "--file", &f],
+            ),
+            None,
+        )
+    }
+}
+
+/// No approval is needed: one land goes from the report to auto-merge, with no final. The ledger keeps one go at the
+/// head of the PR, and the automerge event names it
+#[test]
+fn unasked_land_goes_on_to_auto_merge_with_no_final() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.gh_ready();
+    r.gh_file("merge-auto-on", "");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = r.land_with_text();
+    assert_eq!(o.code, 17, "{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stdout.lines().any(|l| l == "Stopped: hold"),
+        "{}",
+        o.stdout
+    );
+    assert!(!o.stdout.contains("Final draft"), "{}", o.stdout);
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    assert_eq!(r.enables(&head), 1);
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    assert_eq!(r.finals(), 0);
+    let gos = r.gos();
+    assert_eq!(gos.len(), 1, "{gos:?}");
+    let (seq, go) = &gos[0];
+    assert_eq!(
+        *go,
+        serde_json::json!({"head": head, "base": r.base_head(), "repo_file": null, "bnt": banto_cli::VERSION, "pr": 7})
+    );
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "enable", "{ev}");
+    assert_eq!(ev["go"], *seq, "{ev}");
+}
+
+/// The same in a repository without a remote: one land merges into the base. The go names the commit of the bnt.toml
+/// that was read
+#[test]
+fn unasked_land_merges_to_base_with_no_final() {
+    let r = Repo::local();
+    r.s.write_config(NO_ASK);
+    let repo = r.repo();
+    std::fs::write(
+        repo.join("bnt.toml"),
+        "schema = 1\n[[ask]]\nname = \"data\"\nwhy = \"a trial\"\npaths = [\"data/**\"]\n",
+    )
+    .unwrap();
+    r.git(&repo, &["add", "."]);
+    r.git(&repo, &["commit", "-q", "-m", "rules"]);
+    r.git(&repo, &["branch", "-f", INT, "main"]);
+    let before = r.base_head();
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    let o = run(&mut land(&r, &["--timeout", "90"]), None);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("Phase: base-merged"), "{}", o.stdout);
+    let head = r.git(&repo, &["rev-parse", INT]);
+    assert!(r.git_ok(&repo, &["merge-base", "--is-ancestor", &head, "main"]));
+    assert_eq!(r.finals(), 0);
+    let gos = r.gos();
+    assert_eq!(gos.len(), 1, "{gos:?}");
+    let (seq, go) = &gos[0];
+    assert_eq!(
+        *go,
+        serde_json::json!({"head": head, "base": before, "repo_file": before, "bnt": banto_cli::VERSION, "pr": null})
+    );
+    assert_eq!(r.to_base_events()[0]["go"], *seq);
+}
+
+/// The merge needs no approval, but the PR does: land ends with a draft that asks for the PR
+#[test]
+fn unasked_land_still_asks_for_the_pr() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.gh_ready();
+    r.merged_task("t1");
+    let o = r.land_with_text();
+    o.ok();
+    assert!(o.stdout.contains("Final draft"), "{}", o.stdout);
+    assert!(o.stdout.contains("- Approval: pr\n"), "{}", o.stdout);
+    assert_eq!(r.job_col("pr_url"), None);
+}
+
+/// bnt next gives the merge only once the integration verify passed at the integration head and that head was pushed;
+/// before that the integration step
+#[test]
+fn unasked_next_gives_the_merge_at_a_verified_and_pushed_head() {
+    let phase = |r: &Repo, want: &str, step: &str| {
+        let o = lead_next(r);
         assert!(
-            o.stdout.contains(&format!("- Approval: {approval}\n")),
+            o.stdout.starts_with(&format!("Phase: {want}")),
             "{}",
             o.stdout
         );
-        assert_eq!(
-            o.stdout.contains(&format!("- {HIT_MIGRATION}: ")),
-            hit,
-            "{}",
-            o.stdout
+        assert!(next_line(&o).contains(step), "{}", o.stdout);
+        assert!(!next_line(&o).contains("post final"), "{}", o.stdout);
+    };
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    phase(&r, "final-ready", "verify --integration");
+    r.verify_integration();
+    phase(&r, "approved", "automerge enable");
+    r.merged_task("t2");
+    r.verify_integration();
+    phase(&r, "final-ready", "verify --integration");
+    r.git(&r.int_wt(), &["push", "-q", "origin", INT]);
+    phase(&r, "approved", "automerge enable");
+
+    let r = Repo::local();
+    r.s.write_config(NO_MERGE_ASK);
+    r.merged_task("t1");
+    phase(&r, "final-ready", "verify --integration");
+    r.verify_integration();
+    phase(&r, "merge-base", "merge --to-base");
+}
+
+/// The serial path: the merge event names the go of the step that merged. With the ask of the config, the approval
+/// carries the merge and there is no go
+#[test]
+fn serial_merge_names_its_go_only_without_an_approval() {
+    for asked in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        r.gh_file(
+            "api_repos_o_r.json",
+            r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
         );
-        if hit {
-            // the decision passes the check of the names as the draft has it
-            let decide = o.stdout.lines().find_map(|l| l.strip_prefix("- Decide: "));
-            r.ask_merge(decide.unwrap()).ok();
+        let head = r.verify_integration();
+        if asked {
+            r.approve("merge");
+        } else {
+            r.s.write_config(NO_MERGE_ASK);
+        }
+        set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+        r.bnt(&["automerge", "enable"]).ok();
+        let (ev, gos) = (r.last_automerge(), r.gos());
+        assert_eq!(ev["op"], "merge", "{ev}");
+        if asked {
+            assert!(gos.is_empty(), "{gos:?}");
+            assert_eq!(ev.get("go"), None, "{ev}");
+        } else {
+            assert_eq!(gos.len(), 1, "{gos:?}");
+            assert_eq!(gos[0].1["head"], head.as_str());
+            assert_eq!(ev["go"], gos[0].0, "{ev}");
         }
     }
+}
+
+/// Without a final, the decision on a feature that the config does not reach can be in a decided info: the refusal says
+/// so, a plain info or one that was withdrawn does not count, and with it the merge goes on
+#[test]
+fn unasked_automerge_takes_the_decision_on_a_feature_from_a_decided_info() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.unreached_feature_task();
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    let refused = || {
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(
+            o.stderr.contains("new thing") && o.stderr.contains("post info --decided"),
+            "{}",
+            o.stderr
+        );
+        assert_no_merge_call(&r);
+        assert!(r.gos().is_empty(), "{:?}", r.gos());
+    };
+    let body = format!("New thing stays off\n\n{FEATURE_DECISION}");
+    let info = |args: &[&str]| {
+        let o = run(r.lead().args(["post", "info"]).args(args), Some(&body));
+        o.ok();
+        o.message_id()
+    };
+    refused();
+    info(&[]);
+    refused();
+    let id = info(&["--decided"]);
+    r.bnt(&["withdraw", &id.to_string()]).ok();
+    refused();
+    info(&["--decided"]);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.gos().len(), 1);
 }
 
 // ---------------------------------------------------------------- the checks right before a merge
@@ -2995,6 +3219,15 @@ impl Repo {
         self.bnt(&["merge", task]).ok();
     }
 
+    /// A merged task that adds a feature the config does not reach
+    fn unreached_feature_task(&self) {
+        self.wt_file_task(
+            "feature",
+            names::REACH_TABLE_FILE,
+            "pub const FEATURES: &[Feature] = &[\n    Feature {\n        id: \"new-thing\",\n        name: \"new thing\",\n        flag: false,\n        need: \"[new] on = true\",\n    },\n];\n",
+        );
+    }
+
     /// The PR of the merged tasks, approved with `--approve merge`; its head
     fn approved_pr(&self) -> String {
         let body = self.s.dir.join("pr-body.md");
@@ -3025,6 +3258,9 @@ impl Repo {
             .unwrap()
     }
 }
+
+/// A decision on the feature of [`Repo::unreached_feature_task`]
+const FEATURE_DECISION: &str = "## Decision 1: new thing\n- Decide: whether to set [new] on = true to use new thing in production\n- Options: set it / leave it off\n- Recommend: leave it off\n- Why: a trial comes first\n- If not chosen: it stays off\n- Approval: none\n";
 
 fn assert_no_merge_call(r: &Repo) {
     let calls = r.gh_calls();
@@ -3150,18 +3386,14 @@ fn merge_to_base_waits_until_the_reader_reads_the_new_version() {
 #[test]
 fn automerge_refuses_an_unreached_feature_without_a_posted_decision() {
     let r = Repo::new();
-    r.wt_file_task(
-        "t1",
-        names::REACH_TABLE_FILE,
-        "pub const FEATURES: &[Feature] = &[\n    Feature {\n        id: \"new-thing\",\n        name: \"new thing\",\n        flag: false,\n        need: \"[new] on = true\",\n    },\n];\n",
-    );
+    r.unreached_feature_task();
     r.approved_pr();
     let post = |kind: &str| {
         r.s.insert_message(
             kind,
             "lead",
             "banto",
-            "## Decision 1: new thing\n- Decide: whether to set [new] on = true to use new thing in production\n- Options: set it / leave it off\n- Recommend: leave it off\n- Why: a trial comes first\n- If not chosen: it stays off\n- Approval: none\n\n## Work\n- a thing\n\n## Checks\n- the tests\n\n## History\nnone\n",
+            &format!("{FEATURE_DECISION}\n## Work\n- a thing\n\n## Checks\n- the tests\n\n## History\nnone\n"),
         )
     };
     let refused = || {
@@ -3793,7 +4025,7 @@ fn finish_done_removes_merged_worktrees_and_all_targets() {
         cargo_target(&r.wt(d));
     }
 
-    let o = finish(&r, "done", "success");
+    let o = finish(&r, "done", "abort");
     assert_eq!(r.s.state(JOB), "done");
     assert!(
         o.stdout
@@ -5712,4 +5944,960 @@ fn land_tells_when_the_merged_head_differs_from_the_approved_head() {
             .any(|l| l.contains("1234567") && l.contains(&head[..7]));
         assert_eq!(told, moved, "{}", o.stdout);
     }
+}
+
+// ---------------------------------------------------------------- asking about everything (bnt go)
+
+const OTHER: &str = "20261116-other-y";
+
+impl Repo {
+    /// `bnt go …` by the banto
+    fn go(&self, args: &[&str]) -> Out {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut c = self.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"))
+            .arg("go")
+            .args(args);
+        let o = run(&mut c, None);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        o
+    }
+
+    /// A PR with auto-merge on that nobody was asked about; returns its head
+    fn unasked_auto_merge() -> (Repo, String) {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        r.bnt(&["automerge", "enable"]).ok();
+        assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+        (r, head)
+    }
+
+    /// Another job whose PR 8 has auto-merge on without an approval
+    fn other_auto_merge(&self, state: &str) {
+        self.s
+            .db()
+            .execute(
+                "INSERT INTO jobs(name, short, theme, project, kind, model, state, created_at, repo, branch, base, pr_url, pr_head)
+                 VALUES (?1, 'other-y', 'other-y', 'none', 'repo', 'opus', ?2, 1, ?3, 'banto/other-y', 'main',
+                         'https://github.com/o/r/pull/8', '1234567890abcdef1234567890abcdef12345678')",
+                rusqlite::params![OTHER, state, self.repo().display().to_string()],
+            )
+            .unwrap();
+    }
+
+    fn other_pr_head(&self) -> Option<String> {
+        self.s
+            .db()
+            .query_row("SELECT pr_head FROM jobs WHERE name=?1", [OTHER], |x| {
+                x.get(0)
+            })
+            .unwrap()
+    }
+}
+
+fn has_line(o: &Out, parts: &[&str]) {
+    assert!(
+        o.stdout
+            .lines()
+            .any(|l| parts.iter().all(|p| l.contains(p))),
+        "{parts:?}: {}\n{}",
+        o.stdout,
+        o.stderr
+    );
+}
+
+/// main-merge is removed in the config and the user says to ask about everything: enabling auto-merge without an
+/// approval is refused before gh is asked to merge, and bnt next leads to a final. With the user's approval it goes on
+#[test]
+fn go_off_refuses_a_merge_that_the_config_does_not_ask_about() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    assert!(lead_next(&r).stdout.starts_with("Phase: approved"));
+    r.go(&["off"]).ok();
+    r.bnt(&["automerge", "enable"]).fails(5);
+    assert_no_merge_call(&r);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+
+    r.approve("merge");
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}
+
+/// The same for the other gates that the config opens: creating the PR, discarding a task, and a merge into the base
+/// without a remote
+#[test]
+fn go_off_refuses_the_pr_the_discard_and_the_merge_to_base() {
+    let r = Repo::new();
+    r.s.write_config(
+        "schema = 1\n[ask]\nremove = [\"main-merge\", \"pr-create\", \"data-delete\"]\n",
+    );
+    let body = r.ready_for_pr().display().to_string();
+    r.go(&["off", "--job", JOB]).ok();
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .fails(5);
+    assert_eq!(r.job_col("pr_url"), None);
+    r.task("t2", "c.txt", "c\n");
+    r.bnt(&["cleanup", "--discard", "t2"]).fails(5);
+    assert!(r.branch_exists("banto/demo-x--t2"));
+
+    let r = Repo::local();
+    r.s.write_config(NO_ASK);
+    r.merged_task("t1");
+    r.verify_integration();
+    let before = r.base_head();
+    r.go(&["off"]).ok();
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    assert_eq!(r.base_head(), before);
+    assert!(r.to_base_events().is_empty());
+}
+
+/// An auto-merge that nobody approved goes off on GitHub, with a disable event; running it again changes nothing
+#[test]
+fn go_off_turns_off_an_auto_merge_without_an_approval() {
+    let (r, _) = Repo::unasked_auto_merge();
+    let o = r.go(&["off", "--reason", "a look first"]);
+    o.ok();
+    has_line(&o, &["PR #7", JOB, "turned off"]);
+    assert_eq!(r.disables(), 1);
+    assert_eq!(r.job_col("pr_head"), None);
+    let ev = r.last_automerge();
+    assert_eq!(ev["op"], "disable", "{ev}");
+    assert_eq!(ev["why"], "ask-all", "{ev}");
+
+    let o = r.go(&["off"]);
+    o.ok();
+    has_line(&o, &["Already", "a look first"]);
+    assert_eq!(r.disables(), 1);
+}
+
+/// An auto-merge that the user approved goes on; one that rests on a delegated approval does not
+#[test]
+fn go_off_keeps_only_an_auto_merge_that_the_user_approved() {
+    for delegated in [false, true] {
+        let r = Repo::new();
+        r.with_pr();
+        r.gh_ready();
+        let head = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+        if delegated {
+            r.approve_delegated(&head);
+        } else {
+            r.approve("merge");
+        }
+        r.bnt(&["automerge", "enable"]).ok();
+        let o = r.go(&["off"]);
+        o.ok();
+        if delegated {
+            has_line(&o, &["PR #7", "turned off"]);
+            assert_eq!((r.disables(), r.job_col("pr_head")), (1, None));
+            r.bnt(&["automerge", "enable"]).fails(5);
+            assert_eq!(r.enables(&head), 1);
+        } else {
+            has_line(&o, &["PR #7", "goes on"]);
+            assert_eq!((r.disables(), r.job_col("pr_head")), (0, Some(head)));
+        }
+    }
+}
+
+/// A delegation answers no question while the user is asked about everything
+#[test]
+fn go_off_stops_an_answer_by_delegation() {
+    let r = Repo::new();
+    r.with_pr();
+    r.gh_ready();
+    r.s.write_config(&format!(
+        "[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"{}\"]\nuntil = 2099-12-31\nwhy = \"test\"\n",
+        r.repo().display()
+    ));
+    let q = r.ask_merge("whether to merge").message_id().to_string();
+    let answer = || {
+        run(
+            r.s.banto().env("PATH", path_with_git()).args([
+                "post",
+                "answer",
+                &q,
+                "--approve",
+                "merge",
+                "--via",
+                "delegated",
+            ]),
+            Some("go ahead"),
+        )
+    };
+    r.go(&["off", "--job", JOB]).ok();
+    answer().fails(15);
+    r.s.record_prompt(&format!("go on with {JOB} without asking"));
+    r.go(&["on", "--job", JOB, "--said", &format!("go on with {JOB}")])
+        .ok();
+    answer().ok();
+}
+
+/// gh fails: the PR is named, the exit code is not 0 and everything is asked about all the same. Again, it finishes
+#[test]
+fn go_off_names_a_pr_that_could_not_be_turned_off() {
+    let (r, head) = Repo::unasked_auto_merge();
+    r.gh_file("merge-fail", "");
+    let o = r.go(&["off"]);
+    o.fails(13);
+    assert!(o.stderr.contains("PR #7"), "{}", o.stderr);
+    assert_eq!(r.job_col("pr_head"), Some(head));
+    has_line(&r.go(&[]), &["Asking about everything", "all jobs"]);
+
+    std::fs::remove_file(r.s.dir.join("gh/merge-fail")).unwrap();
+    r.go(&["off"]).ok();
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// The serial path merged the PR before the off: nothing is turned off, and next still goes on from the merge
+#[test]
+fn go_off_leaves_a_pr_that_the_serial_path_merged() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.gh_file(
+        "api_repos_o_r.json",
+        r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+    );
+    let head = r.verify_integration();
+    set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.last_automerge()["op"], "merge");
+    r.gh_file(
+        "pr.json",
+        &format!(
+            r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","mergeStateStatus":"UNKNOWN","autoMergeRequest":null,"mergeCommit":{{"oid":"{head}"}},"headRefOid":"{head}"}}"#
+        ),
+    );
+    let o = r.go(&["off"]);
+    o.ok();
+    assert!(!o.stdout.contains("turned off"), "{}", o.stdout);
+    has_line(&o, &["PR #7", "MERGED"]);
+    assert_eq!(r.job_col("pr_head"), Some(head));
+    assert_ne!(r.last_automerge()["op"], "disable");
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+}
+
+/// The lead waits for the PR, on auto-merge or on the serial path, when go off clears the record: the wait returns, and
+/// next leads to the final that asks the user
+#[test]
+fn go_off_ends_the_wait_for_the_pr() {
+    for serial in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        if serial {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+        }
+        set_pr(&r, &head, "OPEN", "BLOCKED", !serial, CHECK_PENDING);
+        r.bnt(&["automerge", "enable"]).ok();
+        assert!(r.job_col("pr_head").is_some());
+        r.s.db()
+            .execute("UPDATE messages SET read_at=created_at", [])
+            .unwrap();
+        let mut c = wait_pr(&r, &["--message", "--timeout", "20"]);
+        let ready = r.s.dir.join("wait-ready");
+        c.env(names::env_var("DEV"), "1")
+            .env(names::env_var("DEV_WAIT_READY"), &ready);
+        let mut bg = Bg::spawn(&mut c, "");
+        let max = std::time::Duration::from_secs(30);
+        assert!(r.s.wait_until(max, || ready.exists()));
+        r.go(&["off"]).ok();
+        let o = bg.wait_for(max).expect("the wait ends");
+        o.ok();
+        has_line(&o, &["Got: ", "turned off"]);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+    }
+}
+
+/// A job closed with success whose PR is still open counts; one whose merge is in the ledger is not even read
+#[test]
+fn go_off_turns_off_the_open_pr_of_a_job_closed_with_success() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.other_auto_merge("done");
+    let db = r.s.db();
+    db.execute("UPDATE jobs SET state='done', result='success'", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO events(at, job, actor, ev, data)
+         VALUES (1, ?1, 'lead', 'automerge', json_object('op', 'merged', 'pr', 8, 'merge', 'abc'))",
+        [OTHER],
+    )
+    .unwrap();
+    let o = r.go(&["off"]);
+    o.ok();
+    has_line(&o, &["PR #7", "turned off"]);
+    assert_eq!(r.disables(), 1);
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(!o.stdout.contains("PR #8"), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr view 8")),
+        "{:?}",
+        r.gh_calls()
+    );
+}
+
+/// The config does not ask, but the user approved this head: go off between the call of gh and the record leaves
+/// auto-merge on
+#[test]
+fn go_off_during_enable_keeps_what_the_user_approved() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.approve("merge");
+    r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.go(&["off"]).ok();
+    })
+    .ok();
+    assert_eq!((r.enables(&head), r.disables()), (1, 0));
+    assert_eq!(r.job_col("pr_head"), Some(head));
+}
+
+/// With --job only that job changes. Without it, a held job counts too
+#[test]
+fn go_off_for_one_job_leaves_the_others() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.other_auto_merge("held");
+    let calls = |n: u64| {
+        r.gh_calls()
+            .contains(&format!("pr merge {n} --disable-auto"))
+    };
+    r.go(&["off", "--job", JOB]).ok();
+    assert!(calls(7) && !calls(8), "{:?}", r.gh_calls());
+    assert!(r.other_pr_head().is_some());
+    let asked = |job: &str| {
+        let o = run(
+            r.s.cmd().env(names::env_var("JOB"), job).args([
+                "help",
+                names::HELP_ASK_RULES,
+                "--json",
+            ]),
+            None,
+        );
+        let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+        v["not_ask"].as_array().unwrap().is_empty()
+    };
+    assert!(asked(JOB));
+    assert!(!asked(OTHER));
+
+    let o = r.go(&["off"]);
+    o.ok();
+    has_line(&o, &["PR #8", "held", "reopen"]);
+    assert!(calls(8), "{:?}", r.gh_calls());
+    assert_eq!(r.other_pr_head(), None);
+    assert!(asked(OTHER));
+}
+
+/// The user says to ask about everything while enable is between its call of gh and its record: it turns auto-merge
+/// off again and fails
+#[test]
+fn go_off_during_a_merge_step_undoes_it() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.go(&["off"]).ok();
+    });
+    o.fails(5);
+    assert!(o.stderr.contains("turned off again"), "{}", o.stderr);
+    assert_eq!((r.enables(&head), r.disables()), (1, 1));
+    assert_eq!(r.job_col("pr_head"), None);
+    let ev = r.last_automerge();
+    assert_eq!(
+        (&ev["op"], &ev["why"]),
+        (&"disable".into(), &"ask-all".into())
+    );
+    // no merge step is on record as one that went on without asking
+    assert!(r.gos().iter().all(|(_, d)| d["head"].is_null()));
+}
+
+/// go on needs words that the user typed after the off; with --job the words name the job
+#[test]
+fn go_on_needs_words_the_user_typed_after_the_off() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.verify_integration();
+    r.s.record_prompt("go on without asking");
+    r.go(&["off"]).ok();
+    let still_off = || {
+        r.bnt(&["automerge", "enable"]).fails(5);
+    };
+    // typed before the off, and never typed
+    r.go(&["on", "--said", "go on without asking"]).fails(15);
+    r.go(&["on", "--said", "please do"]).fails(15);
+    still_off();
+    r.s.record_prompt("ok, go on without asking from now on");
+    // only the banto ends it
+    r.bnt(&["go", "on", "--said", "go on without asking"])
+        .fails(3);
+    still_off();
+    r.go(&["on", "--said", "go on without asking"]).ok();
+    has_line(
+        &r.go(&["on", "--said", "go on without asking"]),
+        &["nothing changed"],
+    );
+    r.go(&["off", "--job", JOB]).ok();
+    r.s.record_prompt("go on without asking again");
+    r.go(&["on", "--job", JOB, "--said", "go on without asking"])
+        .fails(15);
+    still_off();
+    r.s.record_prompt(&format!("no need to ask for {JOB}"));
+    r.go(&["on", "--job", JOB, "--said", &format!("ask for {JOB}")])
+        .ok();
+    r.bnt(&["automerge", "enable"]).ok();
+}
+
+// ---------------------------------------------------------------- a job that nobody is asked about (other-decisions)
+
+const NO_OTHER_ASK: &str =
+    "schema = 1\n[ask]\nremove = [\"main-merge\", \"pr-create\", \"other-decisions\"]\n";
+
+impl Repo {
+    /// The lead asks the banto a question that needs no approval
+    fn ask_banto(&self) -> i64 {
+        run(
+            self.lead().args(["post", "question", "--why", "banto"]),
+            Some(&decisions_body(1, false)),
+        )
+        .message_id()
+    }
+
+    /// The banto answers question `q`, and the lead reads it
+    fn banto_answers(&self, q: i64) {
+        run(
+            self.s
+                .banto()
+                .env("PATH", path_with_git())
+                .args(["post", "answer", &q.to_string()]),
+            Some("go ahead"),
+        )
+        .ok();
+        self.bnt(&["inbox"]).ok();
+    }
+}
+
+/// An open question holds a merge that needs no approval: enable refuses and next leads to the wait for the answer.
+/// After the answer the merge goes on
+#[test]
+fn an_open_question_holds_a_merge_without_an_approval() {
+    let r = Repo::new();
+    r.s.write_config(NO_OTHER_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    let q = r.ask_banto();
+    let o = r.bnt(&["automerge", "enable"]);
+    o.fails(5);
+    assert!(o.stderr.contains(&format!("question {q}")), "{}", o.stderr);
+    assert_no_merge_call(&r);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: question-wait"), "{}", n.stdout);
+
+    r.banto_answers(q);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: approved"), "{}", n.stdout);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}
+
+/// The same for a merge into the base without a remote; bnt land stops before it too
+#[test]
+fn an_open_question_holds_the_merge_to_base() {
+    let r = Repo::local();
+    r.s.write_config(NO_OTHER_ASK);
+    r.merged_task("t1");
+    r.verify_integration();
+    let before = r.base_head();
+    let q = r.ask_banto();
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    let l = r.bnt(&["land"]);
+    l.fails(17);
+    assert!(l.stdout.contains(&format!("question {q}")), "{}", l.stdout);
+    assert_eq!(r.base_head(), before);
+
+    r.banto_answers(q);
+    r.bnt(&["merge", "--to-base"]).ok();
+    assert_ne!(r.base_head(), before);
+}
+
+/// A merge that the user approved goes on while another question is open
+#[test]
+fn an_open_question_does_not_hold_an_approved_merge() {
+    let r = Repo::local();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"other-decisions\"]\n");
+    r.merged_task("t1");
+    r.verify_integration();
+    r.approve("merge");
+    r.ask_banto();
+    r.bnt(&["merge", "--to-base"]).ok();
+}
+
+/// Without an answered final, a job does not close with success while a task is open or the integration branch is not in
+/// the base. Once it is merged, it closes without a final
+#[test]
+fn finish_success_without_a_final_needs_finished_work() {
+    let r = Repo::local();
+    r.s.write_config(NO_OTHER_ASK);
+    let done = || r.bnt(&["finish", "done", "--result", "success"]);
+    let h = r.task("t1", "b.txt", "b\n");
+    let o = done();
+    o.fails(5);
+    assert!(o.stderr.contains("t1"), "{}", o.stderr);
+    assert_eq!(r.s.state(JOB), "active");
+
+    r.verified("t1", 0, &h);
+    r.bnt(&["merge", "t1"]).ok();
+    done().fails(5);
+    assert_eq!(r.s.state(JOB), "active");
+
+    r.verify_integration();
+    r.bnt(&["merge", "--to-base"]).ok();
+    done().ok();
+    assert_eq!(r.s.state(JOB), "done");
+}
+
+/// An answered final carries the close with success, whatever is left
+#[test]
+fn finish_success_passes_after_an_answered_final() {
+    let r = Repo::local();
+    r.task("t1", "b.txt", "b\n");
+    r.bnt(&["finish", "done", "--result", "success"]).fails(5);
+    let f = run(
+        r.lead().args(["post", "final"]),
+        Some(&decisions_body(1, true)),
+    );
+    run(
+        r.s.banto()
+            .args(["post", "answer", &f.message_id().to_string(), "--no-wait"]),
+        Some("close it"),
+    )
+    .ok();
+    r.bnt(&["inbox"]).ok();
+    r.bnt(&["finish", "done", "--result", "success"]).ok();
+    assert_eq!(r.s.state(JOB), "done");
+}
+
+/// A checked scratch job closes without a final: next names finish done, and the next candidates of its body go to the
+/// backlog
+#[test]
+fn a_checked_scratch_job_closes_without_a_final() {
+    let x = Scratch::new();
+    x.s.write_config(NO_OTHER_ASK);
+    x.task("t1", false);
+    x.report("t1");
+    x.verify("t1", 0);
+    x.bnt(&["cleanup", "t1"]).ok();
+    let n = x.bnt(&["next"]);
+    n.ok();
+    assert!(n.stdout.contains("finish done"), "{}", n.stdout);
+    assert!(!n.stdout.contains("post final"), "{}", n.stdout);
+    let o = run(
+        x.s.lead()
+            .env(names::env_var("HC_BIN"), &x.hc)
+            .args(["finish", "done", "--result", "success"]),
+        Some(
+            "The report is in reports/\n\n## Next candidates\n- Candidate A\n  - Why: slow\n  - Job: make it fast\n",
+        ),
+    );
+    o.ok();
+    assert_eq!(x.s.state(JOB), "done");
+    let got: (String, String) =
+        x.s.db()
+            .query_row(
+                "SELECT title, source_job FROM backlog WHERE kind='cand' AND state='new'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    assert_eq!(got, ("Candidate A".to_string(), JOB.to_string()));
+}
+
+/// go off took the auto-merge off: the job is not held before the lead asked for the merge. A refused enable in between
+/// changes nothing
+#[test]
+fn finish_hold_after_go_off_needs_the_question_for_the_merge() {
+    for refused in [true, false] {
+        let (r, head) = Repo::unasked_auto_merge();
+        if refused {
+            r.approve_delegated(&head);
+        }
+        r.go(&["off"]).ok();
+        r.bnt(&["inbox"]).ok();
+        if refused {
+            r.bnt(&["automerge", "enable"]).fails(5);
+            assert_eq!(r.last_automerge()["op"], "refuse");
+        }
+        let hold = || r.bnt(&["finish", "hold", "--result", "success"]);
+        let o = hold();
+        o.fails(5);
+        assert!(o.stderr.contains("post question"), "{}", o.stderr);
+        assert_eq!(r.s.state(JOB), "active");
+        r.ask_merge("whether to merge").ok();
+        hold().ok();
+        assert_eq!(r.s.state(JOB), "held");
+    }
+}
+
+/// The banto answered a declaration "hold and end" after go off took the auto-merge off: next names the question for
+/// the merge first, and finish hold once it was asked
+#[test]
+fn hold_and_end_after_go_off_asks_for_the_merge_first() {
+    let (r, _) = Repo::unasked_auto_merge();
+    let d = run(
+        r.lead().args(["post", "info"]),
+        Some("Declare: demox paths src/x\n"),
+    )
+    .message_id();
+    r.go(&["off"]).ok();
+    let answer = |id: i64, text: &str| {
+        run(
+            r.s.banto()
+                .env("PATH", path_with_git())
+                .args(["post", "answer", &id.to_string()]),
+            Some(text),
+        )
+        .ok();
+    };
+    answer(d, names::DECLARE_ANSWERS[1]);
+    r.bnt(&["inbox"]).ok();
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: declare-hold"), "{}", n.stdout);
+    assert!(n.stdout.contains("post question"), "{}", n.stdout);
+
+    answer(r.ask_merge("whether to merge").message_id(), "not now");
+    r.bnt(&["inbox"]).ok();
+    let n = lead_next(&r);
+    assert!(n.stdout.contains("finish hold"), "{}", n.stdout);
+    assert!(!n.stdout.contains("post question"), "{}", n.stdout);
+    r.bnt(&["finish", "hold", "--result", "abort"]).ok();
+    assert_eq!(r.s.state(JOB), "held");
+}
+
+// ---- the digest ----------------------------------------------------------------------------
+
+impl Repo {
+    /// The user says something to the banto: what the hook gives the banto with it ("" for nothing)
+    fn says(&self, prompt: &str) -> String {
+        let o = run(
+            self.s.banto().args(["hook", "user-prompt"]),
+            Some(&prompt_input(prompt)),
+        );
+        o.ok();
+        context_text(&o)
+    }
+
+    /// The lead reports a choice it made; its message ID
+    fn chose(&self, title: &str) -> i64 {
+        run(
+            self.lead().args(["post", "info", "--decided"]),
+            Some(&format!("{title}\nthe reason and the undo")),
+        )
+        .message_id()
+    }
+
+    /// Every digest so far was made a day earlier
+    fn next_day(&self) {
+        self.age_digests(86_400_000);
+    }
+
+    fn age_digests(&self, ms: i64) {
+        self.s
+            .db()
+            .execute("UPDATE events SET at=at-?1 WHERE ev='digest'", [ms])
+            .unwrap();
+    }
+
+    /// GitHub merged the PR at `head`, and the lead's next saw it
+    fn merge_seen(&self, head: &str) {
+        pr_merged(self, head, &"c".repeat(40));
+        lead_next(self);
+    }
+}
+
+fn prompt_input(prompt: &str) -> String {
+    serde_json::json!({"session_id": BANTO_SID, "hook_event_name": "UserPromptSubmit", "prompt": prompt})
+        .to_string()
+}
+
+fn context_text(o: &Out) -> String {
+    if o.stdout.is_empty() {
+        return String::new();
+    }
+    let v: serde_json::Value = serde_json::from_str(o.stdout.trim()).unwrap();
+    v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// The numbered and lettered lines of a digest
+fn items(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| {
+            l.split_once(". ").is_some_and(|(n, _)| {
+                n.parse::<u32>().is_ok()
+                    || !n.is_empty() && n.bytes().all(|b| b.is_ascii_uppercase())
+            })
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+const PR_URL: &str = "https://github.com/o/r/pull/7";
+
+/// A merge without an approval and a choice: the user's first message of the day gives both to the banto, the second
+/// nothing. bnt digest shows the same lines. A later day does not list them again
+#[test]
+fn digest_gives_a_merge_and_a_choice_once() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.gh_ready();
+    r.gh_file("merge-auto-on", "");
+    r.task("t1", "t1.txt", "1\n");
+    report(&r, "t1", "STATUS: DONE\n");
+    r.land_with_text();
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    let id = r.chose("Use tabs in the table");
+    r.merge_seen(&head);
+
+    let first = r.says("good morning");
+    let got = items(&first);
+    assert_eq!(got.len(), 2, "{first}");
+    assert!(
+        got[0].starts_with("1. ") && got[0].contains(JOB) && got[0].ends_with(PR_URL),
+        "{first}"
+    );
+    assert!(
+        got[1].starts_with("A. Use tabs in the table")
+            && got[1].contains(&id.to_string())
+            && got[1].contains(JOB),
+        "{first}"
+    );
+    assert_eq!(r.says("and now?"), "");
+
+    let shown = r.bnt(&["digest"]);
+    shown.ok();
+    assert_eq!(items(&shown.stdout), got);
+
+    r.next_day();
+    lead_next(&r);
+    assert_eq!(r.says("the next day"), "");
+    assert_eq!(items(&r.bnt(&["digest"]).stdout), got);
+}
+
+/// The serial path writes the merge itself, and the lead's next writes it again: one change, in one digest
+#[test]
+fn digest_lists_a_serial_merge_once() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.with_pr();
+    let head = r.verify_integration();
+    r.gh_ready();
+    r.gh_file(
+        "api_repos_o_r.json",
+        r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+    );
+    set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+    r.bnt(&["automerge", "enable"]).ok();
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 1, "{text}");
+    r.merge_seen(&head);
+    r.next_day();
+    assert_eq!(r.says("the next day"), "");
+}
+
+/// A change that waits for its merge is not listed; the digest after the merge has it
+#[test]
+fn digest_lists_a_change_after_its_merge() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.bnt(&["automerge", "enable"]).ok();
+    // the second enable writes another go row for the same change
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.says("good morning"), "");
+    r.merge_seen(&head);
+    assert_eq!(r.says("later that day"), "");
+    r.next_day();
+    let next = r.says("the next day");
+    let got = items(&next);
+    assert_eq!(got.len(), 1, "{next}");
+    assert!(got[0].ends_with(PR_URL), "{next}");
+}
+
+/// A merge that the user approved is not listed, whether the config asks for the approval or not
+#[test]
+fn digest_leaves_out_what_the_user_approved() {
+    for config in ["schema = 1\n", NO_ASK] {
+        let r = Repo::new();
+        r.s.write_config(config);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        r.approve_at("merge", &head);
+        r.bnt(&["automerge", "enable"]).ok();
+        r.merge_seen(&head);
+        r.chose("Use tabs");
+        let text = r.says("good morning");
+        let got = items(&text);
+        assert_eq!(got.len(), 1, "{config}: {text}");
+        assert!(got[0].starts_with("A. Use tabs"), "{config}: {text}");
+    }
+}
+
+/// GitHub merged the PR before a merge step that go off stopped could turn auto-merge off again: nobody approved it, so
+/// the digest has it. With the approval of the user it does not
+#[test]
+fn digest_lists_a_merge_that_go_off_came_too_late_for() {
+    for approved in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        if approved {
+            r.approve_at("merge", &head);
+        }
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+            r.go(&["off"]).ok();
+            pr_merged(&r, &head, &"c".repeat(40));
+        });
+        assert_eq!(o.code, if approved { 0 } else { 5 }, "{}", o.stderr);
+        lead_next(&r);
+        let text = r.says("good morning");
+        let got = items(&text);
+        if approved {
+            assert_eq!(text, "");
+        } else {
+            assert_eq!(got.len(), 1, "{text}");
+            assert!(
+                got[0].starts_with("1. ") && got[0].ends_with(PR_URL),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// Without a remote, the merge into the base is the change; one that the user approved is not listed there either
+#[test]
+fn digest_lists_a_merge_to_base() {
+    for approved in [false, true] {
+        let r = Repo::local();
+        r.s.write_config(NO_ASK);
+        r.merged_task("t1");
+        let head = r.verify_integration();
+        if approved {
+            r.approve_at("merge", &head);
+        }
+        r.bnt(&["merge", "--to-base"]).ok();
+        let merge = r.git(&r.repo(), &["rev-parse", "main"]);
+        let text = r.says("good morning");
+        let got = items(&text);
+        if approved {
+            assert_eq!(text, "");
+        } else {
+            assert_eq!(got.len(), 1, "{text}");
+            assert!(got[0].contains(&merge[..10]), "{text}");
+        }
+    }
+}
+
+/// Two hooks at once give one digest. When the hook was stopped before it printed, the items come again with a later
+/// message, together with what came since
+#[test]
+fn digest_is_neither_doubled_nor_lost() {
+    let r = Repo::new();
+    let first = r.chose("Use tabs");
+    let mut hooks: Vec<Bg> = (0..2)
+        .map(|_| {
+            Bg::spawn(
+                r.s.banto().args(["hook", "user-prompt"]),
+                &prompt_input("good morning"),
+            )
+        })
+        .collect();
+    let given = hooks
+        .iter_mut()
+        .map(|h| h.wait_for(std::time::Duration::from_secs(20)).unwrap())
+        .filter(|o| !context_text(o).is_empty())
+        .count();
+    assert_eq!(given, 1);
+
+    // as if that hook had been stopped right before it printed
+    r.s.db()
+        .execute("DELETE FROM events WHERE ev='digest-told'", [])
+        .unwrap();
+    let second = r.chose("Use spaces");
+    // it may still be printing
+    assert_eq!(r.says("hello?"), "");
+    r.age_digests(60_000);
+    let text = r.says("hello again");
+    let got = items(&text);
+    assert_eq!(got.len(), 2, "{text}");
+    assert!(
+        got[0].starts_with("A. Use tabs") && got[0].contains(&first.to_string()),
+        "{text}"
+    );
+    assert!(
+        got[1].starts_with("B. Use spaces") && got[1].contains(&second.to_string()),
+        "{text}"
+    );
+    assert_eq!(r.says("and now?"), "");
+}
+
+/// The banto gets ten choices and the command that shows the rest. The digest counts the questions that went to the
+/// user: not one that the banto settles
+#[test]
+fn digest_is_short_and_counts_the_questions() {
+    let r = Repo::new();
+    r.s.write_config("schema = 1\n[ask]\nremove = [\"other-decisions\"]\n");
+    for i in 0..12 {
+        r.chose(&format!("Choice {i}"));
+    }
+    for why in ["start", "hand", "banto"] {
+        run(
+            r.lead().args(["post", "question", "--why", why]),
+            Some(&format!(
+                "## Decision 1: {why}\n- Decide: which\n- Options: A / B\n- Recommend: A\n- Why: x\n- If not chosen: y\n\n## History\nnone\n"
+            )),
+        )
+        .ok();
+    }
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 10, "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("2 more") && l.contains("bnt digest")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains(": 2 ") && l.contains("--why start: 1")),
+        "{text}"
+    );
+    let all = items(&r.bnt(&["digest"]).stdout);
+    assert_eq!(all.len(), 12);
+    assert!(all[11].starts_with("L. Choice 11"), "{all:?}");
 }

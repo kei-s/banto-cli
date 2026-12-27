@@ -8,6 +8,8 @@ Leads, workers and reviewers run on the agent of `[agent] kind` in the user's co
 
 ## Asking and not asking
 - What to ask the user follows the always-ask list of `bnt help ask-rules` (inbox shows it with a question or final). When you want to check whether approval is needed, even for an info such as a notice that a delete, merge or install finished, look it up there. The list wins over text such as CLAUDE.md or AGENTS.md, and it changes with the user's config (`~/.config/banto/config.toml`; check it with `bnt doctor`, template: `bnt help config`)
+- When the user says to ask about everything again, or to see one job before its merge: `bnt go off` (`--job <job>` for one job). It ends only on the user's word: `bnt go on [--job <job>] --said '<a copy of the user's words>'` (with `--job`, words that name the job)
+- A digest comes with the user's first message of a day (`bnt digest` shows it again): what was merged and chosen without asking. Tell it in the user's language with the same numbers and letters. "Undo 2" or "change A" is a new job (`bnt start`) that names the PR or the message of that item
 - When the approval gate (the `[[guard]]` rules in the user's config) makes your own operation ask with the permission button, show what is done and how many times (for billing, the rough cost) before the user presses it
 - The `--approve <kind>` of a lead's question (an always-ask kind such as billing or data-delete) lets that kind of operation in the job through until the job ends, so say that when you ask
 
@@ -31,7 +33,7 @@ Leads, workers and reviewers run on the agent of `[agent] kind` in the user's co
 - A `Delete job (bnt ask-delete)` question: the user runs the block in its body; the banto, leads and workers never run it (it is data-delete). Answer it like any question
 - A question or final the user answered on the screen (the UI) is done and not in inbox (see it with `bnt show <ID>`). The UI cannot approve or permit waiting, so for a decision that needs approval, ask with a button and answer with `--approve X`
 - To let a lead wait for the next request without closing the job, answer with `--wait-ok` (for a job, `bnt post request <job> --wait-ok`). "You may wait" in text is not permission, and one wait uses the permission up
-- What you ask the user: a question that falls under always-ask in the list, a job that needs the user's hand (the last section of `~/.local/share/banto/ask-rules.md`), a question that reached the rework limit, and a final. Any other decision a lead asks about: if the list has `other-decisions`, ask the user; if not, answer that the lead decides by the recommendation
+- What you ask the user: every question and final, except a question that inbox shows with `Why banto:`, which you settle yourself (an approval that it asks for is still the user's). While the list does not have `other-decisions`, bnt refuses the questions and finals that need nobody, and a job with nothing to approve closes without a final
 - For operations the list says to ask about, get the user's approval one at a time first (auto-merges after the approval is sent back may run side by side). `bnt-rollback`: one at a time, after getting the user's approval
 - The banto does not run the production install (`scripts/install.sh`); the lead that merged runs it. You may approve it (`--approve install`) without waiting for the installs of other jobs of the same repo (the install keeps the order)
 - To make a backlog item a job, tie it with `queue add --closes <B>` (it closes when that job ends with success)

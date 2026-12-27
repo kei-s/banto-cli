@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
 
-use crate::context::{self, Ctx, Role};
+use crate::context::{Ctx, Role};
 use crate::decisions;
 use crate::error::{Code, Fail, Reason, Res};
 use crate::jobstate::{self, Columns, JobEvent, Read, Refusal, Rule, Transition};
@@ -136,6 +136,95 @@ pub fn is_bundled_info(conn: &Connection, m: &MessageRow) -> Res<bool> {
         && !wakes_banto(conn, m.id, m.kind, &m.body)?)
 }
 
+/// Why a question reaches the banto though no approval that is needed is asked for (`bnt post question --why <word>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionWhy {
+    /// work that only the user can do
+    Hand,
+    /// the request can be read in more than one way (before the first worker, once per job)
+    Start,
+    /// the banto settles it without the user
+    Banto,
+}
+
+impl QuestionWhy {
+    pub const ALL: [QuestionWhy; 3] = [QuestionWhy::Hand, QuestionWhy::Start, QuestionWhy::Banto];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QuestionWhy::Hand => "hand",
+            QuestionWhy::Start => "start",
+            QuestionWhy::Banto => "banto",
+        }
+    }
+
+    /// What it is for (the usage line and the refusals).
+    pub const fn what(self) -> &'static str {
+        match self {
+            QuestionWhy::Hand => "work only the user can do, such as signing in or issuing a token",
+            QuestionWhy::Start => {
+                "the request can be read in two or more ways and the visible result differs; before the first worker, once per job"
+            }
+            QuestionWhy::Banto => {
+                "the banto settles it: the order with other jobs, a job in another repository, a shared thing, the rework limit, a state bnt cannot get out of"
+            }
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<QuestionWhy> {
+        QuestionWhy::ALL.into_iter().find(|w| w.as_str() == word)
+    }
+
+    /// The reason kept with message `id`.
+    pub fn of(conn: &Connection, id: i64) -> Res<Option<QuestionWhy>> {
+        let word: Option<String> = conn
+            .query_row(
+                "SELECT json_extract(data, '$.why') FROM events WHERE ev=?1 AND json_extract(data, '$.message')=?2",
+                params![names::QUESTION_WHY_EVENT, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(word.as_deref().and_then(QuestionWhy::parse))
+    }
+
+    /// Whether a question of the job had this reason, except message `but` (a withdrawn question counts).
+    pub fn used(self, conn: &Connection, job: &str, but: i64) -> Res<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.why')=?3
+               AND json_extract(data, '$.message')<>?4)",
+            params![job, names::QUESTION_WHY_EVENT, self.as_str(), but],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+/// The command by which a lead asks the banto to settle something. The reason passes whatever the config asks about.
+pub fn ask_banto() -> String {
+    format!("{BIN} post question --why {}", QuestionWhy::Banto.as_str())
+}
+
+/// Whether the banto answered a final of the job (an answer that is not withdrawn).
+pub fn final_answered(conn: &Connection, job: &str) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages a JOIN messages f ON f.id=a.ref
+           WHERE a.job=?1 AND a.kind='answer' AND a.superseded=0 AND f.kind='final')",
+        params![job],
+        |r| r.get(0),
+    )?)
+}
+
+/// The oldest question of the job that waits for its answer (not answered, not withdrawn).
+pub fn open_question(conn: &Connection, job: &str) -> Res<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM messages WHERE job=?1 AND kind='question' AND recipient='banto' AND done_at IS NULL
+               AND superseded=0 ORDER BY id LIMIT 1",
+            params![job],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// A mark on a message: one events row (data `{"message": <id>, …}`), written in the same transaction as the post and at
 /// most once per message ([`put_mark`]; not again when dedup returned to the same message).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +235,8 @@ pub enum Mark {
     Declare,
     /// a decided info (`bnt post info --decided`); `defer` for one that may be read later (`--defer`)
     Decided { defer: bool },
+    /// the reason of a question (`bnt post question --why`)
+    Why(QuestionWhy),
 }
 
 /// The kind of a mark, without its data: what a reader asks for ([`has_mark`]). Each kind is one events `ev`.
@@ -157,6 +248,8 @@ pub enum MarkKind {
     Declare,
     /// [`Mark::Decided`] ([`DECIDED_INFO_EVENT`])
     Decided,
+    /// [`Mark::Why`] ([`names::QUESTION_WHY_EVENT`])
+    Why,
     /// the question of `bnt ask-delete` ([`names::ASK_DELETE_EVENT`]; written with its paths by `askdel`)
     AskDelete,
 }
@@ -168,6 +261,7 @@ impl MarkKind {
             MarkKind::Wake => WAKE_INFO_EVENT,
             MarkKind::Declare => DECLARE_INFO_EVENT,
             MarkKind::Decided => DECIDED_INFO_EVENT,
+            MarkKind::Why => names::QUESTION_WHY_EVENT,
             MarkKind::AskDelete => names::ASK_DELETE_EVENT,
         }
     }
@@ -178,6 +272,7 @@ impl MarkKind {
             MarkKind::Wake,
             MarkKind::Declare,
             MarkKind::Decided,
+            MarkKind::Why,
             MarkKind::AskDelete,
         ]
         .into_iter()
@@ -191,6 +286,7 @@ impl Mark {
             Mark::Wake => MarkKind::Wake,
             Mark::Declare => MarkKind::Declare,
             Mark::Decided { .. } => MarkKind::Decided,
+            Mark::Why(_) => MarkKind::Why,
         }
     }
 
@@ -198,6 +294,7 @@ impl Mark {
         match self {
             Mark::Wake | Mark::Declare => json!({"message": id}),
             Mark::Decided { defer } => json!({"message": id, "defer": defer}),
+            Mark::Why(why) => json!({"message": id, "why": why.as_str()}),
         }
     }
 }
@@ -378,8 +475,8 @@ impl MessageMarks {
                     Some(MarkKind::Wake) => m.wake = true,
                     Some(MarkKind::Declare) => m.declare = true,
                     Some(MarkKind::Decided) => m.decided = true,
-                    // not read by this query (ask-delete is not in its ev list)
-                    Some(MarkKind::AskDelete) => {}
+                    // not read by this query (they are not in its ev list)
+                    Some(MarkKind::Why | MarkKind::AskDelete) => {}
                     None => {
                         if m.code.is_none() {
                             m.code = Some(code);
@@ -1082,6 +1179,7 @@ pub fn post_as_lead(
                 }
                 Err(
                     r @ (Refusal::Closed
+                    | Refusal::Unfinished
                     | Refusal::NoWaitOk
                     | Refusal::Live
                     | Refusal::LiveUnknown
@@ -1457,11 +1555,58 @@ impl JobIds {
     }
 }
 
+/// From when on the user's words count ([`typed_words`]).
+pub struct After {
+    /// epoch ms
+    pub at: i64,
+    /// the same in words, for the refusal ("after message 12 was posted")
+    pub what: String,
+}
+
+/// The `--said` match of `post answer --via text` and `bnt go on`: `said` is part of something the user typed in the
+/// banto's session after `after`, and names the job `job` when there is one. `session` is the session of the agent that
+/// runs the command. Returns the seq of that record; without a match, exit 15 (`no-approval-path`) with `fix`.
+pub fn typed_words(
+    conn: &Connection,
+    said: &str,
+    session: Option<&str>,
+    after: &After,
+    job: Option<&str>,
+    fix: &str,
+) -> Res<i64> {
+    let recs = crate::apprledger::of_banto(conn, session, after.at)?;
+    let Some(p) = recs.typed(said) else {
+        return Err(no_path(
+            format!(
+                "the --said words are not in what the user said {} (the {} records)",
+                after.what,
+                names::USER_PROMPT_EVENT
+            ),
+            format!(
+                "copy the user's typed words as is into --said. If you reworded them, copy again; if there are none, {fix}"
+            ),
+        ));
+    };
+    if let Some(job) = job {
+        let ids = JobIds::load(conn, job)?;
+        if !ids.named_in(said) {
+            return Err(no_path(
+                format!(
+                    "the --said words do not name the job ({}). A reply like \"ok\" is not read as approval",
+                    ids.list().join(", ")
+                ),
+                fix.to_string(),
+            ));
+        }
+    }
+    Ok(p.seq)
+}
+
 /// Decides the approval route by matching the ledger. The records that count are those in the banto's session
 /// ([`context::banto_session`]; none when the session that ran the answer differs) after the post of the message being
 /// answered. Returns (route, the id of the events used for the match).
 /// - delegated: matched by [`crate::delegate`] (passes here)
-/// - text: `--said` is part of something the user said (user-prompt) and names the job
+/// - text: `--said` is part of something the user said (user-prompt) and names the job ([`typed_words`])
 /// - button and no `--via`: the question text or the chosen answer of a button answer (ask-answer) names the job
 ///
 /// When nothing matches, exit 15 (`no-approval-path`).
@@ -1474,39 +1619,18 @@ fn decide_via(
     if g.via == Some(VIA_DELEGATED) {
         return Ok((VIA_DELEGATED, None));
     }
-    let ids = JobIds::load(conn, job)?;
-    let me = context::banto_session(conn)?;
-    let recs = match me {
-        Some(sid) if g.session.is_none_or(|s| s == sid) => {
-            crate::apprledger::since(conn, &sid, orig.created_at)?
-        }
-        _ => crate::apprledger::Records::default(),
-    };
     let id = orig.id;
     if g.via == Some(VIA_TEXT) {
         let said = g.said.map(str::trim).unwrap_or_default();
-        let Some(p) = recs.prompts.iter().find(|p| p.prompt.contains(said)) else {
-            return Err(no_path(
-                format!(
-                    "the --said words are not in what the user said after message {id} was posted (the {} records)",
-                    names::USER_PROMPT_EVENT
-                ),
-                "copy the user's typed words as is into --said. If you reworded them, copy again; if there are none, "
-                    .to_string()
-                    + g.ask_fix,
-            ));
+        let after = After {
+            at: orig.created_at,
+            what: format!("after message {id} was posted"),
         };
-        if !ids.named_in(said) {
-            return Err(no_path(
-                format!(
-                    "the --said words do not name the job ({}). A reply like \"ok\" is not read as approval",
-                    ids.list().join(", ")
-                ),
-                g.ask_fix.to_string(),
-            ));
-        }
-        return Ok((VIA_TEXT, Some(p.seq)));
+        let seq = typed_words(conn, said, g.session, &after, Some(job), g.ask_fix)?;
+        return Ok((VIA_TEXT, Some(seq)));
     }
+    let ids = JobIds::load(conn, job)?;
+    let recs = crate::apprledger::of_banto(conn, g.session, orig.created_at)?;
     // button answers (in the banto's session) and ledger asks the ui answered (not filtered by session; an ask whose ref is
     // another message does not count)
     let ledger = crate::apprledger::answered_asks(conn, job, id, orig.created_at)?;
@@ -2486,6 +2610,7 @@ fn lead_read_effects(conn: &Connection, m: &MessageRow, actor: &str) -> Res<Vec<
             | Refusal::Unread
             | Refusal::NoWaitOk
             | Refusal::Live
+            | Refusal::Unfinished
             | Refusal::LiveUnknown
             | Refusal::NoJob),
         ) => return Err(r.bug()),
@@ -2780,6 +2905,7 @@ pub fn withdraw(conn: &Connection, ctx: &Ctx, id: i64, reason: Option<&str>) -> 
                 | Refusal::Unread
                 | Refusal::NoWaitOk
                 | Refusal::Live
+                | Refusal::Unfinished
                 | Refusal::LiveUnknown
                 | Refusal::NoJob),
             ) => return Err(r.bug()),

@@ -56,6 +56,7 @@ src/approval.rs spec/Approval.qnt
 src/message.rs spec/Approval.qnt
 src/guide.rs spec/Approval.qnt
 src/ask.rs spec/Approval.qnt
+src/askall.rs spec/Approval.qnt
 src/apprledger.rs spec/Approval.qnt
 src/apprnotice.rs spec/Approval.qnt
 src/delegate.rs spec/Approval.qnt

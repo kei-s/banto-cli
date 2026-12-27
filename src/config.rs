@@ -21,6 +21,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::agent::{self, AgentKind};
+use crate::askall::Asks;
 use crate::env::{ConfigPlace, Env};
 use crate::error::{Code, Fail, Res};
 use crate::limits;
@@ -844,22 +845,13 @@ impl Config {
         }
     }
 
-    /// The merged always-ask items (defaults − remove + add, in the order of [`ASK_ITEMS`]).
+    /// The merged always-ask items of the config alone (defaults − remove + add, in the order of [`ASK_ITEMS`]). What
+    /// counts is [`Asks`], which starts from them.
     pub fn asks(&self) -> Vec<&'static AskItem> {
         ASK_ITEMS
             .iter()
             .filter(|a| !self.ask_remove.contains(&a.id) || self.ask_add.contains(&a.id))
             .collect()
-    }
-
-    /// The items the config removed.
-    pub fn removed(&self) -> Vec<&'static AskItem> {
-        let asks = self.asks();
-        ASK_ITEMS.iter().filter(|a| !asks.contains(a)).collect()
-    }
-
-    pub fn asks_id(&self, id: &str) -> bool {
-        self.asks().iter().any(|a| a.id == id)
     }
 
     /// No new work starts with a broken config (start, worker and reviewer call it).
@@ -1514,19 +1506,24 @@ impl Config {
         }
     }
 
-    /// The merged always-ask list (the SessionStart hook, help ask-rules and the banto's inbox show it). The "not asked"
-    /// lines change by the role (`BANTO_ROLE`; [`when_removed_for`]). The always-ask lines do not change by role.
-    pub fn ask_block_for(&self, role: Option<&str>) -> String {
+    /// The always-ask list that counts (the SessionStart hook, help ask-rules and the banto's inbox show it). The "not
+    /// asked" lines change by the role (`BANTO_ROLE`; [`when_removed_for`]). The always-ask lines do not change by role.
+    pub fn ask_block_for(&self, asks: &Asks, role: Option<&str>) -> String {
         let mut s = self.broken_warning();
         s.push_str(&format!(
             "Always-ask ({BIN}'s list. Config: {}. This list takes precedence over CLAUDE.md, AGENTS.md and other text):
 ",
             self.where_line()
         ));
-        for a in self.asks() {
+        if let Some(off) = asks.everything() {
+            s.push_str(&format!(
+                "The user said to ask about everything ({off}): every item is asked about, whatever the config removes\n"
+            ));
+        }
+        for a in asks.list() {
             s.push_str(&format!("- {}: {}\n", a.id, a.what));
         }
-        let removed = self.removed();
+        let removed = asks.not_asked();
         if removed.is_empty() {
             s.push_str("Not asked: none\n");
         } else {
@@ -1551,9 +1548,17 @@ impl Config {
     }
 }
 
+/// The IDs separated by ", " ("none" without one).
+pub fn ids(v: &[&AskItem]) -> String {
+    if v.is_empty() {
+        return "none".to_string();
+    }
+    v.iter().map(|a| a.id).collect::<Vec<_>>().join(", ")
+}
+
 /// The body of `bnt help ask-rules` (the list of IDs with their descriptions, and the list merged with the current
 /// config). The "when removed" and "not asked" lines change by the role (`BANTO_ROLE`; [`when_removed_for`]).
-pub fn help_ask_rules(cfg: &Config, role: Option<&str>) -> String {
+pub fn help_ask_rules(cfg: &Config, asks: &Asks, role: Option<&str>) -> String {
     let mut s = format!(
         "\
 Always-ask IDs (by default bnt asks about all of them; any of them can be removed)
@@ -1575,12 +1580,12 @@ Removing external publish, data delete or main merge (★) makes {BIN} doctor wa
     s.push('\n');
     s.push_str(&crate::message::flow_approvals_help());
     s.push_str("\nThe list composed from the current config:\n");
-    s.push_str(&cfg.ask_block_for(role));
+    s.push_str(&cfg.ask_block_for(asks, role));
     s
 }
 
 /// The body of `bnt help ask-rules --json` (the caller adds the head schema, json, generated_at). It is built from the
-/// same sources as the text ([`help_ask_rules`], [`Config::ask_block_for`]): [`Config::asks`], [`Config::removed`] and
+/// same sources as the text ([`help_ask_rules`], [`Config::ask_block_for`]): [`Asks`] and
 /// [`Config::where_line`] (the list is not kept twice).
 ///
 /// - `ask`, `not_ask`: items are `id`, `label` (what is asked, the `- <id>: <here>` of the text) and `desc` (the
@@ -1589,6 +1594,7 @@ Removing external publish, data delete or main merge (★) makes {BIN} doctor wa
 ///   text, and `config_state` is `file`, `missing` or `broken`
 pub fn ask_rules_json(
     cfg: &Config,
+    asks: &Asks,
     role: Option<&str>,
 ) -> serde_json::Map<String, serde_json::Value> {
     use serde_json::json;
@@ -1602,10 +1608,13 @@ pub fn ask_rules_json(
         })
     };
     let mut m = serde_json::Map::new();
-    m.insert("ask".into(), cfg.asks().into_iter().map(item).collect());
+    m.insert(
+        "ask".into(),
+        asks.list().iter().copied().map(item).collect(),
+    );
     m.insert(
         "not_ask".into(),
-        cfg.removed().into_iter().map(item).collect(),
+        asks.not_asked().into_iter().map(item).collect(),
     );
     m.insert(
         "config".into(),
@@ -1630,7 +1639,7 @@ pub fn ask_rules_json(
 pub fn config_json(cfg: &Config, env: &Env) -> serde_json::Map<String, serde_json::Value> {
     use serde_json::json;
     let mut m = serde_json::Map::new();
-    let full = ask_rules_json(cfg, None);
+    let full = ask_rules_json(cfg, &Asks::of_config(cfg), None);
     for k in ["config", "config_state"] {
         if let Some(v) = full.get(k) {
             m.insert(k.into(), v.clone());
@@ -2946,8 +2955,13 @@ mod tests {
         Config::parse(t, Some(PathBuf::from("/x/config.toml")))
     }
 
-    fn ids(v: Vec<&AskItem>) -> Vec<&str> {
-        v.into_iter().map(|a| a.id).collect()
+    /// The IDs the config removed
+    fn removed(c: &Config) -> Vec<&'static str> {
+        Asks::of_config(c)
+            .not_asked()
+            .into_iter()
+            .map(|a| a.id)
+            .collect()
     }
 
     #[test]
@@ -2979,7 +2993,7 @@ mod tests {
             .join("\n");
         let c = p(&uncommented);
         assert!(c.issues.is_empty(), "{:?}\n{uncommented}", c.issues);
-        assert_eq!(ids(c.removed()), vec!["pr-create"]);
+        assert_eq!(removed(&c), vec!["pr-create"]);
         let r = c.contract_readers("example");
         assert_eq!(r.len(), 1, "{uncommented}");
         assert_eq!(r[0].pattern, format!("const JSONVersion = {READER_SLOT}"));
@@ -3020,7 +3034,7 @@ mod tests {
     #[test]
     fn unknown_id_is_ng_with_line_and_others_apply() {
         let c = p("schema = 1\n[ask]\nremove = [\"pr-craete\", \"billing\"]\n");
-        assert_eq!(ids(c.removed()), vec!["billing"]);
+        assert_eq!(removed(&c), vec!["billing"]);
         assert_eq!(c.issues.len(), 1);
         assert_eq!(c.issues[0].level, Level::Ng);
         assert_eq!(c.issues[0].line, Some(3));
@@ -3033,7 +3047,7 @@ mod tests {
     #[test]
     fn add_wins_over_remove() {
         let c = p("[ask]\nremove = [\"billing\"]\nadd = [\"billing\"]\n");
-        assert!(c.asks_id("billing"));
+        assert!(Asks::of_config(&c).has("billing"));
         assert_eq!(c.issues[0].level, Level::Ng);
     }
 
@@ -3140,6 +3154,6 @@ mod tests {
         let c = p("[ask]\nremove = [\"main-merge\", \"pr-create\"]\n");
         assert_eq!(c.issues.len(), 1);
         assert_eq!(c.issues[0].level, Level::Warn);
-        assert!(!c.asks_id("main-merge"));
+        assert!(!Asks::of_config(&c).has("main-merge"));
     }
 }

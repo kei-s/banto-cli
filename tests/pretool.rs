@@ -1538,6 +1538,31 @@ fn artifact_delete_needs_data_delete_approval() {
     assert_eq!(guarded(&f, LEAD_PID, &del), Some("allow".to_string()));
 }
 
+/// With data-delete removed in the config the Artifact delete tools pass, but not in a job whose user is asked about
+/// everything
+#[test]
+fn go_off_brings_back_the_gate_of_a_removed_item() {
+    let f = farm();
+    f.s.allow_artifact(JOB);
+    f.s.write_config("schema = 1\n[ask]\nremove = [\"data-delete\"]\n");
+    let del = json!({
+        "session_id": "x",
+        "cwd": f.main.to_string_lossy(),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__claude-artifacts__delete_artifact",
+        "tool_input": {"slug": "test-page", "artifact_title": "Test page"},
+    })
+    .to_string();
+    assert_eq!(guarded(&f, LEAD_PID, &del), None);
+    run(
+        f.s.lead_with(JOB, BIND, "session-lead")
+            .args(["go", "off", "--job", JOB]),
+        None,
+    )
+    .ok();
+    assert_eq!(guarded(&f, LEAD_PID, &del), Some("deny".to_string()));
+}
+
 /// An approval does not open what the other checks stop: a worker of a job without --mcp is still denied an MCP tool
 /// that matches an approved rule
 #[test]

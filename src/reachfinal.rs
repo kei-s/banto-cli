@@ -4,7 +4,8 @@
 //! the refs are chosen as in [`crate::readers::job_head`] and [`crate::readers::base_ref`]) decides the features touched.
 //! For each one the current config does not reach, the final body must have a decision on the config needed to use it in
 //! production (with the feature's name in Decide). Without it, exit 2. Right before a merge
-//! ([`crate::flow::merge_checks`]) the decision may be in any final or question of the lead; without it, exit 5.
+//! ([`crate::flow::merge_checks`]) the decision may be in any final, question or decided info of the lead; without it,
+//! exit 5.
 //!
 //! - touched features: (a) an id in the feature table of head ([`names::REACH_TABLE_FILE`]) that is not in the table at
 //!   the merge-base, (b) a feature whose `defaults` in the head table holds a default-false bool constant added to
@@ -332,22 +333,22 @@ fn item(t: &Touched) -> String {
 enum At<'a> {
     /// `bnt post final` (exit 2)
     Final,
-    /// right before a merge (exit 5); the command to run again
-    Merge(&'a str),
+    /// right before a merge (exit 5); the command to run again, and whether the config asks for the merge approval
+    Merge { again: &'a str, asked: bool },
 }
 
 impl At<'_> {
     fn code(self) -> Code {
         match self {
             At::Final => Code::Usage,
-            At::Merge(_) => Code::Guard,
+            At::Merge { .. } => Code::Guard,
         }
     }
 
     fn not_done(self) -> &'static str {
         match self {
             At::Final => "final not posted",
-            At::Merge(_) => "not merging",
+            At::Merge { .. } => "not merging",
         }
     }
 }
@@ -372,7 +373,7 @@ fn gate(
     if !unmapped.is_empty() {
         let again = match at {
             At::Final => format!("run {BIN} post final again"),
-            At::Merge(cmd) => format!("run {cmd} again"),
+            At::Merge { again, .. } => format!("run {again} again"),
         };
         return Err(Fail::new(
             at.code(),
@@ -403,8 +404,15 @@ fn gate(
             At::Final => format!(
                 "add a decision per feature with the feature name in Decide, then run {BIN} post final again"
             ),
-            At::Merge(cmd) => format!(
-                "with {BIN} post question, post a decision per feature with the feature name in Decide, then run {cmd} again after the answer"
+            At::Merge { again, asked: true } => format!(
+                "with {BIN} post question, post a decision per feature with the feature name in Decide, then run {again} again after the answer"
+            ),
+            // no final comes before this merge, so the lead may decide it alone
+            At::Merge {
+                again,
+                asked: false,
+            } => format!(
+                "with {BIN} post info --decided, post a decision per feature with the feature name in Decide, then run {again} again. When the user must choose, use {BIN} post question and run {again} again after the answer"
             ),
         };
         return Err(Fail::new(
@@ -445,9 +453,10 @@ pub fn gate_final(o: &Outcome, body: &str) -> Res<Vec<String>> {
         .collect())
 }
 
-/// The check right before a merge: as [`gate_final`], with the decisions of every final and question the lead posted
-/// (`bodies`), and exit 5. When the diff cannot be read, the warning line to print.
-pub fn gate_merge(o: &Outcome, bodies: &[String], again: &str) -> Res<Option<String>> {
+/// The check right before a merge: as [`gate_final`], with the decisions of every final, question and decided info
+/// the lead posted (`bodies`), and exit 5. `asked`: the config asks for the merge approval. When the diff cannot be read,
+/// the warning line to print.
+pub fn gate_merge(o: &Outcome, bodies: &[String], again: &str, asked: bool) -> Res<Option<String>> {
     let (unreachable, unmapped) = match o {
         Outcome::Quiet => return Ok(None),
         Outcome::Unknown(why) => return Ok(Some(format!("Warning: {}", unknown_line(why)))),
@@ -461,7 +470,8 @@ pub fn gate_merge(o: &Outcome, bodies: &[String], again: &str) -> Res<Option<Str
         .filter_map(|b| crate::decisions::parse(b, false).ok())
         .flatten()
         .collect();
-    gate(unreachable, unmapped, &decisions, At::Merge(again)).map(|()| None)
+    let at = At::Merge { again, asked };
+    gate(unreachable, unmapped, &decisions, at).map(|()| None)
 }
 
 #[cfg(test)]

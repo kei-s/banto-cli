@@ -1307,3 +1307,43 @@ fn doctor_warns_when_the_nudge_is_not_stopped() {
     .unwrap();
     assert_eq!(warn(None), 0);
 }
+
+// --- asking about everything (bnt go) ---
+
+/// A lead turns it on only for its own job, the UI for any; a worker and another job's lead do not. While it is on, next
+/// of the banto and status --brief show one line with the scope
+#[test]
+fn go_off_by_role_and_its_line() {
+    let s = Sandbox::seeded();
+    let shown = |scope: &str| {
+        for args in [&["next"][..], &["status", "--brief", "--no-hc"][..]] {
+            let o = run(s.banto().args(args), None);
+            let n = o
+                .stdout
+                .lines()
+                .filter(|l| l.starts_with("Asking about everything: ") && l.contains(scope))
+                .count();
+            assert_eq!(n, usize::from(!scope.is_empty()), "{args:?} {}", o.stdout);
+        }
+    };
+    run(s.lead().args(["go", "off"]), None).fails(3);
+    run(
+        s.lead().args(["go", "off", "--job", "20261116-other-y"]),
+        None,
+    )
+    .fails(3);
+    let mut worker = s.cmd();
+    worker
+        .env(names::env_var("ROLE"), "worker")
+        .env(names::env_var("JOB"), JOB)
+        .env(names::env_var("TASK"), "t1");
+    run(worker.args(["go", "off", "--job", JOB]), None).fails(3);
+    shown("");
+    run(s.lead().args(["go", "off", "--job", JOB]), None).ok();
+    shown(&format!("job {JOB} since "));
+    let mut ui = s.cmd();
+    run(s.as_ui(&mut ui).args(["go", "off"]), None).ok();
+    shown("all jobs since ");
+    let mut ui = s.cmd();
+    run(s.as_ui(&mut ui).args(["go", "on", "--said", "x"]), None).fails(3);
+}

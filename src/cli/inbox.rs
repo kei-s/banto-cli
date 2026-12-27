@@ -4,13 +4,14 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::askall::Asks;
 use crate::config::Config;
 use crate::context::Role;
 use crate::ctx::{Args, full_only, open_ctx};
 use crate::env::Env;
 use crate::error::{Code, Fail, Res};
 use crate::hint;
-use crate::message;
+use crate::message::{self, QuestionWhy};
 use crate::messageview::worker_inbox;
 use crate::names::{self, BIN};
 use crate::timefmt;
@@ -53,6 +54,21 @@ fn lock_inbox(root: &Path, wait: Duration) -> Res<File> {
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
     }
+}
+
+/// What the banto does with a question that has a reason (None for any other message).
+fn why_line(conn: &rusqlite::Connection, m: &message::MessageRow) -> Res<Option<String>> {
+    if m.kind != message::MessageKind::Question {
+        return Ok(None);
+    }
+    Ok(QuestionWhy::of(conn, m.id)?.map(|why| {
+        let to = match why {
+            QuestionWhy::Hand => "ask the user: only the user can do this work",
+            QuestionWhy::Start => "ask the user: the request can be read in more than one way",
+            QuestionWhy::Banto => "settle it yourself; do not bring it to the user (an approval that it asks for is still the user's)",
+        };
+        format!("Why {}: {to}", why.as_str())
+    }))
 }
 
 pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
@@ -129,11 +145,21 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
     } else {
         vec![None; res.shown.len()]
     };
-    for ((s, h), o) in res.shown.iter().zip(&hints).zip(&offers) {
+    // under a question with a reason (post question --why), who settles it
+    let whys: Vec<Option<String>> = l.read(|tx| {
+        res.shown
+            .iter()
+            .map(|s| why_line(tx, &s.message))
+            .collect::<Res<Vec<_>>>()
+    })?;
+    for (((s, h), o), w) in res.shown.iter().zip(&hints).zip(&offers).zip(&whys) {
         if s.bundled {
             continue;
         }
         print!("{}", s.text);
+        if let Some(w) = w {
+            println!("{w}");
+        }
         if let Some(h) = h {
             println!("{h}");
         }
@@ -200,7 +226,15 @@ pub(super) fn cmd_inbox(rest: &[String], env: &Env) -> Res<()> {
         let cfg = Config::load(env);
         let judge = res.shown.iter().any(|s| s.message.kind.needs_answer());
         if judge {
-            print!("{}", cfg.ask_block_for(Some(Role::Banto.kind().as_str())));
+            let asks = l.read(|tx| Asks::read(tx, &cfg, None))?;
+            print!(
+                "{}",
+                cfg.ask_block_for(&asks, Some(Role::Banto.kind().as_str()))
+            );
+            // the list is that of every job: name the jobs that are asked about everything
+            if let Some(line) = l.read(|tx| crate::askall::notice(tx))? {
+                println!("{line}");
+            }
             let sdk = l.read(|tx| crate::ask::banto_is_sdk(tx))?;
             println!("{}", cfg.ask_style_line(env, sdk));
         } else {

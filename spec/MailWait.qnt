@@ -984,3 +984,112 @@ module MailSdkIgnoresWait {
     READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
     LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false).* from "./Mail"
 }
+
+// every reachable state of a lead whose question bnt refuses (bnt post question, src/cli/post.rs): it waits for no
+// answer. The question is here and not in Mail, so that the other instances have no more states
+module MailAskRefused {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 0, MISS = 1, WAITS = 1, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
+
+  // the question of the lead: "none" (not asked), "refused", or "waits" (its next step waits for the answer)
+  var asked: str
+
+  // the lead posts a question that needs nobody, and bnt post refuses it: no message is written
+  action AskRefused: bool = all {
+    L::agent.get("lead") == "working",
+    asked == "none",
+    asked' = "refused",
+    L::keepRest, L::keepOther, L::keepAgent, L::keepClocks, L::ev' = L::ev, L::drops' = L::drops,
+  }
+
+  action init = all { L::init, asked' = "none" }
+  action step = any { all { L::step, asked' = asked }, AskRefused }
+
+  // 18. a question that bnt refused leaves no wait for its answer: nobody would end it
+  val RefusedAskMakesNoWait = asked != "waits" or not(L::Waiting.contains(L::wph.get("lead")))
+  val Bounded = L::Bounded and RefusedAskMakesNoWait
+}
+
+// a refused question counts as an open one: the lead waits for an answer that nobody gives
+module MailRefusedWaits {
+  import Mail(R = Set("lead"), M = 1.to(1), DEATHS = 0, MISS = 1, WAITS = 1, K_MAIL = -1, K_WAIT = -1, K_STOP = -1,
+    P = Set(), PARTY_EVENTS = 0, STALLS = 0, K_TELL = -1, PUSH_CAP = 5,
+    READ_BEFORE_PRINT = false,
+    UNLOCK_BEFORE_REREAD = false,
+    BG_WAIT_DIES = false,
+    DELIVER_NO_REREAD = false,
+    KEPT_DEFERRED = false,
+    NO_HAND_BACK = false,
+    SLOW_WAIT = false,
+    LATE_SEND = false,
+    WAIT_SKIPS_SENT = false,
+    IDLE_IN_CALL = false,
+    ASK_RETURNS = false,
+    WAIT_ON_SEND = false,
+    SEND_GAP = false,
+    REREAD_EARLY = false,
+    SDK_IGNORES_WAIT = false,
+    DEAD_SENT_SILENT = false,
+    WAIT_DEATH_UNSEEN = false,
+    NO_BLOCKED_ALARM = false,
+    IDLE_UNSEEN = false,
+    WAIT_WORKER_ONLY = false,
+    NO_CAP = false,
+    NO_CAP_TELL = false,
+    TELL_NO_MARK = false,
+    NOTIFY_BESIDE_ROW = false,
+    SEND_WHILE_LIMITED = false,
+    MARK_STAYS = false,
+    WAIT_IGNORES_LIMIT = false,
+    STALE_GONE = false,
+    READS = "none", DROPS = 0, PUSH_NO_FALLBACK = false, QUIET_DEATH_UNSEEN = false,
+    LAND = false, LAND_BLOCKS_ON_SYNC = false, LAND_MARKS_EARLY = false, LAND_AFTER = false, LAND_PR_BLOCKS = false) as L from "./Mail"
+
+  // the question of the lead: "none" (not asked), "refused", or "waits" (its next step waits for the answer)
+  var asked: str
+
+  // the lead posts a question that needs nobody, and bnt post refuses it: no message is written
+  action AskRefused: bool = all {
+    L::agent.get("lead") == "working",
+    asked == "none",
+    asked' = "waits",
+    L::keepRest, L::keepOther, L::keepAgent, L::keepClocks, L::ev' = L::ev, L::drops' = L::drops,
+  }
+
+  action init = all { L::init, asked' = "none" }
+  action step = any { all { L::step, asked' = asked }, AskRefused }
+
+  // 18. a question that bnt refused leaves no wait for its answer: nobody would end it
+  val RefusedAskMakesNoWait = asked != "waits" or not(L::Waiting.contains(L::wph.get("lead")))
+  val Bounded = L::Bounded and RefusedAskMakesNoWait
+}

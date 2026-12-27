@@ -129,11 +129,50 @@ The question of an agent's own permission system ("may I run this?"), not an ask
 | Config | the always-ask ID `other-decisions` |
 | Files and modules | `src/decisions.rs`; `share/docs/lead-decision.md` |
 
+### Go
+
+| | |
+|---|---|
+| Meaning | the record that a merge step went on without an approval: why nobody was asked |
+| Code identifiers | `mergeask::EV_GO`, `mergeask::note_go` |
+| Stored values | `events.ev` = `go`, data `head`, `base` (the commit of the base branch it was judged against), `repo_file` (the commit whose `bnt.toml` was read, or null), `bnt` (the version), `pr` (or null), and `by_user` (`mergeask::GO_BY_USER`: the answer of the user that approved the merge though nobody had to ask; absent without one); the event of the step (`automerge` or `merge`) has its seq in `go`, or `stopped` = `ask-all` (`mergeask::STEP_STOPPED`) when `bnt go off` stopped it |
+| Files and modules | `src/mergeask.rs` |
+
+### Why of a question
+
+| | |
+|---|---|
+| Meaning | who settles a question that needs no approval: `hand` and `start` the user, `banto` the banto |
+| Code identifiers | `message::QuestionWhy`, `names::QUESTION_WHY_EVENT` |
+| Stored values | `events.ev` = `question-why`, data `message` (the id) and `why` |
+| Screen words | `bnt post question --why <word>`; `Why <word>:` in the inbox of the banto |
+| Files and modules | `src/message.rs`, `src/cli/post.rs` |
+
+### Asking about everything
+
+| | |
+|---|---|
+| Meaning | the state in which every item of the always-ask list counts as asked, whatever the config removes: for all jobs or for one job |
+| Code identifiers | `askall::Asks`, `askall::Off`, `askall::in_force` |
+| Stored values | `events.ev` = `go` with `op` = `off` (`reason`) or `on` (`said`, `prompt`: the seq of the `user-prompt` event); `job` is null for all jobs; `why` = `ask-all` in the `automerge` events it causes |
+| Screen words | "Asking about everything"; the commands are `bnt go off` and `bnt go on` |
+| Files and modules | `src/askall.rs` |
+
+### Digest
+
+| | |
+|---|---|
+| Meaning | the summary, once a day, of what was merged without an approval (numbered) and what was chosen for the user (lettered) |
+| Code identifiers | `src/digest.rs`, `names::DIGEST_EVENT`, `names::DIGEST_TOLD_EVENT` |
+| Stored values | `events.ev` = `digest` (the items, the counts and where the next one starts; without items nothing was said) and `digest-told` (data `digest`: the seq of the row that was printed); `job` is null |
+| Screen words | digest; the command is `bnt digest` |
+| Not the same | `bnt done --digest` marks the infos that the inbox bundled as done. Those are "bundled info", never "the digest" |
+
 ### Land
 
 | | |
 |---|---|
-| Meaning | the lead's one command for the fixed steps before the merge approval (verify, reviewer, merge, cleanup, the integration verify, sync, the PR, the final draft) |
+| Meaning | the lead's one command for the fixed steps before the merge approval (verify, reviewer, merge, cleanup, the integration verify, sync, the PR, the final draft) and after it; when the merge needs no approval, it goes on to the merge in the same run |
 | Code identifiers | `names::LAND_CMD`, `names::land_why`, `src/cli/land.rs`; exit code `Code::Stopped` |
 | Screen words | `bnt land`; `Ran: <step> (<result>)`, `Stopped: <why>` (exit 17), `Not yet: <what>` (exit 16) |
 | Stored values | the why words of `Stopped:` (`names::land_why`): `rework`, `rework-max`, `worker-asks`, `worker-stopped`, `blocked`, `reviewer-fix`, `reviewer-unread`, `reviewer-launched`, `merge-conflict`, `later-wave`, `gate-wait`, `integration-failed`, `readers`, `sync-conflict`, `sync-max`, `pr-text`, `message`, `phase`, `pr-conflict`, `checks-failed`, `pr-closed`, `auto-off`, `pr-feedback`, `hold`; reasons `merge-conflict`, `readers` |

@@ -1357,8 +1357,8 @@ pub fn parse_cands(body: &str) -> Result<Vec<Cand>, String> {
         .collect()
 }
 
-/// Puts the next candidates of a passed final into the backlog as unseen (new) candidates (inside the write transaction
-/// of post final). A title already added from the same job is not added again (a final posted again does not repeat
+/// Puts the next candidates of a passed final, or of the body of finish done, into the backlog as unseen (new) candidates
+/// (inside the write transaction of the command). A title already added from the same job is not added again (a final posted again does not repeat
 /// them). Returns the added IDs.
 pub fn import_cands(conn: &Connection, actor: &str, job: &str, cands: &[Cand]) -> Res<Vec<i64>> {
     let mut added = Vec::new();
@@ -1390,6 +1390,12 @@ pub fn import_cands(conn: &Connection, actor: &str, job: &str, cands: &[Cand]) -
     Ok(added)
 }
 
+/// The line of the items that [`import_cands`] added.
+pub fn added_line(added: &[i64]) -> String {
+    let ids: Vec<String> = added.iter().map(|i| fmt_id(*i)).collect();
+    format!("Added to the backlog: {}", ids.join(", "))
+}
+
 /// The open checks triggered by this job (when_job), oldest first.
 pub fn checks_for(conn: &Connection, job: &str) -> Res<Vec<Item>> {
     let mut st = conn.prepare(&format!(
@@ -1407,7 +1413,7 @@ pub fn check_lines(conn: &Connection, job: &str) -> Res<Vec<String>> {
         .iter()
         .map(|it| {
             format!(
-                "Check: {} {}. Write the result in a decision or the history of the final",
+                "Check: {} {}. Write the result in the final (a decision or the history), or in the body of finish done when no final is needed",
                 fmt_id(it.id),
                 first_line(&it.title, 80)
             )

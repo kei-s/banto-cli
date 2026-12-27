@@ -21,6 +21,8 @@ functions for the decisions.
 | workers | `bnt worker`, `bnt reviewer`, `bnt report`, `bnt verify`, `bnt wait` | lead, worker, reviewer | `src/workercmd.rs`, `src/workers.rs`, `src/verify.rs`, `src/wait.rs` |
 | VERIFY slots | `bnt slot` | anyone | `src/slot.rs`, `src/slotq.rs` |
 | integration and PR | `bnt merge`, `bnt cleanup`, `bnt pr`, `bnt automerge`, `bnt sync` | lead (cleanup --stray and --sweep-done: banto) | `src/flowcmd.rs`, `src/flow.rs`, `src/sync.rs` |
+| asking about everything | `bnt go` (the state), `bnt go off [--job <job>]`, `bnt go on [--job <job>] --said '<words>'` | anyone (the state), banto, ui, lead for its own job (off), banto (on) | `src/askall.rs`, `src/flow.rs` (the auto-merges it turns off) |
+| what went on without asking | `bnt digest` (read-only: the last digest again). The banto gets one with the user's first message of a local day, from the hook `user-prompt` | anyone | `src/digest.rs`, `src/hook.rs` |
 | branch rule | `bnt branch-rule` (read-only: the branch rule lines of a repository's docs and the branch name patterns of its GitHub rulesets) | anyone (the banto before `bnt start --branch`) | `src/cli/branchrule.rs`, `src/branchrule.rs` |
 | MCP check | `bnt mcp check` | lead | `src/mcpcheck.rs` |
 | delete request | `bnt ask-delete` | lead, worker | `src/askdel.rs` |

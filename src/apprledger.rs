@@ -51,6 +51,22 @@ pub struct Records {
     pub prompts: Vec<PromptRecord>,
 }
 
+impl Records {
+    /// What the user typed that has the words `said` in it.
+    pub fn typed(&self, said: &str) -> Option<&PromptRecord> {
+        self.prompts.iter().find(|p| p.prompt.contains(said))
+    }
+}
+
+/// [`since`] for the banto's session. Empty when there is none, or when `session` (the session of the agent that runs
+/// the command; None when it is not known) is another one.
+pub fn of_banto(conn: &Connection, session: Option<&str>, after_ms: i64) -> Res<Records> {
+    match context::banto_session(conn)? {
+        Some(sid) if session.is_none_or(|s| s == sid) => since(conn, &sid, after_ms),
+        _ => Ok(Records::default()),
+    }
+}
+
 /// The button answers and the user's words of session `sid` after `after_ms` (milliseconds), in seq order.
 pub fn since(conn: &Connection, sid: &str, after_ms: i64) -> Res<Records> {
     let mut st = conn.prepare(
@@ -271,18 +287,19 @@ pub fn ask_answer(env: &Env, input: &Value) -> Res<()> {
     })
 }
 
-pub fn user_prompt(env: &Env, input: &Value) -> Res<()> {
+/// Records what the user says to the banto. True when it did: the prompt is the user's own words in the banto's session.
+pub fn user_prompt(env: &Env, input: &Value) -> Res<bool> {
     let Some(sid) = str_of(input, "session_id") else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(prompt) = input.get("prompt").and_then(Value::as_str) else {
-        return Ok(());
+        return Ok(false);
     };
     if is_system_notice(prompt) || crate::deliver::is_own_wake(prompt) {
-        return Ok(());
+        return Ok(false);
     }
     let Some(mut l) = banto_ledger(env, sid)? else {
-        return Ok(());
+        return Ok(false);
     };
     l.write_quiet(|tx| {
         message::event(
@@ -292,6 +309,6 @@ pub fn user_prompt(env: &Env, input: &Value) -> Res<()> {
             names::USER_PROMPT_EVENT,
             &json!({"session": sid, "prompt": prompt}),
         )?;
-        Ok(())
+        Ok(true)
     })
 }
