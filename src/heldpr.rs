@@ -6,6 +6,9 @@
 //! was woken for sits in one meta row ([`names::HELD_PR_META`]); the ledger's schema does not change. The marks of the
 //! wakes belong to one hold ([`hold_round`]): held again after a reopen, the job wakes again for the same reason, and
 //! one hold wakes at most [`HELD_PR_WAKES_MAX`] times.
+//!
+//! The same child also reads PRs of done jobs that GitHub may merge without an approval ([`done_targets`]), only to write
+//! the end of the PR in the ledger for the digest: that wakes nobody and changes no job.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,11 +22,13 @@ use crate::context::{Binding, Ctx, Role};
 use crate::deliver;
 use crate::env::Env;
 use crate::error::Res;
-use crate::ext::gh::{self, PrView};
+use crate::ext::gh::{self, PrState, PrView};
 use crate::flow::{self, PrChange, Watch};
 use crate::ledger::{self, Ledger};
 use crate::lifecycle;
-use crate::limits::{BASE_DEFAULT, HELD_PR_STALLED_MINUTES, HELD_PR_WAKES_MAX};
+use crate::limits::{
+    BASE_DEFAULT, DONE_PR_READ_MINUTES, DONE_PR_READ_MS, HELD_PR_STALLED_MINUTES, HELD_PR_WAKES_MAX,
+};
 use crate::message;
 use crate::names::{self, BIN};
 use crate::records::JobState;
@@ -36,7 +41,7 @@ pub const UNREADABLE: &str = "unreadable";
 /// [`HELD_PR_STALLED_MINUTES`] and GitHub still did not merge it.
 pub const STALLED: &str = "stalled";
 
-/// A held job whose PR bnt watches.
+/// A held or done job and its PR that bnt reads.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub job: String,
@@ -293,7 +298,90 @@ fn reopen_merged(l: &mut Ledger, env: &Env, job: &str) -> Res<()> {
     Ok(())
 }
 
-/// [`refresh`] holding the reader's lock (`locks/held-pr`, [`names::HELD_PR_LOCK`]); when another reader holds it, read
+/// The PRs of the jobs closed in the last [`DONE_PR_READ_MS`] that the digest would list if GitHub merged them, and whose
+/// end the ledger does not know ([`crate::digest::unasked_open`]).
+fn done_targets(conn: &Connection, now: i64) -> Res<Vec<Target>> {
+    let jobs = conn
+        .prepare(
+            "SELECT name, repo, base FROM jobs
+              WHERE state=?1 AND closed_at>=?2 AND pr_url IS NOT NULL ORDER BY name",
+        )?
+        .query_map(params![JobState::Done, now - DONE_PR_READ_MS], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(String, Option<String>, Option<String>)>>>()?;
+    let mut out = Vec::new();
+    for (job, repo, base) in jobs {
+        for pr in crate::digest::unasked_open(conn, &job)? {
+            out.push(Target {
+                job: job.clone(),
+                pr,
+                repo: repo.clone(),
+                base: base.clone().unwrap_or_else(|| BASE_DEFAULT.to_string()),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// When each PR of [`done_targets`] was last read (ms), by [`done_key`].
+fn done_read(conn: &Connection) -> Res<BTreeMap<String, i64>> {
+    Ok(ledger::meta_get(conn, names::DONE_PR_META)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default())
+}
+
+fn done_key(t: &Target) -> String {
+    format!("{}#{}", t.job, t.pr)
+}
+
+/// The PR of a done job to read now: of those not read for [`DONE_PR_READ_MINUTES`], the one read longest ago.
+fn done_due(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<Target>> {
+    let read = done_read(conn)?;
+    Ok(done_targets(conn, now)?
+        .into_iter()
+        .map(|t| (read.get(&done_key(&t)).copied(), t))
+        .filter(|(at, _)| at.is_none_or(|at| now - at >= DONE_PR_READ_MINUTES * minute_ms))
+        .min_by_key(|(at, _)| *at)
+        .map(|(_, t)| t))
+}
+
+/// Read one PR of a done job ([`done_due`]) and write its merge or its close in the ledger. One per run, so that a slow
+/// gh does not hold back the next read of the held jobs for long. A failed read writes only its time.
+fn refresh_done(l: &mut Ledger, env: &Env) -> Res<usize> {
+    let now = timefmt::now_ms();
+    let Some(t) = l.read(|tx| done_due(tx, now, deliver::minute_ms(env)))? else {
+        return Ok(0);
+    };
+    let view = gh::gh_bin(env)
+        .and_then(|gh| gh::pr_view(&gh, &cwd_of(&t, &l.root), t.pr))
+        .ok();
+    l.write_quiet(|tx| {
+        if let Some(v) = &view {
+            let head = v.head.as_deref();
+            match (&v.state, &v.merge_commit) {
+                (PrState::Merged, Some(merge)) => {
+                    crate::approval::note_merged(tx, &t.job, t.pr, merge, head)?;
+                }
+                (PrState::Closed, _) => flow::note_closed(tx, &t.job, t.pr, head)?,
+                // open, or a merge whose commit gh does not show yet
+                (PrState::Merged | PrState::Open | PrState::Other(_), _) => {}
+            }
+        }
+        let mut read = done_read(tx)?;
+        read.insert(done_key(&t), now);
+        let live: Vec<String> = done_targets(tx, now)?.iter().map(done_key).collect();
+        read.retain(|k, _| live.contains(k));
+        if read.is_empty() {
+            ledger::meta_del(tx, names::DONE_PR_META)?;
+            return Ok(());
+        }
+        ledger::meta_put(tx, names::DONE_PR_META, &json!(read).to_string())
+    })?;
+    Ok(1)
+}
+
+/// [`refresh`], then [`refresh_done`], holding the reader's lock (`locks/held-pr`, [`names::HELD_PR_LOCK`]); when another reader holds it, read
 /// nothing. `bnt hook held-pr` runs this.
 pub fn read_locked(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
     let path = l.root.join(names::LOCKS_DIR).join(names::HELD_PR_LOCK);
@@ -310,14 +398,16 @@ pub fn read_locked(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(0),
         Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
     }
-    refresh(l, env, tick_ms)
+    Ok(refresh(l, env, tick_ms)? + refresh_done(l, env)?)
 }
 
 /// Spawn the reader `bnt hook held-pr` and do not wait (its own process group, null stdio; gh can take up to its
-/// timeout per PR). None when there is no target (no child, no gh). The terminal watcher and `bnt sdk tick` both call
+/// timeout per PR). None when there is no held target and no PR of a done job is due (no child, no gh). The terminal watcher and `bnt sdk tick` both call
 /// this; the result reaches the ledger and the next judgment ([`wake`]) picks it up.
 pub fn spawn_read(conn: &Connection, env: &Env) -> Res<Option<Child>> {
-    if targets(conn)?.is_empty() {
+    if targets(conn)?.is_empty()
+        && done_due(conn, timefmt::now_ms(), deliver::minute_ms(env))?.is_none()
+    {
         return Ok(None);
     }
     let mut c = crate::sys::bnt_cmd(env)?;

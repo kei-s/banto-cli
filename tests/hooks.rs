@@ -3381,6 +3381,59 @@ fn a_stall_counts_from_the_current_hold() {
     quiet_over_reads(&s, &mut held_watcher(&s, &gh, 60_000), "a new hold");
 }
 
+/// The watcher starts the reader for the PR of a done job too (auto-merge on, nobody was asked), with no held job. The
+/// merge goes in the ledger; nobody is woken and the job stays done
+#[test]
+fn watch_reads_the_unasked_pr_of_a_done_job_and_wakes_nobody() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.seed_job(HELD_JOB, "active");
+    let db = s.db();
+    let now = banto_cli::timefmt::now_ms();
+    db.execute(
+        "UPDATE jobs SET state='done', closed_at=?2, pr_url='https://github.com/o/r/pull/7' WHERE name=?1",
+        rusqlite::params![HELD_JOB, now],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO events(at, job, actor, ev, data) VALUES (?2, ?1, 'lead', 'go', '{}')",
+        rusqlite::params![HELD_JOB, now],
+    )
+    .unwrap();
+    let step = json!({"op": "enable", "pr": 7, "head": HELD_HEAD, "go": db.last_insert_rowid()});
+    db.execute(
+        "INSERT INTO events(at, job, actor, ev, data) VALUES (?2, ?1, 'lead', 'automerge', ?3)",
+        rusqlite::params![HELD_JOB, now, step.to_string()],
+    )
+    .unwrap();
+    std::fs::write(
+        s.dir.join("gh/pr-7.json"),
+        json!({"state": "MERGED", "mergeCommit": {"oid": "fedcba9876543210fedcba9876543210fedcba98"},
+               "headRefOid": HELD_HEAD})
+        .to_string(),
+    )
+    .unwrap();
+    let mut w = held_watcher(&s, &gh, 60_000);
+    let merged = || {
+        db.query_row(
+            "SELECT count(*) FROM events WHERE job=?1 AND json_extract(data, '$.op')='merged'",
+            [HELD_JOB],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert!(
+        s.wait_until(Duration::from_secs(10), || merged() == 1),
+        "the merge is in the ledger"
+    );
+    if let Some(o) = w.wait_for(Duration::from_millis(QUIET_AFTER_LISTEN_MS)) {
+        panic!("the watcher ended (exit {}): {}", o.code, o.stderr);
+    }
+    assert_eq!((merged(), s.gh_pr_views(7)), (1, 1));
+    assert_eq!(s.state(HELD_JOB), "done");
+}
+
 // ---- the terminal watcher and the SDK tick wake for the same reasons -----------------------------------------
 
 const SDK_TERM: &str = "term-sdk-1";

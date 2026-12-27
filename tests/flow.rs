@@ -6964,6 +6964,139 @@ fn digest_lists_a_merge_to_base() {
     }
 }
 
+impl Repo {
+    /// The reader that the watcher and `bnt sdk tick` spawn, once; how many times it read PR 7
+    fn read_prs(&self) -> usize {
+        let views = || {
+            let calls = self.gh_calls();
+            calls.iter().filter(|c| c.starts_with("pr view 7")).count()
+        };
+        let before = views();
+        self.bnt(&["hook", names::HOOK_HELD_PR]).ok();
+        views() - before
+    }
+
+    /// The last read of the PRs of done jobs was `minutes` earlier
+    fn age_reads(&self, minutes: i64) {
+        let db = self.s.db();
+        let v: String = db
+            .query_row(
+                "SELECT value FROM meta WHERE key=?1",
+                [names::DONE_PR_META],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut read: std::collections::BTreeMap<String, i64> = serde_json::from_str(&v).unwrap();
+        read.values_mut().for_each(|at| *at -= minutes * 60_000);
+        db.execute(
+            "UPDATE meta SET value=?2 WHERE key=?1",
+            [names::DONE_PR_META, &serde_json::json!(read).to_string()],
+        )
+        .unwrap();
+    }
+
+    fn closed_days_ago(&self, days: i64) {
+        let at = banto_cli::timefmt::now_ms() - days * 86_400_000;
+        self.s
+            .db()
+            .execute("UPDATE jobs SET closed_at=?2 WHERE name=?1", (JOB, at))
+            .unwrap();
+    }
+}
+
+/// The job was closed while its PR waited for auto-merge without an approval, and GitHub merged it later: the reader
+/// writes the merge, and the next digest lists the change, once. It reads again after half an hour, also when gh failed
+#[test]
+fn digest_lists_a_merge_after_the_job_closed() {
+    let (r, head) = Repo::unasked_auto_merge();
+    finish(&r, "done", "abort");
+    assert_eq!(r.says("good morning"), "");
+    assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "still open");
+
+    std::fs::remove_file(r.s.dir.join("gh/pr.json")).unwrap();
+    r.age_reads(31);
+    assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "gh fails");
+
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.closed_days_ago(6);
+    r.age_reads(31);
+    assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "merged");
+    let ev = r.last_automerge();
+    assert_eq!(
+        (&ev["op"], &ev["pr"], &ev["merge"], &ev["head"]),
+        (
+            &"merged".into(),
+            &7.into(),
+            &"c".repeat(40).into(),
+            &head.into()
+        )
+    );
+    assert_eq!(r.s.state(JOB), "done");
+
+    r.next_day();
+    let text = r.says("the next day");
+    let got = items(&text);
+    assert_eq!(got.len(), 1, "{text}");
+    assert!(
+        got[0].starts_with("1. ") && got[0].contains(JOB) && got[0].ends_with(PR_URL),
+        "{text}"
+    );
+    r.next_day();
+    assert_eq!(r.read_prs(), 0);
+    assert_eq!(r.says("a day later"), "");
+}
+
+/// GitHub merged the PR, and the ledger only dropped its record of the auto-merge (pr_head) before the job closed
+#[test]
+fn digest_lists_a_merge_whose_record_was_dropped() {
+    let (r, head) = Repo::unasked_auto_merge();
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.bnt(&["automerge", "disable"]).ok();
+    assert_eq!(r.job_col("pr_head"), None);
+    finish(&r, "done", "abort");
+    assert_eq!(r.read_prs(), 1);
+    let text = r.says("good morning");
+    assert_eq!(items(&text).len(), 1, "{text}");
+}
+
+/// Nobody has to be told about these: the user approved the merge, or the job closed too long ago
+#[test]
+fn the_pr_of_a_done_job_is_not_read_when_approved_or_old() {
+    let r = Repo::new();
+    r.s.write_config(NO_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.approve_at("merge", &head);
+    r.bnt(&["automerge", "enable"]).ok();
+    finish(&r, "done", "abort");
+    pr_merged(&r, &head, &"c".repeat(40));
+    assert_eq!(r.read_prs(), 0);
+    assert_eq!(r.says("good morning"), "");
+
+    let (r, head) = Repo::unasked_auto_merge();
+    finish(&r, "done", "abort");
+    pr_merged(&r, &head, &"c".repeat(40));
+    r.closed_days_ago(8);
+    assert_eq!(r.read_prs(), 0);
+}
+
+/// A PR that was closed without a merge is read once, and its job stays as it was
+#[test]
+fn a_closed_pr_of_a_done_job_is_not_read_again() {
+    let (r, head) = Repo::unasked_auto_merge();
+    finish(&r, "done", "abort");
+    set_pr(&r, &head, "CLOSED", "UNKNOWN", false, "");
+    assert_eq!(r.read_prs(), 1);
+    r.s.db()
+        .execute("DELETE FROM meta WHERE key=?1", [names::DONE_PR_META])
+        .unwrap();
+    assert_eq!(r.read_prs(), 0);
+    assert_eq!(r.s.state(JOB), "done");
+    assert_eq!(r.job_col("pr_head").as_deref(), Some(head.as_str()));
+    assert_eq!(r.says("good morning"), "");
+}
+
 /// Two hooks at once give one digest. When the hook was stopped before it printed, the items come again with a later
 /// message, together with what came since
 #[test]
