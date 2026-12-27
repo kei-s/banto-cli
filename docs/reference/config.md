@@ -14,6 +14,26 @@ The keys, their meaning and their defaults are not copied here:
 
 The settings of one repository are in its own file: [the repository's file](repo-file.md).
 
+## What is asked
+
+`[ask] remove` takes kinds off the always-ask list, and `add` puts them back. When the list that the config gives changes,
+the banto tells the user once which kinds are no longer asked and which are asked again.
+
+Some commands need the user's approval of their kind with no setting at all. A lead, worker or reviewer is refused until
+the job has the approval (`--approve <kind>`), and the banto's own call asks each time. A kind that is not on the list
+stops nothing, except after `bnt go off`.
+
+| kind | commands |
+|---|---|
+| `data-delete` | `gh repo delete`, `gh release delete` and `delete-asset`; `aws` operations that start with `delete-`, `terminate-`, `purge-` or `deregister-`, `schedule-key-deletion`, `aws s3 rm`, `rb` and `sync --delete`; `gcloud … delete`; `terraform` or `tofu` `destroy` and `apply -destroy` |
+| `external-publish` | `gh release create`, `edit` and `upload`; `gh repo create --public` and `gh repo edit --visibility`; `gh gist create`; publishing with npm, pnpm, yarn, bun, cargo, uv, gem or twine; `docker push`; a push of a tag (`--tags`, `--follow-tags`, `refs/tags/…`); sends of `aws ses`, `sesv2` and `sns` |
+| `billing` | `aws` operations that start with `purchase-`, all of `aws ce`, and the ones that make what costs money while it only exists (instances, databases, clusters, load balancers, …); `terraform` or `tofu` `apply`; `gh codespace create` |
+| `secrets-perms` | writes of `gh secret` and `gh variable`; `gh api` PUT, PATCH and DELETE of a branch protection or a ruleset |
+
+The `gh api` calls that do the same count too. `--help` and the dry runs do not. The full table is `src/optable.rs`. It
+guards against slips and does not see everything:
+[decision record](../decisions/20261227-operation-table-and-forced-review.md).
+
 ## Permission prompts
 
 `[permission] ui` (`BANTO_PERMISSION_UI`; true or false, default false) says whether the user may answer the permission

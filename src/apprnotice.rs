@@ -9,6 +9,9 @@
 //!   through
 //! - It keeps the sha256 of each `[[delegate]]` element under the state root ([`names::DELEGATE_SHA_FILE`]); when they
 //!   differ from last time, the same Stop block says once "the delegation config changed: <element names…>"
+//! - It keeps the always-ask list that the config gives in the same way ([`names::ASK_LIST_FILE`]) and says once which
+//!   items are no longer asked and which are asked again. `bnt go off` and `bnt go on` do not change the config, so they
+//!   are not told here
 
 use std::path::Path;
 use std::time::Instant;
@@ -16,6 +19,7 @@ use std::time::Instant;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+use crate::config::{ASK_ITEMS, Config, Source};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::handoff;
@@ -28,6 +32,8 @@ use crate::timefmt;
 pub const APPROVE_NOTICE_WINDOW_MS: i64 = 60 * 60 * 1000;
 
 const DELEGATE_HEAD: &str = "The delegation config ([[delegate]]) changed since last time.";
+
+const ASK_LIST_HEAD: &str = "The always-ask list of the config ([ask]) changed since last time.";
 
 const HEAD: &str = "Recorded as approval:";
 
@@ -181,22 +187,32 @@ pub fn stop(env: &Env, input: &Value, deadline: Instant) -> Res<Option<String>> 
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let changed = if active {
-        None
+        Vec::new()
     } else {
-        delegate_change(env, &l.root)
+        config_changes(&Config::load(env), &l.root)
     };
     let approvals = approval_reason(&mut l, input, todo, active);
     let parts: Vec<String> = changed.into_iter().chain(approvals).collect();
     Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
 }
 
-/// When the sha256 of a `[[delegate]]` element differs from the record, rewrites the record and returns the notice (so
-/// it is said once). When the record cannot be read or written, says nothing, so that it does not block every time.
-fn delegate_change(env: &Env, root: &Path) -> Option<String> {
-    let now = crate::delegate::element_shas(&crate::config::Config::load(env));
-    let prev = crate::delegate::read_shas(root).ok()?;
-    let names = crate::delegate::changed_elements(&prev, &now);
-    crate::delegate::write_shas(root, &now).ok()?;
+/// The notices of what changed in the config since the last Stop. A config that cannot be read says nothing about what the
+/// user wants, so it is not compared and the records stay.
+fn config_changes(cfg: &Config, root: &Path) -> Vec<String> {
+    match cfg.source {
+        Source::Broken { .. } => Vec::new(),
+        Source::Missing | Source::File => [delegate_change(cfg, root), ask_change(cfg, root)]
+            .into_iter()
+            .flatten()
+            .collect(),
+    }
+}
+
+/// The notice when an element of `[[delegate]]` differs from the record. No record is the same as no element.
+fn delegate_change(cfg: &Config, root: &Path) -> Option<String> {
+    let now = crate::delegate::element_shas(cfg);
+    let prev = swap_record(root, names::DELEGATE_SHA_FILE, &now).ok()?;
+    let names = crate::delegate::changed_elements(&prev.unwrap_or_default(), &now);
     if names.is_empty() {
         return None;
     }
@@ -205,6 +221,73 @@ fn delegate_change(env: &Env, root: &Path) -> Option<String> {
         DELEGATE_HEAD,
         names.join(", ")
     ))
+}
+
+/// The notice when the always-ask list of the config differs from the record. Without a record there is nothing to compare
+/// with. An item that the record does not know (a newer bnt added it) is no change of the config.
+fn ask_change(cfg: &Config, root: &Path) -> Option<String> {
+    const ASKED: &str = "asked";
+    const NOT_ASKED: &str = "not-asked";
+    let asks = cfg.asks();
+    let now: Record = ASK_ITEMS
+        .iter()
+        .map(|i| {
+            let asked = asks.iter().any(|a| a.id == i.id);
+            let state = if asked { ASKED } else { NOT_ASKED };
+            (i.id.to_string(), state.to_string())
+        })
+        .collect();
+    let prev = swap_record(root, names::ASK_LIST_FILE, &now).ok()??;
+    let turned = |from: &str, to: &str| {
+        now.iter()
+            .filter(|(id, state)| {
+                state == to && prev.iter().any(|(pid, was)| pid == id && was == from)
+            })
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let parts: Vec<String> = [
+        ("no longer asked", turned(ASKED, NOT_ASKED)),
+        ("asked again", turned(NOT_ASKED, ASKED)),
+    ]
+    .into_iter()
+    .filter(|(_, ids)| !ids.is_empty())
+    .map(|(what, ids)| format!("{what}: {ids}"))
+    .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{ASK_LIST_HEAD}\nAlways-ask list of the config changed: {}\n(write the \"Always-ask list of the config changed:\" line to the user as it is, and say in the User language that a change nobody meant can be taken back in the config)",
+        parts.join("; ")
+    ))
+}
+
+/// What a record under the state root keeps of the config: a name and its value, one `<name>\t<value>` per line.
+type Record = Vec<(String, String)>;
+
+/// Puts `now` in the record `file` and returns what was there (None: no record). A change is told only when this worked, so
+/// it is told once, and a record that cannot be read or written does not block every Stop.
+fn swap_record(root: &Path, file: &str, now: &Record) -> std::io::Result<Option<Record>> {
+    let path = root.join(file);
+    let prev: Option<Record> = match std::fs::read_to_string(&path) {
+        Ok(t) => Some(
+            t.lines()
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if prev.as_ref() != Some(now) {
+        let body: String = now.iter().map(|(n, v)| format!("{n}\t{v}\n")).collect();
+        let tmp = root.join(format!("{file}.tmp"));
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    Ok(prev)
 }
 
 /// The block reason for approvals whose fixed line is not in the reply.

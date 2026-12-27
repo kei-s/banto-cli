@@ -884,6 +884,10 @@ pub const DELEGATE_TABLE: &str = "delegate";
 /// tells when it changed.
 pub const DELEGATE_SHA_FILE: &str = "delegate.sha256";
 
+/// Whether the config asks about each always-ask item (under the state root). The banto's Stop compares it with the last
+/// one and tells when it changed.
+pub const ASK_LIST_FILE: &str = "ask-list.state";
+
 /// The events `ev` of an approval notice (the banto's Stop writes it; data `{"message", "delivered"}`).
 pub const APPROVE_NOTIFIED_EVENT: &str = "approve-notified";
 
