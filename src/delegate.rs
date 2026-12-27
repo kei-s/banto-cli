@@ -59,6 +59,8 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/decisions/**",
         "src/pretool.rs",
         "src/pretool/**",
+        "src/optable.rs",
+        "src/optable/**",
         "src/hook.rs",
         "src/hook/**",
         "src/config.rs",
@@ -681,29 +683,6 @@ pub fn changed_elements(prev: &[(String, String)], now: &[(String, String)]) -> 
             .map(|(n, _)| n.clone()),
     );
     out
-}
-
-/// Reads the record under the state root ([`names::DELEGATE_SHA_FILE`]; one `<name>\t<sha256>` per line); empty when
-/// missing.
-pub fn read_shas(root: &Path) -> std::io::Result<Vec<(String, String)>> {
-    match std::fs::read_to_string(root.join(names::DELEGATE_SHA_FILE)) {
-        Ok(t) => Ok(t
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .map(|(n, h)| (n.to_string(), h.to_string()))
-            .collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Rewrites the record (from a temporary file with rename).
-pub fn write_shas(root: &Path, shas: &[(String, String)]) -> std::io::Result<()> {
-    let body: String = shas.iter().map(|(n, h)| format!("{n}\t{h}\n")).collect();
-    let dst = root.join(names::DELEGATE_SHA_FILE);
-    let tmp = root.join(format!("{}.tmp", names::DELEGATE_SHA_FILE));
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, &dst)
 }
 
 /// Today (`YYYY-MM-DD` of the local date, TZ).

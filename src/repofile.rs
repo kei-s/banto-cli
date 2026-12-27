@@ -400,16 +400,43 @@ fn read(p: Parsed, commit: String, mut warnings: Vec<String>) -> DefaultFile {
 /// verify_full of the user's config. Prints the warnings of the file. Fails (exit 5) when the job's change leaves
 /// `bnt.toml` broken or with an unknown key at the integration head.
 pub fn integration_run(cfg: &Config, r: &JobFull) -> Res<Option<String>> {
-    let user = cfg.verify_full(&r.project).map(str::to_string);
-    let Some(repo) = r.repo.as_deref().map(Path::new).filter(|p| is_git(p)) else {
-        return Ok(user);
-    };
-    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-    if let Some(branch) = &r.branch
+    if let Some((repo, base)) = git_repo(r)
+        && let Some(branch) = &r.branch
         && let Some(head) = branch_head(repo, branch)?
     {
         check_own(repo, base, &head)?;
     }
+    let c = check_command(cfg, r)?;
+    for w in c.warnings {
+        eprintln!("{BIN}: Warning: {w}");
+    }
+    Ok(c.run)
+}
+
+/// The repository of the job and its base (None when it is not a git repository).
+fn git_repo(r: &JobFull) -> Option<(&Path, &str)> {
+    let repo = r.repo.as_deref().map(Path::new).filter(|p| is_git(p))?;
+    let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
+    Some((repo, base))
+}
+
+/// The command that checks a change of the job's repository, whatever its tasks say.
+pub struct CheckCommand {
+    /// `[check] run` of the default branch, else verify_full of the user's config
+    pub run: Option<String>,
+    /// the warnings of the file, without a leading "Warning:"
+    pub warnings: Vec<String>,
+}
+
+/// Reads [`CheckCommand`]. Prints nothing and does not look at the job's own change ([`integration_run`] does both).
+pub fn check_command(cfg: &Config, r: &JobFull) -> Res<CheckCommand> {
+    let user = cfg.verify_full(&r.project).map(str::to_string);
+    let Some((repo, base)) = git_repo(r) else {
+        return Ok(CheckCommand {
+            run: user,
+            warnings: Vec::new(),
+        });
+    };
     let (run, warnings) = match on_default_branch(repo, base)? {
         DefaultFile::Absent => (None, Vec::new()),
         DefaultFile::Read { file, warnings, .. } => (file.run, warnings),
@@ -420,10 +447,10 @@ pub fn integration_run(cfg: &Config, r: &JobFull) -> Res<Option<String>> {
             )],
         ),
     };
-    for w in warnings {
-        eprintln!("{BIN}: Warning: {w}");
-    }
-    Ok(run.or(user))
+    Ok(CheckCommand {
+        run: run.or(user),
+        warnings,
+    })
 }
 
 /// Fails when the change up to `head` touches the file and leaves it broken or with an unknown key. A fault that was

@@ -2,6 +2,7 @@
 
 use std::fs::{self};
 
+use crate::config::Config;
 use crate::context::{Ctx, Role};
 use crate::ctx::{Args, no_args, open_ctx};
 use crate::deliver::{self, Delivery};
@@ -10,6 +11,7 @@ use crate::error::{Code, Fail, Res};
 use crate::message;
 use crate::names::{self, BIN};
 use crate::records::{self, Declare, TaskPatch};
+use crate::repocheck;
 use crate::startargs::split_list;
 use crate::timefmt;
 
@@ -70,6 +72,21 @@ pub(super) fn cmd_task(rest: &[String], env: &Env) -> Res<()> {
                 review,
                 allow: a.val("allow").map(str::to_string),
             };
+            if review == Some(false) {
+                let r = l.read(|tx| {
+                    ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} task"))?;
+                    records::must_job_full(tx, ctx.job_name()?)
+                })?;
+                // git and gh, so outside the ledger transaction
+                let cfg = Config::load(env);
+                if let Some((why, fix)) = repocheck::refuse_no_review(&cfg, env, &r, task)? {
+                    return Err(Fail::new(
+                        Code::Guard,
+                        format!("--review no is refused: {why}"),
+                        fix,
+                    ));
+                }
+            }
             let created = l.write(|tx| {
                 ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} task"))?;
                 records::upsert_task(tx, ctx.job_name()?, task, &p, "lead")

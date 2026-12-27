@@ -158,7 +158,7 @@ pub const ASK_ITEMS: &[AskItem] = &[
     },
     AskItem {
         id: "secrets-perms",
-        what: "Changing GitHub secrets or Actions permissions",
+        what: "Changing GitHub secrets or Actions permissions, or loosening a branch protection",
         when_removed: "Change them without asking and report it in an info",
         when_removed_banto: "Do not ask the user; the lead changes them without asking and reports it in an info (you do not change them)",
         warn_on_remove: false,

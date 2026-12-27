@@ -45,6 +45,10 @@ no version of the file can be read, it is as without `[check] run`, with a warni
 The VERIFY of the tasks gets `BANTO_VERIFY_FULL_DONE=1` after it. After the integration verify passed, a `bnt sync` that
 takes in the base runs only the VERIFY of the tasks.
 
+In a repository without a check of its own, the reviewer looks at every task: `REVIEW: no` of a brief has no effect
+(`bnt worker` says so) and `bnt task <task> --review no` is refused (exit 5). A check is `[check] run`, `verify_full`, or a
+status check that GitHub requires on the base of the job.
+
 A change that touches the file and leaves it broken, or with a key that `bnt` does not know, fails the integration verify
 with exit 5 before any command runs. The message has the line and the key. Fix it in a worker task.
 

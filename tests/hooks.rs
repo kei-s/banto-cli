@@ -2540,6 +2540,89 @@ fn banto_stop_tells_delegate_config_change_once() {
     );
 }
 
+/// The line of the banto's Stop that names what the config asks about now and before
+fn ask_list_line(o: &Out) -> Option<String> {
+    let r = block_reason(o)?;
+    let line = r.lines().find(|l| l.starts_with("Always-ask list"))?;
+    Some(line.to_string())
+}
+
+/// An item that the config takes off the always-ask list is told once, and so is one that comes back. The first Stop has
+/// no record and passes
+#[test]
+fn banto_stop_tells_a_change_of_the_always_ask_list_once() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    let stop = || banto_stop_plain(&s, &tr);
+    s.write_config("[ask]\nremove = [\"pr-create\"]\n");
+    assert_eq!(block_reason(&stop()), None, "no record yet");
+
+    s.write_config("[ask]\nremove = [\"pr-create\", \"main-merge\"]\n");
+    assert_eq!(
+        ask_list_line(&stop()).as_deref(),
+        Some("Always-ask list of the config changed: no longer asked: main-merge")
+    );
+    assert_eq!(block_reason(&stop()), None, "told once");
+
+    s.write_config("[ask]\nremove = [\"billing\"]\n");
+    assert_eq!(
+        ask_list_line(&stop()).as_deref(),
+        Some(
+            "Always-ask list of the config changed: no longer asked: billing; asked again: main-merge, pr-create"
+        )
+    );
+    assert_eq!(block_reason(&stop()), None, "told once");
+}
+
+/// A config that cannot be read tells nothing and keeps the record: the next readable one is compared with the list
+/// before it. The same list in another order is no change
+#[test]
+fn banto_stop_compares_the_always_ask_list_over_a_broken_config() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    let stop = || banto_stop_plain(&s, &tr);
+    s.write_config("[ask]\nremove = [\"pr-create\", \"main-merge\"]\n");
+    assert_eq!(block_reason(&stop()), None, "no record yet");
+    s.write_config("[ask\n");
+    assert_eq!(block_reason(&stop()), None, "a broken config");
+    s.write_config(
+        "# a comment\n[ask]\nchannel = \"ledger\"\nremove = [\"main-merge\", \"pr-create\"]\n",
+    );
+    assert_eq!(block_reason(&stop()), None, "the same list");
+    s.write_config("[ask\n");
+    assert_eq!(block_reason(&stop()), None, "a broken config");
+    s.write_config("[ask]\nremove = [\"pr-create\"]\n");
+    assert_eq!(
+        ask_list_line(&stop()).as_deref(),
+        Some("Always-ask list of the config changed: asked again: main-merge")
+    );
+}
+
+/// A change of the delegation and of the always-ask list at once come in one block, and a continuation
+/// (stop_hook_active) neither tells them nor uses them up
+#[test]
+fn banto_stop_tells_both_config_changes_in_one_block() {
+    let s = Sandbox::seeded();
+    let tr = transcript_text(&s, "Going on.");
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None);
+    s.write_config(
+        "[ask]\nremove = [\"main-merge\"]\n[[delegate]]\nname = \"docs\"\napprove = [\"merge\"]\nrepos = [\"/r\"]\nuntil = 2099-12-31\nwhy = \"w\"\n",
+    );
+    let active = run(
+        s.banto().args(["hook", "stop"]),
+        Some(&input(
+            &json!({"session_id": BANTO_SID, "hook_event_name": "Stop",
+                            "stop_hook_active": true, "transcript_path": tr}),
+        )),
+    );
+    active.ok();
+    assert_eq!(block_reason(&active), None, "a continuation");
+    let r = block_reason(&banto_stop_plain(&s, &tr)).expect("blocks");
+    assert!(r.contains("Delegation changed: docs"), "{r}");
+    assert!(r.contains("no longer asked: main-merge"), "{r}");
+    assert_eq!(block_reason(&banto_stop_plain(&s, &tr)), None, "told once");
+}
+
 // ---- next steps in the banto's reply that have no row in bnt -----------------------------------------
 
 /// The banto's Stop with the next-steps heading set, for a reply that ends with `steps` under that heading
