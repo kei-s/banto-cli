@@ -31,7 +31,7 @@
 // | GoOff | askall::cmd_off (bnt go off): the state is written first. From then on every merge is asked about (askall::Asks, read by mergeask::judge), and a delegated approval passes no merge and is not given (delegate::check_answer) |
 // | Sweep | flow::sweep_unapproved, the second part of bnt go off: the auto-merge that no approval of the user covers is turned off (gh, then put_pr_head with op disable); one that such an approval covers goes on |
 // | GoOn | askall::cmd_on (bnt go on): the banto, with words that the user typed after the off (message::typed_words, the match of --said) |
-// | EnableRecord | the ledger write of AutomergeEnable when another process ran between its gh call and this write (ASK_ALL only): mergeask::note_go reads the state again in the transaction of the go row. When it is off now, flow::undo_ask_all turns auto-merge off again |
+// | EnableRecord | the ledger write of AutomergeEnable when another process ran between its gh call and this write (ASK_ALL only): mergeask::note_go reads the state again in the transaction of the go row. When it is off now and no approval of the user covers the head (flow::user_covers), flow::undo_ask_all turns auto-merge off again |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | LandEnable | (LAND_SKIPS_GATE only) a bnt land that turns auto-merge on by itself. The real bnt land (src/cli/land.rs) adds no step here: after the approval, or after the integration verify and the PR when the merge needs none, it calls flow::automerge_enable, sync::sync_in and flow::merge_to_base, which are AutomergeEnable, Sync and MergeToBase |
 // | GhMerge | GitHub merges the PR with auto-merge on, at whatever head the PR has then (--match-head-commit is checked when auto-merge is turned on) |
@@ -598,13 +598,15 @@ module Approval {
     val stands = prHead != 0 and (retry == -1 or apprOf("merge") == retry)
     // delegate::recheck_carried: the waiting sync carried the approval to a new head
     val outOfScope = retry > 0 and via.get(retry) == "delegated" and not(inScope)
-    // bnt go went off while sync waited, and no approval of the user carries this step (mergeask::note_go)
-    val barred = allOff and not(GO_NO_REREAD) and (retry == -1 or via.get(retry) == "delegated")
+    // bnt go went off while sync waited, and no approval of the user carries this step (mergeask::note_go); one that
+    // nobody had to ask for counts when it covers the head (flow::user_covers)
+    val covered = retry == -1 and allOff and userCovers(gh)
+    val barred = allOff and not(GO_NO_REREAD) and not(covered) and (retry == -1 or via.get(retry) == "delegated")
     all {
       retry != 0, ghMerged == 0, baseMerged == 0,
       retry' = 0,
       if (ok and (RETRY_NO_REREAD or (stands and not(outOfScope))) and not(barred)) all {
-        prHead' = gh, enAp' = if (retry > 0) retry else 0, ghAuto' = gh, refused' = refused, op("merge"),
+        prHead' = gh, enAp' = if (retry > 0) retry else if (covered) apprOf("merge") else 0, ghAuto' = gh, refused' = refused, op("merge"),
         if (SYNC_NO_GO) gone' = gone else goIf(gh, retry == -1),
         badHead' = badHead, badInstall' = badInstall, badSha' = badSha, badLedger' = badLedger, badAllow' = badAllow,
         badPerm' = badPerm, badHit' = badHit,
@@ -662,9 +664,10 @@ module Approval {
     }
   }
 
-  // the ledger write of that step. Off by now: auto-merge goes off again, through the ledger (pr_head on, then off)
+  // the ledger write of that step. Off by now: auto-merge goes off again, through the ledger (pr_head on, then off),
+  // unless an approval of the user covers the head: it rests on that one then
   action EnableRecord = {
-    val undo = allOff and not(GO_NO_REREAD)
+    val undo = allOff and not(GO_NO_REREAD) and not(userCovers(flight))
     all {
       flight != 0, baseMerged == 0,
       flight' = 0,
@@ -672,7 +675,8 @@ module Approval {
       prHead' = if (undo) 0 else flight,
       ghAuto' = if (undo) 0 else ghAuto,
       goIf(flight, not(undo)),
-      enAp' = enAp, prEv' = prEv, gh' = gh, retry' = retry,
+      enAp' = if (allOff and userCovers(flight)) apprOf("merge") else enAp,
+      prEv' = prEv, gh' = gh, retry' = retry,
       keepAnswers, keepHeads, keepMerged, keepBad, refused' = refused,
     }
   }

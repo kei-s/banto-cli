@@ -111,6 +111,16 @@ impl Approval {
     }
 }
 
+/// Whether the ledger knows that PR `pr` was merged ([`note_merged`], or the merge of the serial path).
+pub fn known_merged(conn: &Connection, job: &str, pr: u64) -> Res<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op') IN (?3, 'merge')
+           AND json_extract(data, '$.pr')=?4)",
+        params![job, EV_AUTOMERGE, OP_MERGED, i64::try_from(pr).ok()],
+        |r| r.get(0),
+    )?)
+}
+
 /// The last head pushed by `bnt pr create` or `bnt sync` (events `pr`) at or before time `at` (ms), or None.
 pub fn pushed_by(conn: &Connection, job: &str, at: i64) -> Res<Option<String>> {
     let data: Option<String> = conn

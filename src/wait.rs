@@ -256,6 +256,8 @@ pub struct PrWatch {
     pub cwd: PathBuf,
     pub number: u64,
     pub poll: Duration,
+    /// the auto-merge record when the wait began ([`flow::watch_of`], never Off)
+    pub began: flow::Watch,
 }
 
 /// What to wait for.
@@ -407,15 +409,21 @@ pub fn limited_notice(who: &Party, term: &str) -> StoppedNotice {
 
 /// The change returned from a PR read ([`crate::ext::gh::PrView::change_in`]). New reviews and comments are returned
 /// only when not in pr-seen; when returned, the IDs told are written in pr-seen, so the same ones never return twice.
+/// `began` is the record the wait began with: when it is cleared since (`bnt go off`, a withdrawn approval), nothing
+/// merges the PR any more, and that is [`PrChange::AutoOff`] whatever GitHub shows.
 fn pr_came(
     l: &mut Ledger,
     job: &str,
+    began: &flow::Watch,
     v: &crate::ext::gh::PrView,
     login: Option<&str>,
 ) -> Res<Option<PrChange>> {
     let watch = l.read(|tx| flow::watch_of(tx, job))?;
     if let Some(c) = v.change_in(&watch) {
         return Ok(Some(c));
+    }
+    if *began != flow::Watch::Off && watch == flow::Watch::Off {
+        return Ok(Some(PrChange::AutoOff));
     }
     let seen = l.read(|tx| flow::pr_seen_ids(tx, job, v.number))?;
     let fresh = v.new_feedback(&seen, login);
@@ -1381,7 +1389,7 @@ pub fn wait(
                     } else {
                         login.get().unwrap_or(&None)
                     };
-                    if let Some(c) = pr_came(l, r, &v, login.as_deref())? {
+                    if let Some(c) = pr_came(l, r, &w.began, &v, login.as_deref())? {
                         return Ok(Some(Came::Pr(c)));
                     }
                 }

@@ -488,7 +488,7 @@ impl MergeAsk {
 /// approval carries it.
 ///
 /// It reads the state of `bnt go` again: when the user is asked about everything by now and the step does not rest on an
-/// approval of the user (`by_user`), no row is written and the state is returned in words ([`askall::everything`]). The
+/// approval of the user (`by_user`, still the newest one), no row is written and the state is returned in words ([`askall::everything`]). The
 /// step must not go on then, and undoes what it turned on.
 #[must_use = "Some means that the merge step must stop"]
 pub fn note_go(
@@ -497,11 +497,14 @@ pub fn note_go(
     ask: &MergeAsk,
     head: &str,
     pr: Option<u64>,
-    by_user: bool,
+    by_user: Option<i64>,
     step: &mut Value,
 ) -> Res<Option<String>> {
-    if !by_user && let Some(off) = askall::everything(tx, job)? {
-        return Ok(Some(off));
+    if let Some(off) = askall::everything(tx, job)? {
+        let newest = crate::approval::approval(tx, job, "merge")?.map(|a| a.id);
+        if by_user.is_none() || by_user != newest {
+            return Ok(Some(off));
+        }
     }
     if ask.needed() {
         return Ok(None);

@@ -6186,6 +6186,89 @@ fn go_off_leaves_a_pr_that_the_serial_path_merged() {
     assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
 }
 
+/// The lead waits for the PR, on auto-merge or on the serial path, when go off clears the record: the wait returns, and
+/// next leads to the final that asks the user
+#[test]
+fn go_off_ends_the_wait_for_the_pr() {
+    for serial in [false, true] {
+        let r = Repo::new();
+        r.s.write_config(NO_MERGE_ASK);
+        r.with_pr();
+        r.gh_ready();
+        let head = r.verify_integration();
+        if serial {
+            r.gh_file(
+                "api_repos_o_r.json",
+                r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+            );
+        }
+        set_pr(&r, &head, "OPEN", "BLOCKED", !serial, CHECK_PENDING);
+        r.bnt(&["automerge", "enable"]).ok();
+        assert!(r.job_col("pr_head").is_some());
+        r.s.db()
+            .execute("UPDATE messages SET read_at=created_at", [])
+            .unwrap();
+        let mut c = wait_pr(&r, &["--message", "--timeout", "20"]);
+        let ready = r.s.dir.join("wait-ready");
+        c.env(names::env_var("DEV"), "1")
+            .env(names::env_var("DEV_WAIT_READY"), &ready);
+        let mut bg = Bg::spawn(&mut c, "");
+        let max = std::time::Duration::from_secs(30);
+        assert!(r.s.wait_until(max, || ready.exists()));
+        r.go(&["off"]).ok();
+        let o = bg.wait_for(max).expect("the wait ends");
+        o.ok();
+        has_line(&o, &["Got: ", "turned off"]);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: final-ready"), "{}", n.stdout);
+    }
+}
+
+/// A job closed with success whose PR is still open counts; one whose merge is in the ledger is not even read
+#[test]
+fn go_off_turns_off_the_open_pr_of_a_job_closed_with_success() {
+    let (r, _) = Repo::unasked_auto_merge();
+    r.other_auto_merge("done");
+    let db = r.s.db();
+    db.execute("UPDATE jobs SET state='done', result='success'", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO events(at, job, actor, ev, data)
+         VALUES (1, ?1, 'lead', 'automerge', json_object('op', 'merged', 'pr', 8, 'merge', 'abc'))",
+        [OTHER],
+    )
+    .unwrap();
+    let o = r.go(&["off"]);
+    o.ok();
+    has_line(&o, &["PR #7", "turned off"]);
+    assert_eq!(r.disables(), 1);
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(!o.stdout.contains("PR #8"), "{}", o.stdout);
+    assert!(
+        !r.gh_calls().iter().any(|c| c.starts_with("pr view 8")),
+        "{:?}",
+        r.gh_calls()
+    );
+}
+
+/// The config does not ask, but the user approved this head: go off between the call of gh and the record leaves
+/// auto-merge on
+#[test]
+fn go_off_during_enable_keeps_what_the_user_approved() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    let head = r.verify_integration();
+    r.approve("merge");
+    r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.go(&["off"]).ok();
+    })
+    .ok();
+    assert_eq!((r.enables(&head), r.disables()), (1, 0));
+    assert_eq!(r.job_col("pr_head"), Some(head));
+}
+
 /// With --job only that job changes. Without it, a held job counts too
 #[test]
 fn go_off_for_one_job_leaves_the_others() {

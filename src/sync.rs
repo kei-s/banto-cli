@@ -424,7 +424,11 @@ fn reenable(
     let mut data = json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
                    "method": method, "pr": n, "carried": c.as_ref().map(Carry::json),
                    "retries": retries});
-    let by_user = rests_on.is_some() && !delegated;
+    let by_user = if needs {
+        rests_on.filter(|_| !delegated)
+    } else {
+        flow::user_covers(l, r, head)?
+    };
     let barred = l.write(|tx| {
         let barred = mergeask::note_go(tx, job, &ask, head, Some(n), by_user, &mut data)?;
         // also when it must go off again: it is on on GitHub now

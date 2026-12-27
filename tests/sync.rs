@@ -1915,10 +1915,10 @@ fn sync_returned_hint_is_wait_integration_and_waits() {
 }
 
 /// The user says to ask about everything while sync turns auto-merge on again at the pushed head: without an approval of
-/// the user it goes off again, and with one it stays on
+/// the user it goes off again, and with one it stays on, whether or not the config asks
 #[test]
 fn go_off_while_sync_turns_auto_merge_on_again() {
-    for approved in [false, true] {
+    for (approved, asked) in [(false, false), (true, true), (true, false)] {
         let r = Repo::new();
         r.automerge_on();
         r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
@@ -1929,7 +1929,8 @@ fn go_off_while_sync_turns_auto_merge_on_again() {
                     [JOB],
                 )
                 .unwrap();
-        } else {
+        }
+        if asked {
             r.s.write_config("");
         }
         r.advance_base("b.txt", "base\n");

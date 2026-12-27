@@ -877,7 +877,7 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
     let mut data = json!({"to_base": true, "base": base, "branch": int, "head": head,
                    "approve": approval, "wt": wt.display().to_string(), "already": false});
     // the go comes before the merge, which nothing can undo
-    let by_user = needs && !delegated;
+    let by_user = approval.filter(|_| needs && !delegated);
     if let Some(everything) =
         l.write(|tx| mergeask::note_go(tx, &job, &ask, &head, None, by_user, &mut data))?
     {
@@ -2593,7 +2593,8 @@ pub enum PrChange {
     Dirty,
     /// required checks failed or were cancelled (names and buckets)
     ChecksFailed(Vec<String>),
-    /// auto-merge was turned off (autoMergeRequest is null while pr_head is set)
+    /// auto-merge was turned off: autoMergeRequest is null while pr_head is set, or pr_head was cleared during a wait
+    /// (`wait::pr_came`, also a serial wait)
     AutoOff,
     /// new reviews and comments (the PR number and the counts per kind, [`feedback_counts`])
     Feedback(u64, Vec<(String, usize)>),
@@ -2644,7 +2645,7 @@ impl PrChange {
             PrChange::Behind => format!("the PR is behind {base} (BEHIND)"),
             PrChange::Dirty => format!("the PR conflicts with {base} (DIRTY)"),
             PrChange::ChecksFailed(v) => format!("PR required checks failed: {}", v.join(", ")),
-            PrChange::AutoOff => "PR auto-merge was turned off (autoMergeRequest is null)".into(),
+            PrChange::AutoOff => "PR auto-merge was turned off".into(),
             PrChange::Ready => "GitHub shows the PR of the serial merge mergeable".into(),
             PrChange::Feedback(n, c) => format!(
                 "PR #{n} has {}. To fix, {BIN} post rework <task> --from-pr",
@@ -3364,7 +3365,13 @@ pub fn automerge_enable(
     };
     // kept only where it can matter again: when every merge is asked about, nobody reads it
     let own_private = !by_list && pb.visibility == Visibility::OwnPrivate;
-    let by_user = needs && !delegated;
+    // the user's approval that this step rests on. One that nobody had to ask for counts too when it covers the head: go
+    // off does not undo what the user approved
+    let by_user = if needs {
+        approval.filter(|_| !delegated)
+    } else {
+        user_covers(l, &r, &head)?
+    };
     if pb.way == Way::Serial {
         return serial_merge(
             l,
@@ -3467,7 +3474,7 @@ fn serial_merge(
     n: u64,
     head: &str,
     approval: Option<i64>,
-    by_user: bool,
+    by_user: Option<i64>,
     ask: &mergeask::MergeAsk,
     pb: Probe,
     own_private: bool,
@@ -3690,18 +3697,16 @@ pub enum AutoSwept {
 
 /// The second part of `bnt go off`: turns off the auto-merge of every job in the scope (None: every job) that no approval
 /// of the user covers. The state is written before, so a merge step that writes its record later is refused by itself
-/// ([`mergeask::note_go`]). Held jobs and jobs that were closed without success count too. gh runs outside the ledger
-/// transaction, and one PR that fails does not stop the others.
+/// ([`mergeask::note_go`]). Held and done jobs count too: a job can be closed while its PR is open. A done job is left out,
+/// without a gh call, when the ledger knows that its PR was merged or an approval of the user covers it. gh runs outside
+/// the ledger transaction, and one PR that fails does not stop the others.
 pub fn sweep_unapproved(l: &mut Ledger, env: &Env, job: Option<&str>) -> Res<Vec<AutoSwept>> {
     let names = l.read(|tx| {
         let mut st = tx.prepare(
-            "SELECT name FROM jobs WHERE pr_head IS NOT NULL AND (?1 IS NULL OR name=?1)
-               AND NOT (state=?2 AND result IS 'success') ORDER BY name",
+            "SELECT name FROM jobs WHERE pr_head IS NOT NULL AND (?1 IS NULL OR name=?1) ORDER BY name",
         )?;
         let v = st
-            .query_map(params![job, records::JobState::Done], |r| {
-                r.get::<_, String>(0)
-            })?
+            .query_map(params![job], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
     })?;
@@ -3711,21 +3716,29 @@ pub fn sweep_unapproved(l: &mut Ledger, env: &Env, job: Option<&str>) -> Res<Vec
         let Some(pr) = r.pr_url.as_deref().and_then(pr_number) else {
             continue;
         };
-        out.push(match sweep_one(l, env, &r, pr) {
-            Ok(s) => s,
-            Err(f) => AutoSwept::Failed {
+        let done = r.state == records::JobState::Done;
+        if done && l.read(|tx| crate::approval::known_merged(tx, &job, pr))? {
+            continue;
+        }
+        match sweep_one(l, env, &r, pr) {
+            Ok(AutoSwept::Approved { .. }) if done => {}
+            Ok(s) => out.push(s),
+            Err(f) => out.push(AutoSwept::Failed {
                 job,
                 pr,
                 why: f.msg,
-            },
-        });
+            }),
+        }
     }
     Ok(out)
 }
 
 fn sweep_one(l: &mut Ledger, env: &Env, r: &JobFull, pr: u64) -> Res<AutoSwept> {
     let job = r.name.clone();
-    if let Some(message) = user_covers(l, r)? {
+    let on = l.read(|tx| pr_head(tx, &job))?;
+    if let Some(on) = on
+        && let Some(message) = user_covers(l, r, &on)?
+    {
         return Ok(AutoSwept::Approved { job, pr, message });
     }
     Ok(match off_ask_all(l, env, r, pr, "go")? {
@@ -3738,26 +3751,25 @@ fn sweep_one(l: &mut Ledger, env: &Env, r: &JobFull, pr: u64) -> Res<AutoSwept> 
     })
 }
 
-/// The newest merge approval when it is the user's (not a delegated one) and covers the head that auto-merge is on at:
-/// given for that head, or carried to it as `bnt automerge enable` carries one.
-fn user_covers(l: &mut Ledger, r: &JobFull) -> Res<Option<i64>> {
+/// The newest merge approval when it is the user's (not a delegated one) and covers `head`: given for
+/// that head, or carried to it as `bnt automerge enable` carries one.
+pub(crate) fn user_covers(l: &mut Ledger, r: &JobFull, head: &str) -> Res<Option<i64>> {
     let read = l.read(|tx| {
         let Some(a) = crate::approval::approval(tx, &r.name, "merge")? else {
             return Ok(None);
         };
-        let bound = a.head(tx, &r.name)?;
-        Ok(pr_head(tx, &r.name)?.map(|on| (a.id, bound, on)))
+        Ok(Some((a.id, a.head(tx, &r.name)?)))
     })?;
-    let Some((id, bound, on)) = read.filter(|(_, b, _)| !b.delegated()) else {
+    let Some((id, bound)) = read.filter(|(_, b)| !b.delegated()) else {
         return Ok(None);
     };
     let Some(approved) = bound.sha() else {
         return Ok(None);
     };
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
-    let covers = same_sha(approved, &on) || {
+    let covers = same_sha(approved, head) || {
         let dir = pr_cwd(r, &l.root);
-        crate::sync::carry(l, &dir, &r.name, base, approved, &on).is_ok()
+        crate::sync::carry(l, &dir, &r.name, base, approved, head).is_ok()
     };
     Ok(covers.then_some(id))
 }

@@ -2079,8 +2079,9 @@ pub(crate) fn emit_reason(lines: &[String]) -> Res<()> {
 
 /// The input of `wait --pr`. Exit 5 when auto-merge is not on (no pr_head).
 pub(crate) fn pr_watch(l: &mut crate::ledger::Ledger, env: &Env, job: &str) -> Res<wait::PrWatch> {
-    let (r, head) = l.read(|tx| Ok((records::must_job_full(tx, job)?, flow::pr_head(tx, job)?)))?;
-    if head.is_none() {
+    let (r, began) =
+        l.read(|tx| Ok((records::must_job_full(tx, job)?, flow::watch_of(tx, job)?)))?;
+    if began == flow::Watch::Off {
         return Err(Fail::new(
             Code::Guard,
             format!("job {job} has no auto-merge on (no PR to wait for)"),
@@ -2102,6 +2103,7 @@ pub(crate) fn pr_watch(l: &mut crate::ledger::Ledger, env: &Env, job: &str) -> R
         gh,
         number,
         poll,
+        began,
     })
 }
 
