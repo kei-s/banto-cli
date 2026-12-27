@@ -19,6 +19,8 @@
 #      last module) is a change to the shared part: it picks the *Base lines of the model (the inductive check), and
 #      the instance modules it changed pick nothing more (a new const changes the import of every instance); the
 #      other lines (pass, broken variants, today) are left to GitHub
+#      An instance that only moves to another file picks no line by 1 and 2: its module text is the same apart from
+#      the ` from "./<model>"` of its import, and its result in spec/expect.txt is the same
 #   3. a code file that only a glob of spec/map.txt matches picks no line: the model and its lines did not change
 # - a change to the spec tooling (scripts/spec-verify, scripts/quint-evaluator, this script or mise.toml), or a base
 #   it cannot compare with, runs the steps of mise run spec for every model and picks no line; spec-verify of every
@@ -125,6 +127,35 @@ changed_modules() {
   ' "$1" "$2" - | sort -u
 }
 
+# the text of the module $1 in the file on stdin, without the ` from "./$2"` of its import
+module_text() {
+  sed -n "/^module $1 /,/^}/p" | sed "s| from \"\./$2\"||"
+}
+
+# the instances that only moved to another file: the first column of their lines of spec/expect.txt changed, and not
+# their result nor the text of their module (apart from the import of the model of the other file)
+moved=" "
+if printf '%s\n' "${changed}" | grep -qx 'spec/expect.txt'; then
+  git show "${mb}:spec/expect.txt" >"${work}/expect" 2>/dev/null || : >"${work}/expect"
+  awk '
+    /^#/ || NF < 3 { next }
+    FILENAME == ARGV[1] { from[$2] = $1; was[$2] = was[$2] " " $3; next }
+    { to[$2] = $1; is[$2] = is[$2] " " $3 }
+    END { for (i in to) if ((i in from) && from[i] != to[i] && was[i] == is[i]) print i, from[i], to[i] }
+  ' "${work}/expect" spec/expect.txt >"${work}/moves"
+  while read -r i from to; do
+    [ -f "spec/${to}.qnt" ] || continue
+    was=$(git show "${mb}:spec/${from}.qnt" 2>/dev/null | module_text "${i}" "${to}")
+    is=$(module_text "${i}" "${from}" <"spec/${to}.qnt")
+    if [ -n "${is}" ] && [ "${was}" = "${is}" ]; then moved="${moved}${i} "; fi
+  done <"${work}/moves"
+fi
+# picks the line of an instance that changed, unless it only moved
+pick_changed() {
+  case "${moved}" in *" $1 "*) return 0 ;; esac
+  pick_line "$1" "$2"
+}
+
 for f in ${changed}; do
   case "${f}" in
     scripts/spec-verify | scripts/quint-evaluator | scripts/spec-changed | mise.toml)
@@ -133,7 +164,7 @@ for f in ${changed}; do
     spec/expect.txt)
       # rule 1: the changed lines, old or new (a line that went has nothing to check)
       for i in $(diff_of "${f}" | sed -n 's/^[-+][A-Za-z][A-Za-z0-9_]* \([A-Za-z][A-Za-z0-9_]*\) .*/\1/p'); do
-        pick_line "${i}" "${f}"
+        pick_changed "${i}" "${f}"
       done
       for m in $(diff_of "${f}" | sed -n 's/^[-+]\([A-Za-z][A-Za-z0-9_]*\) .*/\1/p'); do
         pick_model "${m}" "${f}"
@@ -164,7 +195,7 @@ for f in ${changed}; do
         done <spec/expect.txt
       else
         for i in ${mods}; do
-          pick_line "${i}" "${f}: inside ${i}"
+          pick_changed "${i}" "${f}: inside ${i}"
         done
       fi
       ;;
