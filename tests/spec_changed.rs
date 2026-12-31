@@ -247,6 +247,70 @@ fn a_change_to_the_shared_part_picks_the_base_lines() {
     );
 }
 
+/// The model Slots with two instances in files of their own, one that sorts before spec/Slots.qnt and one after it
+fn slots_in_three_files() -> Repo {
+    let r = Repo::new();
+    r.commit_on_main("spec/More.qnt", &instance("SlotsThree", "N = 3"));
+    r.commit_on_main("spec/SlotsMore.qnt", &instance("SlotsFour", "N = 4"));
+    r.commit_on_main("spec/expect.txt", &format!("{EXPECT}{SPLIT_EXPECT}"));
+    r
+}
+
+const SPLIT_EXPECT: &str = "More SlotsThree pass\nSlotsMore SlotsFour pass\n";
+
+/// An instance of the model Slots in another file
+fn instance(name: &str, consts: &str) -> String {
+    format!("module {name} {{\n  import Slots({consts}).* from \"./Slots\"\n}}\n")
+}
+
+/// A new const changes the import of every instance, also in the other files: only the *Base line is picked, and the
+/// new line of spec/expect.txt
+#[test]
+fn a_new_const_picks_no_instance_of_the_files_that_import_the_model() {
+    let r = slots_in_three_files();
+    r.write(
+        "spec/Slots.qnt",
+        &SLOTS
+            .replace("  const N: int\n", "  const N: int\n  const K: int\n")
+            .replace("(N = 1)", "(N = 1, K = 1)")
+            .replace("(N = 2)", "(N = 2, K = 1)"),
+    );
+    r.write("spec/More.qnt", &instance("SlotsThree", "N = 3, K = 1"));
+    r.write(
+        "spec/SlotsMore.qnt",
+        &format!(
+            "{}\n{}",
+            instance("SlotsFour", "N = 4, K = 1"),
+            instance("SlotsNew", "N = 4, K = 2")
+        ),
+    );
+    r.write(
+        "spec/expect.txt",
+        &format!("{EXPECT}{SPLIT_EXPECT}SlotsMore SlotsNew pass\n"),
+    );
+    assert_eq!(
+        r.listed().lines,
+        [
+            "Slots SlotsBase pass (shared part of spec/Slots.qnt)",
+            "SlotsMore SlotsNew pass (spec/expect.txt)"
+        ]
+    );
+}
+
+/// With the shared part of its model unchanged, a changed instance in a file that imports the model picks its line
+#[test]
+fn a_change_inside_an_instance_of_an_importing_file_picks_its_line() {
+    let r = slots_in_three_files();
+    r.commit("spec/SlotsMore.qnt", &instance("SlotsFour", "N = 5"));
+    assert_eq!(
+        r.listed(),
+        listed(
+            &["SlotsMore (spec/SlotsMore.qnt)"],
+            &["SlotsMore SlotsFour pass (spec/SlotsMore.qnt: inside SlotsFour)"]
+        )
+    );
+}
+
 #[test]
 fn a_changed_expect_line_picks_that_line() {
     let r = Repo::new();
