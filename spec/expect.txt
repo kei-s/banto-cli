@@ -106,6 +106,8 @@ WakeAsk WakeHostPassWhileLimited invariant:NoHostPassWhileLimited
 WakeAsk WakeHostHoldStays invariant:QueuedPassedAfterLimit
 WakeAsk WakeNextNoCheck invariant:NextStepsBlocked
 WakeAsk WakeNextEveryStop invariant:NextBlockOncePerTurn
+WakeAsk WakeUnread pass:Safety
+WakeAsk WakeUnreadNoTick invariant:UnreadWokenWithinK
 WakeHold WakeBacklogNoMark invariant:BacklogWakeOncePerHold
 WakeHold WakeBacklogEarly invariant:BacklogWakeOnlyReleased
 WakeHold WakeBacklogSuccessOnly invariant:BacklogEndedWokenWithinK

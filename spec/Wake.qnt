@@ -2,16 +2,23 @@
 // Wake: why and how the banto is woken, on its two paths.
 //
 // A terminal banto has the watcher (bnt hook watch, an asyncRewake hook that ends with exit 2); an Agent SDK banto has
-// its host, which runs bnt sdk tick while idle and gets its unread messages at its idle (sdk::after_idle). Both ask
-// the one judgment wake::due and write a reason's mark with wake::mark. The watcher gives every due reason in one exit
-// 2 and marks just before it; the tick gives one reason and marks only after the host took the input (Posted). This
-// module is the code after stage 20b (fc6fe3d).
+// its host, which reports each change to idle and runs bnt sdk tick while idle. Both ask the one judgment wake::due and
+// write a reason's mark with wake::mark. The watcher gives every due reason in one exit 2 and marks just before it; the
+// tick gives one reason and marks only after the host took the input (Posted).
+//
+// An SDK banto gets a message that wakes it in one of three ways, each under its delivery lock, with the sent mark
+// written only after Posted: the writer sends it once right after the write (WriterSend); the host's one report of a
+// change to idle gives every unread one (SdkIdle); the tick gives every unread one, as its first reason (SdkTick). A
+// send or a report that failed is not tried again by itself: the tick is what bounds the wait (UnreadWokenWithinK).
 //
 // Actions and the Rust functions they stand for (docs/decisions/20261126-quint-spec.md):
 //
 // | action | Rust |
 // |---|---|
 // | Post(m) | message::insert_message of a message that wakes the banto (message::wakes_banto) |
+// | WriterSend(m) | deliver::deliver_posted by the writer of m right after the write (bnt post, bnt finish and the |
+// |   | like), once: it gives m to an idle SDK banto, or gives nothing (the banto works or is on its limit, the |
+// |   | delivery lock stayed held, the socket does not answer, the writer died before the send) |
 // | Raise(x) | a time-based reason becomes due: deliver::stale_wake, heldpr::wake (HOLDS = 0), queue::wake_scan (the free |
 // |   | slot); the kick (meta banto_kick) |
 // | Answer(a) | ask::transition (the user answers in ui); deliver::wake_ask for an SDK banto (deliver::wake_asks: |
@@ -25,10 +32,14 @@
 // | WatchBExit | hook.rs Watch::check: exit 2 with the backlog lines of the holds it marked |
 // | WatchBDie | the watcher dies between its mark of the hold and its exit 2 (a new watcher's take_watch_lock |
 // |   | stops it); the new watcher reads (a death before the mark is left out: the new watcher reads the hold again) |
-// | SdkIdle | sdk::after_idle: message::banto_wakers, deliver::redeliver -> sdk::deliver; the mark is the sent delivery |
-// | SdkAskWake(a) | sdk::after_idle: deliver::wake_asks (ask::to_wake: once per conversation, woke_session, and at |
-// |   | most limits::ASK_WAKES_MAX times over all, asks.wakes; nothing while the banto has the usage-limit mark) |
-// | SdkTick | sdk tick: wake::due with Surface::Sdk, the delivery lock, wake::again, the input, wake::mark after Posted; |
+// | SdkIdle | the host's report of a change to idle (iowed; host.ts sync: only a state that differs from the last one |
+// |   | it reported), once per change: sdk::after_idle: message::banto_wakers, deliver::redeliver -> sdk::deliver; the |
+// |   | mark is the sent delivery. A report whose send failed is spent |
+// | SdkAskWake(a) | the same report, with no message to give: sdk::after_idle: deliver::wake_asks (ask::to_wake: |
+// |   | once per conversation, woke_session, and at most limits::ASK_WAKES_MAX times over all, asks.wakes; nothing |
+// |   | while the banto has the usage-limit mark) |
+// | SdkTick | sdk tick: wake::due with Surface::Sdk (the unread messages first), the delivery lock, wake::again, the |
+// |   | input, wake::mark after Posted; it runs after the idle report (host.ts bntInOrder); |
 // |   | for the backlog hold the mark is the step TickBMark (bt "posted": the tick still holds the lock) |
 // | TickBMark | sdk::tick_wake after Posted: wake::mark -> backlog::mark_woken (reads the hold again in the write) |
 // | TickBDie | the tick ends after Posted and before its mark (killed, or the write busy: write_quiet(...)? fails) |
@@ -97,6 +108,24 @@
 //   once (BMove). The move back (a tick that posted and has not marked while a watcher reads) is left out: like
 //   TickBDie it can wake the banto twice for one hold. A new hold (BHold) waits until no path is in flight for the
 //   last one (the code's re-read compares the hold's seq, so a path in flight never marks the new hold).
+// - The writer's send is one step after the write. Its try again while the delivery lock is held is part of that step,
+//   and so is the later look at a banto that worked (deliver::deliver_posted, RECHECK_MS): the model gives the message
+//   no help from them. The row that a failed send leaves in deliveries is no mark, so it is not in the model. Only the
+//   instances with WRITER_SENDS have the writer's send; in the others a message waits for the idle report or the tick.
+// - A tick, an idle report or a writer that ends after the host took the input and before the sent mark wakes the banto
+//   twice for one message. Like the tick's other reasons this death is left out (only the backlog hold has it,
+//   TickBDie), so OneWakePerMessage does not speak of it.
+// - A report with nothing to give is no step (it changes nothing, and the clocks of the bounded properties would count
+//   it): iowed is set at a change to idle only when that report has something to give (reportGives). A message written
+//   after the change and before such a report has no help from it: it has the writer's send and the tick. So the first
+//   report of a run, and the one after a turn that ended on the usage limit, are no steps.
+// - The other changes the host reports: a permission prompt (blocked) and its end while the banto is idle. The reports
+//   and the ticks of one host run in order, so a tick never runs before the report of the same idle (SdkTick).
+// - After a report whose message send failed, the code still tries the ask wake in the same report; here the whole
+//   report failed (the rewake gives the ask).
+// - The start text of a new conversation is passed at its first idle report, before any message; BantoNew is the state
+//   after it (the banto works), so that conversation owes its next report when this turn ends. A start text that
+//   does not pass is left out.
 // - A reason's payload (which messages) is one flag per reason; the order of the wake text is not modeled. The
 //   watcher's rule that the free slot waits for the next read after a rewake is left out.
 // - The kick (after /clear) is a reason only the watcher gives; it is raised once.
@@ -108,8 +137,8 @@
 // - The alarm of an unrelayed ask is one step, Alarm(a), with no kind (banto-down and answer-wait are one alarm here),
 //   and once shown it stays until the ask is relayed: the model does not take it away when the banto works again.
 //   The other alarms of status (agent-blocked) are not in this model.
-// - The usage-limit mark (lmark) holds every wake of an SDK banto: the ask wakes, the tick's reasons and the free slot
-//   (and its messages, which Mail models; docs/decisions/20261205-hold-wakes-while-limited.md,
+// - The usage-limit mark (lmark) holds every wake of an SDK banto: its messages (Mail models them too), the ask wakes,
+//   the tick's reasons and the free slot (docs/decisions/20261205-hold-wakes-while-limited.md,
 //   docs/decisions/20261205-tick-wakes-hold-while-limited.md).
 // - The SDK host's own queue (docs/decisions/20261205-sdk-host-hold-after-limit.md) is one flag (hq): an input came
 //   during a turn and waits; at most QUEUED of them in a run. Its limit hold (hlim) is set when the banto stops on its
@@ -276,6 +305,13 @@ module Wake {
   // broken: a queue hold counts as none once its after: job ended with any outcome (queue::AfterRule::Ended), so the
   // item starts after a failed job
   const QEND_START_ANY: bool
+  // the bound of UnreadWokenWithinK (steps); -1 turns the clock off
+  const K_UNREAD: int
+  // the writer of a message sends it to an SDK banto right after the write (WriterSend; false: the step is not explored)
+  const WRITER_SENDS: bool
+  // broken: the tick does not read the unread messages (the code before the tick gave them): a message to an idle SDK
+  // banto whose one send failed waits for the next change to idle
+  const TICK_NO_UNREAD: bool
 
   // "term" or "sdk", chosen at init
   var surf: str
@@ -312,12 +348,18 @@ module Wake {
   var qAge: int
   // the banto: "idle", "working", "limited" (at its usage limit) or "gone"
   var banto: str
+  // the SDK host owes bnt its report of the last change to idle (host.ts sync), and it has something to give
+  var iowed: bool
   // a wake given to the banto that it has not acted on (exit 2 or a Posted input)
   var woke: bool
   // the messages: "none", "unread", "read"; the mark (a sent delivery); how many wakes named it
   var msg: int -> str
   var marked: int -> bool
   var wakes: int -> int
+  // the writer wrote the message for an SDK banto and has not made its one send yet
+  var sending: int -> bool
+  // history: the steps an unread message has been owed a wake while the banto can work and is not limited
+  var uAge: int
   // the time-based reasons (TIMED) and the kick: raised and marked
   var raised: str -> bool
   var rmark: str -> bool
@@ -411,6 +453,8 @@ module Wake {
   // the tick runs while the SDK host is idle (also after a turn that ended on the limit)
   def tickOn: bool = sdkIdle
   def wakers: Set[int] = M.filter(m => msg.get(m) == "unread" and not(marked.get(m)))
+  // an unread message did not wake the banto yet, and no usage-limit mark holds the wake
+  def unreadOwed: bool = not(lmark) and M.exists(m => msg.get(m) == "unread" and wakes.get(m) == 0)
   def unrelayed: Set[int] = A.filter(a => ask.get(a) == "answered")
   // an answered ask waits on a banto that is gone or limited, or it is past its rewakes
   def alarmCause(a: int): bool = ask.get(a) == "answered" and (not(able) or rw.get(a) >= REWAKE_MAX)
@@ -455,6 +499,12 @@ module Wake {
     GENS > 0 and ask.get(a) == "answered" and not(askWoke.get(a))
     and (askWakes.get(a) < ASK_WAKES_MAX or ASK_WAKE_EACH_CONVERSATION)
 
+  // the host's report of a change to idle now has something to give: the unread messages, or with none passed an ask to
+  // wake for; mark: whether the banto has the usage-limit mark then
+  def reportGives(mark: bool): bool =
+    (not(mark) and wakers != Set())
+    or ((not(mark) or WAKE_WHILE_LIMITED) and A.exists(a => askWakeDue(a)))
+
   // the reasons that are due in the ledger (the one judgment, wake::due's parts)
   val Due: Set[str] = Reasons.filter(x =>
     if (x == "unread") wakers != Set()
@@ -466,13 +516,14 @@ module Wake {
 
   // what the watcher gives (Surface::Terminal: every due reason; it runs only for a terminal banto)
   val TermGives: Set[str] = Due
-  // what the SDK path gives over its idles and ticks: unread at the idle, then the tick's order rewake, stale, held,
-  // free (wake::due with Surface::Sdk, then queue_wake); never the kick
+  // what the SDK path gives over its idle reports and ticks: unread at both, then the tick's order rewake, stale, held,
+  // alarm, backlog, qend, free (wake::due with Surface::Sdk, then queue_wake); never the kick
   val SdkGives: Set[str] = Due.filter(x => x != "kick" and not(SDK_SKIPS_HELD and x == "held")
     and not(SDK_SKIPS_ALARM and x == "alarm"))
   // the reason the next tick gives
   val tickPick: Set[str] = {
     val order = if (tickHolds) Set()
+      else if (wakers != Set() and not(TICK_NO_UNREAD)) Set("unread")
       else if (rewakeDue != Set()) Set("rewake")
       else if (timedDue("stale")) Set("stale")
       else if (timedDue("held") and not(SDK_SKIPS_HELD)) Set("held")
@@ -485,7 +536,8 @@ module Wake {
   }
 
   action keepAsk = all { ask' = ask, rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed }
-  action keepMsg = all { msg' = msg, marked' = marked, wakes' = wakes }
+  action keepMsg = all { msg' = msg, marked' = marked, wakes' = wakes, sending' = sending }
+  action keepBanto = all { banto' = banto, iowed' = iowed }
   action keepReason = all { raised' = raised, rmark' = rmark, rgiven' = rgiven }
   action keepRest = all { misses' = misses, deaths' = deaths }
   action keepHost = all { hq' = hq, queues' = queues, hlim' = hlim, passedLimited' = passedLimited }
@@ -533,8 +585,27 @@ module Wake {
     msg.get(m) == "none",
     msg' = msg.set(m, "unread"),
     marked' = marked, wakes' = wakes,
-    banto' = banto, woke' = woke, watcher' = watcher,
+    sending' = sending.set(m, WRITER_SENDS and surf == "sdk"),
+    keepBanto, woke' = woke, watcher' = watcher,
     keepAsk, keepReason, keepRest, keepNew,
+  }
+
+  // the writer's one send of its message, right after the write: the idle SDK banto takes it and it is marked, or
+  // nothing is given, and nothing later comes from this send. A message that was read or sent meanwhile is not sent
+  // (deliver::unsent, read inside the delivery lock)
+  action WriterSend(m: int): bool = all {
+    sending.get(m),
+    sending' = sending.set(m, false),
+    nondet posted = Set(false, true).oneOf()
+    all {
+      posted implies (surf == "sdk" and banto == "idle" and not(lmark) and bt == "none" and wakers.contains(m)),
+      banto' = if (posted) "working" else banto,
+      iowed' = (iowed and not(posted)),
+      woke' = (woke or posted),
+      marked' = if (posted) marked.set(m, true) else marked,
+      wakes' = if (posted) wakes.set(m, wakes.get(m) + 1) else wakes,
+    },
+    msg' = msg, watcher' = watcher, keepAsk, keepReason, keepRest, keepNew,
   }
 
   action Raise(x: str): bool = all {
@@ -543,7 +614,7 @@ module Wake {
     x != "kick" or surf == "term",
     raised' = raised.set(x, true),
     rmark' = rmark, rgiven' = rgiven,
-    banto' = banto, woke' = woke, watcher' = watcher,
+    keepBanto, woke' = woke, watcher' = watcher,
     keepMsg, keepAsk, keepRest, keepNew,
   }
 
@@ -554,8 +625,8 @@ module Wake {
     all {
       ask.get(a) == "none",
       ask' = ask.set(a, "answered"),
-      if (wake) all { banto' = "working", woke' = true }
-      else all { banto' = banto, woke' = woke },
+      if (wake) all { banto' = "working", iowed' = false, woke' = true }
+      else all { keepBanto, woke' = woke },
       // the wake counts for the bound over conversations (only the instances with conversations count it)
       askWoke' = if (wake and GENS > 0) askWoke.set(a, true) else askWoke,
       askWakes' = if (wake and GENS > 0) askWakes.set(a, askWakes.get(a) + 1) else askWakes,
@@ -571,7 +642,7 @@ module Wake {
     rw.get(a) < REWAKE_MAX,
     rwDue' = rwDue.set(a, true),
     ask' = ask, rw' = rw, rwGiven' = rwGiven, stopNamed' = stopNamed,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepReason, keepRest, keepNew,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepReason, keepRest, keepNew,
   }
 
   // the watcher reads the reasons; when some are due it settles (WATCH_SETTLE_MS) before it reads them again. Its read
@@ -584,7 +655,7 @@ module Wake {
     watcher' = "settle",
     bmark' = (bmark or (BACKLOG_MARK_AT_SEE and backlogDue)),
     bstate' = bstate, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bt' = bt, bwin' = bwin,
-    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld,
+    keepBanto, woke' = woke, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld,
     keepAlarmOnly,
   }
 
@@ -600,6 +671,7 @@ module Wake {
       watcher' = if (give == Set()) "poll" else "off",
       // with the backlog hold among them the one exit 2 comes after its mark (WatchBMark, WatchBExit)
       banto' = if (others == Set() or give.contains("backlog")) banto else "working",
+      iowed' = iowed,
       woke' = (woke or (others != Set() and not(give.contains("backlog")))),
       marked' = if (give.contains("unread") and not(NO_UNREAD_MARK)) M.mapBy(m => marked.get(m) or wakers.contains(m)) else marked,
       wakes' = if (give.contains("unread")) M.mapBy(m => if (wakers.contains(m)) wakes.get(m) + 1 else wakes.get(m)) else wakes,
@@ -621,17 +693,21 @@ module Wake {
     qstate' = qstate, qjob' = qjob, qholds' = qholds, qbad' = qbad,
     alm' = alm, aups' = aups, bstate' = bstate, bholds' = bholds, bjob' = bjob,
     bmark' = bmark, bgiven' = bgiven, bbad' = bbad, bt' = bt, bwin' = bwin,
-    msg' = msg, raised' = raised, ask' = ask, stopNamed' = stopNamed, keepRest, keepLife, keepConv,
+    msg' = msg, sending' = sending, raised' = raised, ask' = ask, stopNamed' = stopNamed, keepRest, keepLife, keepConv,
     lostAnswer' = lostAnswer, stopAgain' = stopAgain, keepNext,
   }
 
-  // the SDK banto's idle: its unread wakers are delivered (Posted, then the sent mark) or the host closed (nothing)
+  // the host's report of its last change to idle, once per change: the unread wakers are delivered (Posted, then the
+  // sent mark), or the host closed (nothing, and the report is spent: a later message or a new try needs the writer's
+  // send, the tick or the next change to idle)
   action SdkIdle: bool = all {
     surf == "sdk",
     banto == "idle",
+    iowed,
     // delivery holds the messages to a banto with the usage-limit mark (Mail)
     not(lmark),
     wakers != Set(),
+    iowed' = false,
     nondet posted = Set(false, true).oneOf()
     all {
       posted or deaths < DEATHS,
@@ -643,17 +719,20 @@ module Wake {
       deaths' = if (posted) deaths else deaths + 1,
       misses' = misses,
     },
-    msg' = msg, watcher' = watcher, keepAsk, keepReason, keepNew,
+    msg' = msg, sending' = sending, watcher' = watcher, keepAsk, keepReason, keepNew,
   }
 
-  // the SDK banto's idle with no message passed (none, or held by the usage-limit mark): an answered ask not woken for
-  // in this conversation wakes it (the input names every unrelayed ask, answered_open), unless the mark holds it
+  // the host's report of its last change to idle with no message passed (none, or held by the usage-limit mark): an
+  // answered ask not woken for in this conversation wakes it (the input names every unrelayed ask, answered_open),
+  // unless the mark holds it
   action SdkAskWake(a: int): bool = all {
     sdkIdle,
+    iowed,
     not(limitHolds),
     wakers == Set() or lmark,
     askWakeDue(a),
     banto' = "working",
+    iowed' = false,
     woke' = true,
     askWoke' = askWoke.set(a, true),
     askWakes' = askWakes.set(a, askWakes.get(a) + 1),
@@ -661,10 +740,12 @@ module Wake {
     watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepHist, keepHeld, keepAlarm,
   }
 
-  // one tick: the first due reason in the tick's order, read again inside the lock, given as one input. A tick that
+  // one tick: the first due reason in the tick's order (every unread message first), read again inside the lock, given
+  // as one input. The host runs bnt in order, so the report of its last change to idle comes before it. A tick that
   // posted the backlog hold holds the lock until its mark (TickBMark), so no tick runs meanwhile
   action SdkTick: bool = all {
     tickOn,
+    not(iowed),
     not(releaseDue),
     bt == "none",
     tickPick != Set(),
@@ -674,7 +755,10 @@ module Wake {
     all {
       posted or deaths < DEATHS,
       banto' = if (posted) "working" else banto,
+      iowed' = iowed,
       woke' = (woke or posted),
+      marked' = if (x == "unread" and markIt) M.mapBy(m => marked.get(m) or wakers.contains(m)) else marked,
+      wakes' = if (x == "unread" and posted) M.mapBy(m => if (wakers.contains(m)) wakes.get(m) + 1 else wakes.get(m)) else wakes,
       rmark' = if (Flags.contains(x) and isFlag(x) and markIt) rmark.set(x, true) else rmark,
       rgiven' = if (Flags.contains(x) and isFlag(x) and posted) rgiven.set(x, rgiven.get(x) + 1) else rgiven,
       amark' = (amark or (x == "alarm" and markIt and not(NO_ALARM_MARK))),
@@ -696,7 +780,7 @@ module Wake {
       wokeLimited' = (wokeLimited or (posted and lmark)),
     },
     limits' = limits, gen' = gen, lmark' = lmark, keepHost,
-    raised' = raised, ask' = ask, stopNamed' = stopNamed, watcher' = watcher, keepMsg, keepConv,
+    raised' = raised, ask' = ask, stopNamed' = stopNamed, watcher' = watcher, msg' = msg, sending' = sending, keepConv,
     lostAnswer' = lostAnswer, stopAgain' = stopAgain, alm' = alm, aups' = aups, bstate' = bstate, bholds' = bholds, bjob' = bjob,
     bmark' = bmark, bw' = bw, bwin' = bwin, keepNext,
     qstate' = qstate, qjob' = qjob, qholds' = qholds, qbad' = qbad,
@@ -716,6 +800,7 @@ module Wake {
       bmark' = (bmark or (ok and not(BACKLOG_NO_MARK))),
       watcher' = if (not(ok) and bw == "read" and surf == "term" and banto == "idle") "poll" else watcher,
       banto' = if (exitOthers) "working" else banto,
+      iowed' = (iowed and not(exitOthers)),
       woke' = (woke or exitOthers),
       bstate' = bstate, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt, bwin' = bwin,
       keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
@@ -729,6 +814,7 @@ module Wake {
     bgiven' = min(bgiven + 1, 2),
     bbad' = (bbad or bstate != "released"),
     banto' = "working",
+    iowed' = false,
     woke' = true,
     bstate' = bstate, bmark' = bmark, bholds' = bholds, bjob' = bjob, bt' = bt, bwin' = bwin,
     watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
@@ -745,7 +831,7 @@ module Wake {
     watcher' = if (surf == "term") "poll" else "off",
     misses' = misses,
     bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
-    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
+    keepBanto, woke' = woke, keepMsg, keepAsk, keepReason, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
   }
 
   // the tick's mark after Posted (backlog::mark_woken reads the hold again in the write: it is still released and not
@@ -755,7 +841,7 @@ module Wake {
     bt' = "none",
     bmark' = (bmark or not(BACKLOG_NO_MARK)),
     bstate' = bstate, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bwin' = bwin,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
 
@@ -768,7 +854,7 @@ module Wake {
     bwin' = "dup",
     misses' = misses,
     bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepLife, keepConv, keepHist,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepLife, keepConv, keepHist,
     keepHeld, keepAlarmOnly,
   }
 
@@ -786,8 +872,9 @@ module Wake {
     bwin' = if (bw == "marked") "lost" else bwin,
     bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bt' = bt,
     alarmShown' = alarmShown,
-    banto' = banto, woke' = woke, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld,
-    keepAlarmOnly,
+    // the new host reports its first idle
+    banto' = banto, iowed' = (banto == "idle" and reportGives(lmark)), woke' = woke,
+    keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist, keepHeld, keepAlarmOnly,
   }
 
   // the banto works: it reads its messages, relays the answered asks and reopens the held job it was woken for, or, up
@@ -808,7 +895,7 @@ module Wake {
       prMerged' = (prMerged and not(reopen and not(HELD_NO_LIVE_CHECK))),
     },
     woke' = false,
-    marked' = marked, wakes' = wakes, banto' = banto, watcher' = watcher,
+    marked' = marked, wakes' = wakes, sending' = sending, keepBanto, watcher' = watcher,
     rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed, deaths' = deaths, keepReason,
     keepLife, keepConv, keepHist,
     holds' = holds, hwoken' = hwoken, hwakes' = hwakes, hgiven' = hgiven, hcleared' = hcleared, hdead' = hdead,
@@ -825,7 +912,7 @@ module Wake {
     lostAnswer' = true,
     unnamed' = unnamed, stopAgain' = stopAgain, keepNext,
     rw' = rw, rwGiven' = rwGiven, rwDue' = rwDue, stopNamed' = stopNamed,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepReason, keepRest, keepLife, keepConv, keepHeld,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepReason, keepRest, keepLife, keepConv, keepHeld,
     keepAlarm,
   }
 
@@ -843,7 +930,7 @@ module Wake {
       banto == "working",
       not(woke),
       if (askBlock or nextBlock) all {
-        banto' = banto, watcher' = watcher, woke' = true,
+        keepBanto, watcher' = watcher, woke' = true,
         stopNamed' = if (askBlock) A.mapBy(a => stopNamed.get(a) or unrelayed.contains(a)) else stopNamed,
         stopAgain' = (stopAgain or (askBlock and not(fresh))),
         unrec' = unrec, stopActive' = true, nextBlocked' = (nextBlocked or nextBlock),
@@ -851,6 +938,7 @@ module Wake {
       }
       else all {
         banto' = "idle", stopNamed' = stopNamed, woke' = woke, stopAgain' = stopAgain,
+        iowed' = (surf == "sdk" and reportGives(lmark and LIMIT_MARK_STAYS)),
         // a watcher between its read of the backlog hold and its write goes on first (the model leaves out that the
         // new one stops it then: that loses nothing, the new one reads again)
         watcher' = if (surf == "term" and not(bw.in(Set("read", "readw")))) "poll" else watcher,
@@ -877,7 +965,7 @@ module Wake {
     promises' = promises + 1,
     stopActive' = stopActive, nextBlocked' = nextBlocked, endedUnrec' = endedUnrec, nextAgain' = nextAgain,
     lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHeld, keepAlarm,
   }
 
@@ -889,7 +977,7 @@ module Wake {
     promises' = promises, stopActive' = stopActive, nextBlocked' = nextBlocked, endedUnrec' = endedUnrec,
     nextAgain' = nextAgain,
     lostAnswer' = lostAnswer, unnamed' = unnamed, stopAgain' = stopAgain,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHeld, keepAlarm,
   }
 
@@ -898,6 +986,7 @@ module Wake {
     misses < MISS,
     misses' = misses + 1,
     banto' = "working",
+    iowed' = false,
     // its UserPromptSubmit: hook::limited::clear removes the usage-limit mark
     lmark' = (lmark and LIMIT_MARK_STAYS), wokeLimited' = wokeLimited, limits' = limits, gen' = gen, keepHost,
     deaths' = deaths, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepConv, keepHist, keepHeld,
@@ -909,6 +998,7 @@ module Wake {
     deaths < DEATHS,
     deaths' = deaths + 1,
     banto' = "gone",
+    iowed' = false,
     watcher' = "off",
     woke' = false,
     // the host ends with its conversation: its queue goes back as unprocessed (Handoff), and a new host has no hold
@@ -927,6 +1017,8 @@ module Wake {
     limits < LIMITS,
     limits' = limits + 1,
     banto' = "limited",
+    // the failed turn ended: the SDK host is idle again and reports it; the mark holds what it would give
+    iowed' = (surf == "sdk" and reportGives(true)),
     watcher' = "off",
     woke' = false,
     lmark' = true, wokeLimited' = wokeLimited,
@@ -943,6 +1035,7 @@ module Wake {
   action BantoResume: bool = all {
     banto == "limited",
     banto' = "working",
+    iowed' = false,
     woke' = true,
     // the host sees it too (the new POST /input, or a result without error) and releases its hold
     hlim' = (hlim and HOST_HOLD_STAYS), hq' = hq, queues' = queues, passedLimited' = passedLimited,
@@ -960,7 +1053,7 @@ module Wake {
     hq' = true,
     queues' = queues + 1,
     hlim' = hlim, passedLimited' = passedLimited, lmark' = lmark, wokeLimited' = wokeLimited, limits' = limits,
-    gen' = gen, banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepConv,
+    gen' = gen, keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepConv,
     keepHist, keepHeld, keepAlarm,
   }
 
@@ -973,18 +1066,20 @@ module Wake {
     hq' = false,
     passedLimited' = (passedLimited or banto == "limited"),
     banto' = "working",
+    iowed' = false,
     lmark' = (lmark and LIMIT_MARK_STAYS),
     queues' = queues, hlim' = false, wokeLimited' = wokeLimited, limits' = limits, gen' = gen,
     woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepConv, keepHist, keepHeld, keepAlarm,
   }
 
   // a new conversation of the banto (its asks' woke_session is an older one); its start text has it read its inbox
-  // first (handoff: the count of answered_open)
+  // first (handoff: the count of answered_open). That text went in at the new host's first idle report
   action BantoNew: bool = all {
     banto == "gone",
     gen < GENS,
     gen' = gen + 1,
     banto' = "working",
+    iowed' = false,
     watcher' = "off",
     woke' = true,
     askWoke' = A.mapBy(a => false),
@@ -1005,7 +1100,7 @@ module Wake {
     hgiven' = HR.mapBy(r => 0),
     hcleared' = HR.mapBy(r => 0),
     hdead' = hdead,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
     keepAlarm,
   }
 
@@ -1019,7 +1114,7 @@ module Wake {
     hcleared' = if (prTrouble and hgiven.get("trouble") > hcleared.get("trouble"))
       hcleared.set("trouble", hcleared.get("trouble") + 1) else hcleared,
     hold' = hold, holds' = holds, prMerged' = prMerged, hwakes' = hwakes, hgiven' = hgiven, hdead' = hdead,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
     keepAlarm,
   }
 
@@ -1029,7 +1124,7 @@ module Wake {
     prMerged' = true,
     prTrouble' = false,
     hold' = hold, holds' = holds, hwoken' = hwoken, hwakes' = hwakes, hgiven' = hgiven, hcleared' = hcleared, hdead' = hdead,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
     keepAlarm,
   }
 
@@ -1042,7 +1137,7 @@ module Wake {
     prTrouble' = (prTrouble and HELD_NO_LIVE_CHECK),
     prMerged' = HELD_NO_LIVE_CHECK,
     holds' = holds, hwoken' = hwoken, hwakes' = hwakes, hgiven' = hgiven, hcleared' = hcleared, hdead' = hdead,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv, keepHist,
     keepAlarm,
   }
 
@@ -1056,7 +1151,7 @@ module Wake {
     amark' = (amark and (ALARM_CAP == 0 or ALARM_FAULT == "no-time")),
     agiven' = if (ALARM_CAP == 0) agiven else 0,
     acnt' = acnt, awin' = awin,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
 
@@ -1065,7 +1160,7 @@ module Wake {
     alm,
     alm' = false,
     amark' = amark, agiven' = agiven, aups' = aups, acnt' = acnt, awin' = awin,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
 
@@ -1078,7 +1173,7 @@ module Wake {
     acnt' = if (ALARM_FAULT == "drop-count") 0 else acnt,
     awin' = awin,
     alm' = alm, aups' = aups,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
 
@@ -1088,7 +1183,7 @@ module Wake {
     awin' = awin - 1,
     acnt' = min(acnt, awin - 1),
     alm' = alm, amark' = amark, agiven' = agiven, aups' = aups,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepQend,
   }
 
@@ -1105,7 +1200,7 @@ module Wake {
     bbad' = bbad,
     bjob' = "running",
     bw' = bw, bt' = bt, bwin' = "none",
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
 
@@ -1114,7 +1209,7 @@ module Wake {
     bstate == "held",
     bstate' = "off",
     bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bt' = bt, bwin' = bwin,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
 
@@ -1124,7 +1219,7 @@ module Wake {
     bjob == "running",
     bjob' = o,
     bstate' = bstate, bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bw' = bw, bt' = bt, bwin' = bwin,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
 
@@ -1139,12 +1234,12 @@ module Wake {
     releaseDue,
     bstate' = "released",
     bmark' = bmark, bholds' = bholds, bgiven' = bgiven, bbad' = bbad, bjob' = bjob, bw' = bw, bt' = bt, bwin' = bwin,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepAlarmOnly,
   }
 
   action keepForQ = all {
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepLife, keepConv,
     keepHist, keepHeld, keepBack, keepAlarmNoQ,
   }
 
@@ -1196,11 +1291,11 @@ module Wake {
     (M.forall(m => msg.get(m) != "unread") and unrelayed == Set() and Due == Set() and not(woke) and not(hq)))
   action Quiet: bool = all {
     Finished,
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepNew,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepNew,
   }
 
   // The steps the system owes, in one predicate: time passing for a rewake, the watcher's and the tick's steps, the
-  // SDK idle's delivery and ask wake, the banto's read and turn end, the close of a merged held job (the steps of the
+  // writer's send, the SDK host's idle report (messages and ask wake), the banto's read and turn end, the close of a merged held job (the steps of the
   // environment, such as a post, an answer, a turn the banto starts by itself, a limit or a death, may happen but are
   // not owed). Stuck: none of them can happen, and the run is not finished (the explicit search runs with deadlock
   // checking off, so the bounded properties name it)
@@ -1208,9 +1303,9 @@ module Wake {
     A.exists(a => ask.get(a) == "answered" and not(rwDue.get(a)) and rw.get(a) < REWAKE_MAX)
     or (surf == "term" and watcher == "poll" and TermGives != Set())
     or (surf == "term" and watcher == "settle")
-    or (surf == "sdk" and banto == "idle" and not(lmark) and wakers != Set())
+    or M.exists(m => sending.get(m))
+    or (sdkIdle and iowed)
     or (tickOn and tickPick != Set())
-    or (sdkIdle and not(limitHolds) and (wakers == Set() or lmark) and A.exists(a => askWakeDue(a)))
     or banto == "working"
     or (sdkIdle and hq and (not(hlim) or HOST_PASS_WHILE_LIMITED))
     or (hold == "held" and prMerged and not(MERGE_WAKES_ONLY))
@@ -1226,10 +1321,14 @@ module Wake {
   action initWith(s: str): bool = all {
     surf' = s,
     banto' = "idle",
+    // the SDK host's report of its first idle, after the claim, has nothing to give yet
+    iowed' = false,
     woke' = false,
     msg' = M.mapBy(m => "none"),
     marked' = M.mapBy(m => false),
     wakes' = M.mapBy(m => 0),
+    sending' = M.mapBy(m => false),
+    uAge' = 0,
     raised' = Flags.mapBy(x => false),
     rmark' = Flags.mapBy(x => false),
     rgiven' = Flags.mapBy(x => 0),
@@ -1311,13 +1410,14 @@ module Wake {
     aAge' = if (K_AWAKE >= 0 and alarmWaits and able) min(aAge + 1, K_AWAKE + 1) else 0,
     bAge' = if (K_BACK >= 0 and backlogOwed and able) min(bAge + 1, K_BACK + 1) else 0,
     qAge' = if (K_QEND >= 0 and qendOwed and able) min(qAge + 1, K_QEND + 1) else 0,
+    uAge' = if (K_UNREAD >= 0 and unreadOwed and able) min(uAge + 1, K_UNREAD + 1) else 0,
   }
 
   // the status read shows the alarm of an answered ask that has a cause for it (no step of the banto)
   action Alarm(a: int): bool = all {
     alarmOwed(a),
     alarmShown' = alarmShown.set(a, true),
-    banto' = banto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepNew,
+    keepBanto, woke' = woke, watcher' = watcher, keepMsg, keepAsk, keepReason, keepRest, keepNew,
   }
 
   action system = {
@@ -1328,7 +1428,7 @@ module Wake {
     any {
       all {
         any {
-          Post(m), Raise(x), Answer(a), Minute(a),
+          Post(m), WriterSend(m), Raise(x), Answer(a), Minute(a),
           WatchSee, WatchWake, SdkIdle, SdkAskWake(a), SdkTick,
           BantoRead, BantoAnswer(a), BantoStop, BantoPromise, BantoRecord, BantoTurn, BantoDie, BantoLimit,
           BantoResume, BantoNew,
@@ -1419,12 +1519,18 @@ module Wake {
   // ALARM_CAP > 0 the steps count while the window has a free place
   val AlarmWokenWithinK = K_AWAKE < 0 or (aAge <= K_AWAKE and not(alarmWaits and able and Stuck))
 
+  // an unread message that wakes the banto is woken for within K_UNREAD steps while the banto can work and has no
+  // usage-limit mark (and the run does not stop before)
+  val UnreadWokenWithinK = K_UNREAD < 0 or (uAge <= K_UNREAD and not(unreadOwed and able and Stuck))
+
   // no ask wake, tick wake or free-slot wake reaches the banto while it has the usage-limit mark
   val NoWakeWhileLimited = not(wokeLimited)
   // a held wake goes out once the mark is gone: the run does not stop with an ask wake or a reason of the tick (rewake,
-  // stale, held PR, alarm, free slot) due to an idle SDK banto
+  // stale, held PR, alarm, free slot) due to an idle SDK banto, nor, once the banto was limited, with an unread
+  // message (in a run with no limit nothing was held: such a message is UnreadWokenWithinK's alone)
   val HeldWakeSentAfterLimit =
-    not(surf == "sdk" and banto == "idle" and (A.exists(a => askWakeDue(a)) or SdkGives.exclude(Set("unread")) != Set())
+    not(surf == "sdk" and banto == "idle"
+      and (A.exists(a => askWakeDue(a)) or SdkGives.exclude(if (limits > 0) Set() else Set("unread")) != Set())
       and Stuck)
 
   // the SDK host passes no queued input while the banto is on its usage limit (the turn would fail again and spend it)
@@ -1444,7 +1550,7 @@ module Wake {
     and BacklogWakeNotLost and QueueEndWakeOncePerHold and QueueEndNeverStarts
   val Bounded = AnsweredAskRelayedWithinK and UnrelayedIsAlarmed and UnrelayedIsAlarmedWithinK and MergedHeldCloses
     and AlarmWokenWithinK and HeldWakeSentAfterLimit and QueuedPassedAfterLimit and BacklogEndedWokenWithinK
-    and QueueEndWokenWithinK
+    and QueueEndWokenWithinK and UnreadWokenWithinK
 
   val TypeOK = all {
     surf.in(Set("term", "sdk")),
@@ -1453,6 +1559,9 @@ module Wake {
     msg.in(setOfMaps(M, Set("none", "unread", "read"))),
     marked.in(setOfMaps(M, Set(false, true))),
     wakes.in(setOfMaps(M, 0.to(2))),
+    iowed.in(Set(false, true)),
+    sending.in(setOfMaps(M, Set(false, true))),
+    uAge.in(0.to(if (K_UNREAD < 0) 0 else K_UNREAD + 1)),
     raised.in(setOfMaps(Flags, Set(false, true))),
     rmark.in(setOfMaps(Flags, Set(false, true))),
     rgiven.in(setOfMaps(Flags, 0.to(2))),
@@ -1525,6 +1634,10 @@ module Wake {
     // a mark only on a posted message; a message marked was woken for exactly once
     M.forall(m => msg.get(m) == "none" implies (not(marked.get(m)) and wakes.get(m) == 0)),
     M.forall(m => wakes.get(m) >= 1 implies marked.get(m)),
+    // a writer sends only a message it wrote for an SDK banto
+    M.forall(m => sending.get(m) implies (msg.get(m) != "none" and surf == "sdk")),
+    // only an idle SDK host (also after a turn that ended on the limit) owes an idle report
+    iowed implies sdkIdle,
     // a reason given was marked; the kick only on the terminal
     Flags.forall(x => rgiven.get(x) >= 1 implies rmark.get(x)),
     Flags.forall(x => rmark.get(x) implies raised.get(x)),
@@ -1601,7 +1714,8 @@ module WakeBase {
     BHOLDS = 2, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 2, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).*
+    QHOLDS = 2, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = true, TICK_NO_UNREAD = false).*
 
   // a terminal banto: the watcher settles, marks the message and wakes the banto once; a later read does not wake again
   run watcherWakesOnceTest =
@@ -1647,6 +1761,35 @@ module WakeBase {
       .then(by(Raise("stale")))
       .then(by(SdkTick))
       .expect((rmark.get("stale") iff rgiven.get("stale") == 1) and (rmark.get("stale") iff banto == "working"))
+
+  // a message written while the SDK banto is idle has no idle report: it has the writer's send, and when that gives
+  // nothing, the tick; one of the two wakes the banto, once
+  run writerOrTickWakesTest =
+    initWith("sdk")
+      .then(by(Post(1)))
+      .expect(banto == "idle" and sending.get(1) and not(iowed) and tickPick == Set("unread"))
+      .then(by(WriterSend(1)))
+      .expect(not(sending.get(1)) and (marked.get(1) iff wakes.get(1) == 1) and (marked.get(1) iff banto == "working")
+        and (marked.get(1) or tickPick == Set("unread")) and Safety)
+
+  // the tick gives the unread messages before its other reasons, and marks them only when the host took the input
+  run tickGivesUnreadFirstTest =
+    initWith("sdk")
+      .then(by(Raise("stale")))
+      .then(by(Post(1)))
+      .then(by(SdkTick))
+      .expect((marked.get(1) iff wakes.get(1) == 1) and (marked.get(1) iff banto == "working") and not(rmark.get("stale"))
+        and Safety)
+
+  // a message that comes during a turn is owed the report of the idle at its end; on the usage limit nothing is given
+  run idleReportAfterTurnTest =
+    initWith("sdk")
+      .then(by(BantoTurn))
+      .then(by(Post(1)))
+      .then(by(BantoStop))
+      .expect(banto == "idle" and iowed and tickPick == Set("unread"))
+      .then(by(BantoLimit))
+      .expect(banto == "limited" and not(iowed) and not(marked.get(1)) and tickPick == Set())
 
   // an SDK banto on its usage limit is not woken for an answer; after its next normal turn the idle wakes it once
   run limitedBantoAskWakeTest =

@@ -20,7 +20,8 @@ module WakeAll {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // every state with the free slot as the only time-based reason (beside the stale notice and the held PR it made the
@@ -40,7 +41,8 @@ module WakeFreeSlot {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // every state with one message, one ask, a limit and a new conversation (no time-based reason)
@@ -59,7 +61,8 @@ module WakeLimited {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // broken variants: each must break its property
@@ -78,7 +81,8 @@ module WakeNoUnreadMark {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 module WakeMarkBeforePost {
@@ -96,7 +100,8 @@ module WakeMarkBeforePost {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 module WakeSdkSkipsHeld {
@@ -114,7 +119,8 @@ module WakeSdkSkipsHeld {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // WakeAll with no rewake
@@ -133,7 +139,8 @@ module WakeNoRewake {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // one rewake and one turn the banto ends without relaying: then only the block at Stop makes it relay (the same
@@ -153,7 +160,8 @@ module WakeNoStopBlock {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 module WakeRelayedRewake {
@@ -171,7 +179,8 @@ module WakeRelayedRewake {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm on
@@ -190,7 +199,8 @@ module WakeNoUnrelayedAlarm {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // no alarm for an answered ask on a banto that is gone or limited, with the clock of the alarm off
@@ -209,7 +219,8 @@ module WakeNoUnrelayedAlarmUntimed {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // the Stop blocks at every Stop while an unrelayed ask is left (the code before this rule): a turn that does not relay
@@ -229,7 +240,8 @@ module WakeStopEveryTurn {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // broken: the Stop has no next-steps check, so a turn ends with a next step that has no row in bnt
@@ -248,7 +260,8 @@ module WakeNextNoCheck {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // broken: the next-steps check does not read stop_hook_active, so a turn that does not record the step meets a second
@@ -268,7 +281,8 @@ module WakeNextEveryStop {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // two asks, one rewake each
@@ -287,7 +301,8 @@ module WakeRewakeNamesDue {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // one ask and a new conversation
@@ -306,7 +321,8 @@ module WakeAskWakeEachConversation {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // the banto relays an answer to a question without reading the answered ask on it first
@@ -325,7 +341,8 @@ module WakeAnswerBeforeRelay {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // every state with one message, one ask, a limit, a new conversation and the free slot: the ask wake and the free
@@ -345,7 +362,8 @@ module WakeLimitedFree {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // WakeLimitedFree with the code before the hold: the idle SDK host of a limited banto takes the ask wake and the free
@@ -365,7 +383,8 @@ module WakeWakeWhileLimited {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // WakeLimitedFree where a normal turn does not remove the mark: the held free slot never goes out
@@ -384,7 +403,8 @@ module WakeLimitMarkStays {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // every state with one message, one ask, a limit and an alarm, the stale notice and the rewake (no new conversation):
@@ -404,7 +424,8 @@ module WakeLimitedTick {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // WakeLimitedTick with the tick before the hold (only the free slot read the mark): the idle SDK host of a limited
@@ -424,7 +445,8 @@ module WakeTickWhileLimited {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // WakeLimitedTick where a normal turn does not remove the mark: the held stale notice, rewake or alarm never goes out
@@ -443,7 +465,8 @@ module WakeTickLimitMarkStays {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // every state with an input queued in the SDK host and a usage limit (docs/decisions/20261205-sdk-host-hold-after-limit.md)
@@ -462,7 +485,8 @@ module WakeLimitedQueue {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // broken: the host passes its queued input after a turn that ended on the usage limit (the code before the hold)
@@ -481,7 +505,8 @@ module WakeHostPassWhileLimited {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
 }
 
 // broken: the host never releases its limit hold
@@ -500,5 +525,50 @@ module WakeHostHoldStays {
     BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
     BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
     BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
-    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false).* from "./Wake"
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = -1, WRITER_SENDS = false, TICK_NO_UNREAD = false).* from "./Wake"
+}
+
+// every state with two messages, the writer's send (which may give nothing, for each message), a limit and one ask with
+// one rewake (more rewakes and time-based reasons only make the search larger: the tick gives the messages first): an
+// unread message wakes the banto within K_UNREAD steps, by the send, the idle report or the tick
+module WakeUnread {
+  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 1, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = 12, WRITER_SENDS = true, TICK_NO_UNREAD = false).* from "./Wake"
+}
+
+// broken: WakeUnread where the tick does not give the unread messages (the code before): one whose send failed on an
+// idle SDK banto waits for a next change to idle that may never come. No limit, so that only UnreadWokenWithinK is
+// about it
+module WakeUnreadNoTick {
+  import Wake(M = 1.to(2), A = Set(1), MISS = 2, DEATHS = 1, REWAKE_MAX = 1, K_ASK = -1, K_ALARM = -1,
+    TIMED = Set(), LIMITS = 0, GENS = 0, ASK_WAKES_MAX = 1, HOLDS = 0, HELD_MAX = 3,
+    NO_UNREAD_MARK = false, MARK_BEFORE_POST = false, SDK_SKIPS_HELD = false, NO_REWAKE = false,
+    NO_STOP_BLOCK = false, RELAYED_REWAKE = false, HELD_NO_LIVE_CHECK = false, HELD_MARK_DEFERRED = false,
+    HELD_NO_MARK = false, NO_UNRELAYED_ALARM = false, MERGE_WAKES_ONLY = false, ANSWER_BEFORE_RELAY = false,
+    REWAKE_NAMES_DUE = false, ASK_WAKE_EACH_CONVERSATION = false, STOP_EVERY_TURN = false,
+    ALARMS = 0, K_AWAKE = -1, NO_ALARM_MARK = false, SDK_SKIPS_ALARM = false,
+    ALARM_CAP = 0, ALARM_FAULT = "none",
+    WAKE_WHILE_LIMITED = false, LIMIT_MARK_STAYS = false,
+    TICK_WHILE_LIMITED = false, QUEUED = 0, HOST_PASS_WHILE_LIMITED = false, HOST_HOLD_STAYS = false,
+    NEXTS = 0, NEXT_NO_CHECK = false, NEXT_EVERY_STOP = false,
+    BHOLDS = 0, BACKLOG_NO_MARK = false, BACKLOG_EARLY = false, K_BACK = -1, BACKLOG_SUCCESS_ONLY = false,
+    BACKLOG_AFTER_UNHOLD = false, MOVE_TO_SDK = false, BACKLOG_NO_REREAD = false,
+    BACKLOG_REREAD_WOKEN_ONLY = false, BACKLOG_MARK_AT_SEE = false,
+    QHOLDS = 0, K_QEND = -1, QEND_NO_WAKE = false, QEND_NO_MARK = false, QEND_START_ANY = false,
+    K_UNREAD = 12, WRITER_SENDS = true, TICK_NO_UNREAD = true).* from "./Wake"
 }
