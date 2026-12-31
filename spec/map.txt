@@ -22,6 +22,10 @@ src/hook.rs spec/Mail.qnt
 # The banto's wakes, on the terminal (the watcher) and the Agent SDK (the host and its tick)
 src/wake.rs spec/Wake.qnt
 src/hook.rs spec/Wake.qnt
+# the writer's one send to an idle SDK banto right after the write (WriterSend), and what every send does under the
+# delivery lock (SdkIdle)
+src/deliver.rs spec/Wake.qnt
+src/cli/finish.rs spec/Wake.qnt
 src/hook/hcstatus.rs spec/Wake.qnt
 src/askrelay.rs spec/Wake.qnt
 # the next-steps check of the banto's Stop (BantoStop, BantoPromise, BantoRecord)
