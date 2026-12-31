@@ -1562,7 +1562,7 @@ fn cmd_state(rest: &[String], env: &Env, usage: &str) -> Res<()> {
 }
 
 /// `bnt sdk tick <terminal> --epoch N` (the banto's host, on its timer while idle): one wake ([`tick_wake`]: the
-/// rewake for answered asks not relayed, else the stale notice, else the held jobs' PRs), else the free-slot wake
+/// unread messages not delivered yet, else the rewake for answered asks not relayed, else the stale notice, else the held jobs' PRs), else the free-slot wake
 /// ([`queue_wake`]). Before that it hands the messages of a killed wait to a redelivery child
 /// ([`deliver::hand_back_lost_waits`]). It never writes the state. A closed or lost conversation, or another epoch, does nothing.
 fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
@@ -1596,8 +1596,8 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
         println!("Told of a permission prompt");
         return Ok(());
     }
-    // One input per tick (`wake::Surface::Sdk`): the rewake for an answer the user is waiting on comes first, the
-    // free-slot wake last
+    // One input per tick (`wake::Surface::Sdk`): the unread messages come first, then the rewake for an answer the user
+    // is waiting on, the free-slot wake last
     let d = match tick_wake(&mut l, env, term)? {
         Some(d) => Some(d),
         None => queue_wake(&mut l, env, term)?,
@@ -1609,12 +1609,15 @@ fn cmd_tick(rest: &[String], env: &Env, usage: &str) -> Res<()> {
     Ok(())
 }
 
-/// The tick's wake for the idle SDK banto: the first reason due of the rewake, the stale notice, the held jobs' PRs and
+/// The tick's wake for the idle SDK banto: the first reason due of the unread messages, the rewake, the stale notice, the held jobs' PRs and
 /// the alarms (`wake::due` with `wake::Surface::Sdk`; the held turn spawns the PR reader `bnt hook held-pr` and judges
 /// only what the ledger already has). None when `term` is not the registered SDK banto or none is due. It holds the
 /// banto's delivery lock, reads the reason again inside it (another tick may have just marked it; when it is no longer
 /// due, the next reason gets its turn), and writes the reason's mark (`wake::mark`) only when the text is posted.
 /// While the banto has the usage-limit mark it gives `Delivery::Limited` and marks nothing.
+///
+/// The unread messages go through [`deliver::redeliver`], which does all of this itself and records each attempt. Only
+/// the usage limit is looked at before it, so that a hold of hours does not add a row every minute.
 fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
     let Some(c) = l.read(|tx| crate::ask::banto_sdk_conv(tx))? else {
         return Ok(None);
@@ -1638,6 +1641,21 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
             return Ok(None);
         };
         dev_hold(env);
+        if let WakeReason::Unread(u) = &r {
+            if l.read(|tx| crate::alarm::is_limited(tx, &context::Role::Banto, None))? {
+                return Ok(Some(Delivery::Limited { term: c.term }));
+            }
+            let ids: Vec<i64> = u.wakers.iter().map(|(id, _)| *id).collect();
+            match deliver::redeliver(l, env, &ids)?.pop() {
+                // read or delivered meanwhile, or the registration is this conversation's hc address, which gets no
+                // messages (`context::banto_unreachable`): the next reason gets its turn
+                None | Some(Delivery::AlreadyDone { .. } | Delivery::ToBanto) => {
+                    tried = Some(r);
+                    continue;
+                }
+                Some(d) => return Ok(Some(d)),
+            }
+        }
         let Some(lock) = deliver::try_deliver_lock(&l.root, term)? else {
             return Ok(Some(Delivery::Busy { term: c.term }));
         };
@@ -1677,8 +1695,8 @@ fn tick_wake(l: &mut Ledger, env: &Env, term: &str) -> Res<Option<Delivery>> {
             let ids: Vec<i64> = q.items.iter().map(|(id, _)| *id).collect();
             (q.lines.join("\n"), ("queue-hold-ended", join_ids(&ids)))
         }
-        // `wake::due` gives none of these for the SDK tick (the unread messages come at the idle, the free slot from
-        // queue_wake, and the kick is the terminal watcher's)
+        // the unread messages went out above; `wake::due` gives neither of the others for the SDK tick (the free slot
+        // comes from queue_wake, and the kick is the terminal watcher's)
         WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => return Ok(None),
     };
     let input_id = format!("{BIN}-{}-{}-{now}", what.0, what.1);

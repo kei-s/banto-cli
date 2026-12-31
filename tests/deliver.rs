@@ -698,3 +698,54 @@ fn a_message_read_before_the_send_is_not_sent_by_a_redelivery() {
     assert!(s.sent().is_empty(), "{:?}", s.sent());
     assert!(!was_sent(&s, id), "{:?}", deliveries(&s, id));
 }
+
+/// A request that finds the lead's delivery lock held leaves a `busy` row, and that row holds nothing back: it is not
+/// an attempt of the redelivery, and the banto's next command sends the message at once (a recent attempt would hold
+/// it back for 10 seconds).
+#[test]
+fn a_busy_row_does_not_hold_back_the_redelivery() {
+    let s = Sandbox::seeded();
+    s.hc();
+    s.set_status(LEAD_TERM, "idle");
+    let dir = s.root().join(names::LOCKS_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("deliver-{LEAD_TERM}")))
+        .unwrap();
+    lock.lock().unwrap();
+    let id = request(&s, "while another delivery sends")
+        .ok()
+        .message_id();
+    // the post, and the child that its end starts for a message with no attempt
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(id, Some("busy"))
+            == 2),
+        "{:?}",
+        s.delivery_rows(id)
+    );
+    assert!(s.sent().is_empty(), "{:?}", s.sent());
+    let pending = banto_cli::deliver::undelivered(&s.db(), None, None).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        (
+            pending[0].attempts,
+            pending[0].last_at,
+            pending[0].last_result
+        ),
+        (0, None, None)
+    );
+    drop(lock);
+
+    run(s.with_hc(s.banto().arg("status")), None).ok();
+    assert!(
+        s.wait_until(Duration::from_secs(10), || s
+            .delivery_count(id, Some("sent"))
+            == 1),
+        "{:?}",
+        s.delivery_rows(id)
+    );
+}

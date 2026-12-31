@@ -32,12 +32,14 @@
 //!
 //! Deliveries to the same recipient go one at a time under the lock `locks/deliver-<terminal>`. With the lock taken,
 //! messages already read or delivered are dropped before the send (a second Stop of the same sender during a send does
-//! not type twice). When the lock is held, nothing is sent (the signal being sent now is enough: the recipient reads all
-//! unread messages with `bnt inbox`).
+//! not type twice). When the lock is held, nothing is sent and the attempt is recorded as `busy` (the signal being sent
+//! now is usually enough: the recipient reads all unread messages with `bnt inbox`). A `busy` row is only a record: it
+//! does not count as an attempt in [`Pending`]. A delivery to the banto first tries the lock again for
+//! [`BANTO_LOCK_RETRY_MS`], and what it could not send goes out at the next `bnt sdk tick`.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -55,6 +57,11 @@ use crate::wait;
 /// How long to wait before looking again at a recipient that was working (once, after 3 seconds). Tests shorten it with
 /// `BANTO_RECHECK_MS`.
 pub const RECHECK_MS: u64 = 3000;
+/// How long a delivery to the banto tries again for the delivery lock that another delivery holds, before it gives up as
+/// [`Delivery::Busy`]. Tests shorten it with `BANTO_LOCK_RETRY_MS`.
+pub const BANTO_LOCK_RETRY_MS: u64 = 3000;
+/// The pause between two of those tries.
+const LOCK_RETRY_POLL: Duration = Duration::from_millis(50);
 /// The intervals (minutes, from the last attempt) at which the watcher delivers again; from the 5th on, the last value
 /// repeats.
 pub const REDELIVER_MINUTES: &[i64] = &[1, 2, 5, 10, 20];
@@ -448,6 +455,17 @@ fn record_all(
     })
 }
 
+/// Records a delivery that gave up on the lock, for the messages still undelivered. The delivery that holds the lock may
+/// record its `sent` at any time, so the look and the rows are one write: no `busy` row comes after that `sent`.
+fn record_busy(l: &mut Ledger, messages: &[(i64, MessageKind)], d: &Delivery) -> Res<()> {
+    l.write_quiet(|tx| {
+        for (id, _) in unsent_in(tx, messages)? {
+            message::record_delivery(tx, id, None, d.attempt())?;
+        }
+        Ok(())
+    })
+}
+
 /// The path of the delivery lock per recipient (characters of the terminal name other than letters, digits, `-` and `_`
 /// become `_`).
 pub(crate) fn deliver_lock_path(root: &Path, term: &str) -> PathBuf {
@@ -494,6 +512,32 @@ pub(crate) fn try_deliver_lock(root: &Path, term: &str) -> Res<Option<File>> {
         Ok(()) => Ok(Some(f)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Takes the delivery lock of the recipient, trying again until `max` has passed while it is held; None when it was held
+/// all the time. A free lock is taken without a pause.
+fn retry_deliver_lock(env: &Env, root: &Path, term: &str, max: Duration) -> Res<Option<File>> {
+    if let Some(f) = try_deliver_lock(root, term)? {
+        return Ok(Some(f));
+    }
+    // the test door after a first try that found it held (`BANTO_DEV_LOCK_HELD`, only with `BANTO_DEV=1`)
+    if !max.is_zero()
+        && env.dev_enabled()
+        && let Some(h) = env.banto("DEV_LOCK_HELD")
+    {
+        crate::sys::dev_hold(Path::new(&h));
+    }
+    let end = Instant::now() + max;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(LOCK_RETRY_POLL.min(left));
+        if let Some(f) = try_deliver_lock(root, term)? {
+            return Ok(Some(f));
+        }
     }
 }
 
@@ -546,8 +590,19 @@ fn deliver_inner(
         record_all(l, messages, None, &d)?;
         return Ok(d);
     };
-    let Some(_lock) = try_deliver_lock(&l.root, &term)? else {
-        return Ok(Delivery::Busy { term });
+    let retry = if banto {
+        let ms = env
+            .banto("LOCK_RETRY_MS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(BANTO_LOCK_RETRY_MS);
+        Duration::from_millis(ms)
+    } else {
+        Duration::ZERO
+    };
+    let Some(_lock) = retry_deliver_lock(env, &l.root, &term, retry)? else {
+        let d = Delivery::Busy { term };
+        record_busy(l, messages, &d)?;
+        return Ok(d);
     };
     // whether the recipient's wait is waiting for messages; looked at before the reread (wait records the delivery before
     // it lets the lock go, so when the lock is free here, the reread below sees wait's record; a wait at its limit reads
@@ -625,17 +680,20 @@ fn deliver_inner(
 /// Of `messages`, the ones still unread and not delivered (a read, a withdrawal or another delivery since they were
 /// picked drops them).
 fn unsent(l: &mut Ledger, messages: &[(i64, MessageKind)]) -> Res<Vec<(i64, MessageKind)>> {
-    l.read(|tx| {
-        let mut keep = Vec::new();
-        for (id, kind) in messages {
-            let unread = message::get_message(tx, *id)?
-                .is_some_and(|m| m.state == message::MessageState::Unread);
-            if unread && !was_sent(tx, *id)? {
-                keep.push((*id, *kind));
-            }
+    l.read(|tx| unsent_in(tx, messages))
+}
+
+/// [`unsent`] inside a transaction.
+fn unsent_in(conn: &Connection, messages: &[(i64, MessageKind)]) -> Res<Vec<(i64, MessageKind)>> {
+    let mut keep = Vec::new();
+    for (id, kind) in messages {
+        let unread = message::get_message(conn, *id)?
+            .is_some_and(|m| m.state == message::MessageState::Unread);
+        if unread && !was_sent(conn, *id)? {
+            keep.push((*id, *kind));
         }
-        Ok(keep)
-    })
+    }
+    Ok(keep)
 }
 
 /// Wakes the banto after ui answered a ledger ask (after the commit of `bnt ask answer`). Only an SDK banto (an open conv
@@ -914,7 +972,8 @@ pub struct Pending {
     pub job: String,
     pub recipient: String,
     pub created_at: i64,
-    /// the number of attempts (deliveries rows)
+    /// the number of attempts (deliveries rows but `busy`, which never reached the recipient's state: it sets neither
+    /// the attempts nor the last one, so it moves no redelivery)
     pub attempts: i64,
     /// the number of `sent` attempts (pushes that gave the recipient a turn; [`REDELIVER_MAX`])
     pub sent: i64,
@@ -1019,14 +1078,15 @@ fn pending_where(
 ) -> Res<Vec<Pending>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.kind, m.job, m.recipient, m.created_at,
-           (SELECT count(*) FROM deliveries d WHERE d.message=m.id),
+           (SELECT count(*) FROM deliveries d WHERE d.message=m.id AND d.result<>'{busy}'),
            (SELECT count(*) FROM deliveries d WHERE d.message=m.id AND d.result='{sent}'),
-           (SELECT max(at) FROM deliveries d WHERE d.message=m.id),
-           (SELECT result FROM deliveries d WHERE d.message=m.id ORDER BY at DESC, rowid DESC LIMIT 1)
+           (SELECT max(at) FROM deliveries d WHERE d.message=m.id AND d.result<>'{busy}'),
+           (SELECT result FROM deliveries d WHERE d.message=m.id AND d.result<>'{busy}' ORDER BY at DESC, rowid DESC LIMIT 1)
          FROM messages m WHERE {cond}
            AND (?1 IS NULL OR m.sender=?1) AND (?2 IS NULL OR m.job=?2)
          ORDER BY m.id",
-        sent = Attempt::Sent
+        sent = Attempt::Sent,
+        busy = Attempt::Busy
     ))?;
     let rows = stmt
         .query_map(params![sender, job], |r| {
