@@ -1189,7 +1189,7 @@ fn watch(env: &Env, input: &Value) -> Res<HookOut> {
         return Ok(HookOut::silent());
     };
     // An SDK banto (the ledger's convs, `ask::banto_is_sdk`; not BANTO_SURFACE) gets its message through the socket
-    // ([`crate::sdk::after_idle`]) and its time-based wakes from `bnt sdk tick`, so no watcher runs for it
+    // (the writer's send, [`crate::sdk::after_idle`], `bnt sdk tick`) and its time-based wakes from the tick, so no watcher runs for it
     if l.read(|tx| crate::ask::banto_is_sdk(tx))? {
         return Ok(HookOut::silent());
     }

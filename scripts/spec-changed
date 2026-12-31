@@ -17,8 +17,9 @@
 #      next module when it is between two (the comment above a module is that module's). A change only in the
 #      modules of instances picks the lines of those instances. A change in the model's own module (or after the
 #      last module) is a change to the shared part: it picks the *Base lines of the model (the inductive check), and
-#      the instance modules it changed pick nothing more (a new const changes the import of every instance); the
-#      other lines (pass, broken variants, today) are left to GitHub
+#      the instance modules it changed, in this file and in the files that import it (from "./<model>"), pick nothing
+#      more by this rule (a new const changes the import of every instance); the other lines (pass, broken variants,
+#      today) are left to GitHub. A new or changed line of spec/expect.txt still picks its instance by 1
 #      An instance that only moves to another file picks no line by 1 and 2: its module text is the same apart from
 #      the ` from "./<model>"` of its import, and its result in spec/expect.txt is the same
 #   3. a code file that only a glob of spec/map.txt matches picks no line: the model and its lines did not change
@@ -156,6 +157,29 @@ pick_changed() {
   pick_line "$1" "$2"
 }
 
+# the files that import the model $1, without spec/ and .qnt
+importers_of() {
+  grep -l "from \"\./$1\"" spec/*.qnt | sed 's|^spec/||; s|\.qnt$||' || :
+}
+
+# for rule 2, before any file picks a line (so the order of the files does not matter): the modules the change of each
+# spec/<model>.qnt is in, from the old file and the new one (${work}/<model>.mods), the models whose shared part
+# changed, and the files that import those
+shared=" "
+imports_shared=" "
+for f in ${changed}; do
+  case "${f}" in spec/*.qnt) ;; *) continue ;; esac
+  m="${f#spec/}"
+  m="${m%.qnt}"
+  git show "${mb}:${f}" >"${work}/old" 2>/dev/null || : >"${work}/old"
+  if [ -f "${f}" ]; then cp "${f}" "${work}/new"; else : >"${work}/new"; fi
+  diff_of "${f}" | changed_modules "${work}/old" "${work}/new" >"${work}/${m}.mods"
+  if grep -qx -e - -e "${m}" "${work}/${m}.mods"; then
+    shared="${shared}${m} "
+    for g in $(importers_of "${m}"); do imports_shared="${imports_shared}${g} "; done
+  fi
+done
+
 for f in ${changed}; do
   case "${f}" in
     scripts/spec-verify | scripts/quint-evaluator | scripts/spec-changed | mise.toml)
@@ -174,30 +198,30 @@ for f in ${changed}; do
       m="${f#spec/}"
       m="${m%.qnt}"
       pick_model "${m}" "${f}"
-      for g in $(grep -l "from \"\./${m}\"" spec/*.qnt || :); do
-        g="${g#spec/}"
-        pick_model "${g%.qnt}" "imports ${f}"
+      for g in $(importers_of "${m}"); do
+        pick_model "${g}" "imports ${f}"
       done
-      # rule 2: the modules the change is in, from the old file and the new one
-      git show "${mb}:${f}" >"${work}/old" 2>/dev/null || : >"${work}/old"
-      if [ -f "${f}" ]; then cp "${f}" "${work}/new"; else : >"${work}/new"; fi
-      mods=$(diff_of "${f}" | changed_modules "${work}/old" "${work}/new")
-      shared=0
-      for i in ${mods}; do
-        case "${i}" in "-" | "${m}") shared=1 ;; esac
-      done
-      if [ "${shared}" -eq 1 ]; then
-        while read -r module instance result; do
-          [ "${module}" = "${m}" ] || continue
-          case "${instance}" in
-            *Base) pick_line "${instance}" "shared part of ${f}" ;;
+      # rule 2
+      case "${shared}" in
+        *" ${m} "*)
+          while read -r module instance result; do
+            [ "${module}" = "${m}" ] || continue
+            case "${instance}" in
+              *Base) pick_line "${instance}" "shared part of ${f}" ;;
+            esac
+          done <spec/expect.txt
+          ;;
+        *)
+          case "${imports_shared}" in
+            *" ${m} "*) ;;
+            *)
+              while read -r i; do
+                pick_changed "${i}" "${f}: inside ${i}"
+              done <"${work}/${m}.mods"
+              ;;
           esac
-        done <spec/expect.txt
-      else
-        for i in ${mods}; do
-          pick_changed "${i}" "${f}: inside ${i}"
-        done
-      fi
+          ;;
+      esac
       ;;
   esac
   # rule 3: a mapped code file runs the spec steps of its model and picks no line

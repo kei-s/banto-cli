@@ -17,7 +17,6 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::context::{self, Binding, Role};
-use crate::deliver;
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::ledger::{self, Ledger};
@@ -124,7 +123,9 @@ pub fn record(env: &Env, input: &Value, deadline: Instant) -> Res<()> {
         permnotice::post(tx, &who.job, &sender, &body, About::Terminal).map(Some)
     })?;
     if let Some(id) = posted {
-        deliver::deliver_posted(&mut l, env, id)?;
+        // a send to an SDK banto can wait for its delivery lock and then for its host, together longer than this hook may
+        // run, so a child does it
+        permnotice::deliver(&mut l, env, id)?;
     }
     Ok(())
 }

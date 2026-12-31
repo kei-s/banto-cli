@@ -1,12 +1,14 @@
 //! `finish` and its routes.
 
 use crate::ctx::{Args, open_ctx, read_body_opt};
+use crate::deliver::{self, Delivery};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::flow;
 use crate::flowcmd;
 use crate::hc;
 use crate::jobstate::End;
+use crate::ledger::Ledger;
 use crate::lifecycle::{self, Begin, Outcome, Route};
 use crate::message;
 use crate::names::{self, BIN};
@@ -19,6 +21,15 @@ pub(super) fn route_word(r: Route) -> &'static str {
         Route::End(End::Hold) => "hold",
         Route::Wait => "wait",
     }
+}
+
+/// Sends the info of a finish right after its write and prints the `Delivery:` line. The finish is recorded, so a failed
+/// send changes neither its result nor its exit code (an SDK banto's next tick sends it again).
+fn send_info(l: &mut Ledger, env: &Env, id: i64) {
+    let d = deliver::deliver_posted(l, env, id).unwrap_or_else(|f| {
+        Delivery::Deferred(format!("failed to record the delivery: {}", f.msg))
+    });
+    println!("{}", d.line());
 }
 
 pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
@@ -58,6 +69,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     let Some((end, result)) = close else {
         let p = l.write(|tx| lifecycle::finish_wait(tx, &ctx, &body))?;
         println!("Waiting: {job}. Info {} to the banto", p.id());
+        send_info(&mut l, env, p.id());
         println!(
             "{}{} (it returns on a request or answer from the banto, which makes the job active again)",
             names::NEXT_MARK,
@@ -131,6 +143,8 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                 route_word(route),
                 result.word()
             );
+            // before the worktrees go and this terminal closes: either can take long or cut the command off
+            send_info(&mut l, env, info);
             if !closed.is_empty() {
                 println!(
                     "Closed backlog items: {} ({})",

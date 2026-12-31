@@ -7,12 +7,13 @@
 //! - A terminal banto: the watcher (`bnt hook watch`) gives every due reason in one exit 2 (of the time-based ones,
 //!   the rewake goes first and the free slot waits for the next read), and writes each mark just before the exit, so a
 //!   wake that does not arrive is not given again. Only it gives the kick (the wake after /clear)
-//! - An SDK banto: `bnt sdk tick` gives one input per tick (the rewake, else the stale notice, else the held PR, else
-//!   the alarm, else the free slot), and writes the mark only after the host took the input (Posted), so a wake that
+//! - An SDK banto: `bnt sdk tick` gives one input per tick (the unread messages, else the rewake, else the stale notice,
+//!   else the held PR, else the alarm, else the holds, else the free slot), and writes the mark only after the host took the input (Posted), so a wake that
 //!   does not arrive is given again on the next tick
 //!
-//! The SDK banto gets its unread messages at its idle (`sdk::after_idle`), not from the tick; their judgment is
-//! [`message::banto_wakers`] for both.
+//! An SDK banto gets its unread messages in three ways, each once and under its delivery lock: from the command that
+//! wrote them (`deliver::deliver_posted`), at its host's report of a change to idle (`sdk::after_idle`), and from the
+//! tick, which gives what the other two could not. The judgment is [`message::banto_wakers`] for all but the first.
 //!
 //! The watcher also hands undelivered messages to the redelivery child (`bnt hook redeliver`); [`redeliver`] decides
 //! when, from the attempts in the ledger and the hand-off the watcher remembers ([`Handed`]).
@@ -107,7 +108,7 @@ pub enum Surface<'a> {
     /// `timed` says this is the watcher's timed re-read (only it gives the rewake: at the read right after Stop, the
     /// Stop check has just named the same asks)
     Terminal { session: &'a str, timed: bool },
-    /// An SDK banto's `bnt sdk tick`: at most one, the first due of the rewake, the stale notice, the held PR, the
+    /// An SDK banto's `bnt sdk tick`: at most one, the first due of the unread messages, the rewake, the stale notice, the held PR, the
     /// alarm, the backlog hold and the queue hold whose after: jobs ended without success, in that order, after the turn of `after` (the reason the tick tried last, which was no longer due inside
     /// the banto's delivery lock; None to start). The tick gives the free slot only when none of them is due, judging
     /// it inside the lock ([`queue`]), as the end of a turn does
@@ -178,33 +179,38 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
         Surface::Sdk { after } => {
             let turn = after.map_or(0, |r| tick_turn(r) + 1);
             if turn == 0
+                && let Some(u) = l.read(|tx| unread(tx))?
+            {
+                return Ok(vec![WakeReason::Unread(u)]);
+            }
+            if turn <= 1
                 && let Some(r) = l.read(|tx| askrelay::rewake(tx, now))?
             {
                 return Ok(vec![WakeReason::Rewake(r)]);
             }
-            if turn <= 1
+            if turn <= 2
                 && let Some(s) = l.read(|tx| deliver::stale_wake(tx, now, minute))?
             {
                 return Ok(vec![WakeReason::Stale(s)]);
             }
-            if turn <= 2 {
+            if turn <= 3 {
                 let _ = l.read(|tx| heldpr::spawn_read(tx, env));
                 if let Some(h) = l.read(|tx| heldpr::wake(tx, now, minute))? {
                     return Ok(vec![WakeReason::HeldPr(h)]);
                 }
             }
-            if turn <= 3
+            if turn <= 4
                 && let Some(a) = alarm::wake(l, env)?
             {
                 return Ok(vec![WakeReason::Alarm(a)]);
             }
-            if turn <= 4 {
+            if turn <= 5 {
                 backlog::note_released(l);
                 if let Some(b) = l.read(|tx| backlog::wake(tx))? {
                     return Ok(vec![WakeReason::Backlog(b)]);
                 }
             }
-            if turn > 5 {
+            if turn > 6 {
                 return Ok(Vec::new());
             }
             Ok(l.read(|tx| queue::end_wake(tx))?
@@ -215,18 +221,19 @@ pub fn due(l: &mut Ledger, env: &Env, now: i64, surface: Surface) -> Res<Vec<Wak
     }
 }
 
-/// The turn of `r` in the SDK tick's order (the rewake, the stale notice, the held PR, the alarm, the backlog hold, the
-/// queue hold ended); the
+/// The turn of `r` in the SDK tick's order (the unread messages, the rewake, the stale notice, the held PR, the alarm,
+/// the backlog hold, the queue hold ended); the
 /// reasons the tick does not give come after them.
 fn tick_turn(r: &WakeReason) -> u8 {
     match r {
-        WakeReason::Rewake(_) => 0,
-        WakeReason::Stale(_) => 1,
-        WakeReason::HeldPr(_) => 2,
-        WakeReason::Alarm(_) => 3,
-        WakeReason::Backlog(_) => 4,
-        WakeReason::QueueEnded(_) => 5,
-        WakeReason::Unread(_) | WakeReason::Queue(_) | WakeReason::Kick { .. } => 6,
+        WakeReason::Unread(_) => 0,
+        WakeReason::Rewake(_) => 1,
+        WakeReason::Stale(_) => 2,
+        WakeReason::HeldPr(_) => 3,
+        WakeReason::Alarm(_) => 4,
+        WakeReason::Backlog(_) => 5,
+        WakeReason::QueueEnded(_) => 6,
+        WakeReason::Queue(_) | WakeReason::Kick { .. } => 7,
     }
 }
 
