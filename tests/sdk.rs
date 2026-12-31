@@ -3222,6 +3222,30 @@ fn limited_banto_gets_the_stale_notice_once_after_its_next_turn() {
     );
 }
 
+/// The SDK banto on its usage limit gets no unread message from its host's tick, and the held ticks leave no delivery
+/// row; after its next normal turn the tick gives it once
+#[test]
+fn limited_banto_gets_the_unread_message_once_after_its_next_turn() {
+    let s = Sandbox::seeded();
+    let h = FakeHost::start(true);
+    claimed_banto(&s, &h.path);
+    let before = h.inputs().len();
+    banto_turn_end(&s, true);
+    let id = s.insert_message("question", "lead", "banto", "which?");
+    tick(&s);
+    tick(&s);
+    assert_eq!(texts_after(&h, before), Vec::<String>::new());
+    assert_eq!(s.delivery_count(id, None), 0);
+
+    banto_turn_end(&s, false);
+    tick(&s);
+    tick(&s);
+    let texts = texts_after(&h, before);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(&format!("question {id}")), "{texts:?}");
+    assert_eq!(s.delivery_count(id, Some("sent")), 1);
+}
+
 /// The SDK banto on its usage limit gets no alarm wake (a lead on its usage limit) from its host's tick; after its
 /// next normal turn the tick gives it once
 #[test]

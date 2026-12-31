@@ -25,7 +25,8 @@ src/cli/land.rs flow pretool
 # bnt branch-rule: its scenarios (a throwaway repository, a fake gh) are in tests/branch_rule.rs
 src/cli/branchrule.rs branch_rule cli
 # bnt finish: what a hold or a success would leave (a merge, unfinished tasks) is tested in tests/flow.rs
-src/cli/finish.rs flow cli lifecycle message json hooks
+# and that its info reaches an idle Agent SDK banto in tests/idle_banto.rs
+src/cli/finish.rs flow cli lifecycle message json hooks sdk idle_banto
 src/cli/show.rs cli lifecycle message json hooks follow perm
 src/cli/perm.rs perm
 src/cli/* cli lifecycle message json hooks
@@ -61,7 +62,7 @@ src/digest.rs flow hooks cli delegate
 src/message.rs message json hooks config cli lifecycle flow sync spec_mail
 src/decisions.rs message json hooks config cli lifecycle
 # deliver.rs, wait.rs: tests/spec_mail.rs replays the traces of MailTrace (spec/Mail.qnt) against them
-src/deliver.rs deliver robust hooks worker lifecycle json sdk spec_mail
+src/deliver.rs deliver robust hooks worker lifecycle json sdk idle_banto spec_mail
 src/hc.rs deliver robust hooks worker lifecycle json
 src/hook.rs hooks config robust sdk perm_hook
 # the hooks that wait for and settle a permission prompt; flow: an allowed permission is not a merge approval
@@ -74,7 +75,7 @@ src/heldpr.rs hooks sdk flow
 # inputlog.rs: the kept inputs of StopFailure and Notification
 src/hook/inputlog.rs hooks
 src/hook/* hooks config robust sdk
-src/sdk.rs sdk json ledger deliver
+src/sdk.rs sdk idle_banto json ledger deliver
 src/mcpcheck.rs worker guide message
 src/pretool.rs pretool codex
 src/optable.rs pretool
@@ -145,7 +146,7 @@ src/askrelay.rs hooks sdk
 # the next-steps check of the banto's Stop (tests/hooks.rs)
 src/nextcheck.rs hooks
 # wake.rs: the wake reasons of the watcher and the SDK tick, their marks and the redelivery hand-off
-src/wake.rs hooks sdk robust
+src/wake.rs hooks sdk idle_banto robust
 src/backlog.rs flow ledger json
 src/delegate.rs delegate message
 src/handoff.rs hooks sdk

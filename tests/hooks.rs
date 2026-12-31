@@ -3575,8 +3575,8 @@ fn lines_of(text: &str, into: &mut std::collections::BTreeSet<String>) {
 
 /// On the same ledger, the terminal watcher's exit 2 texts and the texts that `bnt sdk tick` passes to the host, tick
 /// after tick until it has nothing more, hold the same lines: both paths wake for the same time-based reasons
-/// (stale, rewake, held PR, free slot). Unread messages and the kick are not here: the SDK banto gets those from its
-/// idle and never from the tick
+/// (stale, rewake, held PR, free slot). Unread messages and the kick are not here: the SDK banto gets unread
+/// messages in other ways too (tests/idle_banto.rs), and it has no kick
 #[test]
 fn watch_and_tick_wake_for_the_same_reasons() {
     let t = Sandbox::seeded();
