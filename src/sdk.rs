@@ -2025,7 +2025,8 @@ pub(crate) fn pass_timeout(env: &Env) -> Duration {
 ///    reports idle)
 /// 3. `POST /input {text, input_id}`. 409 (after close) is gone
 /// 4. When `input_passed` of that input_id shows in `GET /events?after=<last_seq of state>`, it is delivered. Closing
-///    without it, or a timeout, is deferred (it stays undelivered and is delivered again at the next idle)
+///    without it, or a timeout, is deferred (it stays undelivered and is delivered again at the next idle; for the banto also at
+///    the next tick)
 pub fn deliver(
     l: &mut Ledger,
     env: &Env,

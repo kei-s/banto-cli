@@ -21,7 +21,7 @@
 //!
 //! Messages to the banto are not delivered (only the watcher wakes it, so the banto is not woken twice). But when the
 //! banto is an Agent SDK host (convs surface sdk) there is no watcher, so they go to the socket ([`sdk::deliver`],
-//! [`sdk::after_idle`]). A recipient that is an SDK host goes through the same way (POST /input instead of hc send).
+//! [`sdk::after_idle`], `bnt sdk tick`). A recipient that is an SDK host goes through the same way (POST /input instead of hc send).
 //! Each attempt is one row of the deliveries table.
 //!
 //! Undelivered ([`undelivered`]): messages not to the banto, without read, without an attempt with result='sent', whose

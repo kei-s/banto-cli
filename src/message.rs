@@ -90,8 +90,8 @@ pub struct BantoWake {
     pub wakers: Vec<i64>,
 }
 
-/// The one judgment of "banto-addressed unread messages that wake the banto" for both the SDK idle delivery
-/// (`sdk::after_idle`) and the terminal watcher.
+/// The one judgment of "banto-addressed unread messages that wake the banto" for the SDK idle delivery
+/// (`sdk::after_idle`), the SDK tick and the terminal watcher.
 pub fn banto_wakers(conn: &Connection) -> Res<BantoWake> {
     let mut st = conn.prepare(&format!(
         "SELECT m.id, m.kind, m.body, {} FROM messages m
