@@ -19,8 +19,9 @@
 // | WriterSend(m) | deliver::deliver_posted by the writer of m right after the write (bnt post, bnt finish and the |
 // |   | like), once: it gives m to an idle SDK banto, or gives nothing (the banto works or is on its limit, the |
 // |   | delivery lock stayed held, the socket does not answer, the writer died before the send) |
-// | Raise(x) | a time-based reason becomes due: deliver::stale_wake, heldpr::wake (HOLDS = 0), queue::wake_scan (the free |
-// |   | slot); the kick (meta banto_kick) |
+// | Raise(x) | a time-based reason becomes due: deliver::stale_wake, heldpr::wake (HOLDS = 0; also its reason left-on: gh |
+// |   | failed twice in a row to turn off an auto-merge without a ground, told once per run of failures), |
+// |   | queue::wake_scan (the free slot); the kick (meta banto_kick) |
 // | Answer(a) | ask::transition (the user answers in ui); deliver::wake_ask for an SDK banto (deliver::wake_asks: |
 // |   | nothing while the banto has the usage-limit mark, alarm::is_limited) |
 // | Minute(a) | time passes: askrelay::rewake_due (3 min after the answer, then every 10 min) |

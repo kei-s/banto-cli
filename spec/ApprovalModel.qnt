@@ -19,7 +19,7 @@
 // | Answer | message::post_answer: message::answerer (ui cannot give --approve: Ctx::refuse_ui_grants), delegate::check_answer (approval::not_asked, refused_after_approval, no merge approval for a change with a hit) or check_user_grant (approval::not_asked; approval::shown_head_moved: the PR head, or the integration head of a question that showed no PR, is still the same), decide_via (a record of the user's words, apprledger::since and answered_asks), insert_message, the approve event with the head |
 // | UserSays | apprledger: a button answer (bnt hook ask-answer) or the user's words (bnt hook user-prompt) that name the job |
 // | Close(a) | message::done by the lead (done_at; superseded stays 0, so the approval still counts) |
-// | Withdraw(a) | message::withdraw (superseded=1; a closed answer only when it approves); for an answer that approved merge, the turn-off (turnOff; flow::off_after_withdraw): gh pr merge --disable-auto when the ledger says that auto-merge may be on, then the ledger. Also for a job that ended: it needs no integration worktree. When gh fails, the command ends with exit 13 and the ledger still says it |
+// | Withdraw(a) | message::withdraw (superseded=1; a closed answer only when it approves); for an answer that approved merge, the turn-off (turnOff; flow::off_after_withdraw, ground::turn_off): gh pr merge --disable-auto when the ledger says that auto-merge may be on, then the ledger. Also for a job that ended: it needs no integration worktree. When gh fails, the command ends with exit 13 and the ledger still says it |
 // | Abort | the job ends without success: bnt close of a held job, or bnt finish done --result abort or failure. The same turn-off; the job ends also when gh fails |
 // | Commit | the lead commits on the integration branch (a new head with new changed lines) |
 // | Rewind | the lead moves the integration branch back to an earlier head (git reset; the pre-tool hook lets it through) |
@@ -27,19 +27,20 @@
 // | PrCreate | flow::pr_create: approval(pr), the refusal while auto-merge is on at another head, git push, flow::pr_event |
 // | LeadPush | a plain git push of the integration branch by the lead: pretool::auto_merge_push stops it while jobs.pr_head is set (auto-merge on) |
 // | Sync | sync::sync: a take-in of the base (the same changed lines), VERIFY, git push, pr_event; with auto-merge on, auto_off and reenable (approval(merge), Approval::head, carry_approval). With "sync" in SPLIT the turning on again is EnableIntent, EnableCall and EnableWrite. With SYNC_RETRY the turning on may fail because GitHub has not caught up with the push, and sync waits (retry). Without the ask (ASKS_MERGE false) it turns auto-merge on again at the pushed head, where its VERIFY passed. While a reader is behind (flow::merge_checks), auto-merge stays off and the approval stays valid. "The ask" is mergeask::judge at the pushed head: the config, or a hit. Without the ask, turning it on again writes a go at the pushed head (mergeask::note_go) |
-// | SyncRetry | the next try of reenable after a wait (flow::enable_auto_retrying, shared with AutomergeEnable): delegate::recheck_carried checks the delegation of a delegated approval again (the pushed head is new, so it was carried) and sync::stopped_meanwhile reads the approval and jobs.pr_head again, then gh pr merge --auto works, or sync gives up (auto_off). When only the delegation does not cover the job any more, the approval is refused (put_pr_head with op refuse, Approval::refused). One step stands for all the tries: a failed one changes nothing |
-// | AutomergeEnable | flow::automerge_enable: approval(merge), Approval::head, carry_approval (delegate::recheck_carried for a delegated approval), gh pr merge --auto --match-head-commit (enable_auto, which may fail after GitHub turned auto-merge on), or the refusal (put_pr_head with op refuse, Approval::refused). When GitHub has not caught up, flow::enable_auto_retrying waits and tries again: a failed try changes nothing, and flow::enable_stopped (with delegate::recheck_carried after a carry of a delegated approval) reads the approval, the PR head and the delegation again before each new try, so a retry is this step taken again later (and writes its intent again before each gh call). With "enable" in SPLIT, the turning on is EnableIntent, EnableCall and EnableWrite. The ask is mergeask::judge at the PR head: the config, or a hit; with a hit, a delegated approval is refused. Without the ask: no approval is read, and the PR head must have passed the integration verify (sync::verified_at, flow::unverified_head), and it writes a go at that head (mergeask::note_go). While a reader is behind (flow::merge_checks), it turns nothing on, turns an auto-merge that is on off, and the approval stays valid |
+// | SyncRetry | the next try of reenable after a wait (flow::enable_auto_retrying, shared with AutomergeEnable): delegate::recheck_carried checks the delegation of a delegated approval again (the pushed head is new, so it was carried) and ground::Step::begin reads the ground and jobs.pr_head again, then gh pr merge --auto works, or sync gives up (auto_off). When only the delegation does not cover the job any more, the approval is refused (put_pr_head with op refuse, Approval::refused). One step stands for all the tries: a failed one changes nothing |
+// | AutomergeEnable | flow::automerge_enable: approval(merge), Approval::head, carry_approval (delegate::recheck_carried for a delegated approval), gh pr merge --auto --match-head-commit (enable_auto, which may fail after GitHub turned auto-merge on), or the refusal (put_pr_head with op refuse, Approval::refused). When GitHub has not caught up, flow::enable_auto_retrying waits and tries again: a failed try changes nothing, and flow::enable_stopped (the PR head), delegate::recheck_carried (after a carry of a delegated approval) and ground::Step::begin (the approval) read them again before each new try, so a retry is this step taken again later (and writes its intent again before each gh call). With "enable" in SPLIT, the turning on is EnableIntent, EnableCall and EnableWrite. The ask is mergeask::judge at the PR head: the config, or a hit; with a hit, a delegated approval is refused. Without the ask: no approval is read, and the PR head must have passed the integration verify (sync::verified_at, flow::unverified_head), and it writes a go at that head (mergeask::note_go). While a reader is behind (flow::merge_checks), it turns nothing on, turns an auto-merge that is on off, and the approval stays valid |
 // | GoOff | askall::cmd_off (bnt go off): the state is written first. From then on every merge is asked about (askall::Asks, read by mergeask::judge), and a delegated approval passes no merge and is not given (delegate::check_answer) |
-// | Sweep | flow::sweep_unapproved, the second part of bnt go off: the auto-merge that no approval of the user covers is turned off (turnOff, put_pr_head with op disable); one that such an approval covers goes on. When gh fails, bnt go off ends with exit 13, and the background reader turns it off later (OffCall); without the reader (K_OFF -1) the sweep stays to come: bnt go off again, or bnt automerge disable of the lead (flow::turn_off) |
+// | Sweep | flow::sweep_unapproved, the second part of bnt go off: the auto-merge that no approval of the user covers is turned off (turnOff, put_pr_head with op disable); one that such an approval covers goes on. When gh fails, bnt go off ends with exit 13, and the background reader turns it off later (OffCall); without the reader (K_OFF -1) the sweep stays to come: bnt go off again, or bnt automerge disable of the lead (ground::turn_off) |
 // | GoOn | askall::cmd_on (bnt go on): the banto, with words that the user typed after the off (message::typed_words, the match of --said) |
 // | AskOpen | the lead posts a question that the banto has not answered (post_from_lead in src/cli/post.rs), at any moment: also while its bnt land or a merge step runs in the background |
 // | AnswerOpen | that question is answered, closed or withdrawn (message::open_question no longer finds it) |
-// | EnableRecord | the ledger write of AutomergeEnable when another process ran between its gh call and this write (ASK_ALL without "enable" in SPLIT only; EnableWrite is the whole form): mergeask::note_go reads the state again in the transaction of the go row. When it is off now and no approval of the user covers the head (flow::user_covers), flow::undo_ask_all turns auto-merge off again, or gh fails and it stays on, for a later Sweep to turn off |
-// | EnableIntent | right before each gh call that turns auto-merge on (bnt automerge enable, the reenable of bnt sync), one transaction reads the ground again and writes the event "enabling" (head, PR, process). No ground: the step ends, and gh is not called |
+// | EnableRecord | the ledger write of AutomergeEnable when another process ran between its gh call and this write (ASK_ALL without "enable" in SPLIT only; EnableWrite is the whole form): mergeask::note_go reads the state again in the transaction of the go row. When it is off now and no approval of the user covers the head (flow::user_covers), ground::undo turns auto-merge off again, or gh fails and it stays on, for a later Sweep to turn off |
+// | EnableIntent | right before each gh call that turns auto-merge on (bnt automerge enable, the reenable of bnt sync), one transaction reads the ground again and writes the event "enabling" (ground::Step::begin: head, PR, the lock file of the process). No ground: the step ends, and gh is not called |
 // | EnableCall | gh pr merge --auto --match-head-commit of that step |
-// | EnableWrite | the ledger write after it (mergeask::note_go, flow::put_pr_head), which ends the intent. The same transaction reads the ground again; when it is gone, the step turns auto-merge off again (flow::undo_ask_all) and fails |
+// | EnableWrite | the ledger write after it (ground::Step::record: mergeask::note_go, flow::put_pr_head), which ends the intent. The same transaction reads the ground again; when it is gone, the step turns auto-merge off again (ground::undo) and fails |
+// | EnableFails | the gh call of that step fails and turned nothing on (flow::enable_auto_retrying): ground::Step::give_up ends the intent when GitHub shows auto-merge off and the PR not merged; an auto-merge that an earlier step turned on keeps it |
 // | EnableDies | the process of the step ends after its intent and before that write, or the ledger refuses the write (exit 14) |
-// | OffCall, OffWrite | bnt hook held-pr (src/heldpr.rs), the child that the terminal watcher and bnt sdk tick start to read PRs: for each job with something left on (leftOn), also one that ended, gh pr merge --disable-auto, then the ledger. Before its gh call it reads which intents have a dead process; after it, it ends only those, and nothing when a merge step wrote a newer event |
+// | OffCall, OffWrite | bnt hook held-pr (src/heldpr.rs), the child that the terminal watcher and bnt sdk tick start to read PRs: for each job with something left on (leftOn; ground::left_on, heldpr::retry_left_on), also one that ended, gh pr merge --disable-auto, then the ledger. Before its gh call it reads which intents have a dead process; after it, it ends only those, and nothing when a merge step wrote a newer event |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
 // | LandEnable | (LAND_SKIPS_GATE only) a bnt land that turns auto-merge on by itself. The real bnt land (src/cli/land.rs) adds no step here: after the approval, or after the integration verify and the PR when the merge needs none, it calls flow::automerge_enable, sync::sync_in and flow::merge_to_base, which are AutomergeEnable, Sync and MergeToBase |
 // | GhMerge | GitHub merges the PR with auto-merge on, at whatever head the PR has then (--match-head-commit is checked when auto-merge is turned on) |
@@ -87,8 +88,8 @@
 //   assumed: the reader runs again and again (the terminal watcher or bnt sdk tick starts it), and a live merge step goes on.
 // - A withdrawal, the end of a job and bnt go off write the ledger and call gh in one step here. A process that dies between
 //   the two, or another step between them, is the same as a gh that fails: the background reader has the rest to do.
-// - An intent whose process is dead is one whose gh child is gone too. A gh call that fails and turned nothing on ends its intent
-//   (the PR is read again); when that read fails too, the intent stays, which is EnableDies.
+// - An intent whose process is dead is one whose gh child is gone too. After a gh call that fails the PR is read again
+//   (EnableFails): the intent ends only when auto-merge is off and the PR is not merged. When that read fails too, the intent stays, which is EnableDies.
 // - Turning auto-merge off is always safe, so a late turn-off that meets a new approval is not a fault here: GitHub has it off,
 //   the ledger may have it on, and the reader of held PRs sees the difference (PrChange::AutoOff).
 // - merge --to-base is one step: the transaction that writes its go reads the approval again.
@@ -216,7 +217,7 @@ module ApprovalModel {
   // the ledger write: "enable" (bnt automerge enable) and "sync" (the turning on again in bnt sync)
   // (an instance that passes with the background reader needs "enable": the unsplit step does not tell the reader of its record)
   const SPLIT: Set[str]
-  // the gh call that turns auto-merge off can fail, any number of times
+  // the gh call that turns auto-merge off, or that of a split merge step, can fail, any number of times
   const GH_FAILS: bool
   // the process of a split merge step can end between its gh call and its ledger write (it dies, or the write fails)
   const STEP_DIES: bool
@@ -231,6 +232,7 @@ module ApprovalModel {
   // - "abort-keeps-auto": the end of a job does not look at auto-merge, and bnt withdraw cannot turn it off after that end (the
   //   code before)
   // - "ends-live-intent": a turn-off ends the intent of a merge step whose process still runs
+  // - "ends-unsure": a merge step whose gh call failed ends the intent though GitHub shows auto-merge on
   // - "looks-late": the background reader looks after its gh call, not before it, whether that process still runs
   // - "clears-newer": the background reader clears the record also when a merge step wrote a newer one since its gh call
   // - "told-sticks": a gh call of the background reader that works does not end its run of failures
@@ -240,7 +242,7 @@ module ApprovalModel {
 
   pure val Kinds = Set("pr", "merge", "discard", "install", "ask")
   pure val ANS = 1.to(NANS)
-  pure val HoleNames = Set("no-intent", "no-reread", "no-retry", "abort-keeps-auto", "ends-live-intent", "looks-late",
+  pure val HoleNames = Set("no-intent", "no-reread", "no-retry", "abort-keeps-auto", "ends-live-intent", "ends-unsure", "looks-late",
     "clears-newer", "told-sticks", "old-question", "discard-dirty")
   // the failed tries in a row of the background reader after which it wakes the banto
   pure val TELL = 2
@@ -918,7 +920,7 @@ module ApprovalModel {
   }
 
   // its ledger write, which ends the intent. It reads the ground again in the same transaction (mergeask::note_go); when that
-  // is gone, it turns auto-merge off again, or gh fails and the ledger has it as on (flow::undo_ask_all). A PR that is merged by
+  // is gone, it turns auto-merge off again, or gh fails and the ledger has it as on (ground::undo). A PR that is merged by
   // now is written as merged
   action EnableWrite = {
     val stands = if (HOLES.contains("no-reread")) not(allOff) or userCovers(enH) else ground(enH)
@@ -936,6 +938,16 @@ module ApprovalModel {
       wroteStep, ended' = ended, badOff' = badOff, ticks,
       keepAnswers, keepHeads, keepMerged, keepGo, keepBad, refused' = refused,
     }
+  }
+
+  // the gh call of the step fails and turned nothing on. Auto-merge can be on all the same, turned on by an earlier step that died
+  // before its record, or that step's auto-merge has merged the PR by now: then the intent stays
+  action EnableFails = all {
+    GH_FAILS, en == "intent",
+    en' = "none", enH' = enH, enA' = enA,
+    intent' = if ((ghAuto == 0 and ghMerged == 0) or HOLES.contains("ends-unsure")) 0 else intent,
+    keepOff, ended' = ended, badOff' = badOff, ticks,
+    keepAnswers, keepHeads, keepPr, keepMerged, keepGo, keepBad, refused' = refused,
   }
 
   // the process of the step ends after its intent and before that write (or the write fails): the intent has no end
@@ -1250,7 +1262,7 @@ module ApprovalModel {
       Question, AnswerPlan(plan), UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync,
       SyncRetry, AutomergeEnable, LandEnable, GhMerge, MergeToBase, Discard, AnyGuardedTool, AnyInstall(a), ScopeEnds,
       AnyPermAnswer, VersionRaised, ReaderUpdated, EnableRecord, GoOff, Sweep, GoOn,
-      AskOpen, AnswerOpen, EnableIntent, EnableCall, EnableWrite, EnableDies, OffCall, OffWrite, Abort,
+      AskOpen, AnswerOpen, EnableIntent, EnableCall, EnableWrite, EnableFails, EnableDies, OffCall, OffWrite, Abort,
     }
   }
   action step = stepPlan(ANS.mapBy(a => GRANTS))

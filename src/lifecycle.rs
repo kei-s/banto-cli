@@ -778,7 +778,7 @@ pub enum Begin {
 }
 
 /// Step (1): active | awaiting_final | waiting → closing, with nothing unread (reports too). When closing, a rerun.
-/// `work`: what done with success ([`crate::flow::unfinished`]) or hold ([`crate::flow::hold_left_on`]) would leave, read
+/// `work`: what done with success ([`crate::flow::unfinished`]) or hold ([`crate::ground::hold_left_on`]) would leave, read
 /// before the transaction.
 pub fn finish_begin(
     conn: &Connection,

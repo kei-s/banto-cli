@@ -524,7 +524,8 @@ pub fn cmd_next(rest: &[String], env: &Env) -> Res<()> {
     let n = match &role {
         Role::Banto => {
             let limit = cfg.max_leads(env);
-            l.read(|tx| banto_next(tx, limit))?
+            let left = crate::ground::all_left_on(&mut l)?;
+            l.read(|tx| banto_next(tx, limit, &left))?
         }
         Role::Lead => lead_next_of(&mut l, env, &ctx, &cfg, full, Reports::Count)?,
         Role::Worker(task) => {
@@ -699,7 +700,13 @@ pub fn lead_inputs(
 ) -> Res<(StoppedWorkers, HeldWorkers, Install)> {
     let root = l.root.clone();
     let (stopped, held) = worker_peers(l, env, job)?;
-    let (r, head) = l.read(|tx| Ok((records::must_job_full(tx, job)?, flow::pr_head(tx, job)?)))?;
+    let (r, head, on) = l.read(|tx| {
+        Ok((
+            records::must_job_full(tx, job)?,
+            crate::ground::may_be_on(tx, job)?,
+            flow::pr_head(tx, job)?.is_some(),
+        ))
+    })?;
     let mut pr = head.as_ref().and_then(|_| read_pr(env, &root, &r));
     if let Some(v) = pr.as_mut().and_then(|p| p.view.as_mut()) {
         flow::note_checks(l, job, v)?;
@@ -755,22 +762,27 @@ pub fn lead_inputs(
         None => Ok(false),
     })?;
     let asks = l.read(|tx| Asks::read(tx, cfg, Some(job)))?;
+    let left_on = crate::ground::left_on(l, &r)?.filter(|x| !x.live);
     let install = Install {
+        // merged is install (the bnt repo) or base-merged; open, closed or unreadable is merge-wait. With only the intent
+        // of a dead step there is nothing to wait for: the step runs again, unless auto-merge must go off first
+        waiting: pr.filter(|p| {
+            (on || left_on.is_some())
+                && p.view
+                    .as_ref()
+                    .is_none_or(|v| v.state != crate::ext::gh::PrState::Merged)
+        }),
+        left_on,
         merged,
         banto: banto_repo,
-        // merged is install (the bnt repo) or base-merged; open, closed or unreadable is merge-wait
-        waiting: pr.filter(|p| {
-            p.view
-                .as_ref()
-                .is_none_or(|v| v.state != crate::ext::gh::PrState::Merged)
-        }),
         ask: asks.has(ASK_DEPLOY),
         history,
         skip,
         local: local_repo(env, &asks, &r, delegated),
-        unasked: match head {
-            None => unasked_pr(l, env, cfg, &asks, &r)?,
-            Some(_) => None,
+        unasked: if on {
+            None
+        } else {
+            unasked_pr(l, env, cfg, &asks, &r)?
         },
         question: question_holds(l, env, cfg, &r)?,
         no_final: !asks.has(flow::ASK_OTHER),
@@ -837,6 +849,8 @@ pub struct Install {
     pub unasked: Option<Unasked>,
     /// the question that holds the merge ([`mergeask::held_by_question`])
     pub question: Option<i64>,
+    /// its PR may still merge without a ground ([`crate::ground::left_on`])
+    pub left_on: Option<crate::ground::LeftOn>,
     /// other-decisions is not asked: a job with nothing to approve closes without a final
     pub no_final: bool,
 }
@@ -1484,7 +1498,11 @@ pub fn reviewer_wake(conn: &Connection, root: &Path, job: &str, task: &str) -> R
     reviewer_next(conn, root, job, task).map(|n| wake_steps(&n))
 }
 
-fn banto_next(conn: &Connection, limit: u32) -> Res<Next> {
+fn banto_next(
+    conn: &Connection,
+    limit: u32,
+    left: &[(JobFull, crate::ground::LeftOn)],
+) -> Res<Next> {
     let now = timefmt::now_ms();
     let sum = report::summary(conn, None, false)?;
     let mut lines = Vec::new();
@@ -1497,6 +1515,9 @@ fn banto_next(conn: &Connection, limit: u32) -> Res<Next> {
             format!("run {BIN} banto register again from the agent's Bash"),
             "stuck",
         ));
+    }
+    for (r, x) in left {
+        lines.push(format!("{} (job {})", x.line(), r.name));
     }
     // unanswered questions and finals
     let mut st = conn.prepare(
@@ -2531,6 +2552,9 @@ fn lead_next(
     reports: Reports,
 ) -> Res<Next> {
     let mut n = lead_step(conn, root, job, wave_parallel, peers, reports)?;
+    if let Some(x) = &peers.2.left_on {
+        n.lines.push(x.line());
+    }
     let r = records::must_job_full(conn, job)?;
     n.docs = lead_docs(&n.phase, &r);
     n.lines.extend(on_screen_lines(peers.1));
@@ -3144,6 +3168,17 @@ fn lead_step(
                 install.skip.as_ref(),
             )?
             .act(Act::Merged));
+        }
+        // waiting for a merge that must not come: first it goes off
+        if let (Some(p), Some(x)) = (&install.waiting, &install.left_on) {
+            let mut n = Next::new(
+                "merge-wait",
+                format!("PR #{} has auto-merge on, but {}", x.pr, x.why.line()),
+                format!("{BIN} automerge disable, then {BIN} next"),
+            )
+            .help("merge-wait");
+            n.lines.push(format!("PR: {}", p.url));
+            return Ok(n);
         }
         if let Some(p) = &install.waiting {
             return merge_wait_next(conn, &r, p, install.question);

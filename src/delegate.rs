@@ -51,6 +51,7 @@ pub const CORE_PATHS: &[(&str, &[&str])] = &[(
         "src/context.rs",
         "src/context/**",
         "src/flow.rs",
+        "src/ground.rs",
         "src/flow/**",
         "src/sync.rs",
         "src/sync/**",

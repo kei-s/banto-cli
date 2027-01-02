@@ -41,7 +41,7 @@ The model has the failures as branches, and the design below. The code follows i
 ### The steps
 
 - **Record**: the ledger write after gh reads the ground again and ends the intent. When the ground is gone, the step turns
-  auto-merge off again and fails, by the path `bnt go off` has (`flow::undo_ask_all`).
+  auto-merge off again and fails, by the path `bnt go off` has (now `ground::undo`).
 - **Turn-off**: withdrawal, end of the job without success, `bnt go off` and the record share one turn-off. It needs no
   integration worktree. When gh fails, the ledger keeps saying "left on". The job still closes (exit 13 names the PR).
 - **Retry**: the child that reads PRs in the background (`bnt hook held-pr`) also turns off what is left on, for closed jobs too.
@@ -59,6 +59,33 @@ The background reader makes this common, so each rule has a broken variant.
    between, and then the intent is the only trace (`ApprovalOffLooksLate`). The model found this one.
 3. It clears the ledger only when no merge step wrote an intent or a record since its gh call. Otherwise it clears the record of
    an auto-merge that a new approval turned on (`ApprovalOffClearsNewer`). Compare the newest `automerge` event.
+
+### How the code does it
+
+`src/ground.rs` holds all of it: the ground (`lost`), the intent (`Step`), the question (`left_on`) and the turn-off (`turn_off`).
+
+- **Which process is dead**: a step holds the lock of a file of its own (`locks/enabling-…`), and the intent names the file. The
+  gh that turns auto-merge on inherits the lock, so an intent counts as running until both `bnt` and its gh have ended. No pid is
+  compared and no time limit is waited for. A program that gh starts and leaves behind would only delay the turn-off.
+- **The end of an intent** is a later `automerge` event with its seq in `ends`. A gh call that failed ends its intent only when
+  GitHub then shows auto-merge off. When that read fails too, or shows auto-merge on at another head (an earlier step that died
+  turned it on), the intent stays (`ApprovalOffEndsUnsure` is the broken variant). It stays on a merged PR too, or `bnt next`
+  would not see the merge; the model found this one.
+- **An intent with a ground is nothing to wait for**: `bnt next` and `bnt land` run the enable step again. They wait for a merge
+  only when `jobs.pr_head` is set. The PR is read all the same, because GitHub may have merged it.
+- **Stricter than the model**: a step whose approval was replaced by a newer one during the step stops (or undoes what it turned on)
+  and says to run it again, though the newer approval may cover the head as well. `left_on` does look at the newer one.
+- **A merged PR**: the turn-off writes the merge in the ledger and says "already MERGED". `bnt automerge disable` used to drop the
+  record of such a PR and say that it disabled auto-merge; now the record stays, and `bnt next` goes on from the merge. The result
+  of a turn-off is `#[must_use]`, so a caller that does not look at it does not compile.
+- **`bnt sync`** turns auto-merge off for good before its push when it is left on, or when only the intent of a dead step says that
+  it may be on. While such a step still runs, sync stops with exit 16.
+- **The wake** is a reason of the held PR wake (`left-on`), for jobs in any state: once per run of failures, at most
+  `HELD_PR_WAKES_MAX` times while the auto-merge stays left on. Until then there is a try in every run of the reader. After the
+  wake the tries go on every 30 minutes (`DONE_PR_READ_MINUTES`), because all jobs of the machine share the gh quota and a PR
+  that gh can never read would be tried without an end. So once gh works again, the turn-off can take up to 30 minutes more.
+- **What a turn-off says about a step that still runs**: the step turns auto-merge off again only when it lost its ground. When
+  the merge needs no approval, a withdrawal takes nothing from it, and the line says that auto-merge may go on again.
 
 ### The bound
 
@@ -89,7 +116,7 @@ that imported `spec/Approval.qnt` with all its instances came to 236 MB before t
 |---|---|---|
 | `spec/ApprovalModel.qnt` | the behavior, the properties, the inductive check, the test runs; `spec/map.txt` points here | 13 MB |
 | `spec/Approval.qnt` | the 41 instances that were there before | 217 MB |
-| `spec/ApprovalOff.qnt` | the 17 new instances | 98 MB |
+| `spec/ApprovalOff.qnt` | the 18 new instances | about 104 MB |
 
 Mail and Wake did it the other way around: the behavior kept the name of the file, and the instances moved. Here that would pick
 all 41 instances for the local check of this change (their text changes too, because of the new constants), which takes more than
@@ -113,10 +140,10 @@ In `spec.yml` the job with the rest of the Approval lines became two, and `Appro
 
 ## Unverified
 
-- The code. The checks are about the model; the tests of the code come with the change that implements it.
-- A gh child can outlive its `bnt` for a moment, and its request can still arrive. The model takes a dead process as one whose gh
-  is gone too. The code has to make sure of that before it ends an intent (for example, an intent older than the time limit of gh).
-- That the wake of the background reader reaches the banto is not in this model. A new wake reason belongs to `spec/Wake.qnt`.
+- What stays open of a gh that outlives its `bnt`: a request that is already on its way to GitHub when the gh process ends (for
+  example after the time limit of gh). GitHub may take it after the turn-off, and no intent is left then.
+- That the wake of the background reader reaches the banto is not in this model. In `spec/Wake.qnt` it is one more reason of the
+  held PR wake that is raised once (`Raise`), with no rule of its own.
 - `bnt withdraw` of a merge approval also turns auto-merge off when the merge needs no approval, as before. When that gh call
   fails, nobody retries: the ground still stands, and the lead could turn auto-merge on again without asking.
 - A late turn-off can meet a new approval: GitHub has auto-merge off and the ledger has it on. Nothing is merged by mistake.

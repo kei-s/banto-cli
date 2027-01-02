@@ -941,6 +941,9 @@ pub const CAPPED_WOKEN_META: &str = "watch_capped_woken";
 /// times, the reason found and the reason the banto was woken for; `heldpr`). Shared by the terminal watcher and
 /// `bnt sdk tick`.
 pub const HELD_PR_META: &str = "held_pr_seen";
+/// The meta key for the PRs whose auto-merge the background reader could not turn off (JSON: job → the failures in a
+/// row, the last error and the wakes; `heldpr`).
+pub const LEFT_ON_META: &str = "auto_merge_left_on";
 /// The meta key of when bnt last read each PR of a done job (a JSON object: `<job>#<number>` to ms; `heldpr`).
 pub const DONE_PR_META: &str = "done_pr_read";
 /// The meta key of the alarms the banto was woken for (a JSON list of their kind, job, task and agent,

@@ -67,6 +67,8 @@ src/delegate.rs spec/ApprovalModel.qnt
 src/pretool.rs spec/ApprovalModel.qnt
 src/optable.rs spec/ApprovalModel.qnt
 src/flow.rs spec/ApprovalModel.qnt
+# the ground of auto-merge, its intents and the turn-off (ground, EnableIntent, leftOn, turnOff)
+src/ground.rs spec/ApprovalModel.qnt
 src/sync.rs spec/ApprovalModel.qnt
 src/cli/selfinstall.rs spec/ApprovalModel.qnt
 src/cli/land.rs spec/ApprovalModel.qnt

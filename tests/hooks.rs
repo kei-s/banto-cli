@@ -3517,6 +3517,68 @@ fn watch_reads_the_unasked_pr_of_a_done_job_and_wakes_nobody() {
     assert_eq!(s.state(HELD_JOB), "done");
 }
 
+/// A job was closed with abort, and gh cannot turn its auto-merge off: the banto is woken once with the PR and its job,
+/// and the tries come only every half an hour after that. Once gh works, the next try turns it off
+#[test]
+fn watch_wakes_once_for_an_auto_merge_that_cannot_be_turned_off() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='abort', closed_at=1 WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    open_pr(&s, "BLOCKED");
+    std::fs::write(s.dir.join("gh/merge-fail"), "").unwrap();
+    let o = held_watcher(&s, &gh, 60_000)
+        .wait_for(Duration::from_secs(10))
+        .expect("a wake");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("PR #7") && o.stderr.contains(JOB),
+        "{}",
+        o.stderr
+    );
+    let mut w = held_watcher(&s, &gh, 60_000);
+    let quiet = |w: &mut Bg| {
+        if let Some(o) = w.wait_for(Duration::from_millis(QUIET_AFTER_LISTEN_MS)) {
+            panic!("the watcher ended (exit {}): {}", o.code, o.stderr);
+        }
+        s.gh_pr_views(7)
+    };
+    // the banto knows: no try for half an hour, then one that fails and does not wake again
+    let tries = quiet(&mut w);
+    assert_eq!(quiet(&mut w), tries);
+    let half_an_hour_passes = || {
+        s.db()
+            .execute(
+                "UPDATE meta SET value=json_set(value, ?2, 0) WHERE key=?1",
+                [names::LEFT_ON_META, &format!("$.\"{JOB}\".tried")],
+            )
+            .unwrap();
+    };
+    half_an_hour_passes();
+    assert!(s.wait_until(Duration::from_secs(10), || s.gh_pr_views(7) > tries));
+    let tries = quiet(&mut w);
+    assert_eq!(quiet(&mut w), tries);
+    std::fs::remove_file(s.dir.join("gh/merge-fail")).unwrap();
+    half_an_hour_passes();
+    let on = || {
+        s.db()
+            .query_row(
+                "SELECT pr_head IS NOT NULL FROM jobs WHERE name=?1",
+                [JOB],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(s.wait_until(Duration::from_secs(10), || !on()));
+    assert_eq!(held_wake_reasons(&s).len(), 1);
+}
+
 // ---- the terminal watcher and the SDK tick wake for the same reasons -----------------------------------------
 
 const SDK_TERM: &str = "term-sdk-1";

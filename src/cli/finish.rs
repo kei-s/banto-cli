@@ -6,6 +6,7 @@ use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::flow;
 use crate::flowcmd;
+use crate::ground;
 use crate::hc;
 use crate::jobstate::End;
 use crate::ledger::Ledger;
@@ -84,7 +85,7 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     if end == End::Hold {
         let r = l.read(|tx| records::must_job_full(tx, &job))?;
         if !r.state.is_closed() {
-            work = flow::hold_left_on(&mut l, &r)?;
+            work = ground::hold_left_on(&mut l, &r)?;
         }
     } else {
         cands = crate::backlog::parse_cands(&body).map_err(|m| {
@@ -167,6 +168,18 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
     }
     // (4) remove the worktrees and targets of finished tasks (a failure does not stop)
     flowcmd::print_finish_sweep(&mut l, env, &job);
+    // a job that ends takes an auto-merge without a ground with it. The job is closed, so a failure ends the command only
+    // after the rest
+    let mut left = Ok(());
+    if end == End::Done {
+        match ground::end_of_job(&mut l, env, &job, "finish") {
+            Ok(line) => line.iter().for_each(|x| println!("{x}")),
+            Err(f) => {
+                println!("{}", f.msg);
+                left = Err(f);
+            }
+        }
+    }
     // (5) fold the WAL before closing, then close the own terminal
     let _ = l.checkpoint();
     println!("{}nothing to do (this terminal closes)", names::NEXT_MARK);
@@ -184,10 +197,10 @@ pub(super) fn cmd_finish(rest: &[String], env: &Env) -> Res<()> {
                 names::SDK_CMD
             );
         }
-        return Ok(());
+        return left;
     }
     if let (Some(p), Some(t)) = (&hc_path, ctx.term.as_deref()) {
         let _ = hc::kill(p, t);
     }
-    Ok(())
+    left
 }

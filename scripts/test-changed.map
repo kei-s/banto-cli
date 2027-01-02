@@ -29,6 +29,9 @@ src/cli/branchrule.rs branch_rule cli
 src/cli/finish.rs flow cli lifecycle message json hooks sdk idle_banto
 src/cli/show.rs cli lifecycle message json hooks follow perm
 src/cli/perm.rs perm
+# bnt withdraw and bnt close: the auto-merge they turn off is tested in tests/flow.rs
+src/cli/inbox.rs flow cli lifecycle message json hooks
+src/cli/start.rs flow cli lifecycle message json hooks
 src/cli/* cli lifecycle message json hooks
 src/branchrule.rs branch_rule
 src/ctx.rs cli lifecycle message json hooks
@@ -95,6 +98,8 @@ src/shell.rs lifecycle worker sdk hooks pretool sync guide
 # wait.rs: the wait lock and its mark, read by deliveries (deliver, robust, sdk), the Stop hook (hooks) and land (flow)
 src/wait.rs worker sync guide deliver robust hooks sdk flow spec_mail
 src/flow.rs flow worker sync
+# the ground of auto-merge: the merge steps (flow, sync), the push check (pretool), the background reader (hooks, sdk)
+src/ground.rs flow sync pretool hooks sdk lifecycle
 src/flowcmd.rs flow worker sync
 src/sync.rs sync
 src/lifecycle.rs lifecycle guide cli
