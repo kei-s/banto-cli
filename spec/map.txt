@@ -56,25 +56,25 @@ spec/joblife-table.itf.json spec/JobLife.qnt
 scripts/joblife-table spec/JobLife.qnt
 
 # Approvals and the operations they let through
-src/approval.rs spec/Approval.qnt
-src/message.rs spec/Approval.qnt
-src/guide.rs spec/Approval.qnt
-src/ask.rs spec/Approval.qnt
-src/askall.rs spec/Approval.qnt
-src/apprledger.rs spec/Approval.qnt
-src/apprnotice.rs spec/Approval.qnt
-src/delegate.rs spec/Approval.qnt
-src/pretool.rs spec/Approval.qnt
-src/optable.rs spec/Approval.qnt
-src/flow.rs spec/Approval.qnt
-src/sync.rs spec/Approval.qnt
-src/cli/selfinstall.rs spec/Approval.qnt
-src/cli/land.rs spec/Approval.qnt
-src/readers.rs spec/Approval.qnt
+src/approval.rs spec/ApprovalModel.qnt
+src/message.rs spec/ApprovalModel.qnt
+src/guide.rs spec/ApprovalModel.qnt
+src/ask.rs spec/ApprovalModel.qnt
+src/askall.rs spec/ApprovalModel.qnt
+src/apprledger.rs spec/ApprovalModel.qnt
+src/apprnotice.rs spec/ApprovalModel.qnt
+src/delegate.rs spec/ApprovalModel.qnt
+src/pretool.rs spec/ApprovalModel.qnt
+src/optable.rs spec/ApprovalModel.qnt
+src/flow.rs spec/ApprovalModel.qnt
+src/sync.rs spec/ApprovalModel.qnt
+src/cli/selfinstall.rs spec/ApprovalModel.qnt
+src/cli/land.rs spec/ApprovalModel.qnt
+src/readers.rs spec/ApprovalModel.qnt
 # whether a merge needs the user's approval (asks, hits)
-src/mergeask.rs spec/Approval.qnt
-src/exceptions.rs spec/Approval.qnt
-src/repofile.rs spec/Approval.qnt
+src/mergeask.rs spec/ApprovalModel.qnt
+src/exceptions.rs spec/ApprovalModel.qnt
+src/repofile.rs spec/ApprovalModel.qnt
 
 # The banto's handoff to a new conversation
 src/handoff.rs spec/Handoff.qnt
