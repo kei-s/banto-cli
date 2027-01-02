@@ -448,6 +448,7 @@ pub fn start_tx(
             approve: None,
             wait_ok: spec.wait_ok,
             dedup: false,
+            head: None,
         },
         now,
     )?;
@@ -755,6 +756,7 @@ fn post_info(conn: &Connection, job: &str, body: &str) -> Res<Posted> {
             approve: None,
             wait_ok: false,
             dedup: true,
+            head: None,
         },
         timefmt::now_ms(),
     )?;
@@ -1112,6 +1114,7 @@ pub fn reopen_tx(
                     approve: None,
                     wait_ok: false,
                     dedup: true,
+                    head: None,
                 },
                 timefmt::now_ms(),
             )?

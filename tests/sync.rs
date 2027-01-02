@@ -1412,6 +1412,12 @@ impl Repo {
         o.message_id()
     }
 
+    /// The lead's question that asks for the merge approval (its ID)
+    fn ask_merge(&self, background: &str) -> i64 {
+        let body = format!("{background}\n\n{}", asking_body("merge", false));
+        run(self.lead().args(["post", "question"]), Some(&body)).message_id()
+    }
+
     fn banto(&self) -> Command {
         let mut c = self.s.banto();
         c.env("PATH", path_with_git())
@@ -1444,6 +1450,29 @@ impl Repo {
             .filter(|l| l.starts_with(names::DELEGATE_MARK))
             .map(str::to_string)
             .collect()
+    }
+}
+
+/// A question posted before the PR, and then a sync that only took the base in: the answer is refused, as it is when a
+/// sync moves the PR head that a question showed
+#[test]
+fn merge_answer_is_refused_after_a_sync_that_only_took_the_base_in() {
+    let r = Repo::new();
+    r.merged_task("t1", "b.txt", "b\n");
+    let before_pr = r.ask_merge("before the PR");
+    r.pr_create();
+    r.pr_json(&r.int_head());
+    let with_pr = r.ask_merge("with the PR");
+    r.advance_base("c.txt", "base\n");
+    r.synced();
+    r.s.approve_button(JOB);
+    for q in [before_pr, with_pr] {
+        run(
+            r.banto()
+                .args(["post", "answer", &q.to_string(), "--approve", "merge"]),
+            Some("merge it"),
+        )
+        .fails(15);
     }
 }
 

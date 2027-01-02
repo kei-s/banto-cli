@@ -348,7 +348,7 @@ fn base_approved(conn: &Connection, job: &str, d: &Value) -> Res<bool> {
         return Ok(false);
     };
     Ok(crate::delegate::delegated_head(conn, job, ap)?.is_none()
-        && crate::approval::given_at(conn, job, ap)?
+        && crate::approval::approved_int(conn, job, ap)?
             .is_some_and(|at| crate::ext::git::same_sha(&at, head)))
 }
 

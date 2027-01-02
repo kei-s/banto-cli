@@ -1529,6 +1529,7 @@ pub fn report_tx(
             approve: None,
             wait_ok: false,
             dedup: true,
+            head: None,
         },
         timefmt::now_ms(),
     )?;
@@ -1792,6 +1793,7 @@ pub fn rework_tx(
         approve: None,
         wait_ok: false,
         dedup: true,
+        head: None,
     };
     // a rerun (the same body, still unread, within 60 seconds) does not count; check for duplicates before counting
     let dup: Option<i64> = conn

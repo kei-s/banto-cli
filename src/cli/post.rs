@@ -180,8 +180,16 @@ fn post_from_lead(
         || crate::langcheck::title_wrong_lang(&lang, &body);
     // a link the user cannot open (a relative path or URL) only warns too
     let relative = crate::langcheck::relative_links(&body);
+    // the integration head a question or final is about (git runs outside the ledger transaction)
+    let head = match kind.kind() {
+        MessageKind::Question | MessageKind::Final => l
+            .read(|tx| records::get_job_full(tx, &job))?
+            .as_ref()
+            .and_then(crate::flow::integration_head),
+        _ => None,
+    };
     let r = l.write(|tx| {
-        let out = lead_post_tx(tx, &job, kind.kind(), &body, &cands, wake)?;
+        let out = lead_post_tx(tx, &job, kind.kind(), &body, head.as_deref(), &cands, wake)?;
         if slip && matches!(out.0.posted, Posted::New(_)) {
             message::event(
                 tx,
@@ -432,10 +440,11 @@ fn lead_post_tx(
     job: &str,
     kind: MessageKind,
     body: &str,
+    head: Option<&str>,
     cands: &[crate::backlog::Cand],
     wake: bool,
 ) -> Res<(message::PostResult, Vec<i64>)> {
-    let r = message::post_as_lead(tx, job, kind, body)?;
+    let r = message::post_as_lead(tx, job, kind, body, head)?;
     if wake {
         message::put_mark(
             tx,

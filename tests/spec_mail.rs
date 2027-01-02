@@ -517,6 +517,7 @@ impl Replay {
             approve: None,
             wait_ok: false,
             dedup: false,
+            head: None,
         };
         let posted = ok(run
             .ledger

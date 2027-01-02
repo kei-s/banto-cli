@@ -987,6 +987,8 @@ pub struct NewMessage<'a> {
     pub wait_ok: bool,
     /// whether body dedup applies (answer is made idempotent by the `answer:<original ID>` match instead)
     pub dedup: bool,
+    /// the integration head that a question or final is about (its post event keeps it; a merge approval is bound to it)
+    pub head: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1052,13 +1054,11 @@ pub fn insert_message(conn: &Connection, m: &NewMessage, now: i64) -> Res<Posted
         ],
     )?;
     let id = conn.last_insert_rowid();
-    event(
-        conn,
-        Some(m.job),
-        m.sender,
-        POST_EVENT,
-        &json!({"message": id, "kind": m.kind, "to": m.recipient, "ref": m.ref_}),
-    )?;
+    let mut data = json!({"message": id, "kind": m.kind, "to": m.recipient, "ref": m.ref_});
+    if let Some(head) = m.head {
+        data["head"] = json!(head);
+    }
+    event(conn, Some(m.job), m.sender, POST_EVENT, &data)?;
     Ok(Posted::New(id))
 }
 
@@ -1098,11 +1098,13 @@ fn body_check(body: &str) -> Res<()> {
 
 /// Posts to the banto in the lead's name (the decision check, the state check and dedup are the same as post question,
 /// info and final). The role check is the caller's (`post` only for the lead, `ask-delete` for the lead and workers).
+/// `head` is the integration head now, for a message that may ask for the merge approval.
 pub fn post_as_lead(
     conn: &Connection,
     job_name: &str,
     kind: MessageKind,
     body: &str,
+    head: Option<&str>,
 ) -> Res<PostResult> {
     body_check(body)?;
     if body.trim().is_empty() {
@@ -1206,6 +1208,7 @@ pub fn post_as_lead(
             approve: None,
             wait_ok: false,
             dedup: true,
+            head,
         },
         now,
     )?;
@@ -1304,7 +1307,7 @@ pub const FLOW_APPROVALS: [FlowApproval; 4] = [
         name: "discard",
         ask: Some(crate::flow::ASK_DISCARD),
         cmds: &["cleanup --discard"],
-        what: "throwing away a task that is not merged; it cannot go with other approvals",
+        what: "throwing away a task that is not merged or has uncommitted work; it cannot go with other approvals",
     },
     FlowApproval {
         name: "install",
@@ -1973,6 +1976,7 @@ pub fn post_answer(
             approve,
             wait_ok,
             dedup: false,
+            head: None,
         },
         now,
     )?;
@@ -2017,8 +2021,8 @@ pub fn post_answer(
 /// The checks of an approval by the user's route (a delegation has its own in [`crate::delegate::check_answer`]), before
 /// anything is written (exit 15 when one fails):
 /// - every kind of `--approve` is one the question asked for ([`crate::approval::not_asked`])
-/// - a merge approval approves the PR head the question showed: it is refused when the PR head moved after the question
-///   was posted ([`crate::approval::shown_head_moved`])
+/// - a merge approval approves the head the question showed (the PR head, or the integration head without a PR): it is
+///   refused when that head moved after the question was posted ([`crate::approval::shown_head_moved`])
 fn check_user_grant(
     conn: &Connection,
     job: &str,
@@ -2042,12 +2046,21 @@ fn check_user_grant(
         ));
     }
     if kinds.contains(&"merge")
-        && let Some((shown, now)) = crate::approval::shown_head_moved(conn, job, orig.created_at)?
+        && let Some(crate::approval::Moved { what, shown, now }) =
+            crate::approval::shown_head_moved(
+                conn,
+                job,
+                crate::approval::Question {
+                    id,
+                    at: orig.created_at,
+                },
+                g.head,
+            )?
     {
         return Err(Fail::new(
             Code::Unanswerable,
             format!(
-                "message {id} showed PR head {}, but the PR head is now {}: a merge approval approves the head the message showed. Not posted",
+                "message {id} showed {what} {}, but the {what} is now {}: a merge approval approves the head the message showed. Not posted",
                 crate::flow::short(&shown),
                 now.as_deref().map_or("unknown", crate::flow::short)
             ),
@@ -2210,6 +2223,7 @@ pub fn post_to_lead(
             approve: None,
             wait_ok,
             dedup: true,
+            head: None,
         },
         timefmt::now_ms(),
     )?;

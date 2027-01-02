@@ -57,6 +57,7 @@ pub fn post(conn: &Connection, job: &str, role: &str, body: &str, about: About) 
             approve: None,
             wait_ok: false,
             dedup: true,
+            head: None,
         },
         now,
     )?
