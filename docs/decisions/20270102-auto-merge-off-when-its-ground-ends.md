@@ -107,6 +107,19 @@ is merged, or the banto was told. With 4 the check fails. Only the steps that `b
   that of the answer. A delegated approval still approves the head it is given at.
 - `bnt cleanup --discard` needs the approval for a task that is not merged or has uncommitted work. A clean merged task needs none.
 
+How the code does it:
+
+- The `post` event of a question or a final has `head`, the integration head then. A question of an older `bnt` has none, and its
+  answer passes as before: it approves the head it is given at.
+- The heads are compared, not the changed lines. So a `bnt sync` that only took the base in between the question and the answer
+  also refuses the answer (exit 15), as for a PR head that moved.
+- An answer given before the PR exists is now good for `bnt automerge enable`, at the head of its question. Before, it was always
+  refused there.
+- A delegated answer needs no such check: the delegation is checked on the diff of the time of the answer, and the approval is
+  bound to that head. Nobody looked at the head of the question for it.
+- Untracked files count as uncommitted work, whatever `status.showUntrackedFiles` says. Ignored files do not. A worktree whose
+  status git cannot read counts as uncommitted work, also for `bnt cleanup` without `--discard`, which then refuses.
+
 ### The files of the model
 
 `quint verify` hands the checker every module of a file and of the files it imports, and has room for about 256 MiB of it. A file

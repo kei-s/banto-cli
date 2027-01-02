@@ -802,15 +802,15 @@ pub fn merge_to_base(l: &mut Ledger, env: &Env, ctx: &Ctx) -> Res<ToBase> {
                 |x| x.get(0),
             )?)
         })?;
-        // an approval passes only at the integration head it was given at (a branch moved back to a head verified
+        // an approval passes only at the integration head its question was about (a branch moved back to a head verified
         // before the approval is not what was approved)
-        if let Some(at) = l.read(|tx| crate::approval::given_at(tx, &job, ap))?
+        if let Some(at) = l.read(|tx| crate::approval::approved_int(tx, &job, ap))?
             && !same_sha(&at, &head)
         {
             return Err(Fail::new(
                 Code::Guard,
                 format!(
-                    "merge approval {ap} was given at integration head {}, not the current integration head {}. Not merging into base",
+                    "merge approval {ap} is for integration head {}, not the current integration head {}. Not merging into base",
                     short(&at),
                     short(&head)
                 ),
@@ -953,7 +953,22 @@ struct Target {
     branch: Option<String>,
     head: Option<String>,
     merged: bool,
+    /// the worktree has uncommitted work ([`uncommitted`])
+    dirty: bool,
     wt: Option<PathBuf>,
+}
+
+/// Why worktree `p` counts as having uncommitted work (None: it is clean). Untracked files count whatever the git config
+/// says, and so does a worktree whose status git cannot read.
+fn uncommitted(p: &Path) -> Res<Option<String>> {
+    let st = git(p, &["status", "--porcelain", "--untracked-files=normal"])?;
+    Ok(if !st.ok() {
+        Some(format!("git cannot read its status ({})", st.why()))
+    } else if st.stdout.trim().is_empty() {
+        None
+    } else {
+        Some(first_lines(&st.stdout, 3))
+    })
 }
 
 /// `bnt cleanup` (the lead's command line). The integration worktree is not removed. A step key (steps
@@ -1164,31 +1179,29 @@ fn cleanup_rows(
         };
         // the uncommitted-changes check is only for git jobs (a scratch workspace is not git, and git status would look at the
         // outer repository)
-        if !discard
-            && gitrepo.is_some()
-            && let Some(p) = wt.as_deref().filter(|p| p.is_dir())
-        {
-            let st = git(p, &["status", "--porcelain"])?;
-            if st.ok() && !st.stdout.trim().is_empty() {
-                return Err(Fail::new(
-                    Code::Guard,
-                    format!(
-                        "task {}: the worktree has uncommitted changes: {}",
-                        t.task,
-                        first_lines(&st.stdout, 3)
-                    ),
-                    format!(
-                        "have the worker commit, then merge again. To throw it away, {BIN} cleanup --discard {}",
-                        t.task
-                    ),
-                ));
-            }
+        let work = match wt.as_deref().filter(|p| !no_merge && p.is_dir()) {
+            Some(p) => uncommitted(p)?,
+            None => None,
+        };
+        if !discard && let Some(work) = &work {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "task {}: the worktree has uncommitted changes: {work}",
+                    t.task
+                ),
+                format!(
+                    "have the worker commit, then merge again. To throw it away, {BIN} cleanup --discard {}",
+                    t.task
+                ),
+            ));
         }
         targets.push(Target {
             t,
             branch,
             head,
             merged,
+            dirty: work.is_some(),
             wt,
         });
     }
@@ -1210,12 +1223,12 @@ fn cleanup_rows(
         }
     }
     if discard {
-        let unmerged: Vec<&str> = targets
+        let lost: Vec<&str> = targets
             .iter()
-            .filter(|x| !x.merged && (x.head.is_some() || x.wt.is_some()))
+            .filter(|x| x.dirty || (!x.merged && (x.head.is_some() || x.wt.is_some())))
             .map(|x| x.t.task.as_str())
             .collect();
-        if !unmerged.is_empty() {
+        if !lost.is_empty() {
             let cfg = Config::load(env);
             let refused = l.read(|tx| {
                 Ok(Asks::read(tx, &cfg, Some(&job))?.has(ASK_DISCARD)
@@ -1225,7 +1238,10 @@ fn cleanup_rows(
                 return Err(approval_fail(
                     "discard",
                     ASK_DISCARD,
-                    &format!("discarding unmerged tasks ({})", unmerged.join(", ")),
+                    &format!(
+                        "discarding tasks that are not merged or have uncommitted work ({})",
+                        lost.join(", ")
+                    ),
                 ));
             }
         }
@@ -2303,7 +2319,7 @@ pub fn pr_create(l: &mut Ledger, env: &Env, ctx: &Ctx, title: &str, file: &Path)
         }
         let body = format!("PR: {url}\n{title} (head {})", short(&head));
         // the role was checked at the start (lead)
-        let p = message::post_as_lead(tx, &job, crate::message::MessageKind::Info, &body)?;
+        let p = message::post_as_lead(tx, &job, crate::message::MessageKind::Info, &body, None)?;
         Ok(Some(p.posted.id()))
     })?;
     Ok(PrOut {

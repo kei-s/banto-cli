@@ -85,7 +85,8 @@ pub fn cmd_ask_delete(rest: &[String], env: &Env) -> Res<()> {
     let body = question_body(&job, &role, &why, &targets);
     let data = event_data(&role, &why, &targets);
     let mut r = l.write(|tx| {
-        let r = message::post_as_lead(tx, &job, crate::message::MessageKind::Question, &body)?;
+        let r =
+            message::post_as_lead(tx, &job, crate::message::MessageKind::Question, &body, None)?;
         if let Posted::New(id) = r.posted {
             let mut d = data.clone();
             d["message"] = json!(id);

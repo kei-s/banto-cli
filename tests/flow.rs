@@ -184,6 +184,21 @@ impl Repo {
         id
     }
 
+    /// The user presses the button, and the banto answers question `q` with --approve merge
+    fn answer_merge(&self, q: i64) -> Out {
+        self.s.approve_button(JOB);
+        run(
+            self.s.banto().env("PATH", path_with_git()).args([
+                "post",
+                "answer",
+                &q.to_string(),
+                "--approve",
+                "merge",
+            ]),
+            Some("merge it"),
+        )
+    }
+
     fn lead(&self) -> Command {
         let mut c = self.s.lead();
         c.env("PATH", path_with_git())
@@ -708,6 +723,49 @@ fn merge_to_base_refuses_a_head_the_approval_was_not_given_at() {
     assert!(r.to_base_events().is_empty());
 }
 
+/// A merge approval approves what its question was about: another task went into the integration branch after the
+/// question, so the answer is refused and the fix has the lead ask again. The answer to the new question passes
+#[test]
+fn merge_answer_is_refused_when_the_integration_branch_moved_after_the_question() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    r.verify_integration();
+    let q = r.ask_merge("whether to merge").message_id();
+    r.merged_task("t2");
+    r.verify_integration();
+    let before = r.base_head();
+    let o = r.answer_merge(q);
+    o.fails(15);
+    assert!(o.stderr.contains("post request"), "{}", o.stderr);
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    assert_eq!(r.base_head(), before);
+
+    let again = r.ask_merge("whether to merge now").message_id();
+    r.answer_merge(again).ok();
+    r.bnt(&["merge", "--to-base"]).ok();
+    assert!(r.repo().join("t2.txt").is_file());
+}
+
+/// A question of an older bnt has no integration head in its event: its answer still passes
+#[test]
+fn merge_answer_to_a_question_without_an_integration_head_passes() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    let q = r.ask_merge("whether to merge").message_id();
+    let n =
+        r.s.db()
+            .execute(
+                "UPDATE events SET data=json_remove(data, '$.head') WHERE ev='post' AND json_extract(data, '$.message')=?1",
+                [q],
+            )
+            .unwrap();
+    assert_eq!(n, 1);
+    r.merged_task("t2");
+    r.verify_integration();
+    r.answer_merge(q).ok();
+    r.bnt(&["merge", "--to-base"]).ok();
+}
+
 /// A repo with a remote refuses and points to the PR and auto-merge way
 #[test]
 fn merge_to_base_refuses_repo_with_remote() {
@@ -1027,6 +1085,35 @@ fn cleanup_discard_needs_approval_when_data_delete_is_asked() {
     assert!(o.stdout.contains("discarded unmerged"), "{}", o.stdout);
     assert!(!r.wt("t2").exists());
     assert!(!r.branch_exists("banto/demo-x--t2"));
+}
+
+/// Uncommitted work needs the approval too, when the branch is merged or has no commit of its own. So does a worktree
+/// that git cannot read. A clean merged task needs none
+#[test]
+fn cleanup_discard_of_uncommitted_work_needs_approval() {
+    let r = Repo::new();
+    for t in ["merged", "empty", "broken", "clean"] {
+        r.merged_task(t);
+    }
+    std::fs::write(r.wt("merged").join("new.txt"), "untracked\n").unwrap();
+    r.git(&r.wt("empty"), &["reset", "-q", "--hard", "main"]);
+    std::fs::write(r.wt("empty").join("a.txt"), "changed\n").unwrap();
+    std::fs::write(r.wt("broken").join(".git"), "gitdir: nowhere\n").unwrap();
+    for t in ["merged", "empty", "broken"] {
+        let o = r.bnt(&["cleanup", "--discard", "clean", t]);
+        o.fails(5);
+        assert!(o.stderr.contains("--approve discard"), "{}", o.stderr);
+        assert!(o.stderr.contains(&format!("({t})")), "{}", o.stderr);
+        assert!(r.wt(t).is_dir());
+        assert!(r.branch_exists(&format!("banto/demo-x--{t}")));
+        assert!(r.wt("clean").is_dir());
+    }
+    r.bnt(&["cleanup", "--discard", "clean"]).ok();
+    assert!(!r.wt("clean").exists());
+
+    r.approve("discard");
+    r.bnt(&["cleanup", "--discard", "merged"]).ok();
+    assert!(!r.wt("merged").exists());
 }
 
 #[test]
@@ -2403,6 +2490,40 @@ fn merge_answer_is_refused_when_the_pr_head_moved_after_the_question() {
         "{:?}",
         r.gh_calls()
     );
+}
+
+/// The same for a question posted before the PR exists: the PR was created with another task in it
+#[test]
+fn merge_answer_is_refused_when_the_pr_was_created_with_more_than_the_question_had() {
+    let r = Repo::new();
+    let body = r.ready_for_pr().display().to_string();
+    r.gh_ready();
+    let q = r.ask_merge("whether to merge").message_id();
+    r.merged_task("t2");
+    r.approve("pr");
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .ok();
+    r.pr_json(&r.git(&r.int_wt(), &["rev-parse", "HEAD"]));
+    r.answer_merge(q).fails(15);
+    r.bnt(&["automerge", "enable"]).fails(5);
+    assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+}
+
+/// An answer given before the PR exists approves the integration head its question had: auto-merge goes on at that head
+#[test]
+fn merge_answer_before_the_pr_approves_the_head_of_its_question() {
+    let r = Repo::new();
+    let body = r.ready_for_pr().display().to_string();
+    r.gh_ready();
+    let q = r.ask_merge("whether to merge").message_id();
+    r.answer_merge(q).ok();
+    r.approve("pr");
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .ok();
+    let head = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+    r.pr_json(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
 }
 
 #[test]
