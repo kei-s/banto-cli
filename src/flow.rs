@@ -3058,20 +3058,29 @@ enum AfterError {
     /// auto-merge is on at the head of the step (gh can fail after GitHub took the request)
     On,
     Off,
-    /// it may be on: the intent stays. Why, for the error
-    MayBeOn(&'static str),
+    /// it may be on, or it merged the PR: the intent stays. Why and what to do, for the error
+    Unsure(String),
 }
 
 fn after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> AfterError {
+    let off = format!("{BIN} automerge disable before a push");
     let Ok(v) = pr_view(gh, cwd, n) else {
-        return AfterError::MayBeOn("the PR cannot be read either, so auto-merge may be on");
+        return AfterError::Unsure(format!(
+            "the PR cannot be read either, so auto-merge may be on: {off}"
+        ));
     };
+    if v.state == PrState::Merged {
+        // the auto-merge of an earlier step can have merged it
+        return AfterError::Unsure(format!("the PR is merged: check it with {BIN} next"));
+    }
     match v.auto_merge {
         Some(false) => AfterError::Off,
         Some(true) if v.head.as_deref().is_some_and(|h| same_sha(h, head)) => AfterError::On,
         // an earlier step turned it on, and the PR head moved since
-        Some(true) => AfterError::MayBeOn("auto-merge is on at another head of the PR"),
-        None => AfterError::MayBeOn("gh does not show whether auto-merge is on"),
+        Some(true) => {
+            AfterError::Unsure(format!("auto-merge is on at another head of the PR: {off}"))
+        }
+        None => AfterError::Unsure(format!("gh does not show whether auto-merge is on: {off}")),
     }
 }
 
@@ -3126,9 +3135,7 @@ pub fn enable_auto_retrying<S>(
                 });
             }
             AfterError::Off => step.give_up(l)?,
-            AfterError::MayBeOn(why) => f
-                .msg
-                .push_str(&format!(" ({why}: {BIN} automerge disable before a push)")),
+            AfterError::Unsure(why) => f.msg.push_str(&format!(" ({why})")),
         }
         if retries == crate::limits::ENABLE_RETRIES || enable_failure(&f) == EnableFailure::Other {
             return Ok(Enabled::Off {

@@ -69,7 +69,8 @@ The background reader makes this common, so each rule has a broken variant.
   compared and no time limit is waited for. A program that gh starts and leaves behind would only delay the turn-off.
 - **The end of an intent** is a later `automerge` event with its seq in `ends`. A gh call that failed ends its intent only when
   GitHub then shows auto-merge off. When that read fails too, or shows auto-merge on at another head (an earlier step that died
-  turned it on), the intent stays (`ApprovalOffEndsUnsure` is the broken variant).
+  turned it on), the intent stays (`ApprovalOffEndsUnsure` is the broken variant). It stays on a merged PR too, or `bnt next`
+  would not see the merge; the model found this one.
 - **An intent with a ground is nothing to wait for**: `bnt next` and `bnt land` run the enable step again. They wait for a merge
   only when `jobs.pr_head` is set. The PR is read all the same, because GitHub may have merged it.
 - **Stricter than the model**: a step whose approval was replaced by a newer one during the step stops (or undoes what it turned on)

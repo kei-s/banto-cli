@@ -38,7 +38,7 @@
 // | EnableIntent | right before each gh call that turns auto-merge on (bnt automerge enable, the reenable of bnt sync), one transaction reads the ground again and writes the event "enabling" (ground::Step::begin: head, PR, the lock file of the process). No ground: the step ends, and gh is not called |
 // | EnableCall | gh pr merge --auto --match-head-commit of that step |
 // | EnableWrite | the ledger write after it (ground::Step::record: mergeask::note_go, flow::put_pr_head), which ends the intent. The same transaction reads the ground again; when it is gone, the step turns auto-merge off again (ground::undo) and fails |
-// | EnableFails | the gh call of that step fails and turned nothing on (flow::enable_auto_retrying): ground::Step::give_up ends the intent when GitHub shows auto-merge off; an auto-merge that an earlier step turned on keeps it |
+// | EnableFails | the gh call of that step fails and turned nothing on (flow::enable_auto_retrying): ground::Step::give_up ends the intent when GitHub shows auto-merge off and the PR not merged; an auto-merge that an earlier step turned on keeps it |
 // | EnableDies | the process of the step ends after its intent and before that write, or the ledger refuses the write (exit 14) |
 // | OffCall, OffWrite | bnt hook held-pr (src/heldpr.rs), the child that the terminal watcher and bnt sdk tick start to read PRs: for each job with something left on (leftOn; ground::left_on, heldpr::retry_left_on), also one that ended, gh pr merge --disable-auto, then the ledger. Before its gh call it reads which intents have a dead process; after it, it ends only those, and nothing when a merge step wrote a newer event |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
@@ -89,7 +89,7 @@
 // - A withdrawal, the end of a job and bnt go off write the ledger and call gh in one step here. A process that dies between
 //   the two, or another step between them, is the same as a gh that fails: the background reader has the rest to do.
 // - An intent whose process is dead is one whose gh child is gone too. After a gh call that fails the PR is read again
-//   (EnableFails): the intent ends only when auto-merge is off. When that read fails too, the intent stays, which is EnableDies.
+//   (EnableFails): the intent ends only when auto-merge is off and the PR is not merged. When that read fails too, the intent stays, which is EnableDies.
 // - Turning auto-merge off is always safe, so a late turn-off that meets a new approval is not a fault here: GitHub has it off,
 //   the ledger may have it on, and the reader of held PRs sees the difference (PrChange::AutoOff).
 // - merge --to-base is one step: the transaction that writes its go reads the approval again.
@@ -941,11 +941,11 @@ module ApprovalModel {
   }
 
   // the gh call of the step fails and turned nothing on. Auto-merge can be on all the same, turned on by an earlier step that died
-  // before its record: then the intent stays
+  // before its record, or that step's auto-merge has merged the PR by now: then the intent stays
   action EnableFails = all {
     GH_FAILS, en == "intent",
     en' = "none", enH' = enH, enA' = enA,
-    intent' = if (ghAuto == 0 or HOLES.contains("ends-unsure")) 0 else intent,
+    intent' = if ((ghAuto == 0 and ghMerged == 0) or HOLES.contains("ends-unsure")) 0 else intent,
     keepOff, ended' = ended, badOff' = badOff, ticks,
     keepAnswers, keepHeads, keepPr, keepMerged, keepGo, keepBad, refused' = refused,
   }

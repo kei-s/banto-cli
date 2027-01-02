@@ -7510,6 +7510,29 @@ fn an_enable_that_fails_at_a_moved_head_keeps_the_trace_of_auto_merge() {
     assert!(!r.github_auto(), "{:?}", r.gh_calls());
 }
 
+/// An enable died with auto-merge on, and GitHub merged the PR while the next one ran and failed: next goes on from the
+/// merge
+#[test]
+fn an_enable_that_fails_at_a_merged_pr_keeps_the_trace_of_auto_merge() {
+    let r = Repo::new();
+    r.approved_ready();
+    r.enable_dies(|| ());
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    r.gh_file("merge-auto-fail", "the PR is merged\n");
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","autoMergeRequest":null,"headRefOid":"{head}","mergeCommit":{{"oid":"{}"}}}}"#,
+                "c".repeat(40)
+            ),
+        );
+    });
+    o.fails(13);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+}
+
 /// The merge needs no approval: a withdrawal during enable does not say that the enable turns auto-merge off again, and
 /// auto-merge is on at the end
 #[test]
