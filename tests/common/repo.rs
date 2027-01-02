@@ -254,8 +254,10 @@ impl Repo {
     pub fn during_enable(&self, bnt: &mut Command, meanwhile: impl FnOnce()) -> Out {
         let max = std::time::Duration::from_secs(30);
         self.gh_file("merge-auto-hold", "");
-        let mut bg = Bg::spawn(bnt, "");
         let held = self.s.dir.join("merge-auto-held");
+        // the mark of an earlier call
+        let _ = std::fs::remove_file(&held);
+        let mut bg = Bg::spawn(bnt, "");
         assert!(self.s.wait_until(max, || held.exists()), "no enable");
         meanwhile();
         std::fs::remove_file(self.s.dir.join("gh/merge-auto-hold")).unwrap();

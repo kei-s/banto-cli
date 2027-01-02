@@ -545,6 +545,26 @@ fn withdrawing_while_sync_turns_auto_merge_on_again_leaves_it_off() {
     assert!(o.stdout.contains("withdrawn"), "{}", o.stdout);
 }
 
+/// The turning on again of sync fails while GitHub shows auto-merge on at another head: a withdrawal turns it off
+#[test]
+fn a_failed_sync_keeps_the_trace_of_an_auto_merge_at_another_head() {
+    let r = Repo::new();
+    let merge = r.behind_with_enable_errors(&["HTTP 502"]);
+    let o = r.during_enable(r.lead().args(["sync"]), || {
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"OPEN","autoMergeRequest":{{"enabledAt":"2026-11-16T00:00:00Z"}},"headRefOid":"{}"}}"#,
+                "d".repeat(40)
+            ),
+        );
+    });
+    o.fails(13);
+    assert!(r.github_auto());
+    r.withdraw(merge).ok();
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
+}
+
 /// Auto-merge turned off by hand while sync waits to try again stays off, though the approval stands
 #[test]
 fn sync_does_not_try_again_after_auto_merge_is_turned_off() {

@@ -64,6 +64,17 @@ struct Left {
     told: bool,
     /// the wakes while the auto-merge stays left on (at most [`HELD_PR_WAKES_MAX`])
     wakes: u32,
+    /// the time of the last try (ms)
+    tried: i64,
+}
+
+impl Left {
+    /// Not to be tried at `now`: the banto knows of it (or is told no more), so the tries come only every
+    /// [`DONE_PR_READ_MINUTES`]. The gh quota is shared by every job on the machine.
+    fn rests(&self, now: i64, minute_ms: i64) -> bool {
+        (self.told || self.wakes >= HELD_PR_WAKES_MAX)
+            && now - self.tried < DONE_PR_READ_MINUTES * minute_ms
+    }
 }
 
 /// A held or done job and its PR that bnt reads.
@@ -245,26 +256,33 @@ fn store_left(conn: &Connection, m: &BTreeMap<String, Left>) -> Res<()> {
 }
 
 /// Turns off every auto-merge that is left on ([`ground::all_left_on`]). A failure is counted for the wake ([`wake`]);
-/// the next run tries again. Nothing left on, no gh.
+/// the next run tries again, or a later one once the banto was woken ([`Left::rests`]). Nothing left on, no gh.
 fn retry_left_on(l: &mut Ledger, env: &Env) -> Res<()> {
     let before = l.read(|tx| load_left(tx))?;
+    let (now, minute_ms) = (timefmt::now_ms(), deliver::minute_ms(env));
     let mut after = BTreeMap::new();
     for (r, left) in ground::all_left_on(l)? {
+        let was = before.get(&r.name).cloned().unwrap_or_default();
+        if was.rests(now, minute_ms) {
+            after.insert(r.name, was);
+            continue;
+        }
         let data = ground::off_event(left.pr, names::HOOK_HELD_PR, &left.why);
         let done = ground::turn_off(l, env, &r, left.pr, names::HOOK_HELD_PR, &data);
-        let was = before.get(&r.name).cloned().unwrap_or_default();
         let row = match done {
             Err(f) => Left {
                 pr: left.pr,
                 why: left.why.line(),
                 fails: was.fails + 1,
                 line: crate::external::inline(&f.msg),
+                tried: now,
                 ..was
             },
             // a call that worked starts the count again; the row goes once nothing is left on
             Ok(_) if ground::left_on(l, &r)?.is_some() => Left {
                 fails: 0,
                 told: false,
+                tried: now,
                 ..was
             },
             Ok(_) => continue,
@@ -485,14 +503,24 @@ pub fn read_locked(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
     Ok(refresh(l, env, tick_ms)? + refresh_done(l, env)?)
 }
 
+/// Whether [`retry_left_on`] has something to do: an auto-merge to try now, or a row to drop because it is off.
+fn left_due(conn: &Connection, env: &Env) -> Res<bool> {
+    let rows = load_left(conn)?;
+    let on = ground::may_be_left_on(conn, &env.state_root()?)?;
+    let (now, minute_ms) = (timefmt::now_ms(), deliver::minute_ms(env));
+    Ok(rows.keys().any(|job| !on.contains(job))
+        || on
+            .iter()
+            .any(|job| !rows.get(job).is_some_and(|x| x.rests(now, minute_ms))))
+}
+
 /// Spawn the reader `bnt hook held-pr` and do not wait (its own process group, null stdio; gh can take up to its
-/// timeout per PR). None when there is no held target, no PR of a done job is due and nothing is left on (no child, no gh). The terminal watcher and `bnt sdk tick` both call
+/// timeout per PR). None when there is no held target, no PR of a done job is due and no auto-merge that is left on is due (no child, no gh). The terminal watcher and `bnt sdk tick` both call
 /// this; the result reaches the ledger and the next judgment ([`wake`]) picks it up.
 pub fn spawn_read(conn: &Connection, env: &Env) -> Res<Option<Child>> {
     if targets(conn)?.is_empty()
         && done_due(conn, timefmt::now_ms(), deliver::minute_ms(env))?.is_none()
-        && ledger::meta_get(conn, names::LEFT_ON_META)?.is_none()
-        && !ground::any_left_on(conn, &env.state_root()?)?
+        && !left_due(conn, env)?
     {
         return Ok(None);
     }
@@ -530,7 +558,7 @@ pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>
             continue;
         }
         lines.push(deliver::marked(&format!(
-            "{BIN} job {job} PR #{}: GitHub may still merge it, and gh failed {} times in a row to turn its auto-merge off ({}). Last error: {} → check gh auth status and the network ({BIN} goes on trying; {BIN} next names the PR until it is off)",
+            "{BIN} job {job} PR #{}: GitHub may still merge it, and gh failed {} times in a row to turn its auto-merge off ({}). Last error: {} → check gh auth status and the network ({BIN} tries again every {DONE_PR_READ_MINUTES} minutes; {BIN} next names the PR until it is off)",
             left.pr, left.fails, left.why, left.line
         )));
         items.push((job, LEFT_ON.to_string()));

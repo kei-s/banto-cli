@@ -7462,6 +7462,71 @@ fn an_enable_that_died_before_its_record_is_turned_off() {
     }
 }
 
+/// An enable left only its intent, and GitHub has auto-merge off: next gives the enable again and land turns auto-merge on,
+/// with an approval and for a merge that needs none
+#[test]
+fn an_enable_that_left_only_its_intent_runs_again() {
+    for unasked in [false, true] {
+        let r = Repo::new();
+        if unasked {
+            r.s.write_config(NO_MERGE_ASK);
+            r.with_pr();
+            r.gh_ready();
+            r.gh_file("merge-auto-on", "");
+            r.verify_integration();
+        } else {
+            r.approved_ready();
+        }
+        let head = r.git(&r.repo(), &["rev-parse", INT]);
+        r.gh_file("merge-auto-fail", "HTTP 502\n");
+        // gh cannot read the PR after the failure either
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+            std::fs::remove_file(r.s.dir.join("gh/pr.json")).unwrap();
+        });
+        o.fails(13);
+        set_pr(&r, &head, "OPEN", "BLOCKED", false, CHECK_PENDING);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: approved"), "{}", n.stdout);
+        run(&mut land_pr(&r, &["--timeout", "5"]), None);
+        assert!(r.github_auto(), "unasked: {unasked}: {:?}", r.gh_calls());
+        assert_eq!(r.job_col("pr_head"), Some(head));
+    }
+}
+
+/// An enable died with auto-merge on, and the next one fails because the PR head moved: GitHub still has auto-merge on, so
+/// a withdrawal turns it off
+#[test]
+fn an_enable_that_fails_at_a_moved_head_keeps_the_trace_of_auto_merge() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    r.enable_dies(|| ());
+    r.gh_file("merge-auto-fail", "HTTP 502\n");
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        set_pr(&r, &"d".repeat(40), "OPEN", "BLOCKED", true, CHECK_PENDING);
+    });
+    o.fails(13);
+    assert!(r.github_auto());
+    r.withdraw(merge).ok();
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
+}
+
+/// The merge needs no approval: a withdrawal during enable does not say that the enable turns auto-merge off again, and
+/// auto-merge is on at the end
+#[test]
+fn withdrawing_an_unneeded_approval_during_enable_says_that_it_may_go_on() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    r.s.write_config(NO_MERGE_ASK);
+    r.verify_integration();
+    let mut said = String::new();
+    r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        said = r.withdraw(merge).stdout;
+    })
+    .ok();
+    assert!(r.github_auto());
+    assert!(said.contains("may turn it on again"), "{said}");
+}
+
 /// The gh of a dead enable still runs when the approval is withdrawn, and turns auto-merge on after that: the withdrawal
 /// does not end the intent, so the background reader turns it off
 #[test]

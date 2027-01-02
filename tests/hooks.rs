@@ -3518,7 +3518,7 @@ fn watch_reads_the_unasked_pr_of_a_done_job_and_wakes_nobody() {
 }
 
 /// A job was closed with abort, and gh cannot turn its auto-merge off: the banto is woken once with the PR and its job,
-/// though the tries go on. Once gh works, the next try turns it off and no gh call comes any more
+/// and the tries come only every half an hour after that. Once gh works, the next try turns it off
 #[test]
 fn watch_wakes_once_for_an_auto_merge_that_cannot_be_turned_off() {
     let s = Sandbox::seeded();
@@ -3543,8 +3543,29 @@ fn watch_wakes_once_for_an_auto_merge_that_cannot_be_turned_off() {
         o.stderr
     );
     let mut w = held_watcher(&s, &gh, 60_000);
-    quiet_over_reads(&s, &mut w, "still failing");
+    let quiet = |w: &mut Bg| {
+        if let Some(o) = w.wait_for(Duration::from_millis(QUIET_AFTER_LISTEN_MS)) {
+            panic!("the watcher ended (exit {}): {}", o.code, o.stderr);
+        }
+        s.gh_pr_views(7)
+    };
+    // the banto knows: no try for half an hour, then one that fails and does not wake again
+    let tries = quiet(&mut w);
+    assert_eq!(quiet(&mut w), tries);
+    let half_an_hour_passes = || {
+        s.db()
+            .execute(
+                "UPDATE meta SET value=json_set(value, ?2, 0) WHERE key=?1",
+                [names::LEFT_ON_META, &format!("$.\"{JOB}\".tried")],
+            )
+            .unwrap();
+    };
+    half_an_hour_passes();
+    assert!(s.wait_until(Duration::from_secs(10), || s.gh_pr_views(7) > tries));
+    let tries = quiet(&mut w);
+    assert_eq!(quiet(&mut w), tries);
     std::fs::remove_file(s.dir.join("gh/merge-fail")).unwrap();
+    half_an_hour_passes();
     let on = || {
         s.db()
             .query_row(

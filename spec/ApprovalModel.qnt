@@ -38,6 +38,7 @@
 // | EnableIntent | right before each gh call that turns auto-merge on (bnt automerge enable, the reenable of bnt sync), one transaction reads the ground again and writes the event "enabling" (ground::Step::begin: head, PR, the lock file of the process). No ground: the step ends, and gh is not called |
 // | EnableCall | gh pr merge --auto --match-head-commit of that step |
 // | EnableWrite | the ledger write after it (ground::Step::record: mergeask::note_go, flow::put_pr_head), which ends the intent. The same transaction reads the ground again; when it is gone, the step turns auto-merge off again (ground::undo) and fails |
+// | EnableFails | the gh call of that step fails and turned nothing on (flow::enable_auto_retrying): ground::Step::give_up ends the intent when GitHub shows auto-merge off; an auto-merge that an earlier step turned on keeps it |
 // | EnableDies | the process of the step ends after its intent and before that write, or the ledger refuses the write (exit 14) |
 // | OffCall, OffWrite | bnt hook held-pr (src/heldpr.rs), the child that the terminal watcher and bnt sdk tick start to read PRs: for each job with something left on (leftOn; ground::left_on, heldpr::retry_left_on), also one that ended, gh pr merge --disable-auto, then the ledger. Before its gh call it reads which intents have a dead process; after it, it ends only those, and nothing when a merge step wrote a newer event |
 // | ScopeEnds | the delegation of the config stops covering the job (the config changes, or its expiry date passes) |
@@ -87,8 +88,8 @@
 //   assumed: the reader runs again and again (the terminal watcher or bnt sdk tick starts it), and a live merge step goes on.
 // - A withdrawal, the end of a job and bnt go off write the ledger and call gh in one step here. A process that dies between
 //   the two, or another step between them, is the same as a gh that fails: the background reader has the rest to do.
-// - An intent whose process is dead is one whose gh child is gone too. A gh call that fails and turned nothing on ends its intent
-//   (the PR is read again); when that read fails too, the intent stays, which is EnableDies.
+// - An intent whose process is dead is one whose gh child is gone too. After a gh call that fails the PR is read again
+//   (EnableFails): the intent ends only when auto-merge is off. When that read fails too, the intent stays, which is EnableDies.
 // - Turning auto-merge off is always safe, so a late turn-off that meets a new approval is not a fault here: GitHub has it off,
 //   the ledger may have it on, and the reader of held PRs sees the difference (PrChange::AutoOff).
 // - merge --to-base is one step: the transaction that writes its go reads the approval again.
@@ -216,7 +217,7 @@ module ApprovalModel {
   // the ledger write: "enable" (bnt automerge enable) and "sync" (the turning on again in bnt sync)
   // (an instance that passes with the background reader needs "enable": the unsplit step does not tell the reader of its record)
   const SPLIT: Set[str]
-  // the gh call that turns auto-merge off can fail, any number of times
+  // the gh call that turns auto-merge off, or that of a split merge step, can fail, any number of times
   const GH_FAILS: bool
   // the process of a split merge step can end between its gh call and its ledger write (it dies, or the write fails)
   const STEP_DIES: bool
@@ -231,6 +232,7 @@ module ApprovalModel {
   // - "abort-keeps-auto": the end of a job does not look at auto-merge, and bnt withdraw cannot turn it off after that end (the
   //   code before)
   // - "ends-live-intent": a turn-off ends the intent of a merge step whose process still runs
+  // - "ends-unsure": a merge step whose gh call failed ends the intent though GitHub shows auto-merge on
   // - "looks-late": the background reader looks after its gh call, not before it, whether that process still runs
   // - "clears-newer": the background reader clears the record also when a merge step wrote a newer one since its gh call
   // - "told-sticks": a gh call of the background reader that works does not end its run of failures
@@ -240,7 +242,7 @@ module ApprovalModel {
 
   pure val Kinds = Set("pr", "merge", "discard", "install", "ask")
   pure val ANS = 1.to(NANS)
-  pure val HoleNames = Set("no-intent", "no-reread", "no-retry", "abort-keeps-auto", "ends-live-intent", "looks-late",
+  pure val HoleNames = Set("no-intent", "no-reread", "no-retry", "abort-keeps-auto", "ends-live-intent", "ends-unsure", "looks-late",
     "clears-newer", "told-sticks", "old-question", "discard-dirty")
   // the failed tries in a row of the background reader after which it wakes the banto
   pure val TELL = 2
@@ -938,6 +940,16 @@ module ApprovalModel {
     }
   }
 
+  // the gh call of the step fails and turned nothing on. Auto-merge can be on all the same, turned on by an earlier step that died
+  // before its record: then the intent stays
+  action EnableFails = all {
+    GH_FAILS, en == "intent",
+    en' = "none", enH' = enH, enA' = enA,
+    intent' = if (ghAuto == 0 or HOLES.contains("ends-unsure")) 0 else intent,
+    keepOff, ended' = ended, badOff' = badOff, ticks,
+    keepAnswers, keepHeads, keepPr, keepMerged, keepGo, keepBad, refused' = refused,
+  }
+
   // the process of the step ends after its intent and before that write (or the write fails): the intent has no end
   action EnableDies = all {
     STEP_DIES, en.in(Set("intent", "called")),
@@ -1250,7 +1262,7 @@ module ApprovalModel {
       Question, AnswerPlan(plan), UserSays, Close(a), Withdraw(a), Commit, Rewind, Verify, PrCreate, LeadPush, Sync,
       SyncRetry, AutomergeEnable, LandEnable, GhMerge, MergeToBase, Discard, AnyGuardedTool, AnyInstall(a), ScopeEnds,
       AnyPermAnswer, VersionRaised, ReaderUpdated, EnableRecord, GoOff, Sweep, GoOn,
-      AskOpen, AnswerOpen, EnableIntent, EnableCall, EnableWrite, EnableDies, OffCall, OffWrite, Abort,
+      AskOpen, AnswerOpen, EnableIntent, EnableCall, EnableWrite, EnableFails, EnableDies, OffCall, OffWrite, Abort,
     }
   }
   action step = stepPlan(ANS.mapBy(a => GRANTS))

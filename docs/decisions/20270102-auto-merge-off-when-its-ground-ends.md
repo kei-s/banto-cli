@@ -68,7 +68,10 @@ The background reader makes this common, so each rule has a broken variant.
   gh that turns auto-merge on inherits the lock, so an intent counts as running until both `bnt` and its gh have ended. No pid is
   compared and no time limit is waited for. A program that gh starts and leaves behind would only delay the turn-off.
 - **The end of an intent** is a later `automerge` event with its seq in `ends`. A gh call that failed ends its intent only when
-  GitHub then shows auto-merge off. When that read fails too, the intent stays.
+  GitHub then shows auto-merge off. When that read fails too, or shows auto-merge on at another head (an earlier step that died
+  turned it on), the intent stays (`ApprovalOffEndsUnsure` is the broken variant).
+- **An intent with a ground is nothing to wait for**: `bnt next` and `bnt land` run the enable step again. They wait for a merge
+  only when `jobs.pr_head` is set. The PR is read all the same, because GitHub may have merged it.
 - **Stricter than the model**: a step whose approval was replaced by a newer one during the step stops (or undoes what it turned on)
   and says to run it again, though the newer approval may cover the head as well. `left_on` does look at the newer one.
 - **A merged PR**: the turn-off writes the merge in the ledger and says "already MERGED". `bnt automerge disable` used to drop the
@@ -76,7 +79,11 @@ The background reader makes this common, so each rule has a broken variant.
 - **`bnt sync`** turns auto-merge off for good before its push when it is left on, or when only the intent of a dead step says that
   it may be on. While such a step still runs, sync stops with exit 16.
 - **The wake** is a reason of the held PR wake (`left-on`), for jobs in any state: once per run of failures, at most
-  `HELD_PR_WAKES_MAX` times while the auto-merge stays left on. The tries go on after that.
+  `HELD_PR_WAKES_MAX` times while the auto-merge stays left on. Until then there is a try in every run of the reader. After the
+  wake the tries go on every 30 minutes (`DONE_PR_READ_MINUTES`), because all jobs of the machine share the gh quota and a PR
+  that gh can never read would be tried without an end. So once gh works again, the turn-off can take up to 30 minutes more.
+- **What a turn-off says about a step that still runs**: the step turns auto-merge off again only when it lost its ground. When
+  the merge needs no approval, a withdrawal takes nothing from it, and the line says that auto-merge may go on again.
 
 ### The bound
 
@@ -107,7 +114,7 @@ that imported `spec/Approval.qnt` with all its instances came to 236 MB before t
 |---|---|---|
 | `spec/ApprovalModel.qnt` | the behavior, the properties, the inductive check, the test runs; `spec/map.txt` points here | 13 MB |
 | `spec/Approval.qnt` | the 41 instances that were there before | 217 MB |
-| `spec/ApprovalOff.qnt` | the 17 new instances | 98 MB |
+| `spec/ApprovalOff.qnt` | the 18 new instances | about 104 MB |
 
 Mail and Wake did it the other way around: the behavior kept the name of the file, and the instances moved. Here that would pick
 all 41 instances for the local check of this change (their text changes too, because of the new constants), which takes more than

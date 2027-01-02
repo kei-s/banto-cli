@@ -3053,11 +3053,26 @@ pub fn enable_failure(f: &Fail) -> EnableFailure {
     }
 }
 
-/// After [`enable_auto`] failed: whether GitHub has auto-merge on at `head` anyway (gh can fail after GitHub took the
-/// request). None when that cannot be read.
-fn auto_on_after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> Option<bool> {
-    let v = pr_view(gh, cwd, n).ok()?;
-    Some(v.auto_merge == Some(true) && v.head.as_deref().is_some_and(|h| same_sha(h, head)))
+/// What GitHub shows after [`enable_auto`] failed.
+enum AfterError {
+    /// auto-merge is on at the head of the step (gh can fail after GitHub took the request)
+    On,
+    Off,
+    /// it may be on: the intent stays. Why, for the error
+    MayBeOn(&'static str),
+}
+
+fn after_error(gh: &Path, cwd: &Path, n: u64, head: &str) -> AfterError {
+    let Ok(v) = pr_view(gh, cwd, n) else {
+        return AfterError::MayBeOn("the PR cannot be read either, so auto-merge may be on");
+    };
+    match v.auto_merge {
+        Some(false) => AfterError::Off,
+        Some(true) if v.head.as_deref().is_some_and(|h| same_sha(h, head)) => AfterError::On,
+        // an earlier step turned it on, and the PR head moved since
+        Some(true) => AfterError::MayBeOn("auto-merge is on at another head of the PR"),
+        None => AfterError::MayBeOn("gh does not show whether auto-merge is on"),
+    }
 }
 
 /// How [`enable_auto_retrying`] ended.
@@ -3065,7 +3080,8 @@ pub enum Enabled<S> {
     /// auto-merge is on after `retries` more tries; `despite` is the error of the last call when gh failed though GitHub
     /// turned it on ([`enabled_despite`])
     On { retries: u32, despite: Option<Fail> },
-    /// not on: the error of the last of `tries` calls. When GitHub could not be read after it, the intent stays open
+    /// not on at the head of the step: the error of the last of `tries` calls. Unless GitHub then showed auto-merge off,
+    /// the intent stays open
     Off { last: Fail, tries: u32 },
     /// not on: the look before a new try found a reason to stop
     Stopped(S),
@@ -3102,19 +3118,17 @@ pub fn enable_auto_retrying<S>(
                 despite: None,
             });
         };
-        let on = auto_on_after_error(gh, cwd, n, &head);
-        if on == Some(true) {
-            return Ok(Enabled::On {
-                retries,
-                despite: Some(f),
-            });
-        }
-        if on.is_some() {
-            step.give_up(l)?;
-        } else {
-            f.msg.push_str(&format!(
-                " (the PR cannot be read either, so auto-merge may be on: {BIN} automerge disable before a push)"
-            ));
+        match after_error(gh, cwd, n, &head) {
+            AfterError::On => {
+                return Ok(Enabled::On {
+                    retries,
+                    despite: Some(f),
+                });
+            }
+            AfterError::Off => step.give_up(l)?,
+            AfterError::MayBeOn(why) => f
+                .msg
+                .push_str(&format!(" ({why}: {BIN} automerge disable before a push)")),
         }
         if retries == crate::limits::ENABLE_RETRIES || enable_failure(&f) == EnableFailure::Other {
             return Ok(Enabled::Off {

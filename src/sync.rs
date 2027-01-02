@@ -37,7 +37,7 @@ use crate::error::{Code, Fail, Reason, Res};
 use crate::ext::gh::PrState;
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
 use crate::flow::{self, Enabled, short};
-use crate::ground::{self, Basis, Lost, Off, Step, left_on, may_be_on, turn_off};
+use crate::ground::{self, Basis, Lost, Off, Running, Step, left_on, may_be_on, turn_off};
 use crate::ledger::Ledger;
 use crate::mergeask;
 use crate::names::{self, BIN};
@@ -177,7 +177,9 @@ fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res
         // the push must not meet an auto-merge that nothing allows, or that a dead step left without a record
         let data = json!({"op": "disable", "via": "sync", "why": "no-record", "pr": n});
         match turn_off(l, env, r, n, "sync", &data)? {
-            Off::Done { live: true } => {
+            Off::Done {
+                running: Running::GoesOff | Running::GoesOn,
+            } => {
                 return Err(Fail::new(
                     Code::Later,
                     format!(
@@ -186,7 +188,9 @@ fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res
                     format!("wait for it to end, then {BIN} sync again"),
                 ));
             }
-            Off::Done { live: false }
+            Off::Done {
+                running: Running::No,
+            }
             | Off::Closed(PrState::Closed | PrState::Open | PrState::Other(_)) => {
                 watch = flow::Watch::Off;
             }
@@ -460,6 +464,11 @@ fn reenable(
         Enabled::On { retries, despite } => (retries, despite),
         Enabled::Off { last, tries } => {
             auto_off(l, job, n, "enable-failed")?;
+            let left = if l.read(|tx| may_be_on(tx, job))?.is_some() {
+                "it may still be on"
+            } else {
+                "left disabled"
+            };
             let tries = match tries {
                 1 => String::new(),
                 t => format!(" after {t} tries"),
@@ -467,7 +476,7 @@ fn reenable(
             return Err(Fail::new(
                 Code::External,
                 format!(
-                    "could not enable auto-merge again at the pushed head {} (left disabled){tries}: {}",
+                    "could not enable auto-merge again at the pushed head {} ({left}){tries}: {}",
                     short(head),
                     last.msg
                 ),

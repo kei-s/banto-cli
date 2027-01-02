@@ -184,6 +184,22 @@ module ApprovalOffEndsIntent {
     HOLES = Set("ends-live-intent")).* from "./ApprovalModel"
 }
 
+// a merge step dies with auto-merge on and before its record; the next one ends both intents after its own gh call failed
+module ApprovalOffEndsUnsure {
+  import ApprovalModel(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr", "merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
+    SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
+    ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false, HOLD_NO_LOOK = false,
+    SPLIT = Set("enable"), GH_FAILS = true, STEP_DIES = true, ABORT = false, K_OFF = 5,
+    HOLES = Set("ends-unsure")).* from "./ApprovalModel"
+}
+
 // the background reader looks after its gh call whether that process is dead: the process turned auto-merge on and died in
 // between
 module ApprovalOffLooksLate {

@@ -10,6 +10,7 @@
 //! - **Left on** ([`left_on`]): may be on, without a ground. The turn-offs, `bnt next`, a hold and the background reader
 //!   (`heldpr`) all ask it, and [`turn_off`] is the one way off
 
+use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -470,13 +471,7 @@ fn suspect(conn: &Connection, root: &Path, r: &JobFull) -> Res<Option<Suspect>> 
         .into_iter()
         .map(|i| (i.head, i.basis, i.live))
         .collect();
-    if let Some(head) = flow::pr_head(conn, job)? {
-        let basis = match last_step(conn, job)? {
-            Some(d) => Basis::of(conn, job, &d)?,
-            None => Basis::default(),
-        };
-        on.push((head, basis, false));
-    }
+    on.extend(recorded(conn, job)?.map(|(head, basis)| (head, basis, false)));
     if on.is_empty() || approval::known_merged(conn, job, pr)? {
         return Ok(None);
     }
@@ -511,8 +506,11 @@ fn suspect(conn: &Connection, root: &Path, r: &JobFull) -> Res<Option<Suspect>> 
     Ok(out)
 }
 
-/// The last event that recorded auto-merge, or the serial wait, as on.
-fn last_step(conn: &Connection, job: &str) -> Res<Option<Value>> {
+/// The head at which the ledger has auto-merge, or the serial wait, as on, and what the step that recorded it rested on.
+fn recorded(conn: &Connection, job: &str) -> Res<Option<(String, Basis)>> {
+    let Some(head) = flow::pr_head(conn, job)? else {
+        return Ok(None);
+    };
     let data: Option<String> = conn
         .query_row(
             "SELECT data FROM events WHERE job=?1 AND ev=?2 AND json_extract(data, '$.op') IN ('enable', 'carry')
@@ -521,7 +519,11 @@ fn last_step(conn: &Connection, job: &str) -> Res<Option<Value>> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(data.map(|d| serde_json::from_str(&d)).transpose()?)
+    let basis = match data {
+        Some(d) => Basis::of(conn, job, &serde_json::from_str(&d)?)?,
+        None => Basis::default(),
+    };
+    Ok(Some((head, basis)))
 }
 
 /// The PR of job `r` that may still merge without a ground. None when the ledger knows the merge. git may run here (an
@@ -554,15 +556,16 @@ pub fn all_left_on(l: &mut Ledger) -> Res<Vec<(JobFull, LeftOn)>> {
     Ok(out)
 }
 
-/// Whether the background reader may have something to turn off. It reads only the ledger and the locks, so that the
-/// watcher can ask at every tick.
-pub fn any_left_on(conn: &Connection, root: &Path) -> Res<bool> {
+/// The jobs in which the background reader may have something to turn off. It reads only the ledger and the locks, so that
+/// the watcher can ask at every tick.
+pub fn may_be_left_on(conn: &Connection, root: &Path) -> Res<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
     for r in candidates(conn, None)? {
         if suspect(conn, root, &r)?.is_some_and(|s| !s.left.live) {
-            return Ok(true);
+            out.insert(r.name);
         }
     }
-    Ok(false)
+    Ok(out)
 }
 
 /// The merge that GitHub may make while the job is held though it has no ground ([`left_on`]). A question for it that is
@@ -578,11 +581,21 @@ pub fn hold_left_on(l: &mut Ledger, r: &JobFull) -> Res<Option<Unfinished>> {
 
 // ---------------------------------------------------------------- the turn-off
 
+/// The merge step that ran beside a turn-off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Running {
+    No,
+    /// it lost its ground: if it turns auto-merge on, it turns it off again at its record
+    GoesOff,
+    /// its ground stands (the merge needs no approval, or a newer one allows it): it may leave auto-merge on
+    GoesOn,
+}
+
 /// How [`turn_off`] ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Off {
-    /// auto-merge is off; `live`: a merge step still runs, and turns it off itself if it turns it on again
-    Done { live: bool },
+    /// auto-merge is off; `running`: what a merge step that still runs does next
+    Done { running: Running },
     /// the PR was merged or closed before: nothing was turned off
     Closed(PrState),
 }
@@ -664,11 +677,32 @@ pub fn turn_off(
         }
         PrState::Open | PrState::Other(_) => {
             let cleared = clear(l, data.clone())?;
-            Ok(Off::Done {
-                live: live || !cleared,
-            })
+            let running = if live || !cleared {
+                l.read(|tx| running(tx, &root, job))?
+            } else {
+                Running::No
+            };
+            Ok(Off::Done { running })
         }
     }
+}
+
+/// What the merge steps that still run, or that wrote a record beside a turn-off, do with auto-merge.
+fn running(conn: &Connection, root: &Path, job: &str) -> Res<Running> {
+    let mut steps: Vec<Basis> = open_intents(conn, root, job)?
+        .into_iter()
+        .filter(|i| i.live)
+        .map(|i| i.basis)
+        .collect();
+    steps.extend(recorded(conn, job)?.map(|(_, basis)| basis));
+    let mut out = Running::No;
+    for basis in steps {
+        if lost(conn, job, basis)?.is_none() {
+            return Ok(Running::GoesOn);
+        }
+        out = Running::GoesOff;
+    }
+    Ok(out)
 }
 
 /// The newest automerge event in which a merge step turned, or was about to turn, auto-merge on.
@@ -713,9 +747,18 @@ pub fn end_of_job(l: &mut Ledger, env: &Env, name: &str, via: &str) -> Res<Optio
 /// What a turn-off of PR `n` did, for the screen.
 pub fn off_line(n: u64, off: &Off, why: &str) -> String {
     match off {
-        Off::Done { live: false } => format!("PR #{n}: auto-merge turned off ({why})"),
-        Off::Done { live: true } => format!(
+        Off::Done {
+            running: Running::No,
+        } => format!("PR #{n}: auto-merge turned off ({why})"),
+        Off::Done {
+            running: Running::GoesOff,
+        } => format!(
             "PR #{n}: auto-merge turned off ({why}). A merge step still runs; if it turns auto-merge on, it turns it off again"
+        ),
+        Off::Done {
+            running: Running::GoesOn,
+        } => format!(
+            "PR #{n}: auto-merge turned off ({why}). A merge step that does not need that approval still runs and may turn it on again"
         ),
         Off::Closed(state) => format!("PR #{n}: already {state}, nothing to turn off ({why})"),
     }

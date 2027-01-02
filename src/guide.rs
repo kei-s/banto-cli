@@ -700,10 +700,11 @@ pub fn lead_inputs(
 ) -> Res<(StoppedWorkers, HeldWorkers, Install)> {
     let root = l.root.clone();
     let (stopped, held) = worker_peers(l, env, job)?;
-    let (r, head) = l.read(|tx| {
+    let (r, head, on) = l.read(|tx| {
         Ok((
             records::must_job_full(tx, job)?,
             crate::ground::may_be_on(tx, job)?,
+            flow::pr_head(tx, job)?.is_some(),
         ))
     })?;
     let mut pr = head.as_ref().and_then(|_| read_pr(env, &root, &r));
@@ -763,22 +764,25 @@ pub fn lead_inputs(
     let asks = l.read(|tx| Asks::read(tx, cfg, Some(job)))?;
     let left_on = crate::ground::left_on(l, &r)?.filter(|x| !x.live);
     let install = Install {
+        // merged is install (the bnt repo) or base-merged; open, closed or unreadable is merge-wait. With only the intent
+        // of a dead step there is nothing to wait for: the step runs again, unless auto-merge must go off first
+        waiting: pr.filter(|p| {
+            (on || left_on.is_some())
+                && p.view
+                    .as_ref()
+                    .is_none_or(|v| v.state != crate::ext::gh::PrState::Merged)
+        }),
         left_on,
         merged,
         banto: banto_repo,
-        // merged is install (the bnt repo) or base-merged; open, closed or unreadable is merge-wait
-        waiting: pr.filter(|p| {
-            p.view
-                .as_ref()
-                .is_none_or(|v| v.state != crate::ext::gh::PrState::Merged)
-        }),
         ask: asks.has(ASK_DEPLOY),
         history,
         skip,
         local: local_repo(env, &asks, &r, delegated),
-        unasked: match head {
-            None => unasked_pr(l, env, cfg, &asks, &r)?,
-            Some(_) => None,
+        unasked: if on {
+            None
+        } else {
+            unasked_pr(l, env, cfg, &asks, &r)?
         },
         question: question_holds(l, env, cfg, &r)?,
         no_final: !asks.has(flow::ASK_OTHER),
