@@ -128,7 +128,8 @@ pub const HELD_PR_WAKES_MAX: u32 = 3;
 pub const HELD_PR_STALLED_MINUTES: i64 = 10;
 
 /// How often (minutes, in `deliver::minute_ms` units) bnt reads a PR of a done job that may be merged without an approval
-/// (`heldpr::done_targets`). Only the digest, once a day, uses the result.
+/// (`heldpr::done_targets`). Only the digest, once a day, uses the result. Also how often it tries to turn off an
+/// auto-merge that gh could not turn off, once the banto was woken for it (`heldpr::Left::rests`).
 pub const DONE_PR_READ_MINUTES: i64 = 30;
 
 /// How long (ms) after its job closed such a PR is read. A merge after that is in no digest.

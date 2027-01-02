@@ -58,8 +58,9 @@ pub fn approval(conn: &Connection, job: &str, kind: &str) -> Res<Option<Approval
 pub enum Head {
     /// Passed by delegation (`--via delegated`): the head kept in the approval's events (None when none was kept)
     Delegated(Option<String>),
-    /// Passed by the user's buttons: the last head pushed by `bnt pr create` up to the time of the approval (None when
-    /// the PR was created after it)
+    /// Passed by the user: the last head pushed by `bnt pr create` up to the time of the approval, or the integration
+    /// head of its question when that showed no PR (None when the PR was created after the approval and the question kept
+    /// no head)
     Pushed(Option<String>),
 }
 
@@ -83,6 +84,12 @@ impl Approval {
     pub fn head(&self, conn: &Connection, job: &str) -> Res<Head> {
         if let Some(d) = crate::delegate::delegated_head(conn, job, self.id)? {
             return Ok(Head::Delegated(d.head().map(str::to_string)));
+        }
+        if let Some(q) = question_of(conn, self.id)?
+            && pushed_by(conn, job, q.at)?.is_none()
+            && let Some(asked) = asked_head(conn, job, q.id)?
+        {
+            return Ok(Head::Pushed(Some(asked)));
         }
         Ok(Head::Pushed(self.pushed(conn, job)?))
     }
@@ -136,19 +143,71 @@ pub fn pushed_by(conn: &Connection, job: &str, at: i64) -> Res<Option<String>> {
     }))
 }
 
-/// A merge approval by the user's route approves the PR head the question showed: the head of the last pr event when
-/// the question was posted (`asked_at`). When the PR head moved after that, (the head shown, the head now): the answer
-/// is refused and the lead asks again. None when it did not move or the question showed no PR head.
+/// A question or final: its message ID and when it was posted (ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Question {
+    pub id: i64,
+    pub at: i64,
+}
+
+/// The message that answer `ap` answers, or None.
+fn question_of(conn: &Connection, ap: i64) -> Res<Option<Question>> {
+    Ok(conn
+        .query_row(
+            "SELECT q.id, q.created_at FROM messages a JOIN messages q ON q.id=a.ref WHERE a.id=?1",
+            params![ap],
+            |r| {
+                Ok(Question {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// The integration head when message `question` was posted, which its post event keeps (None for a question of an older
+/// bnt, and for a job without an integration branch).
+fn asked_head(conn: &Connection, job: &str, question: i64) -> Res<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(data, '$.head') FROM events WHERE job=?1 AND ev=?2
+               AND json_extract(data, '$.message')=?3 LIMIT 1",
+            params![job, crate::message::POST_EVENT, question],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The head a question was about, which is another one now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    /// which head it is, for the text of the refusal
+    pub what: &'static str,
+    pub shown: String,
+    /// None when it cannot be read
+    pub now: Option<String>,
+}
+
+/// A merge approval by the user's route approves what the question showed: the PR head, which is the head of the last pr
+/// event when the question was posted, or the integration head then when there was no PR. When that head moved after the
+/// question (`int_now` is the integration head now), the answer is refused and the lead asks again. None when it did not
+/// move or the question kept no head.
 pub fn shown_head_moved(
     conn: &Connection,
     job: &str,
-    asked_at: i64,
-) -> Res<Option<(String, Option<String>)>> {
-    let Some(shown) = pushed_by(conn, job, asked_at)? else {
-        return Ok(None);
+    question: Question,
+    int_now: Option<&str>,
+) -> Res<Option<Moved>> {
+    let (what, shown, now) = match pushed_by(conn, job, question.at)? {
+        Some(shown) => ("PR head", shown, pushed_by(conn, job, i64::MAX)?),
+        None => match asked_head(conn, job, question.id)? {
+            Some(asked) => ("integration head", asked, int_now.map(str::to_string)),
+            None => return Ok(None),
+        },
     };
-    let now = pushed_by(conn, job, i64::MAX)?;
-    Ok((now.as_deref() != Some(shown.as_str())).then_some((shown, now)))
+    Ok((now.as_deref() != Some(shown.as_str())).then_some(Moved { what, shown, now }))
 }
 
 /// The kinds of `kinds` that the question did not ask for: in none of its decisions' "- Approval:" kinds and none of
@@ -225,9 +284,21 @@ pub fn merged_head(conn: &Connection, job: &str) -> Res<Option<String>> {
     Ok(crate::flow::base_merged(conn, job)?.map(|(_, head)| head))
 }
 
+/// The integration head that answer `ap` approves: the one its question kept. For a delegated approval, and when the
+/// question kept none, the one the answer was given at ([`given_at`]).
+pub fn approved_int(conn: &Connection, job: &str, ap: i64) -> Res<Option<String>> {
+    if crate::delegate::delegated_head(conn, job, ap)?.is_none()
+        && let Some(q) = question_of(conn, ap)?
+        && let Some(asked) = asked_head(conn, job, q.id)?
+    {
+        return Ok(Some(asked));
+    }
+    given_at(conn, job, ap)
+}
+
 /// The integration head an approval was given at: the head the approve event of answer `ap` kept
 /// (`message::post_answer` writes it for every route; None for an answer without that event or without a head).
-pub fn given_at(conn: &Connection, job: &str, ap: i64) -> Res<Option<String>> {
+fn given_at(conn: &Connection, job: &str, ap: i64) -> Res<Option<String>> {
     Ok(conn
         .query_row(
             "SELECT json_extract(data, '$.head') FROM events WHERE job=?1 AND ev=?2

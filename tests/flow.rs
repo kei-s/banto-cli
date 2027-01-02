@@ -184,6 +184,21 @@ impl Repo {
         id
     }
 
+    /// The user presses the button, and the banto answers question `q` with --approve merge
+    fn answer_merge(&self, q: i64) -> Out {
+        self.s.approve_button(JOB);
+        run(
+            self.s.banto().env("PATH", path_with_git()).args([
+                "post",
+                "answer",
+                &q.to_string(),
+                "--approve",
+                "merge",
+            ]),
+            Some("merge it"),
+        )
+    }
+
     fn lead(&self) -> Command {
         let mut c = self.s.lead();
         c.env("PATH", path_with_git())
@@ -708,6 +723,49 @@ fn merge_to_base_refuses_a_head_the_approval_was_not_given_at() {
     assert!(r.to_base_events().is_empty());
 }
 
+/// A merge approval approves what its question was about: another task went into the integration branch after the
+/// question, so the answer is refused and the fix has the lead ask again. The answer to the new question passes
+#[test]
+fn merge_answer_is_refused_when_the_integration_branch_moved_after_the_question() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    r.verify_integration();
+    let q = r.ask_merge("whether to merge").message_id();
+    r.merged_task("t2");
+    r.verify_integration();
+    let before = r.base_head();
+    let o = r.answer_merge(q);
+    o.fails(15);
+    assert!(o.stderr.contains("post request"), "{}", o.stderr);
+    r.bnt(&["merge", "--to-base"]).fails(5);
+    assert_eq!(r.base_head(), before);
+
+    let again = r.ask_merge("whether to merge now").message_id();
+    r.answer_merge(again).ok();
+    r.bnt(&["merge", "--to-base"]).ok();
+    assert!(r.repo().join("t2.txt").is_file());
+}
+
+/// A question of an older bnt has no integration head in its event: its answer still passes
+#[test]
+fn merge_answer_to_a_question_without_an_integration_head_passes() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    let q = r.ask_merge("whether to merge").message_id();
+    let n =
+        r.s.db()
+            .execute(
+                "UPDATE events SET data=json_remove(data, '$.head') WHERE ev='post' AND json_extract(data, '$.message')=?1",
+                [q],
+            )
+            .unwrap();
+    assert_eq!(n, 1);
+    r.merged_task("t2");
+    r.verify_integration();
+    r.answer_merge(q).ok();
+    r.bnt(&["merge", "--to-base"]).ok();
+}
+
 /// A repo with a remote refuses and points to the PR and auto-merge way
 #[test]
 fn merge_to_base_refuses_repo_with_remote() {
@@ -1027,6 +1085,35 @@ fn cleanup_discard_needs_approval_when_data_delete_is_asked() {
     assert!(o.stdout.contains("discarded unmerged"), "{}", o.stdout);
     assert!(!r.wt("t2").exists());
     assert!(!r.branch_exists("banto/demo-x--t2"));
+}
+
+/// Uncommitted work needs the approval too, when the branch is merged or has no commit of its own. So does a worktree
+/// that git cannot read. A clean merged task needs none
+#[test]
+fn cleanup_discard_of_uncommitted_work_needs_approval() {
+    let r = Repo::new();
+    for t in ["merged", "empty", "broken", "clean"] {
+        r.merged_task(t);
+    }
+    std::fs::write(r.wt("merged").join("new.txt"), "untracked\n").unwrap();
+    r.git(&r.wt("empty"), &["reset", "-q", "--hard", "main"]);
+    std::fs::write(r.wt("empty").join("a.txt"), "changed\n").unwrap();
+    std::fs::write(r.wt("broken").join(".git"), "gitdir: nowhere\n").unwrap();
+    for t in ["merged", "empty", "broken"] {
+        let o = r.bnt(&["cleanup", "--discard", "clean", t]);
+        o.fails(5);
+        assert!(o.stderr.contains("--approve discard"), "{}", o.stderr);
+        assert!(o.stderr.contains(&format!("({t})")), "{}", o.stderr);
+        assert!(r.wt(t).is_dir());
+        assert!(r.branch_exists(&format!("banto/demo-x--{t}")));
+        assert!(r.wt("clean").is_dir());
+    }
+    r.bnt(&["cleanup", "--discard", "clean"]).ok();
+    assert!(!r.wt("clean").exists());
+
+    r.approve("discard");
+    r.bnt(&["cleanup", "--discard", "merged"]).ok();
+    assert!(!r.wt("merged").exists());
 }
 
 #[test]
@@ -1897,10 +1984,8 @@ fn automerge_enable_does_not_try_again_on_another_error() {
 fn automerge_enable_does_not_try_again_after_the_approval_is_withdrawn() {
     let r = Repo::new();
     let (head, merge) = r.ready_with_enable_errors(&[BASE_MODIFIED]);
-    let mut c = r.s.banto();
-    c.args(["withdraw", &merge.to_string()]);
     let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
-        run(&mut c, None).ok();
+        r.withdraw(merge).ok();
     });
     o.fails(5);
     assert_eq!(r.enables(&head), 1);
@@ -2221,8 +2306,8 @@ fn automerge_binds_head_and_reasks_when_it_changes() {
     assert_eq!(r.job_col("pr_head"), None);
 }
 
-/// When pr_head is left after the auto-merge PR was merged, pr create drops the record and goes on to a new PR, and
-/// automerge disable drops the record without turning anything off
+/// When pr_head is left after the auto-merge PR was merged, pr create drops the record and goes on to a new PR.
+/// automerge disable turns nothing off, says that the PR is merged and leaves the record (bnt next goes on from the merge)
 #[test]
 fn automerge_record_of_merged_pr_is_dropped() {
     let merged_pr = |r: &Repo| {
@@ -2272,9 +2357,10 @@ fn automerge_record_of_merged_pr_is_dropped() {
     r.approve("merge");
     r.bnt(&["automerge", "enable"]).ok();
     merged_pr(&r);
-    r.bnt(&["automerge", "disable"]).ok();
-    assert_eq!(r.job_col("pr_head"), None);
-    assert_eq!(stale(&r), 1);
+    let o = r.bnt(&["automerge", "disable"]);
+    o.ok();
+    has_line(&o, &["PR 7", "MERGED"]);
+    assert!(r.job_col("pr_head").is_some());
     assert!(
         !r.gh_calls().iter().any(|c| c.contains("--disable-auto")),
         "{:?}",
@@ -2406,6 +2492,40 @@ fn merge_answer_is_refused_when_the_pr_head_moved_after_the_question() {
     );
 }
 
+/// The same for a question posted before the PR exists: the PR was created with another task in it
+#[test]
+fn merge_answer_is_refused_when_the_pr_was_created_with_more_than_the_question_had() {
+    let r = Repo::new();
+    let body = r.ready_for_pr().display().to_string();
+    r.gh_ready();
+    let q = r.ask_merge("whether to merge").message_id();
+    r.merged_task("t2");
+    r.approve("pr");
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .ok();
+    r.pr_json(&r.git(&r.int_wt(), &["rev-parse", "HEAD"]));
+    r.answer_merge(q).fails(15);
+    r.bnt(&["automerge", "enable"]).fails(5);
+    assert!(!r.gh_calls().iter().any(|c| c.starts_with("pr merge")));
+}
+
+/// An answer given before the PR exists approves the integration head its question had: auto-merge goes on at that head
+#[test]
+fn merge_answer_before_the_pr_approves_the_head_of_its_question() {
+    let r = Repo::new();
+    let body = r.ready_for_pr().display().to_string();
+    r.gh_ready();
+    let q = r.ask_merge("whether to merge").message_id();
+    r.answer_merge(q).ok();
+    r.approve("pr");
+    r.bnt(&["pr", "create", "--title", "Title", "--file", &body])
+        .ok();
+    let head = r.git(&r.int_wt(), &["rev-parse", "HEAD"]);
+    r.pr_json(&head);
+    r.bnt(&["automerge", "enable"]).ok();
+    assert_eq!(r.enables(&head), 1);
+}
+
 #[test]
 fn automerge_refuses_approval_before_any_pr() {
     let r = Repo::new();
@@ -2496,6 +2616,35 @@ fn automerge_without_ask_refuses_head_pushed_after_the_verify() {
     refused("verify --integration");
     r.merged_task("t3");
     refused("bnt sync");
+}
+
+/// Enable refuses a moved head while auto-merge is on, and GitHub merges the PR before the turn-off: it says merged, and not
+/// that auto-merge was disabled. With an approval of another head, and for a merge that needs none
+#[test]
+fn a_refused_enable_of_a_pr_merged_meanwhile_says_merged() {
+    for unasked in [false, true] {
+        let r = Repo::new();
+        if unasked {
+            r.s.write_config(NO_MERGE_ASK);
+            r.with_pr();
+            r.gh_ready();
+            r.verify_integration();
+        } else {
+            r.approved_ready();
+        }
+        r.bnt(&["automerge", "enable"]).ok();
+        let moved = "1234567890abcdef1234567890abcdef12345678";
+        pr_merged(&r, moved, &"c".repeat(40));
+        let gh = r.s.dir.join("gh");
+        std::fs::rename(gh.join("pr.json"), gh.join("pr-next.json")).unwrap();
+        set_pr(&r, moved, "OPEN", "BLOCKED", true, CHECK_PENDING);
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(o.stderr.contains("already MERGED"), "{}", o.stderr);
+        assert!(!o.stderr.contains("disabled"), "{}", o.stderr);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+    }
 }
 
 /// Auto-merge is on at a verified head and the PR head moves to an unverified one outside bnt: the refusal turns
@@ -6318,7 +6467,8 @@ fn go_off_during_a_merge_step_undoes_it() {
     });
     o.fails(5);
     assert!(o.stderr.contains("turned off again"), "{}", o.stderr);
-    assert_eq!((r.enables(&head), r.disables()), (1, 1));
+    assert_eq!(r.enables(&head), 1);
+    assert!(r.disables() > 0, "{:?}", r.gh_calls());
     assert_eq!(r.job_col("pr_head"), None);
     let ev = r.last_automerge();
     assert_eq!(
@@ -7004,12 +7154,30 @@ impl Repo {
     }
 }
 
+/// Closes the job with success while its PR still waits for auto-merge: its final was answered, so nothing holds it
+fn finish_answered(r: &Repo) {
+    let db = r.s.db();
+    db.execute(
+        "INSERT INTO messages(job, kind, sender, recipient, body, created_at, read_at, done_at)
+         VALUES (?1, 'final', 'lead', 'banto', 'done', 1, 1, 1)",
+        [JOB],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO messages(job, kind, sender, recipient, body, ref, created_at, read_at, done_at)
+         VALUES (?1, 'answer', 'banto', 'lead', 'close it', ?2, 1, 1, 1)",
+        rusqlite::params![JOB, db.last_insert_rowid()],
+    )
+    .unwrap();
+    finish(r, "done", "success");
+}
+
 /// The job was closed while its PR waited for auto-merge without an approval, and GitHub merged it later: the reader
 /// writes the merge, and the next digest lists the change, once. It reads again after half an hour, also when gh failed
 #[test]
 fn digest_lists_a_merge_after_the_job_closed() {
     let (r, head) = Repo::unasked_auto_merge();
-    finish(&r, "done", "abort");
+    finish_answered(&r);
     assert_eq!(r.says("good morning"), "");
     assert_eq!((r.read_prs(), r.read_prs()), (1, 0), "still open");
 
@@ -7046,15 +7214,14 @@ fn digest_lists_a_merge_after_the_job_closed() {
     assert_eq!(r.says("a day later"), "");
 }
 
-/// GitHub merged the PR, and the ledger only dropped its record of the auto-merge (pr_head) before the job closed
+/// GitHub merged the PR before automerge disable came: that writes the merge, and the digest lists it
 #[test]
-fn digest_lists_a_merge_whose_record_was_dropped() {
+fn digest_lists_a_merge_that_automerge_disable_found() {
     let (r, head) = Repo::unasked_auto_merge();
     pr_merged(&r, &head, &"c".repeat(40));
     r.bnt(&["automerge", "disable"]).ok();
-    assert_eq!(r.job_col("pr_head"), None);
     finish(&r, "done", "abort");
-    assert_eq!(r.read_prs(), 1);
+    assert_eq!(r.read_prs(), 0);
     let text = r.says("good morning");
     assert_eq!(items(&text).len(), 1, "{text}");
 }
@@ -7124,7 +7291,7 @@ fn digest_lists_a_merge_after_a_refused_enable_that_turned_nothing_off() {
     assert_eq!(r.last_automerge()["op"], "refuse");
     assert_eq!(r.disables(), 0);
 
-    finish(&r, "done", "abort");
+    finish_answered(&r);
     pr_merged(&r, &head, &"c".repeat(40));
     assert_eq!(r.read_prs(), 1);
     let text = r.says("good morning");
@@ -7141,13 +7308,13 @@ fn the_pr_of_a_done_job_is_not_read_when_approved_or_old() {
     let head = r.verify_integration();
     r.approve_at("merge", &head);
     r.bnt(&["automerge", "enable"]).ok();
-    finish(&r, "done", "abort");
+    finish_answered(&r);
     pr_merged(&r, &head, &"c".repeat(40));
     assert_eq!(r.read_prs(), 0);
     assert_eq!(r.says("good morning"), "");
 
     let (r, head) = Repo::unasked_auto_merge();
-    finish(&r, "done", "abort");
+    finish_answered(&r);
     pr_merged(&r, &head, &"c".repeat(40));
     r.closed_days_ago(8);
     assert_eq!(r.read_prs(), 0);
@@ -7157,7 +7324,7 @@ fn the_pr_of_a_done_job_is_not_read_when_approved_or_old() {
 #[test]
 fn a_closed_pr_of_a_done_job_is_not_read_again() {
     let (r, head) = Repo::unasked_auto_merge();
-    finish(&r, "done", "abort");
+    finish_answered(&r);
     set_pr(&r, &head, "CLOSED", "UNKNOWN", false, "");
     assert_eq!(r.read_prs(), 1);
     r.s.db()
@@ -7245,4 +7412,408 @@ fn digest_is_short_and_counts_the_questions() {
     let all = items(&r.bnt(&["digest"]).stdout);
     assert_eq!(all.len(), 12);
     assert!(all[11].starts_with("L. Choice 11"), "{all:?}");
+}
+
+// ---- auto-merge goes off when its ground ends ------------------------------------------------
+
+/// The reason the lead's pre-tool hook gives to a plain push of the integration branch (empty: it passes)
+fn push_answer(r: &Repo) -> String {
+    // the lead's agent (the hook compares the number only)
+    let pid = "990001".to_string();
+    r.s.db()
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) SELECT 'term_pid:' || name, ?1 FROM terms WHERE role='lead'",
+            [&pid],
+        )
+        .unwrap();
+    let input = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": r.repo(),
+        "tool_input": {"command": format!("git push origin {INT}")}});
+    let o = run(
+        r.lead().env("CLAUDE_PID", &pid).args(["hook", "pre-tool"]),
+        Some(&input.to_string()),
+    );
+    o.ok();
+    o.stdout
+}
+
+impl Repo {
+    /// An approved PR; GitHub shows what gh turns on. Returns the merge approval
+    fn approved_ready(&self) -> i64 {
+        self.with_pr();
+        self.gh_ready();
+        self.gh_file("merge-auto-on", "");
+        self.approve("merge")
+    }
+
+    /// An approved PR with auto-merge on. Returns the merge approval
+    fn approved_auto_merge(&self) -> i64 {
+        let merge = self.approved_ready();
+        self.bnt(&["automerge", "enable"]).ok();
+        assert!(self.github_auto());
+        merge
+    }
+
+    fn banto(&self, args: &[&str]) -> Out {
+        let mut c = self.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("HC_BIN"), self.s.dir.join("hc-flow"))
+            .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"))
+            .args(args);
+        run(&mut c, None)
+    }
+
+    /// Kills enable with -9 while its gh call is under way, runs `meanwhile`, and lets gh turn auto-merge on
+    fn enable_dies(&self, meanwhile: impl FnOnce()) {
+        let max = std::time::Duration::from_secs(30);
+        self.gh_file("merge-auto-hold", "");
+        let mut bg = Bg::spawn(self.lead().args(["automerge", "enable"]), "");
+        let held = self.s.dir.join("merge-auto-held");
+        assert!(self.s.wait_until(max, || held.exists()), "no enable");
+        let killed = Command::new("/bin/kill")
+            .args(["-9", &bg.pid().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        bg.wait_for(max).expect("bnt is dead");
+        meanwhile();
+        std::fs::remove_file(self.s.dir.join("gh/merge-auto-hold")).unwrap();
+        assert!(self.s.wait_until(max, || self.github_auto()));
+        let gh: i64 = std::fs::read_to_string(&held)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(self.s.wait_until(max, || !banto_cli::sys::pid_alive(gh)));
+        assert_eq!(self.job_col("pr_head"), None);
+    }
+
+    /// Reads the PRs as the background reader does, until GitHub has auto-merge off
+    fn reader_turns_off(&self) {
+        let max = std::time::Duration::from_secs(30);
+        assert!(
+            self.s.wait_until(max, || {
+                self.bnt(&["hook", names::HOOK_HELD_PR]).ok();
+                !self.github_auto()
+            }),
+            "the reader leaves auto-merge on"
+        );
+        // nothing is left to do: no gh call any more
+        let calls = self.gh_calls().len();
+        self.bnt(&["hook", names::HOOK_HELD_PR]).ok();
+        assert_eq!(self.gh_calls().len(), calls, "{:?}", self.gh_calls());
+    }
+}
+
+/// The approval is withdrawn while enable calls gh: enable reads it again at its record, turns auto-merge off and fails
+#[test]
+fn withdrawing_during_enable_leaves_auto_merge_off() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.withdraw(merge).ok();
+    });
+    o.fails(5);
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(o.stderr.contains("withdrawn"), "{}", o.stderr);
+}
+
+/// A job that ends without success takes its auto-merge with it, by the banto's close of a held job and by the lead's finish
+#[test]
+fn ending_a_job_without_success_turns_auto_merge_off() {
+    for result in ["abort", "failure"] {
+        let r = Repo::new();
+        r.approved_auto_merge();
+        finish(&r, "done", result);
+        assert!(!r.github_auto(), "{result}: {:?}", r.gh_calls());
+        assert_eq!(r.job_col("pr_head"), None);
+    }
+    let r = Repo::new();
+    r.approved_auto_merge();
+    finish(&r, "hold", "success");
+    let o = r.banto(&["close", JOB, "--result", "abort", "--reason", "stop"]);
+    o.ok();
+    has_line(&o, &["PR #7", "turned off"]);
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
+}
+
+/// gh fails while a held job is closed: the job ends all the same, the exit code is 13 with the PR named, and the
+/// background reader finishes it
+#[test]
+fn closing_a_job_names_a_pr_that_could_not_be_turned_off() {
+    let r = Repo::new();
+    r.approved_auto_merge();
+    finish(&r, "hold", "success");
+    r.merges_fail();
+    let o = r.banto(&["close", JOB, "--result", "abort", "--reason", "stop"]);
+    o.fails(13);
+    assert!(o.stderr.contains("PR #7"), "{}", o.stderr);
+    assert_eq!(r.s.state(JOB), "done");
+    has_line(&r.banto(&["next"]), &["PR #7", JOB]);
+    r.merges_work();
+    r.reader_turns_off();
+}
+
+/// The integration worktree is gone: the withdrawal turns auto-merge off from the repository
+#[test]
+fn withdrawing_without_the_integration_worktree_turns_auto_merge_off() {
+    let r = Repo::new();
+    let merge = r.approved_auto_merge();
+    let wt = r.int_wt().display().to_string();
+    r.git(&r.repo(), &["worktree", "remove", "--force", &wt]);
+    r.withdraw(merge).ok();
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// gh fails at the withdrawal: exit 13. bnt next of the lead and of the banto name the PR, and the job does not go on
+/// hold. The background reader turns it off once gh works again
+#[test]
+fn a_withdrawal_whose_turn_off_failed_is_named_and_finished() {
+    let r = Repo::new();
+    let merge = r.approved_auto_merge();
+    r.merges_fail();
+    r.withdraw(merge).fails(13);
+    has_line(&lead_next(&r), &["PR #7", "may still merge"]);
+    has_line(&r.banto(&["next"]), &["PR #7", JOB, "may still merge"]);
+    r.hold_refused("automerge disable");
+    r.bnt(&["hook", names::HOOK_HELD_PR]).ok();
+    assert!(r.github_auto());
+    r.merges_work();
+    r.reader_turns_off();
+    assert_eq!(r.job_col("pr_head"), None);
+    assert!(!lead_next(&r).stdout.contains("may still merge"));
+}
+
+/// bnt died after gh turned auto-merge on and before its record: the lead's plain push is still stopped, and a
+/// withdrawal and go off still turn it off
+#[test]
+fn an_enable_that_died_before_its_record_is_turned_off() {
+    for go_off in [false, true] {
+        let r = Repo::new();
+        let merge = r.approved_ready();
+        if go_off {
+            r.s.write_config(NO_MERGE_ASK);
+            r.s.db()
+                .execute("UPDATE messages SET superseded=1 WHERE id=?1", [merge])
+                .unwrap();
+            r.verify_integration();
+        }
+        assert_eq!(push_answer(&r), "");
+        r.enable_dies(|| ());
+        assert!(push_answer(&r).contains("deny"), "go off: {go_off}");
+        if go_off {
+            r.go(&["off"]).ok();
+        } else {
+            r.withdraw(merge).ok();
+        }
+        assert!(!r.github_auto(), "go off: {go_off}: {:?}", r.gh_calls());
+        assert_eq!(push_answer(&r), "");
+    }
+}
+
+/// An enable left only its intent, and GitHub has auto-merge off: next gives the enable again and land turns auto-merge on,
+/// with an approval and for a merge that needs none
+#[test]
+fn an_enable_that_left_only_its_intent_runs_again() {
+    for unasked in [false, true] {
+        let r = Repo::new();
+        if unasked {
+            r.s.write_config(NO_MERGE_ASK);
+            r.with_pr();
+            r.gh_ready();
+            r.gh_file("merge-auto-on", "");
+            r.verify_integration();
+        } else {
+            r.approved_ready();
+        }
+        let head = r.git(&r.repo(), &["rev-parse", INT]);
+        r.gh_file("merge-auto-fail", "HTTP 502\n");
+        // gh cannot read the PR after the failure either
+        let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+            std::fs::remove_file(r.s.dir.join("gh/pr.json")).unwrap();
+        });
+        o.fails(13);
+        set_pr(&r, &head, "OPEN", "BLOCKED", false, CHECK_PENDING);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: approved"), "{}", n.stdout);
+        run(&mut land_pr(&r, &["--timeout", "5"]), None);
+        assert!(r.github_auto(), "unasked: {unasked}: {:?}", r.gh_calls());
+        assert_eq!(r.job_col("pr_head"), Some(head));
+    }
+}
+
+/// An enable died with auto-merge on, and the next one fails because the PR head moved: GitHub still has auto-merge on, so
+/// a withdrawal turns it off
+#[test]
+fn an_enable_that_fails_at_a_moved_head_keeps_the_trace_of_auto_merge() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    r.enable_dies(|| ());
+    r.gh_file("merge-auto-fail", "HTTP 502\n");
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        set_pr(&r, &"d".repeat(40), "OPEN", "BLOCKED", true, CHECK_PENDING);
+    });
+    o.fails(13);
+    assert!(r.github_auto());
+    r.withdraw(merge).ok();
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
+}
+
+/// An enable died with auto-merge on, and GitHub merged the PR while the next one ran and failed: next goes on from the
+/// merge
+#[test]
+fn an_enable_that_fails_at_a_merged_pr_keeps_the_trace_of_auto_merge() {
+    let r = Repo::new();
+    r.approved_ready();
+    r.enable_dies(|| ());
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    r.gh_file("merge-auto-fail", "the PR is merged\n");
+    let o = r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        r.gh_file(
+            "pr.json",
+            &format!(
+                r#"{{"url":"https://github.com/o/r/pull/7","number":7,"state":"MERGED","autoMergeRequest":null,"headRefOid":"{head}","mergeCommit":{{"oid":"{}"}}}}"#,
+                "c".repeat(40)
+            ),
+        );
+    });
+    o.fails(13);
+    let n = lead_next(&r);
+    assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+}
+
+/// The merge needs no approval: a withdrawal during enable does not say that the enable turns auto-merge off again, and
+/// auto-merge is on at the end
+#[test]
+fn withdrawing_an_unneeded_approval_during_enable_says_that_it_may_go_on() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    r.s.write_config(NO_MERGE_ASK);
+    r.verify_integration();
+    let mut said = String::new();
+    r.during_enable(r.lead().args(["automerge", "enable"]), || {
+        said = r.withdraw(merge).stdout;
+    })
+    .ok();
+    assert!(r.github_auto());
+    assert!(said.contains("may turn it on again"), "{said}");
+}
+
+/// The gh of a dead enable still runs when the approval is withdrawn, and turns auto-merge on after that: the withdrawal
+/// does not end the intent, so the background reader turns it off
+#[test]
+fn a_gh_call_that_outlives_its_bnt_is_turned_off_later() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    r.enable_dies(|| {
+        r.withdraw(merge).ok();
+    });
+    r.reader_turns_off();
+    assert_eq!(push_answer(&r), "");
+}
+
+/// The sweep of go off failed: bnt next names the PR, and the background reader finishes the sweep
+#[test]
+fn a_failed_sweep_of_go_off_is_named_and_finished() {
+    let r = Repo::new();
+    r.s.write_config(NO_MERGE_ASK);
+    r.with_pr();
+    r.gh_ready();
+    r.gh_file("merge-auto-on", "");
+    r.verify_integration();
+    r.bnt(&["automerge", "enable"]).ok();
+    r.merges_fail();
+    r.go(&["off"]).fails(13);
+    has_line(&lead_next(&r), &["PR #7", "may still merge"]);
+    has_line(&r.banto(&["next"]), &["PR #7", JOB, "may still merge"]);
+    r.merges_work();
+    r.reader_turns_off();
+    assert_eq!(r.last_automerge()["why"], "ask-all");
+}
+
+/// GitHub merged the PR before the withdrawal came: it is reported as merged, and next goes on from the merge. The same
+/// after an enable that died before its record
+#[test]
+fn a_withdrawal_after_the_merge_says_merged() {
+    for died in [false, true] {
+        let r = Repo::new();
+        let merge = if died {
+            let m = r.approved_ready();
+            r.enable_dies(|| ());
+            m
+        } else {
+            r.approved_auto_merge()
+        };
+        let head = r.git(&r.repo(), &["rev-parse", INT]);
+        pr_merged(&r, &head, &"c".repeat(40));
+        let o = r.withdraw(merge);
+        o.ok();
+        has_line(&o, &["PR #7", "MERGED"]);
+        assert!(!o.stdout.contains("turned off"), "{}", o.stdout);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+    }
+}
+
+/// The approval is withdrawn between the checks and the merge of the serial path: nothing is merged
+#[test]
+fn withdrawing_before_a_serial_merge_stops_it() {
+    let r = Repo::new();
+    let merge = r.approved_ready();
+    r.gh_file(
+        "api_repos_o_r.json",
+        r#"{"allow_auto_merge":false,"allow_squash_merge":true}"#,
+    );
+    let head = r.git(&r.repo(), &["rev-parse", INT]);
+    set_pr(&r, &head, "OPEN", "CLEAN", false, "");
+    r.gh_file("view-hold", "");
+    let max = std::time::Duration::from_secs(30);
+    let mut bg = Bg::spawn(r.lead().args(["automerge", "enable"]), "");
+    let held = r.s.dir.join("view-held");
+    assert!(r.s.wait_until(max, || held.exists()));
+    r.withdraw(merge).ok();
+    std::fs::remove_file(r.s.dir.join("gh/view-hold")).unwrap();
+    let o = bg.wait_for(max).expect("enable ends");
+    o.fails(5);
+    assert!(o.stderr.contains("withdrawn"), "{}", o.stderr);
+    assert_no_merge_call(&r);
+    assert_eq!(r.job_col("pr_head"), None);
+}
+
+/// The same for merge --to-base, whose last look at the base's worktree waits here
+#[test]
+fn withdrawing_before_a_merge_to_base_stops_it() {
+    let r = Repo::local();
+    r.merged_task("t1");
+    r.verify_integration();
+    let merge = r.approve("merge");
+    let before = r.base_head();
+    let d = r.dir().join("slow-git");
+    std::fs::create_dir_all(&d).unwrap();
+    let (hold, held) = (d.join("hold"), d.join("held"));
+    std::fs::write(&hold, "").unwrap();
+    std::fs::write(
+        d.join("git"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"status --porcelain\"*) i=0; while [ -f '{}' ] && [ $i -lt 1200 ]; do : > '{}'; sleep 0.05; i=$((i + 1)); done ;; esac\nPATH='{}' exec git \"$@\"\n",
+            hold.display(),
+            held.display(),
+            path_with_git()
+        ),
+    )
+    .unwrap();
+    make_executable(&d.join("git"));
+    let max = std::time::Duration::from_secs(30);
+    let mut c = r.lead();
+    c.env("PATH", format!("{}:{}", d.display(), path_with_git()))
+        .args(["merge", "--to-base"]);
+    let mut bg = Bg::spawn(&mut c, "");
+    assert!(r.s.wait_until(max, || held.exists()));
+    r.withdraw(merge).ok();
+    std::fs::remove_file(&hold).unwrap();
+    let o = bg.wait_for(max).expect("the merge ends");
+    o.fails(5);
+    assert!(o.stderr.contains("withdrawn"), "{}", o.stderr);
+    assert_eq!(r.base_head(), before);
 }

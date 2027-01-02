@@ -448,6 +448,7 @@ pub fn start_tx(
             approve: None,
             wait_ok: spec.wait_ok,
             dedup: false,
+            head: None,
         },
         now,
     )?;
@@ -755,6 +756,7 @@ fn post_info(conn: &Connection, job: &str, body: &str) -> Res<Posted> {
             approve: None,
             wait_ok: false,
             dedup: true,
+            head: None,
         },
         timefmt::now_ms(),
     )?;
@@ -778,7 +780,7 @@ pub enum Begin {
 }
 
 /// Step (1): active | awaiting_final | waiting → closing, with nothing unread (reports too). When closing, a rerun.
-/// `work`: what done with success ([`crate::flow::unfinished`]) or hold ([`crate::flow::hold_left_on`]) would leave, read
+/// `work`: what done with success ([`crate::flow::unfinished`]) or hold ([`crate::ground::hold_left_on`]) would leave, read
 /// before the transaction.
 pub fn finish_begin(
     conn: &Connection,
@@ -1112,6 +1114,7 @@ pub fn reopen_tx(
                     approve: None,
                     wait_ok: false,
                     dedup: true,
+                    head: None,
                 },
                 timefmt::now_ms(),
             )?

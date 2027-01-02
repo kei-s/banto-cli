@@ -9,6 +9,9 @@
 //!
 //! The same child also reads PRs of done jobs that GitHub may merge without an approval ([`done_targets`]), only to write
 //! the end of the PR in the ledger for the digest: that wakes nobody and changes no job.
+//!
+//! And it turns off the auto-merge of every job, closed ones too, that is left on without a ground ([`retry_left_on`]):
+//! a turn-off whose gh failed, or a step that died. While gh keeps failing, the banto is woken ([`LEFT_ON`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +27,7 @@ use crate::env::Env;
 use crate::error::Res;
 use crate::ext::gh::{self, PrState, PrView};
 use crate::flow::{self, PrChange, Watch};
+use crate::ground;
 use crate::ledger::{self, Ledger};
 use crate::lifecycle;
 use crate::limits::{
@@ -40,6 +44,38 @@ pub const UNREADABLE: &str = "unreadable";
 /// The reason word when the PR was read ready with auto-merge on ([`PrView::ready_on_auto`]) for
 /// [`HELD_PR_STALLED_MINUTES`] and GitHub still did not merge it.
 pub const STALLED: &str = "stalled";
+
+/// The reason word when gh failed [`LEFT_ON_FAILS`] times in a row to turn off an auto-merge that has no ground.
+pub const LEFT_ON: &str = "left-on";
+
+/// The failures in a row after which the banto is told (`TELL` in spec/ApprovalModel.qnt).
+const LEFT_ON_FAILS: u32 = 2;
+
+/// What the reader keeps of a job whose auto-merge it could not turn off yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Left {
+    pr: u64,
+    /// why the merge has no ground
+    why: String,
+    /// the failures in a row, and the last error
+    fails: u32,
+    line: String,
+    /// the banto was woken for this run of failures
+    told: bool,
+    /// the wakes while the auto-merge stays left on (at most [`HELD_PR_WAKES_MAX`])
+    wakes: u32,
+    /// the time of the last try (ms)
+    tried: i64,
+}
+
+impl Left {
+    /// Not to be tried at `now`: the banto knows of it (or is told no more), so the tries come only every
+    /// [`DONE_PR_READ_MINUTES`]. The gh quota is shared by every job on the machine.
+    fn rests(&self, now: i64, minute_ms: i64) -> bool {
+        (self.told || self.wakes >= HELD_PR_WAKES_MAX)
+            && now - self.tried < DONE_PR_READ_MINUTES * minute_ms
+    }
+}
 
 /// A held or done job and its PR that bnt reads.
 #[derive(Debug, Clone)]
@@ -203,6 +239,71 @@ fn cwd_of(t: &Target, root: &Path) -> PathBuf {
         .filter(|p| p.is_dir())
         .unwrap_or(root)
         .to_path_buf()
+}
+
+fn load_left(conn: &Connection) -> Res<BTreeMap<String, Left>> {
+    Ok(ledger::meta_get(conn, names::LEFT_ON_META)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default())
+}
+
+fn store_left(conn: &Connection, m: &BTreeMap<String, Left>) -> Res<()> {
+    if m.is_empty() {
+        ledger::meta_del(conn, names::LEFT_ON_META)?;
+        return Ok(());
+    }
+    ledger::meta_put(conn, names::LEFT_ON_META, &json!(m).to_string())
+}
+
+/// Turns off every auto-merge that is left on ([`ground::all_left_on`]). A failure is counted for the wake ([`wake`]);
+/// the next run tries again, or a later one once the banto was woken ([`Left::rests`]). Nothing left on, no gh.
+fn retry_left_on(l: &mut Ledger, env: &Env) -> Res<()> {
+    let before = l.read(|tx| load_left(tx))?;
+    let (now, minute_ms) = (timefmt::now_ms(), deliver::minute_ms(env));
+    let mut after = BTreeMap::new();
+    for (r, left) in ground::all_left_on(l)? {
+        let was = before.get(&r.name).cloned().unwrap_or_default();
+        if was.rests(now, minute_ms) {
+            after.insert(r.name, was);
+            continue;
+        }
+        let data = ground::off_event(left.pr, names::HOOK_HELD_PR, &left.why);
+        let done = ground::turn_off(l, env, &r, left.pr, names::HOOK_HELD_PR, &data);
+        let row = match done {
+            Err(f) => Left {
+                pr: left.pr,
+                why: left.why.line(),
+                fails: was.fails + 1,
+                line: crate::external::inline(&f.msg),
+                tried: now,
+                ..was
+            },
+            // a call that worked starts the count again; the row goes once nothing is left on
+            Ok(_) if ground::left_on(l, &r)?.is_some() => Left {
+                fails: 0,
+                told: false,
+                tried: now,
+                ..was
+            },
+            Ok(_) => continue,
+        };
+        after.insert(r.name, row);
+    }
+    if after == before {
+        return Ok(());
+    }
+    l.write_quiet(|tx| {
+        // a wake can have been marked during the gh calls
+        for (job, now) in load_left(tx)? {
+            if let Some(row) = after.get_mut(&job)
+                && row.fails > 0
+            {
+                row.told |= now.told;
+                row.wakes = row.wakes.max(now.wakes);
+            }
+        }
+        store_left(tx, &after)
+    })
 }
 
 /// Read the PRs of the targets that are due with gh, one `gh pr view` and one `gh pr checks` per target ([`gh::pr_watch`]), and record each result as it comes. A
@@ -381,7 +482,7 @@ fn refresh_done(l: &mut Ledger, env: &Env) -> Res<usize> {
     Ok(1)
 }
 
-/// [`refresh`], then [`refresh_done`], holding the reader's lock (`locks/held-pr`, [`names::HELD_PR_LOCK`]); when another reader holds it, read
+/// [`retry_left_on`], [`refresh`], then [`refresh_done`], holding the reader's lock (`locks/held-pr`, [`names::HELD_PR_LOCK`]); when another reader holds it, read
 /// nothing. `bnt hook held-pr` runs this.
 pub fn read_locked(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
     let path = l.root.join(names::LOCKS_DIR).join(names::HELD_PR_LOCK);
@@ -398,15 +499,28 @@ pub fn read_locked(l: &mut Ledger, env: &Env, tick_ms: u64) -> Res<usize> {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(0),
         Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
     }
+    retry_left_on(l, env)?;
     Ok(refresh(l, env, tick_ms)? + refresh_done(l, env)?)
 }
 
+/// Whether [`retry_left_on`] has something to do: an auto-merge to try now, or a row to drop because it is off.
+fn left_due(conn: &Connection, env: &Env) -> Res<bool> {
+    let rows = load_left(conn)?;
+    let on = ground::may_be_left_on(conn, &env.state_root()?)?;
+    let (now, minute_ms) = (timefmt::now_ms(), deliver::minute_ms(env));
+    Ok(rows.keys().any(|job| !on.contains(job))
+        || on
+            .iter()
+            .any(|job| !rows.get(job).is_some_and(|x| x.rests(now, minute_ms))))
+}
+
 /// Spawn the reader `bnt hook held-pr` and do not wait (its own process group, null stdio; gh can take up to its
-/// timeout per PR). None when there is no held target and no PR of a done job is due (no child, no gh). The terminal watcher and `bnt sdk tick` both call
+/// timeout per PR). None when there is no held target, no PR of a done job is due and no auto-merge that is left on is due (no child, no gh). The terminal watcher and `bnt sdk tick` both call
 /// this; the result reaches the ledger and the next judgment ([`wake`]) picks it up.
 pub fn spawn_read(conn: &Connection, env: &Env) -> Res<Option<Child>> {
     if targets(conn)?.is_empty()
         && done_due(conn, timefmt::now_ms(), deliver::minute_ms(env))?.is_none()
+        && !left_due(conn, env)?
     {
         return Ok(None);
     }
@@ -430,14 +544,31 @@ pub struct HeldWake {
 /// once reads have failed for [`deliver::STALE_MINUTES`] (in `minute_ms` units), when it differs from the reason the
 /// banto was last woken for in the current hold ([`hold_round`]); or [`STALLED`] ([`Seen::stall`]), once per run of ready
 /// reads. Nothing once that hold has woken [`HELD_PR_WAKES_MAX`] times. The last wake of a hold says no more come.
+///
+/// Also due: an auto-merge that the reader could not turn off ([`LEFT_ON`]), once per run of failures.
 pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>> {
-    let m = load(conn)?;
-    if m.is_empty() {
-        return Ok(None);
-    }
     let mut items = Vec::new();
     let mut lines = Vec::new();
-    for t in targets(conn)? {
+    for (job, left) in load_left(conn)? {
+        if left.fails < LEFT_ON_FAILS
+            || left.told
+            || left.wakes >= HELD_PR_WAKES_MAX
+            || ground::may_be_on(conn, &job)?.is_none()
+        {
+            continue;
+        }
+        lines.push(deliver::marked(&format!(
+            "{BIN} job {job} PR #{}: GitHub may still merge it, and gh failed {} times in a row to turn its auto-merge off ({}). Last error: {} → check gh auth status and the network ({BIN} tries again every {DONE_PR_READ_MINUTES} minutes; {BIN} next names the PR until it is off)",
+            left.pr, left.fails, left.why, left.line
+        )));
+        items.push((job, LEFT_ON.to_string()));
+    }
+    let m = load(conn)?;
+    for t in if m.is_empty() {
+        Vec::new()
+    } else {
+        targets(conn)?
+    } {
         let Some(s) = m.get(&t.job) else { continue };
         let round = hold_round(conn, &t.job)?;
         let (woken, wakes) = s.marks(round);
@@ -487,9 +618,15 @@ pub fn wake(conn: &Connection, now: i64, minute_ms: i64) -> Res<Option<HeldWake>
 /// (exit 2, Posted).
 pub fn mark_woken(conn: &Connection, items: &[(String, String)], actor: &str) -> Res<()> {
     let mut m = load(conn)?;
+    let mut lefts = load_left(conn)?;
     for (job, reason) in items {
         let mut capped = false;
-        if let Some(s) = m.get_mut(job) {
+        if reason == LEFT_ON {
+            if let Some(x) = lefts.get_mut(job) {
+                x.told = true;
+                x.wakes += 1;
+            }
+        } else if let Some(s) = m.get_mut(job) {
             let round = hold_round(conn, job)?;
             let (woken, wakes) = s.marks(round);
             s.woken = if reason == STALLED {
@@ -521,6 +658,9 @@ pub fn mark_woken(conn: &Connection, items: &[(String, String)], actor: &str) ->
                 &json!({"op": names::OP_HELD_PR_CAPPED, "wakes": HELD_PR_WAKES_MAX}),
             )?;
         }
+    }
+    if items.iter().any(|(_, reason)| reason == LEFT_ON) {
+        store_left(conn, &lefts)?;
     }
     store(conn, m)
 }

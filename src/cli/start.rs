@@ -553,6 +553,10 @@ pub(super) fn cmd_close(rest: &[String], env: &Env) -> Res<()> {
     crate::perm::clean_or_warn(&mut l);
     // the same cleanup as finish done: the worktrees and targets of finished tasks (a failure does not stop)
     flowcmd::print_finish_sweep(&mut l, env, &job);
+    // the merge the job waited for must not come any more
+    if let Some(line) = crate::ground::end_of_job(&mut l, env, &job, names::CLOSE_CMD)? {
+        println!("{line}");
+    }
     println!(
         "{}nothing to do (stray terminals, if any: {BIN} cleanup --stray)",
         names::NEXT_MARK

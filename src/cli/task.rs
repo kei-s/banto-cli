@@ -329,6 +329,7 @@ fn declare_write(
                 approve: None,
                 wait_ok: false,
                 dedup: true,
+                head: None,
             },
             timefmt::now_ms(),
         )?

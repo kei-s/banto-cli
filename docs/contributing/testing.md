@@ -157,7 +157,9 @@ apart from ` from "./<model>"` and the same result) picks no line. A mapped code
 `spec/<model>.qnt` also picks the files that import it, and a file with no `<model>Base` module is only typechecked: the
 instances of the Mail model are in `spec/MailWait.qnt` and `spec/MailStop.qnt`, which import `spec/Mail.qnt`
 (docs/decisions/20261227-split-mail-model-files.md), and those of the Wake model in `spec/WakeAsk.qnt` and
-`spec/WakeHold.qnt`, which import `spec/Wake.qnt` (docs/decisions/20261227-split-wake-model-files.md). A change to
+`spec/WakeHold.qnt`, which import `spec/Wake.qnt` (docs/decisions/20261227-split-wake-model-files.md). The
+instances of the Approval model are in `spec/Approval.qnt` and `spec/ApprovalOff.qnt`, which import
+`spec/ApprovalModel.qnt` (docs/decisions/20270102-auto-merge-off-when-its-ground-ends.md). A change to
 the spec tooling (`scripts/spec-verify`, `scripts/quint-evaluator`, `scripts/spec-changed` or `mise.toml`) runs the
 steps of `mise run spec` for every model and picks no line. `mise run spec-changed -- --list [<base>]` prints the
 choice and why, and runs nothing. On GitHub Actions it is skipped: `.github/workflows/spec.yml` runs the whole

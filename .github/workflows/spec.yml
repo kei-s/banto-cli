@@ -84,6 +84,8 @@ jobs:
         # docs/decisions/20261227-split-mail-model-files.md; the longest lines are MailLeadStop, MailWorkerReadSdk and
         # MailLeadReadSdk. The Wake model is three modules too, Wake, WakeAsk and WakeHold, in three jobs balanced the
         # same way in docs/decisions/20261227-split-wake-model-files.md
+        # The Approval model is three: ApprovalModel, Approval and ApprovalOff
+        # (docs/decisions/20270102-auto-merge-off-when-its-ground-ends.md)
         include:
           - args: SlotsTwoBase ApprovalAllPrMerge
           - args: MailLandWaitSdkRep MailLandWaitTermNoRep
@@ -100,11 +102,13 @@ jobs:
           - args: MailStop -MailLeadStop -MailBgWaitDies -MailIdleInCall -MailAskReturns -MailWaitWorkerOnly -MailStaleGone -MailOldReadWins -MailWriteTimeCompare -MailAskTimeCompare -MailOldLineWins -MailBgWaitFound -MailStalls -MailBgWaitLost -MailPushNoFallback -MailIdleUnseen -MailQuietDeathUnseen
           - args: SlotsBase ApprovalQuestions JobLife
           - args: MailLeadWait ApprovalAllPrPr ApprovalAllPrNone
-          - args: Approval -ApprovalAllNoPr -ApprovalAllPrNone -ApprovalAllPrPr -ApprovalAllPrMerge -ApprovalQuestions -ApprovalBase -ApprovalLandSkipsGate
+          - args: ApprovalReadWithdrawn ApprovalUseUp ApprovalNoCarryCheck ApprovalToBaseByTime ApprovalLeadPushOpen ApprovalWithdrawKeepsAuto ApprovalInstallNoMergeCheck ApprovalInstallReadsWithdrawn ApprovalUiApproves ApprovalDoneNotWithdrawn ApprovalMergeUnseen ApprovalTextNoRecord ApprovalDelegNoRecheck ApprovalEnableErrorLost ApprovalChildUngated ApprovalHeadByAnswerTime ApprovalExtraKinds ApprovalInstallAnySha ApprovalAllowSkipsChecks
+          - args: Approval -ApprovalAllNoPr -ApprovalAllPrNone -ApprovalAllPrPr -ApprovalAllPrMerge -ApprovalQuestions -ApprovalLandSkipsGate -ApprovalReadWithdrawn -ApprovalUseUp -ApprovalNoCarryCheck -ApprovalToBaseByTime -ApprovalLeadPushOpen -ApprovalWithdrawKeepsAuto -ApprovalInstallNoMergeCheck -ApprovalInstallReadsWithdrawn -ApprovalUiApproves -ApprovalDoneNotWithdrawn -ApprovalMergeUnseen -ApprovalTextNoRecord -ApprovalDelegNoRecheck -ApprovalEnableErrorLost -ApprovalChildUngated -ApprovalHeadByAnswerTime -ApprovalExtraKinds -ApprovalInstallAnySha -ApprovalAllowSkipsChecks
+          - args: ApprovalOff
           - args: Wake WakeLimitedTick WakeFreeSlot WakeTickWhileLimited WakeTickLimitMarkStays WakeWakeWhileLimited WakeLimitMarkStays WakeHostPassWhileLimited WakeHostHoldStays WakeAlarm WakeQueueEnd WakeQueueEndNoWake WakeQueueEndNoMark WakeQueueEndStartAny WakeAlarmNoMark WakeAlarmNoTick WakeFailNoTime WakeFailDropStanding
           - args: WakeAsk -WakeLimitedTick -WakeFreeSlot -WakeTickWhileLimited -WakeTickLimitMarkStays -WakeWakeWhileLimited -WakeLimitMarkStays -WakeHostPassWhileLimited -WakeHostHoldStays
           - args: WakeHold -WakeAlarm -WakeQueueEnd -WakeQueueEndNoWake -WakeQueueEndNoMark -WakeQueueEndStartAny -WakeAlarmNoMark -WakeAlarmNoTick -WakeFailNoTime -WakeFailDropStanding
-          - args: Handoff ApprovalBase
+          - args: Handoff ApprovalModel
           - args: Perm
     name: verify ${{ matrix.args }}
     steps:

@@ -7,6 +7,7 @@ use crate::ctx::{Args, no_args, open_ctx};
 use crate::env::Env;
 use crate::error::{Fail, Res};
 use crate::flow::{self, Merged, Pick};
+use crate::ground::Off;
 use crate::names::{BIN, NEXT_MARK};
 use crate::sync;
 use crate::workers;
@@ -419,8 +420,8 @@ pub fn cmd_automerge(rest: &[String], env: &Env) -> Res<()> {
         }
         AutomergeArgs::Disable => {
             let (mut l, ctx) = open_ctx(env)?;
-            let (n, closed) = flow::automerge_disable(&mut l, env, &ctx)?;
-            if let Some(state) = closed {
+            let (n, off) = flow::automerge_disable(&mut l, env, &ctx)?;
+            if let Off::Closed(state) = off {
                 println!("PR {n} is already {state}: nothing to turn off");
                 println!("{NEXT_MARK}{BIN} next");
                 return Ok(());
