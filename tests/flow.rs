@@ -2497,6 +2497,35 @@ fn automerge_without_ask_refuses_head_pushed_after_the_verify() {
     refused("bnt sync");
 }
 
+/// Enable refuses a moved head while auto-merge is on, and GitHub merges the PR before the turn-off: it says merged, and not
+/// that auto-merge was disabled. With an approval of another head, and for a merge that needs none
+#[test]
+fn a_refused_enable_of_a_pr_merged_meanwhile_says_merged() {
+    for unasked in [false, true] {
+        let r = Repo::new();
+        if unasked {
+            r.s.write_config(NO_MERGE_ASK);
+            r.with_pr();
+            r.gh_ready();
+            r.verify_integration();
+        } else {
+            r.approved_ready();
+        }
+        r.bnt(&["automerge", "enable"]).ok();
+        let moved = "1234567890abcdef1234567890abcdef12345678";
+        pr_merged(&r, moved, &"c".repeat(40));
+        let gh = r.s.dir.join("gh");
+        std::fs::rename(gh.join("pr.json"), gh.join("pr-next.json")).unwrap();
+        set_pr(&r, moved, "OPEN", "BLOCKED", true, CHECK_PENDING);
+        let o = r.bnt(&["automerge", "enable"]);
+        o.fails(5);
+        assert!(o.stderr.contains("already MERGED"), "{}", o.stderr);
+        assert!(!o.stderr.contains("disabled"), "{}", o.stderr);
+        let n = lead_next(&r);
+        assert!(n.stdout.starts_with("Phase: base-merged"), "{}", n.stdout);
+    }
+}
+
 /// Auto-merge is on at a verified head and the PR head moves to an unverified one outside bnt: the refusal turns
 /// auto-merge off, since nothing allowed the new head
 #[test]

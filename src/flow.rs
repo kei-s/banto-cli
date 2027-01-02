@@ -3357,16 +3357,11 @@ pub fn automerge_enable(
     // When they differ, do not turn it on (turn it off when on) and ask again. When the merge needs no approval, turn it
     // on at the current head, and only where the integration verify passed at it (turn it off when it is on at another
     // head: nothing allowed this one)
-    let off = |l: &mut Ledger, why: &str| {
-        ground::turn_off(
-            l,
-            env,
-            r,
-            n,
-            "enable",
-            &json!({"op": "disable", "via": "enable", "why": why, "head": head, "pr": n}),
-        )
-    };
+    // every refusal below that turns it off goes through `off`, which fails when the PR was merged or closed by now
+    let off =
+        |l: &mut Ledger, data: &Value| ground::turn_off(l, env, r, n, "enable", data)?.or_closed(n);
+    let disable =
+        |why: &str| json!({"op": "disable", "via": "enable", "why": why, "head": head, "pr": n});
     let base = r.base.as_deref().unwrap_or(crate::limits::BASE_DEFAULT);
     let bound = match &merge {
         Some(a) => Some(l.read(|tx| a.head(tx, &job))?),
@@ -3399,7 +3394,7 @@ pub fn automerge_enable(
         && let Some(mut f) = ask.refusal("enabling auto-merge", &again)
     {
         if was_on {
-            off(l, mergeask::WHY)?;
+            off(l, &disable(mergeask::WHY))?;
             f.msg.push_str("\nAuto-merge was disabled");
         }
         return Err(f);
@@ -3409,7 +3404,7 @@ pub fn automerge_enable(
             None => "is not enabled",
             Some(h) if same_sha(h, &head) => "was already on and is left as it is",
             Some(_) => {
-                off(l, "unverified-head")?;
+                off(l, &disable("unverified-head"))?;
                 "was disabled"
             }
         };
@@ -3445,7 +3440,7 @@ pub fn automerge_enable(
                 "why": if excepted.is_some() { ask.delegated_code() } else { "head-changed" },
                 "approve": ap, "approved": approved, "head": head, "disabled": was_on, "carry": why_not, "pr": n});
             if was_on {
-                ground::turn_off(l, env, r, n, "enable", &refused)?;
+                off(l, &refused)?;
             } else {
                 // pr_head stays as it is: another enable may have turned auto-merge on since the read
                 l.write(|tx| {
@@ -3492,7 +3487,7 @@ pub fn automerge_enable(
     // the merge waits, so an auto-merge that is on goes off; the approval stays valid
     if let Err(mut f) = merge_checks(l, env, r, &iwt, &head, &ask, &again) {
         if was_on {
-            off(l, checks_why(&f))?;
+            off(l, &disable(checks_why(&f)))?;
             f.msg.push_str("\nAuto-merge was disabled");
         }
         return Err(f);

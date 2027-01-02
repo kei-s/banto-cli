@@ -379,15 +379,13 @@ impl Drop for Step {
 fn undo(l: &mut Ledger, env: &Env, r: &JobFull, n: u64, via: &str, why: &Lost) -> Fail {
     let line = why.line();
     match turn_off(l, env, r, n, via, &off_event(n, via, why)) {
-        Ok(Off::Done { .. }) => why.fail(
-            &format!("Auto-merge of PR {n} was turned off again"),
-            &format!("{BIN} automerge enable"),
-        ),
-        Ok(Off::Closed(state)) => Fail::new(
-            Code::Guard,
-            format!("{line}, but PR {n} is already {state}"),
-            format!("check the next step with {BIN} next, and tell the banto"),
-        ),
+        Ok(off) => match off.or_closed(n) {
+            Ok(()) => why.fail(
+                &format!("Auto-merge of PR {n} was turned off again"),
+                &format!("{BIN} automerge enable"),
+            ),
+            Err(f) => Fail::new(f.code, format!("{line}, but {}", f.msg), f.fix),
+        },
         Err(f) => Fail::new(
             Code::External,
             format!(
@@ -592,12 +590,27 @@ pub enum Running {
 }
 
 /// How [`turn_off`] ended.
+#[must_use = "a PR that was merged before must not be reported as turned off"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Off {
     /// auto-merge is off; `running`: what a merge step that still runs does next
     Done { running: Running },
     /// the PR was merged or closed before: nothing was turned off
     Closed(PrState),
+}
+
+impl Off {
+    /// For a step that goes on only when auto-merge was turned off: a PR that was merged or closed before is its failure.
+    pub fn or_closed(self, n: u64) -> Res<()> {
+        match self {
+            Off::Done { .. } => Ok(()),
+            Off::Closed(state) => Err(Fail::new(
+                Code::Guard,
+                format!("PR {n} is already {state}"),
+                format!("check the next step with {BIN} next, and tell the banto"),
+            )),
+        }
+    }
 }
 
 /// The data of the disable event of a turn-off because of `why`.

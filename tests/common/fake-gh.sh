@@ -35,7 +35,11 @@ case "$1 $2" in
     i=0; while [ -f "$D/gh/view-hold" ] && [ $i -lt 1200 ]; do : > "$D/view-held"; sleep 0.05; i=$((i + 1)); done
     # a numbered PR answers gh/pr-<number>.json when it exists (the PR of another job)
     if [ -n "$3" ] && [ -f "$D/gh/pr-$3.json" ]; then cat "$D/gh/pr-$3.json"
-    elif [ -f "$D/gh/pr.json" ]; then cat "$D/gh/pr.json"; else echo "no pull requests found" >&2; exit 1; fi ;;
+    elif [ -f "$D/gh/pr.json" ]; then
+      cat "$D/gh/pr.json"
+      # the PR changes right after this view: gh/pr-next.json is what the next one shows
+      if [ -f "$D/gh/pr-next.json" ]; then mv "$D/gh/pr-next.json" "$D/gh/pr.json"; fi
+    else echo "no pull requests found" >&2; exit 1; fi ;;
   "pr checks")
     # gh pr checks <n> --required --json name,bucket answers gh/pr-checks.json with the exit of the real gh (1 with a
     # fail bucket, else 8 with a pending one, else 0; cancel does not count); without it, gh's error for a PR with no

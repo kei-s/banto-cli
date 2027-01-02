@@ -76,7 +76,8 @@ The background reader makes this common, so each rule has a broken variant.
 - **Stricter than the model**: a step whose approval was replaced by a newer one during the step stops (or undoes what it turned on)
   and says to run it again, though the newer approval may cover the head as well. `left_on` does look at the newer one.
 - **A merged PR**: the turn-off writes the merge in the ledger and says "already MERGED". `bnt automerge disable` used to drop the
-  record of such a PR and say that it disabled auto-merge; now the record stays, and `bnt next` goes on from the merge.
+  record of such a PR and say that it disabled auto-merge; now the record stays, and `bnt next` goes on from the merge. The result
+  of a turn-off is `#[must_use]`, so a caller that does not look at it does not compile.
 - **`bnt sync`** turns auto-merge off for good before its push when it is left on, or when only the intent of a dead step says that
   it may be on. While such a step still runs, sync stops with exit 16.
 - **The wake** is a reason of the held PR wake (`left-on`), for jobs in any state: once per run of failures, at most
