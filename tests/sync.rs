@@ -328,6 +328,29 @@ impl Repo {
         head
     }
 
+    /// Auto-merge is on without an approval: the config does not ask, and the verify passed at the head
+    fn unasked_automerge_on(&self) {
+        let head = self.approved_pr();
+        self.s
+            .write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
+        let db = self.s.db();
+        db.execute(
+            "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
+            [JOB],
+        )
+        .unwrap();
+        for op in ["verify-start", "verify-done"] {
+            db.execute(
+                "INSERT INTO events(at, job, actor, ev, data) VALUES (?1, ?2, 'lead', 'note',
+                   json_object('op', ?3, 'task', '_integration', 'run', last_insert_rowid(), 'rc', 0, 'head', ?4))",
+                rusqlite::params![banto_cli::timefmt::now_ms(), JOB, op, head],
+            )
+            .unwrap();
+        }
+        self.bnt(&["automerge", "enable"]).ok();
+        assert_eq!(self.pr_head(), Some(head));
+    }
+
     fn pr_head(&self) -> Option<String> {
         self.s
             .db()
@@ -502,6 +525,22 @@ fn sync_does_not_try_again_after_the_approval_is_withdrawn() {
     let o = r.sync_with(&mut c);
     o.ok();
     assert_eq!(r.enables(&r.int_head()), 1);
+    assert_eq!(r.pr_head(), None);
+    assert!(o.stdout.contains("withdrawn"), "{}", o.stdout);
+}
+
+/// The banto withdraws the merge approval while sync turns auto-merge on again: it is off at the end
+#[test]
+fn withdrawing_while_sync_turns_auto_merge_on_again_leaves_it_off() {
+    let r = Repo::new();
+    r.gh_file("merge-auto-on", "");
+    let merge = r.behind_with_enable_errors(&[]);
+    r.gh_file("merge-auto-fail", "");
+    let o = r.during_enable(r.lead().args(["sync"]), || {
+        r.withdraw(merge).ok();
+    });
+    o.ok();
+    assert!(!r.github_auto(), "{:?}", r.gh_calls());
     assert_eq!(r.pr_head(), None);
     assert!(o.stdout.contains("withdrawn"), "{}", o.stdout);
 }
@@ -1920,18 +1959,13 @@ fn sync_returned_hint_is_wait_integration_and_waits() {
 fn go_off_while_sync_turns_auto_merge_on_again() {
     for (approved, asked) in [(false, false), (true, true), (true, false)] {
         let r = Repo::new();
-        r.automerge_on();
-        r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
-        if !approved {
-            r.s.db()
-                .execute(
-                    "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
-                    [JOB],
-                )
-                .unwrap();
+        if approved {
+            r.automerge_on();
+        } else {
+            r.unasked_automerge_on();
         }
-        if asked {
-            r.s.write_config("");
+        if !asked {
+            r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
         }
         r.advance_base("b.txt", "base\n");
         r.clear_calls();
@@ -1997,14 +2031,7 @@ fn finish_hold_after_sync_turned_off_what_go_off_left_on() {
 #[test]
 fn digest_lists_a_sync_that_go_off_came_too_late_for() {
     let r = Repo::new();
-    r.automerge_on();
-    r.s.write_config("schema = 1\n[ask]\nremove = [\"main-merge\"]\n");
-    r.s.db()
-        .execute(
-            "UPDATE messages SET superseded=1 WHERE job=?1 AND approve='merge'",
-            [JOB],
-        )
-        .unwrap();
+    r.unasked_automerge_on();
     r.advance_base("b.txt", "base\n");
     let o = r.during_enable(r.lead().args(["sync"]), || {
         let mut c = r.s.banto();

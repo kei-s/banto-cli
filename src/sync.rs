@@ -34,8 +34,10 @@ use crate::config::Config;
 use crate::context::Ctx;
 use crate::env::Env;
 use crate::error::{Code, Fail, Reason, Res};
+use crate::ext::gh::PrState;
 use crate::ext::git::{git, git_ok, is_ancestor, rev, same_sha};
 use crate::flow::{self, Enabled, short};
+use crate::ground::{self, Basis, Lost, Off, Step, left_on, may_be_on, turn_off};
 use crate::ledger::Ledger;
 use crate::mergeask;
 use crate::names::{self, BIN};
@@ -98,7 +100,7 @@ pub fn sync_in(l: &mut Ledger, env: &Env, ctx: &Ctx, verify_max: Duration) -> Re
     ctx.require_role(&[crate::context::RoleKind::Lead], &format!("{BIN} sync"))?;
     let job = ctx.job_name()?.to_string();
     let r = l.read(|tx| records::must_job_full(tx, &job))?;
-    flow::noting_ask_all(l, &r, "sync", |l| sync_job(l, env, &r, verify_max))
+    sync_job(l, env, &r, verify_max)
 }
 
 fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res<SyncOut> {
@@ -106,9 +108,8 @@ fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res
     let (repo, int) = flow::git_target(r)?;
     // a serial merge wait has no auto-merge on GitHub, so nothing is turned off and on; after the push the wait is cleared
     // (bnt automerge enable carries the approval and waits again)
-    let watch = l.read(|tx| flow::watch_of(tx, &job))?;
-    let serial_on = watch == flow::Watch::Serial;
-    let auto_on = watch == flow::Watch::Auto;
+    let (mut watch, maybe_on) =
+        l.read(|tx| Ok((flow::watch_of(tx, &job)?, may_be_on(tx, &job)?.is_some())))?;
     let iwt = flow::integration_wt(&l.root, r, false)?;
     flow::enable_rerere(&repo)?;
     let base = r
@@ -168,19 +169,40 @@ fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res
     let behind = !is_ancestor(&iwt, &up, "HEAD")?;
     let remote = rev(&iwt, &format!("refs/remotes/{REMOTE}/{int}"))?;
     // when taking in or pushing during auto-merge, check first that the PR is open (before anything changes)
-    let auto = if auto_on && (behind || !remote.as_deref().is_some_and(|x| same_sha(x, &before))) {
+    let moves = behind || !remote.as_deref().is_some_and(|x| same_sha(x, &before));
+    if moves
+        && maybe_on
+        && let Some(n) = not_to_keep(l, r, &watch)?
+    {
+        // the push must not meet an auto-merge that nothing allows, or that a dead step left without a record
+        let data = json!({"op": "disable", "via": "sync", "why": "no-record", "pr": n});
+        match turn_off(l, env, r, n, "sync", &data)? {
+            Off::Done { live: true } => {
+                return Err(Fail::new(
+                    Code::Later,
+                    format!(
+                        "a step that turns auto-merge of PR {n} on still runs. Nothing was merged in or pushed"
+                    ),
+                    format!("wait for it to end, then {BIN} sync again"),
+                ));
+            }
+            Off::Done { live: false }
+            | Off::Closed(PrState::Closed | PrState::Open | PrState::Other(_)) => {
+                watch = flow::Watch::Off;
+            }
+            Off::Closed(PrState::Merged) => {
+                return Err(closed_under_auto(n, &PrState::Merged));
+            }
+        }
+    }
+    let serial_on = watch == flow::Watch::Serial;
+    let auto = if watch == flow::Watch::Auto && moves {
         let n = flow::pr_number_of(r)?;
         let gh = crate::ext::gh::gh_bin(env)?;
         let (st, _) = flow::pr_state(&gh, &iwt, n)?;
-        if st != crate::ext::gh::PrState::Open {
+        if st != PrState::Open {
             // the record of the closed PR (pr_head) is kept: next reads the merged phase from pr_head
-            return Err(Fail::new(
-                Code::Guard,
-                format!(
-                    "PR {n} under auto-merge is not open ({st}). Nothing was merged in or pushed"
-                ),
-                format!("check the next step with {BIN} next (if merged: install and cleanup)"),
-            ));
+            return Err(closed_under_auto(n, &st));
         }
         Some((gh, n))
     } else {
@@ -271,6 +293,23 @@ fn sync_job(l: &mut Ledger, env: &Env, r: &JobFull, verify_max: Duration) -> Res
         out.automerge = Some(reenable(l, env, r, &iwt, gh, *n, &base, &head)?);
     }
     Ok(out)
+}
+
+fn closed_under_auto(n: u64, st: &PrState) -> Fail {
+    Fail::new(
+        Code::Guard,
+        format!("PR {n} under auto-merge is not open ({st}). Nothing was merged in or pushed"),
+        format!("check the next step with {BIN} next (if merged: install and cleanup)"),
+    )
+}
+
+/// The PR whose auto-merge goes off for good before sync pushes: it is left on ([`ground::left_on`]), or only the
+/// intent of a step without a record says that it may be on.
+fn not_to_keep(l: &mut Ledger, r: &JobFull, watch: &flow::Watch) -> Res<Option<u64>> {
+    if *watch == flow::Watch::Off {
+        return flow::pr_number_of(r).map(Some);
+    }
+    Ok(left_on(l, r)?.map(|x| x.pr))
 }
 
 /// Writes in the ledger that auto-merge was turned off (clears pr_head; for a stop before turning it on again).
@@ -387,19 +426,26 @@ fn reenable(
         Some(m) => m,
         None => flow::precheck(gh, iwt, base, None)?.method,
     };
-    let rests_on = approval.filter(|_| needs);
+    let basis = Basis {
+        needs: approval.filter(|_| needs),
+        by_user: if needs {
+            approval.filter(|_| !delegated)
+        } else {
+            flow::user_covers(l, r, head)?
+        },
+    };
     let carried_delegated = delegated && c.is_some();
-    let look = || {
-        // the delegation can end in the wait. It reads git, so it comes before the ledger, which is read last; a change
-        // in the ledger wins
+    let look = |l: &mut Ledger| {
+        // a change in the ledger wins over the end of the delegation
+        if l.read(|tx| ground::lost(tx, job, basis))?.is_some() {
+            return Ok(None);
+        }
+        // the delegation can end in the wait
         let covered = if carried_delegated {
             still_delegated(env, r)
         } else {
             Ok(())
         };
-        if let Some(why) = stopped_meanwhile(l, job, n, rests_on)? {
-            return Ok(Some(AutoSync::Refused { why }));
-        }
         if let Err(mut f) = mergeask::question_gate(l, r, &ask, head, &again) {
             auto_off(l, job, n, flow::checks_why(&f))?;
             f.msg.push_str(&pushed_off);
@@ -407,8 +453,10 @@ fn reenable(
         }
         covered.err().map(|why| refuse(l, why)).transpose()
     };
-    let (retries, despite) = match flow::enable_auto_retrying(env, gh, iwt, n, head, &method, look)?
-    {
+    let mut step = Step::new(l, job, n, head, "sync", basis, true)?;
+    let (retries, despite) = match flow::enable_auto_retrying(
+        l, env, &mut step, gh, iwt, &method, look,
+    )? {
         Enabled::On { retries, despite } => (retries, despite),
         Enabled::Off { last, tries } => {
             auto_off(l, job, n, "enable-failed")?;
@@ -429,24 +477,28 @@ fn reenable(
             ));
         }
         Enabled::Stopped(refused) => return Ok(refused),
+        // the approval still stands, so final is not asked again
+        Enabled::Lost(Lost::TurnedOff) => {
+            return Err(Fail::new(
+                Code::Guard,
+                format!(
+                    "pushed, but auto-merge of PR {n} was turned off while sync ran (left disabled)"
+                ),
+                format!("{BIN} automerge enable when it should be on"),
+            ));
+        }
+        Enabled::Lost(why) => {
+            if l.read(|tx| flow::pr_head(tx, job))?.is_some() {
+                auto_off(l, job, n, why.word())?;
+            }
+            return Ok(AutoSync::Refused { why: why.line() });
+        }
     };
     let from = c.as_ref().map(|c| c.from.clone()).or(approved).or(was);
     let mut data = json!({"op": "carry", "via": "sync", "approve": approval, "from": from, "head": head,
                    "method": method, "pr": n, "carried": c.as_ref().map(Carry::json),
                    "retries": retries});
-    let by_user = if needs {
-        rests_on.filter(|_| !delegated)
-    } else {
-        flow::user_covers(l, r, head)?
-    };
-    let barred = l.write(|tx| {
-        let barred = mergeask::note_go(tx, job, &ask, head, Some(n), by_user, &mut data)?;
-        // also when it must go off again: it is on on GitHub now
-        flow::put_pr_head(tx, job, Some(head), &data)?;
-        Ok(barred)
-    })?;
-    if let Some(everything) = barred {
-        let f = flow::undo_ask_all(l, env, r, n, "sync", &everything, &data);
+    if let Some(f) = step.record(l, env, r, &ask, &mut data)? {
         if f.code != Code::Guard {
             return Err(f);
         }
@@ -465,43 +517,6 @@ fn reenable(
         method,
         lines,
     })
-}
-
-/// Reads the ledger again before another try to turn auto-merge on. When the merge approval it rests on (`approval`; None
-/// when the config needs none) is no longer the one that counts, clears pr_head and returns why. When auto-merge was
-/// turned off meanwhile (pr_head is empty), fails: the approval still stands, so final is not asked again.
-fn stopped_meanwhile(
-    l: &mut Ledger,
-    job: &str,
-    n: u64,
-    approval: Option<i64>,
-) -> Res<Option<String>> {
-    let (on, now) = l.read(|tx| {
-        Ok((
-            flow::pr_head(tx, job)?.is_some(),
-            crate::approval::approval(tx, job, "merge")?.map(|a| a.id),
-        ))
-    })?;
-    if let Some(ap) = approval
-        && now != approval
-    {
-        if on {
-            auto_off(l, job, n, "approval-changed")?;
-        }
-        return Ok(Some(format!(
-            "the merge approval (message {ap}) was withdrawn or replaced while sync waited to enable auto-merge again"
-        )));
-    }
-    if !on {
-        return Err(Fail::new(
-            Code::Guard,
-            format!(
-                "pushed, but auto-merge of PR {n} was turned off while sync waited to enable it again (left disabled)"
-            ),
-            format!("{BIN} automerge enable when it should be on"),
-        ));
-    }
-    Ok(None)
 }
 
 fn head_of(dir: &Path) -> Res<String> {

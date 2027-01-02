@@ -21,6 +21,7 @@ use crate::env::Env;
 use crate::error::Res;
 use crate::ext::gh::PrState;
 use crate::flow::{self, EV_AUTOMERGE, EV_MERGE};
+use crate::ground;
 use crate::hint;
 use crate::ledger::Ledger;
 use crate::mergeask::{self, EV_GO};
@@ -294,7 +295,7 @@ fn pr_unasked(conn: &Connection, before: &[Value]) -> Res<bool> {
         return Ok(false);
     }
     let step = before.iter().find(|d| match d["op"].as_str() {
-        Some("enable" | "carry" | "disable") => true,
+        Some("enable" | "carry" | "disable" | ground::OP_ENABLING | ground::OP_NOT_ENABLED) => true,
         // only a refusal that turned it off
         Some("refuse") => d["disabled"] == true,
         _ => false,
@@ -302,6 +303,10 @@ fn pr_unasked(conn: &Connection, before: &[Value]) -> Res<bool> {
     let Some(step) = step else {
         return Ok(false);
     };
+    // a step that died before its record: the intent says what it rested on
+    if step["op"] == ground::OP_ENABLING {
+        return Ok(step["approve"].is_null() && step[mergeask::GO_BY_USER].is_null());
+    }
     match step["go"].as_i64() {
         Some(go) => unasked(conn, go),
         // no go: an approval carries it, or bnt go off stopped it and GitHub had merged already

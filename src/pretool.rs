@@ -34,7 +34,7 @@
 //!   into main and publishing that do not go through bnt (`gh pr merge`, a push to main or the base, a `gh api` write of
 //!   a file to them, a force push, `gh repo edit`) are denied with the fix for the lead and are ask for the banto
 //!   ([`check_publish`], [`find_leader`]).
-//!   While the lead's job has auto-merge on (jobs.pr_head), its plain `git push` that may send the integration branch
+//!   While auto-merge of the lead's job may be on ([`crate::ground::may_be_on`]), its plain `git push` that may send the integration branch
 //!   is denied too ([`check_auto_merge_push`]). Other commands of the lead and the banto pass
 //! - An operation of the built-in table ([`crate::optable`]: deleting, publishing, costs, secrets and permissions) needs the
 //!   approval of its category, and the banto is asked ([`op_gate`])
@@ -1226,7 +1226,7 @@ pub enum Leader {
 pub struct LeadJob {
     /// the base of the job
     pub base: Option<String>,
-    /// the integration branch while auto-merge is on (jobs.pr_head is set): a plain push of it is stopped
+    /// the integration branch while auto-merge may be on ([`crate::ground::may_be_on`]): a plain push of it is stopped
     pub auto_merge_branch: Option<String>,
 }
 
@@ -1277,26 +1277,26 @@ pub fn find_leader(env: &Env) -> Res<Option<Leader>> {
     Ok(match match_pid(env, &pids) {
         None | Some(Who::Worker) => None,
         Some(Who::Lead(job)) => {
-            let (base, branch, pr_head) = l
+            let (base, branch) = l
                 .read(|tx| {
                     Ok(tx
                         .query_row(
-                            "SELECT base, branch, pr_head FROM jobs WHERE name=?1",
+                            "SELECT base, branch FROM jobs WHERE name=?1",
                             params![job],
                             |r| {
                                 Ok((
                                     r.get::<_, Option<String>>(0)?,
                                     r.get::<_, Option<String>>(1)?,
-                                    r.get::<_, Option<String>>(2)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })?
                 .unwrap_or_default();
+            let may_merge = l.read(|tx| crate::ground::may_be_on(tx, &job))?.is_some();
             Some(Leader::Lead(LeadJob {
                 base: base.filter(|b| !b.is_empty()),
-                auto_merge_branch: branch.filter(|b| !b.is_empty() && pr_head.is_some()),
+                auto_merge_branch: branch.filter(|b| !b.is_empty() && may_merge),
             }))
         }
         Some(Who::Banto) => {

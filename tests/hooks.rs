@@ -3517,6 +3517,47 @@ fn watch_reads_the_unasked_pr_of_a_done_job_and_wakes_nobody() {
     assert_eq!(s.state(HELD_JOB), "done");
 }
 
+/// A job was closed with abort, and gh cannot turn its auto-merge off: the banto is woken once with the PR and its job,
+/// though the tries go on. Once gh works, the next try turns it off and no gh call comes any more
+#[test]
+fn watch_wakes_once_for_an_auto_merge_that_cannot_be_turned_off() {
+    let s = Sandbox::seeded();
+    s.hc();
+    let gh = s.fake_gh();
+    s.hold_with_pr(JOB, 7, HELD_HEAD);
+    s.db()
+        .execute(
+            "UPDATE jobs SET state='done', result='abort', closed_at=1 WHERE name=?1",
+            [JOB],
+        )
+        .unwrap();
+    open_pr(&s, "BLOCKED");
+    std::fs::write(s.dir.join("gh/merge-fail"), "").unwrap();
+    let o = held_watcher(&s, &gh, 60_000)
+        .wait_for(Duration::from_secs(10))
+        .expect("a wake");
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(
+        o.stderr.contains("PR #7") && o.stderr.contains(JOB),
+        "{}",
+        o.stderr
+    );
+    let mut w = held_watcher(&s, &gh, 60_000);
+    quiet_over_reads(&s, &mut w, "still failing");
+    std::fs::remove_file(s.dir.join("gh/merge-fail")).unwrap();
+    let on = || {
+        s.db()
+            .query_row(
+                "SELECT pr_head IS NOT NULL FROM jobs WHERE name=?1",
+                [JOB],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(s.wait_until(Duration::from_secs(10), || !on()));
+    assert_eq!(held_wake_reasons(&s).len(), 1);
+}
+
 // ---- the terminal watcher and the SDK tick wake for the same reasons -----------------------------------------
 
 const SDK_TERM: &str = "term-sdk-1";

@@ -242,6 +242,14 @@ fn may_turn_off(ctx: &Ctx, job: Option<&str>) -> Res<String> {
     Ok(role.addr())
 }
 
+fn reopen_hint(job: &str, held: bool) -> String {
+    if held {
+        format!(". The job is held: {BIN} reopen {job} to have its lead ask for the merge")
+    } else {
+        String::new()
+    }
+}
+
 fn cmd_off(
     l: &mut Ledger,
     env: &Env,
@@ -268,13 +276,7 @@ fn cmd_off(
     for s in flow::sweep_unapproved(l, env, job)? {
         match s {
             AutoSwept::Off { job, pr, held } => {
-                let next = if held {
-                    format!(
-                        ". The job is held: {BIN} reopen {job} to have its lead ask for the merge"
-                    )
-                } else {
-                    String::new()
-                };
+                let next = reopen_hint(&job, held);
                 println!(
                     "PR #{pr} (job {job}): auto-merge turned off (no approval of the user covers it){next}"
                 );
@@ -285,8 +287,9 @@ fn cmd_off(
             AutoSwept::Approved { job, pr, message } => println!(
                 "PR #{pr} (job {job}): goes on (the user approved the merge, message {message})"
             ),
-            AutoSwept::Failed { job, pr, why } => {
-                println!("PR #{pr} (job {job}): auto-merge could NOT be turned off");
+            AutoSwept::Failed { job, pr, held, why } => {
+                let next = reopen_hint(&job, held);
+                println!("PR #{pr} (job {job}): auto-merge could NOT be turned off{next}");
                 failed.push(format!("PR #{pr} (job {job}): {why}"));
             }
         }
@@ -299,7 +302,7 @@ fn cmd_off(
                 failed.join("; ")
             ),
             format!(
-                "check gh auth status and the network, then run {BIN} go off{} again (GitHub may merge these until then)",
+                "check gh auth status and the network, then run {BIN} go off{} again (GitHub may merge these until then; {BIN} also tries again by itself)",
                 job_flag(job)
             ),
         ));

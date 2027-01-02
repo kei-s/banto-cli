@@ -31,6 +31,8 @@ case "$1 $2" in
       esac
     fi ;;
   "pr view")
+    # while gh/view-hold exists, the call writes view-held and waits first
+    i=0; while [ -f "$D/gh/view-hold" ] && [ $i -lt 1200 ]; do : > "$D/view-held"; sleep 0.05; i=$((i + 1)); done
     # a numbered PR answers gh/pr-<number>.json when it exists (the PR of another job)
     if [ -n "$3" ] && [ -f "$D/gh/pr-$3.json" ]; then cat "$D/gh/pr-$3.json"
     elif [ -f "$D/gh/pr.json" ]; then cat "$D/gh/pr.json"; else echo "no pull requests found" >&2; exit 1; fi ;;
@@ -61,10 +63,17 @@ case "$1 $2" in
     if [ -f "$D/gh/pr-list.json" ]; then cat "$D/gh/pr-list.json"; else echo "pr list failed" >&2; exit 1; fi ;;
   "pr merge")
     [ -f "$D/gh/merge-fail" ] && { echo "merge failed" >&2; exit 1; }
-    # while gh/merge-auto-hold exists, an --auto call writes merge-auto-held and waits first (what happens meanwhile is
+    # while gh/merge-auto-hold exists, an --auto call writes merge-auto-held (its pid) and waits first (what happens meanwhile is
     # up to the test). Each one takes the first line of gh/merge-auto-fail and fails with it, until no line is left
     if [ "$4" = "--auto" ]; then
-      i=0; while [ -f "$D/gh/merge-auto-hold" ] && [ $i -lt 1200 ]; do : > "$D/merge-auto-held"; sleep 0.05; i=$((i + 1)); done
+      i=0; while [ -f "$D/gh/merge-auto-hold" ] && [ $i -lt 1200 ]; do echo $$ > "$D/merge-auto-held"; sleep 0.05; i=$((i + 1)); done
+    fi
+    # GitHub shows auto-merge off after --disable-auto
+    if [ "$4" = "--disable-auto" ]; then
+      for f in "$D/gh/pr-$3.json" "$D/gh/pr.json"; do
+        [ -f "$f" ] || continue
+        sed 's/"autoMergeRequest":{[^}]*}/"autoMergeRequest":null/' "$f" > "$f.off"; mv "$f.off" "$f"; break
+      done
     fi
     f="$D/gh/merge-auto-fail"
     if [ -s "$f" ] && [ "$4" = "--auto" ]; then

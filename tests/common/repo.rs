@@ -21,6 +21,8 @@ pub const INT: &str = "banto/demo-x";
 ///   or gh/merge-fail-after-on exists (that one only for --auto, and first writes gh/pr.json with auto-merge on at the --match-head-commit head)
 /// - `pr merge --auto` → while gh/merge-auto-hold exists, it writes merge-auto-held and waits first; fails once for each
 ///   line of gh/merge-auto-fail, with that line as the error
+/// - `pr merge --disable-auto` → gh/pr-<n>.json, else gh/pr.json, shows auto-merge off
+/// - `pr view` → while gh/view-hold exists, it writes view-held and waits first
 /// - `pr list` → gh/pr-list.json (fails when missing)
 pub const FAKE_GH: &str = include_str!("fake-gh.sh");
 
@@ -230,6 +232,22 @@ impl Repo {
         let want = format!("pr merge 7 --auto --match-head-commit {head} --squash");
         assert!(auto.iter().all(|c| **c == want), "{auto:?}");
         auto.len()
+    }
+
+    /// Whether the fake GitHub has auto-merge on (gh/merge-auto-on makes an enable show it)
+    pub fn github_auto(&self) -> bool {
+        std::fs::read_to_string(self.s.dir.join("gh/pr.json"))
+            .unwrap()
+            .contains("enabledAt")
+    }
+
+    /// The banto's `bnt withdraw` of message `id`, with the fake gh
+    pub fn withdraw(&self, id: i64) -> Out {
+        let mut c = self.s.banto();
+        c.env("PATH", path_with_git())
+            .env(names::env_var("GH_BIN"), self.s.dir.join("fake-gh"))
+            .args(["withdraw", &id.to_string()]);
+        run(&mut c, None)
     }
 
     /// Runs `bnt`, and `meanwhile` during its first enable (which fails when gh/merge-auto-fail has a line)

@@ -24,6 +24,7 @@ use crate::exceptions::{self, Kind, Repository, SettingsScope, Visibility};
 use crate::ext::git::{DefaultBase, default_base, git, rev};
 use crate::external::inline;
 use crate::flow::{self, ASK_MERGE, short};
+use crate::ground::{Basis, Lost};
 use crate::ledger::Ledger;
 use crate::message;
 use crate::names::{BIN, REPO_FILE};
@@ -43,8 +44,8 @@ pub const EV_GO: &str = "go";
 /// The key of a go row with the approval of the user (the answer's message ID) that covers the merge though nobody had to
 /// ask for it. Absent when there is none: nobody approved the merge.
 pub const GO_BY_USER: &str = "by_user";
-/// The key in the event of a merge step that asking about everything stopped ([`note_go`]; the value is
-/// [`askall::WHY`]). Such an event names no go, but no approval carries it either: when GitHub merged the PR before the
+/// The key in the event of a merge step whose ground was gone at its record ([`note_go`]; the value is
+/// [`crate::ground::Lost::word`]). Such an event names no go, but no approval carries it either: when GitHub merged the PR before the
 /// step was undone, nobody was asked.
 pub const STEP_STOPPED: &str = "stopped";
 
@@ -539,10 +540,9 @@ pub fn question_gate(
 /// of the event of that step. The caller writes both in one transaction. No row when the merge needs the approval: the
 /// approval carries it.
 ///
-/// It reads the state of `bnt go` again: when the user is asked about everything by now and the step does not rest on an
-/// approval of the user (`by_user`, still the newest one), no row is written, `step` gets the key
-/// [`STEP_STOPPED`] and the state is returned in words ([`askall::everything`]). The step must not go on then, and
-/// undoes what it turned on.
+/// It reads the ground of the step again ([`crate::ground::lost`]): when what it rests on (`basis`) does not count any
+/// more, no row is written, `step` gets the key [`STEP_STOPPED`] and the reason is returned. The step must not go on then,
+/// and undoes what it turned on.
 #[must_use = "Some means that the merge step must stop"]
 pub fn note_go(
     tx: &Connection,
@@ -550,15 +550,12 @@ pub fn note_go(
     ask: &MergeAsk,
     head: &str,
     pr: Option<u64>,
-    by_user: Option<i64>,
+    basis: Basis,
     step: &mut Value,
-) -> Res<Option<String>> {
-    if let Some(off) = askall::everything(tx, job)? {
-        let newest = crate::approval::approval(tx, job, "merge")?.map(|a| a.id);
-        if by_user.is_none() || by_user != newest {
-            step[STEP_STOPPED] = json!(askall::WHY);
-            return Ok(Some(off));
-        }
+) -> Res<Option<Lost>> {
+    if let Some(why) = crate::ground::lost(tx, job, basis)? {
+        step[STEP_STOPPED] = json!(why.word());
+        return Ok(Some(why));
     }
     if ask.needed() {
         return Ok(None);
@@ -570,7 +567,7 @@ pub fn note_go(
         )));
     };
     let mut go = json!({"head": head, "base": against.base, "repo_file": against.repo_file, "bnt": crate::VERSION, "pr": pr});
-    if let Some(id) = by_user {
+    if let Some(id) = basis.by_user {
         go[GO_BY_USER] = json!(id);
     }
     step["go"] = json!(message::event(tx, Some(job), "lead", EV_GO, &go)?);
