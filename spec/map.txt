@@ -71,6 +71,8 @@ src/sync.rs spec/ApprovalModel.qnt
 src/cli/selfinstall.rs spec/ApprovalModel.qnt
 src/cli/land.rs spec/ApprovalModel.qnt
 src/readers.rs spec/ApprovalModel.qnt
+# the background reader that turns off what was left on (OffCall, OffWrite)
+src/heldpr.rs spec/ApprovalModel.qnt
 # whether a merge needs the user's approval (asks, hits)
 src/mergeask.rs spec/ApprovalModel.qnt
 src/exceptions.rs spec/ApprovalModel.qnt

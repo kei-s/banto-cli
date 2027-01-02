@@ -52,6 +52,23 @@ module ApprovalOffGo {
     HOLES = Set()).* from "./ApprovalModel"
 }
 
+// the same user and a bnt sync that turns auto-merge on again at a new head: bnt go off, a withdrawal and a gh that fails at
+// any point of it
+module ApprovalOffGoSync {
+  import ApprovalModel(NANS = 1, HEADS = 2, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr", "merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
+    SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
+    ASKS_MERGE = false, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = true, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false, HOLD_NO_LOOK = false,
+    SPLIT = Set("enable", "sync"), GH_FAILS = true, STEP_DIES = false, ABORT = false, K_OFF = 5,
+    HOLES = Set()).* from "./ApprovalModel"
+}
+
 // The code before docs/decisions/20270102-auto-merge-off-when-its-ground-ends.md, with one failure each (the four holes are on
 // in all of them, and the failure branch picks the one that shows).
 // The approval is withdrawn between its read and the ledger write of bnt automerge enable
@@ -198,6 +215,22 @@ module ApprovalOffClearsNewer {
     OPEN_Q = false, OPEN_Q_IGNORED = false, HOLD_NO_LOOK = false,
     SPLIT = Set("enable"), GH_FAILS = true, STEP_DIES = false, ABORT = false, K_OFF = 5,
     HOLES = Set("clears-newer")).* from "./ApprovalModel"
+}
+
+// the background reader counts two failures with a call that worked between them as two in a row
+module ApprovalOffToldSticks {
+  import ApprovalModel(NANS = 1, HEADS = 1, PUSHES = 0, REWINDS = 0, GRANTS = Set(Set("pr", "merge")),
+    READ_WITHDRAWN = false, USE_UP = false, NO_CARRY_CHECK = false, TO_BASE_BY_TIME = false, LEAD_PUSH_OPEN = false,
+    WITHDRAW_KEEPS_AUTO = false, INSTALL_NO_MERGE_CHECK = false, INSTALL_READS_WITHDRAWN = false, UI_APPROVES = false,
+    DONE_NOT_WITHDRAWN = false, SYNC_CHANGES_LINES = false, TEXT_NO_RECORD = false, DELEG_NO_RECHECK = false,
+    HEAD_BY_ANSWER_TIME = false, EXTRA_KINDS = false, INSTALL_ANY_SHA = false, ENABLE_ERROR_LOST = false,
+    CHILD_UNGATED = false, LAND_SKIPS_GATE = false, ALLOW_SKIPS_CHECKS = false, QUESTIONS = false, SCOPE_CAN_END = false,
+    SYNC_RETRY = false, RETRY_NO_REREAD = false, PERMS = false, PERM_APPROVES = false,
+    ASKS_MERGE = true, ENABLE_UNVERIFIED = false, READERS = false, READERS_AT_FINAL = false,
+    EXCEPTIONS = false, HITS_UNASKED = false, SYNC_NO_GO = false, ASK_ALL = false, GO_NO_REREAD = false,
+    OPEN_Q = false, OPEN_Q_IGNORED = false, HOLD_NO_LOOK = false,
+    SPLIT = Set(), GH_FAILS = true, STEP_DIES = false, ABORT = false, K_OFF = 5,
+    HOLES = Set("told-sticks")).* from "./ApprovalModel"
 }
 
 // The two checks of content, as in the code before.

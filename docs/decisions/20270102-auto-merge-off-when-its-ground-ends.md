@@ -66,7 +66,8 @@ The background reader makes this common, so each rule has a broken variant.
 is merged, or the banto was told. With 4 the check fails. Only the steps that `bnt` takes by itself count: a user can turn
 `bnt go` off and on any number of times in between.
 
-- gh may fail any number of times. The bound needs no limit on the failures, because two in a row tell the banto.
+- gh may fail any number of times. The bound needs no limit on the failures, because two in a row tell the banto. A call that
+  works starts the count again (`ApprovalOffToldSticks` is the broken variant), also when it did not end what is left on.
 - "Told" is the wake of the background reader. The exit 13 of one command does not count: nothing repeats it.
 - `NoMergeAfterGroundEnded`: after the turn-off is settled, GitHub merges nothing on a withdrawn approval or for an aborted job.
   A merge before that cannot be prevented and is exempt, but only while a live merge step or the background reader has the
@@ -88,7 +89,7 @@ that imported `spec/Approval.qnt` with all its instances came to 236 MB before t
 |---|---|---|
 | `spec/ApprovalModel.qnt` | the behavior, the properties, the inductive check, the test runs; `spec/map.txt` points here | 13 MB |
 | `spec/Approval.qnt` | the 41 instances that were there before | 217 MB |
-| `spec/ApprovalOff.qnt` | the 15 new instances | 88 MB |
+| `spec/ApprovalOff.qnt` | the 17 new instances | 98 MB |
 
 Mail and Wake did it the other way around: the behavior kept the name of the file, and the instances moved. Here that would pick
 all 41 instances for the local check of this change (their text changes too, because of the new constants), which takes more than

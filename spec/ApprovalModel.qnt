@@ -214,6 +214,7 @@ module ApprovalModel {
   // the instances are in spec/ApprovalOff.qnt), each off in the other instances
   // the merge steps that run in parts, with the steps of other processes between the read of the approval, the call of gh and
   // the ledger write: "enable" (bnt automerge enable) and "sync" (the turning on again in bnt sync)
+  // (an instance that passes with the background reader needs "enable": the unsplit step does not tell the reader of its record)
   const SPLIT: Set[str]
   // the gh call that turns auto-merge off can fail, any number of times
   const GH_FAILS: bool
@@ -232,6 +233,7 @@ module ApprovalModel {
   // - "ends-live-intent": a turn-off ends the intent of a merge step whose process still runs
   // - "looks-late": the background reader looks after its gh call, not before it, whether that process still runs
   // - "clears-newer": the background reader clears the record also when a merge step wrote a newer one since its gh call
+  // - "told-sticks": a gh call of the background reader that works does not end its run of failures
   // - "old-question": a merge approval does not look at the integration head that its question had (the code before)
   // - "discard-dirty": bnt cleanup --discard of a merged task does not look at uncommitted work (the code before)
   const HOLES: Set[str]
@@ -239,7 +241,7 @@ module ApprovalModel {
   pure val Kinds = Set("pr", "merge", "discard", "install", "ask")
   pure val ANS = 1.to(NANS)
   pure val HoleNames = Set("no-intent", "no-reread", "no-retry", "abort-keeps-auto", "ends-live-intent", "looks-late",
-    "clears-newer", "old-question", "discard-dirty")
+    "clears-newer", "told-sticks", "old-question", "discard-dirty")
   // the failed tries in a row of the background reader after which it wakes the banto
   pure val TELL = 2
 
@@ -949,7 +951,7 @@ module ApprovalModel {
     all {
       retryOwed,
       ghAuto' = if (bad) ghAuto else 0,
-      off' = if (bad) "none" else if (en == "none" or HOLES.contains("ends-live-intent")) "all" else "record", offStale' = false, fails' = if (bad) min(fails + 1, TELL) else fails,
+      off' = if (bad) "none" else if (en == "none" or HOLES.contains("ends-live-intent")) "all" else "record", offStale' = false, fails' = if (bad) min(fails + 1, TELL) else if (HOLES.contains("told-sticks")) fails else 0,
       prEv' = prEv, gh' = gh, prHead' = prHead, enAp' = enAp, retry' = retry, gone' = gone,
       keepEn, intent' = intent, ended' = ended, badOff' = badOff, ticks,
       keepAnswers, keepHeads, keepMerged, keepGo, keepBad, refused' = refused,
@@ -1324,6 +1326,9 @@ module ApprovalModel {
   // number of times: TELL failures of the reader in a row tell the banto
   val GroundlessAutoGoesOffWithinK = K_OFF < 0 or (age <= K_OFF and not(groundless and not(CanStep)))
 
+  // 16m. "told" is about failures in a row: the reader's gh call that worked ended them
+  val ToldIsInARow = off != "none" implies fails == 0
+
   val Safety = NoOutsideOpWithoutApproval and ApprovalPassesUntilWithdrawn and ApprovalCanBeWithdrawn and MergeBoundToHead
     and InstallAfterMerge and NextAgreesWithGate and UiCannotApprove and UserApprovalHasRecord and GrantsWereAsked
     and InstallIsMergedHead and LedgerKnowsMerge and DelegatedCarryInScope and AllowKeepsOtherChecks
@@ -1341,7 +1346,7 @@ module ApprovalModel {
   val MergeIsWhatFinalShowed = not(QUESTIONS) or not(asks(ghMerged)) or ghMerged == 0 or enAp == 0 or via.get(enAp) == "delegated"
     or lines.get(ghMerged) == lines.get(if (shownOf.get(enAp) == 0) intOf.get(enAp) else shownOf.get(enAp))
   // the explicit search checks the safety properties again in every reachable state, with the forms above
-  val Bounded = Safety and MergeIsWhatWasSeen and MergeIsWhatFinalShowed and GroundlessAutoGoesOffWithinK
+  val Bounded = Safety and MergeIsWhatWasSeen and MergeIsWhatFinalShowed and GroundlessAutoGoesOffWithinK and ToldIsInARow
     and HOLES.subseteq(HoleNames) and SPLIT.subseteq(Set("enable", "sync"))
 
   val TypeOK = all {
