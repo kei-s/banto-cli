@@ -131,8 +131,9 @@ JobLife JobLifeSlowClose invariant:ClosingLeaves
 JobLife JobLifeWithdrawKeepsAwaiting invariant:AwaitingFinalLeaves
 JobLife JobLifeCloseUnfinished invariant:NoSuccessWithOpenWork
 
-# Approval: the approvals and the operations they let through
-Approval ApprovalBase pass
+# Approval: the approvals and the operations they let through. Three files: ApprovalModel (the behavior and the inductive
+# check), and the instances in Approval and ApprovalOff (docs/decisions/20270102-auto-merge-off-when-its-ground-ends.md)
+ApprovalModel ApprovalModelBase pass
 Approval ApprovalAllNoPr pass
 Approval ApprovalAllPrNone pass
 Approval ApprovalAllPrPr pass
@@ -174,6 +175,23 @@ Approval ApprovalSyncNoGo invariant:UnaskedMergeHasGo
 Approval ApprovalAskAllNoReread invariant:AskAllMergeHasUserAnswer
 Approval ApprovalHoldNoLook invariant:HoldLeavesNoUnaskedMerge
 Approval ApprovalOpenQuestionIgnored invariant:OpenQuestionHoldsMerge
+ApprovalOff ApprovalOffAsk pass
+ApprovalOff ApprovalOffSync pass
+ApprovalOff ApprovalOffGo pass
+ApprovalOff ApprovalOffGoSync pass
+ApprovalOff ApprovalOffInEnable invariant:GroundlessAutoGoesOffWithinK
+ApprovalOff ApprovalOffInSync invariant:GroundlessAutoGoesOffWithinK
+ApprovalOff ApprovalOffGhFails invariant:GroundlessAutoGoesOffWithinK
+ApprovalOff ApprovalOffStepDies invariant:LedgerKnowsMerge
+ApprovalOff ApprovalOffAbortKeeps invariant:GroundlessAutoGoesOffWithinK
+ApprovalOff ApprovalOffSweepFails invariant:GroundlessAutoGoesOffWithinK
+ApprovalOff ApprovalOffEndsIntent invariant:NoMergeAfterGroundEnded
+ApprovalOff ApprovalOffLooksLate invariant:NoMergeAfterGroundEnded
+ApprovalOff ApprovalOffClearsNewer invariant:LedgerKnowsMerge
+ApprovalOff ApprovalOffToldSticks invariant:ToldIsInARow
+ApprovalOff ApprovalOldQuestion invariant:MergeIsWhatFinalShowed
+ApprovalOff ApprovalOldQuestionNoPr invariant:MergeBoundToHead
+ApprovalOff ApprovalDiscardDirty invariant:NoOutsideOpWithoutApproval
 
 # Handoff: the banto handing off to a new conversation (SDK and terminal) and a take-over
 Handoff HandoffBase pass
